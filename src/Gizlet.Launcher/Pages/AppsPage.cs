@@ -204,8 +204,13 @@ sealed class AppsPage : LauncherPage
         try
         {
             Show(InfoBarSeverity.Informational, S.Downloading);
-            var installed = await Launcher.InstallFromStoreAsync(package, origin.Repo, update.RepositoryId ?? origin.RepositoryId, update.Tag ?? origin.Tag, null);
+            var source = new AppOrigin(origin.Repo, update.RepositoryId ?? origin.RepositoryId, update.Tag ?? origin.Tag);
+            var installed = await Launcher.InstallFromStoreAsync(package, source, app.Manifest.NameIn(S.Language));
             Show(InfoBarSeverity.Success, S.Installed($"{installed.Manifest.NameIn(S.Language)} {installed.Manifest.Version}"));
+        }
+        catch (OperationCanceledException e) when (e is not TaskCanceledException)
+        {
+            Show(InfoBarSeverity.Informational, S.DownloadCancelled);
         }
         catch (Exception e)
         {

@@ -59,6 +59,14 @@ static class S
     public static string GoToStore => T("Open the Store", "打开商店", "ストアを開く", "開啟商店");
     public static string Installing => T("Installing…", "正在安装…", "インストール中…", "正在安裝…");
     public static string Downloading => T("Downloading…", "正在下载…", "ダウンロード中…", "正在下載…");
+    public static string DownloadCenter => T("Download Center", "下载中心", "ダウンロードセンター", "下載中心");
+    public static string NoDownloads => T("No downloads", "没有下载任务", "ダウンロードはありません", "沒有下載任務");
+    public static string CancelDownload => T("Cancel download", "取消下载", "ダウンロードをキャンセル", "取消下載");
+    public static string DownloadCancelling => T("Cancelling…", "正在取消…", "キャンセル中…", "正在取消…");
+    public static string DownloadCancelled => T("Download cancelled", "已取消下载", "ダウンロードをキャンセルしました", "已取消下載");
+    public static string MirrorDomain => T("Mirror domain", "镜像域名", "ミラードメイン", "鏡像網域");
+    public static string MirrorInvalid => T("Enter a domain like mirror.example.com", "请输入域名，例如 mirror.example.com", "mirror.example.com のようなドメインを入力してください", "請輸入網域，例如 mirror.example.com");
+    public static string RestoreOfficialSource => T("Restore official source", "恢复官方源", "公式の配信元に戻す", "恢復官方來源");
     public static string Installed(string name) => T($"{name} is installed.", $"已安装 {name}。", $"{name}をインストールしました。", $"已安裝 {name}。");
     public static string UninstallTitle(string name) => T($"Uninstall {name}?", $"卸载 {name}？", $"{name}をアンインストールしますか？", $"解除安裝 {name}？");
     public static string UninstallBody => T("The app is removed for every profile. Each profile keeps its saves, so installing it again carries on from there.",

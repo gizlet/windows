@@ -1,5 +1,6 @@
 using Gizlet.Core;
 using Gizlet.Core.Profiles;
+using Gizlet.Core.Store;
 using Gizlet.Launcher.Services;
 using Gizlet.Windows;
 using Microsoft.UI.Xaml;
@@ -19,6 +20,14 @@ sealed class SettingsPage : LauncherPage
     readonly TextBlock updateDetail = Ui.Secondary("");
     readonly Button checkButton;
     readonly Button installButton;
+    readonly TextBox mirrorDomain = new() { MinWidth = 220, MaxLength = 253 };
+    readonly InfoBar mirrorStatus = new() { IsClosable = true };
+    readonly StackPanel downloadList = new() { Spacing = 8 };
+    readonly Dictionary<string, DownloadRow> downloadRows = new(StringComparer.Ordinal);
+    readonly TextBlock emptyDownloads = Ui.Secondary(S.NoDownloads);
+    StackPanel mirrorControls = null!;
+
+    sealed record DownloadRow(StackPanel Container, TextBlock Status, ProgressBar Progress, Button Cancel);
 
     public SettingsPage(Services.Launcher launcher) : base(launcher)
     {
@@ -30,27 +39,109 @@ sealed class SettingsPage : LauncherPage
             ProfilesSection(),
             LanguageSection(),
             AppearanceSection(),
+            StoreSection(),
             UpdatesSection(),
             SystemSection());
         Content = Ui.Page(page);
         launcher.Profiles.Changed += OnProfilesChanged;
         BuildProfiles();
         ShowUpdate();
+        ShowDownloads();
     }
 
     void OnProfilesChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(BuildProfiles);
 
-    public override void Hidden() => Launcher.Profiles.Changed -= OnProfilesChanged;
+    void OnDownloadsChanged(object? sender, EventArgs e) => ShowDownloads();
+
+    public override void Hidden()
+    {
+        Launcher.Profiles.Changed -= OnProfilesChanged;
+        Launcher.StoreDownloadsChanged -= OnDownloadsChanged;
+    }
 
     public override void Shown()
     {
         Launcher.Profiles.Changed -= OnProfilesChanged;
         Launcher.Profiles.Changed += OnProfilesChanged;
+        Launcher.StoreDownloadsChanged -= OnDownloadsChanged;
+        Launcher.StoreDownloadsChanged += OnDownloadsChanged;
         BuildProfiles();
         ShowUpdate();
+        ShowDownloads();
     }
 
     public override void Refresh() => _ = Launcher.Updates.CheckAsync();
+
+    StackPanel StoreSection()
+    {
+        mirrorDomain.Header = S.MirrorDomain;
+        mirrorDomain.Text = Launcher.MirrorDomain;
+        mirrorControls = Ui.Stack(8, mirrorDomain, Ui.Row(8,
+            Ui.Button(S.Save, () => SaveMirror(mirrorDomain.Text)),
+            Ui.Button(S.RestoreOfficialSource, () => SaveMirror(StoreMirror.OfficialDomain))));
+        return Ui.Stack(8, Ui.Subtitle(S.Store), Ui.Card(mirrorControls), mirrorStatus,
+            Ui.Strong(S.DownloadCenter), emptyDownloads, downloadList);
+    }
+
+    void SaveMirror(string value)
+    {
+        try
+        {
+            if (StoreMirror.Domain(value) is not { } domain)
+            {
+                mirrorStatus.Severity = InfoBarSeverity.Error;
+                mirrorStatus.Message = S.MirrorInvalid;
+                mirrorStatus.IsOpen = true;
+                return;
+            }
+            Launcher.SetStoreMirror(domain);
+            mirrorDomain.Text = Launcher.MirrorDomain;
+            mirrorStatus.IsOpen = false;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            mirrorStatus.Severity = InfoBarSeverity.Error;
+            mirrorStatus.Message = S.Error(e);
+            mirrorStatus.IsOpen = true;
+        }
+    }
+
+    void ShowDownloads()
+    {
+        var downloads = Launcher.StoreDownloads.ToArray();
+        foreach (var repo in downloadRows.Keys.Where(repo => !downloads.Any(download => download.Repo == repo)).ToArray())
+        {
+            downloadList.Children.Remove(downloadRows[repo].Container);
+            downloadRows.Remove(repo);
+        }
+        foreach (var download in downloads)
+        {
+            if (!downloadRows.TryGetValue(download.Repo, out var row))
+            {
+                var status = Ui.Secondary(S.Downloading);
+                var progress = new ProgressBar { Maximum = 100, Width = 180, HorizontalAlignment = HorizontalAlignment.Left };
+                var cancel = Ui.Button(S.CancelDownload, () => Launcher.CancelStoreDownload(download.Repo));
+                var container = Ui.Stack(4, Ui.Strong(download.Name), status, progress, cancel);
+                row = new DownloadRow(container, status, progress, cancel);
+                downloadRows.Add(download.Repo, row);
+                downloadList.Children.Add(container);
+            }
+            row.Status.Text = download.Cancelling ? S.DownloadCancelling : download.Installing ? S.Installing : S.Downloading;
+            row.Progress.IsIndeterminate = download.Fraction is null;
+            row.Progress.Value = (download.Fraction ?? 0) * 100;
+            row.Progress.Visibility = download.Installing || download.Cancelling ? Visibility.Collapsed : Visibility.Visible;
+            row.Cancel.IsEnabled = !download.Installing && !download.Cancelling;
+        }
+        emptyDownloads.Visibility = downloads.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var child in mirrorControls.Children)
+        {
+            if (child is Control control) control.IsEnabled = downloads.Length == 0;
+            if (child is StackPanel buttons)
+            {
+                foreach (var button in buttons.Children.OfType<Button>()) button.IsEnabled = downloads.Length == 0;
+            }
+        }
+    }
 
     StackPanel ProfilesSection()
     {

@@ -15,13 +15,21 @@ sealed class AppUpdates(Launcher launcher)
 
     public void Forget(string id) => updates.Remove(id);
 
+    public void Reset()
+    {
+        updates.Clear();
+        CheckedAt = null;
+    }
+
     public async Task CheckAsync(CancellationToken cancellationToken = default)
     {
+        var source = launcher.Store;
         var installed = launcher.Library.List()
             .Where(a => a.Origin is not null)
             .Select(a => (new StoreInstalled(a.Origin!.Repo, a.Origin.RepositoryId, a.Id, a.Manifest.Version), a.Manifest.Target))
             .ToList();
-        var answers = installed.Count == 0 ? [] : await launcher.Store.UpdatesAsync(installed, cancellationToken);
+        var answers = installed.Count == 0 ? [] : await source.UpdatesAsync(installed, cancellationToken);
+        if (source != launcher.Store) return;
         updates.Clear();
         foreach (var answer in answers)
         {
