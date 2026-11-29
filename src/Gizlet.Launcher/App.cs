@@ -9,6 +9,8 @@ namespace Gizlet.Launcher;
 sealed partial class App : Application
 {
     readonly bool autostart;
+    static readonly object LogLock = new();
+    static string LogPath => Path.Combine(Core.DataLayout.Default.Device, "launcher.log");
 
     public App(bool autostart)
     {
@@ -31,6 +33,7 @@ sealed partial class App : Application
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         Launcher = new Services.Launcher();
+        Log($"Gizlet Launcher {Services.Launcher.Version} on Windows {Environment.OSVersion.Version} ({Services.Launcher.Architecture}).");
         Window = new MainWindow(Launcher);
         Window.Show(minimized: autostart);
         Launcher.Updates.Start();
@@ -51,17 +54,41 @@ sealed partial class App : Application
 
     public void BringToFront() => Window?.DispatcherQueue.TryEnqueue(() => Window.Show(minimized: false));
 
-    public static void Log(Exception exception)
+    public static void Log(Exception exception) => Log(exception.ToString());
+
+    public static void Log(string message)
     {
-        try
+        lock (LogLock)
         {
-            var path = Path.Combine(Core.DataLayout.Default.Device, "launcher.log");
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            if (File.Exists(path) && new FileInfo(path).Length > 1 << 20) File.Move(path, path + ".old", overwrite: true);
-            File.AppendAllText(path, $"{DateTimeOffset.Now:O} {exception}\n");
+            try
+            {
+                var path = LogPath;
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                if (File.Exists(path) && new FileInfo(path).Length > 1 << 20) File.Move(path, path + ".old", overwrite: true);
+                File.AppendAllText(path, $"{DateTimeOffset.Now:O} {message}\n");
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+            }
         }
-        catch (IOException)
+    }
+
+    public static string ReadLog()
+    {
+        lock (LogLock)
         {
+            const int maxBytes = 128 * 1024;
+            try
+            {
+                using var stream = new FileStream(LogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                var start = Math.Max(0, stream.Length - maxBytes);
+                stream.Position = start;
+                using var reader = new StreamReader(stream);
+                if (start > 0) reader.ReadLine();
+                return reader.ReadToEnd();
+            }
+            catch (FileNotFoundException) { return ""; }
+            catch (DirectoryNotFoundException) { return ""; }
         }
     }
 }

@@ -141,14 +141,6 @@ static class S
     public static string Browse => T("Browse…", "浏览…");
     public static string NoFileChosen => T("No file chosen", "未选择文件");
     public static string ImageFilter => T("Card image", "TF 卡镜像");
-    public static string LocalImagePanel => T("A local image keeps the display settings it was built with.", "本地镜像使用其自带的屏幕配置。");
-    public static string ChoosePanel => T("3. Screen", "3. 选择屏幕");
-    public static string Panel4 => T("Panel 4 (NV3051D): V30 boards and most current units", "Panel 4（NV3051D）：V30 主板和目前大多数机器");
-    public static string Panel0 => T("Panel 0 (ST7703): earlier units", "Panel 0（ST7703）：较早的机器");
-    public static string PanelFromStock => T("Found on the stock card.", "已从原厂卡识别。");
-    public static string PanelFromGizlet => T("This card was last written for this screen. Change it if the screen stayed black.", "这张卡上次写入的是这种屏幕。如果之前黑屏，请换一个。");
-    public static string PanelUnknown => T("The card does not say which screen the handheld has. Choose one; if the screen stays black after boot, write the card again with the other.",
-        "无法从卡上识别屏幕型号，请选择一个。如果开机后黑屏，换另一个重新写卡。");
     public static string WriteCard => T("Write card", "开始写卡");
     public static string EraseTitle => T("Erase this card?", "清空这张卡？");
     public static string EraseBody => T("Everything on this card will be erased and cannot be recovered.", "卡上的所有数据都会被清除，无法恢复。");
@@ -161,13 +153,17 @@ static class S
     public static string StageChecking => T("Checking the card and image…", "正在检查卡和镜像…");
     public static string StageWriting => T("Writing…", "正在写入…");
     public static string StageVerifying => T("Reading back to verify…", "正在读回校验…");
-    public static string StageConfiguring => T("Setting up the screen…", "正在配置屏幕…");
-    public static string Panel4Manual => T("The card is written, but the screen could not be set up. On the card's GIZLETBOOT drive, copy r36s-v30-panel4.dtbo to mipi-panel.dtbo.",
-        "卡已写好，但屏幕配置失败。请在卡的 GIZLETBOOT 盘上把 r36s-v30-panel4.dtbo 复制为 mipi-panel.dtbo。");
     public static string FlashDone => T("Done. Eject the card, put it in the R36S and switch it on.", "完成。弹出卡，插进 R36S 开机。");
     public static string FlashFailed(string why) => T($"The card was not written: {why}", $"写卡失败：{why}");
     public static string NothingWritten => T("Nothing was written.", "未写入任何内容。");
     public static string HelperUntrusted => T("the card writer is not the one this Launcher was installed with", "写卡程序不是随这个启动器安装的那一个");
+    public static string Logs => T("Logs", "日志");
+    public static string LogsIntro => T("Review the log for private details before pasting it into a GitHub issue.", "将日志粘贴到 GitHub Issue 前，请检查是否包含私人信息。");
+    public static string NoLogs => T("No launcher logs yet.", "暂无启动器日志。");
+    public static string LogReadFailed => T("Could not read the launcher log.", "无法读取启动器日志。");
+    public static string CopyLogs => T("Copy logs", "复制日志");
+    public static string LogsCopied => T("Logs copied.", "已复制日志。");
+    public static string OpenGitHubIssue => T("Open GitHub Issue", "打开 GitHub Issue");
 
     public static string Size(long bytes) =>
         bytes >= 1_000_000_000 ? string.Create(CultureInfo.CurrentCulture, $"{bytes / 1e9:0.#} GB") : string.Create(CultureInfo.CurrentCulture, $"{bytes / 1e6:0} MB");

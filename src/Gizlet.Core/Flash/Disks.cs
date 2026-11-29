@@ -42,7 +42,6 @@ public sealed record DiskInfo
     public bool HasGizletOs => Volumes.Any(v => string.Equals(v.Label, "GIZLETBOOT", StringComparison.OrdinalIgnoreCase));
     public bool LooksLikeStockCard => Volumes.Any(v => string.Equals(v.Label, "ROMS", StringComparison.OrdinalIgnoreCase)
         || string.Equals(v.Label, "EASYROMS", StringComparison.OrdinalIgnoreCase));
-    public DiskVolume? BootVolume => Volumes.FirstOrDefault(v => v.FileSystem is { } fs && fs.StartsWith("FAT", StringComparison.OrdinalIgnoreCase));
 }
 
 /// <summary>

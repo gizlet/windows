@@ -1,5 +1,5 @@
 # Opens the installed Launcher's real window and walks its pages, as a user would, saving a
-# screenshot of each: Apps, Store, Flash a card and Settings in English and light, then Apps again
+# screenshot of each: Apps, Store, Flash a card, Logs and Settings in English and light, then Apps again
 # in Simplified Chinese and dark from a profile's settings. Fails when the Launcher does not show
 # a window or exits on its own. Uses its own GIZLET_PREFIX, so no user data is touched.
 #
@@ -87,7 +87,12 @@ try {
     Snap $running '1-apps'
     Press $running '^2' 10; Snap $running '2-store'
     Press $running '^3' 6; Snap $running '3-flash'
-    Press $running '^,' 4; Snap $running '4-settings'
+    Press $running '^4' 4; Snap $running '4-logs'
+    $log = Join-Path $prefix 'device/launcher.log'
+    if (-not (Test-Path $log) -or -not (Select-String -LiteralPath $log -Pattern 'Gizlet Launcher .* on Windows' -Quiet)) {
+        throw 'The launcher did not record its startup in launcher.log'
+    }
+    Press $running '^,' 4; Snap $running '5-settings'
     Stop-Process -Id $running.Id -Force
     Start-Sleep -Seconds 2
 
@@ -96,8 +101,9 @@ try {
     if (-not $profile) { throw 'The first start made no profile' }
     '{"language":"zh-CN","theme":"dark","favorites":[],"recent":[]}' | Set-Content -LiteralPath (Join-Path $profile.FullName 'settings.json') -Encoding utf8
     $running = Open-Launcher
-    Snap $running '5-apps-zh-dark'
-    Press $running '^2' 10; Snap $running '6-store-zh-dark'
+    Snap $running '6-apps-zh-dark'
+    Press $running '^2' 10; Snap $running '7-store-zh-dark'
+    Press $running '^4' 4; Snap $running '8-logs-zh-dark'
     Stop-Process -Id $running.Id -Force
     Show-Log
     Write-Host 'UI check passed'
