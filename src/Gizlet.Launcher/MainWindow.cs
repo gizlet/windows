@@ -56,11 +56,11 @@ sealed partial class MainWindow : Window
 
         navigation.PaneDisplayMode = NavigationViewPaneDisplayMode.Auto;
         navigation.IsBackButtonVisible = NavigationViewBackButtonVisible.Collapsed;
-        navigation.IsSettingsVisible = true;
+        navigation.IsSettingsVisible = false;
         navigation.OpenPaneLength = 260;
         navigation.SelectionChanged += (_, e) =>
         {
-            var tag = e.IsSettingsSelected ? "settings" : (e.SelectedItem as NavigationViewItem)?.Tag as string;
+            var tag = (e.SelectedItem as NavigationViewItem)?.Tag as string;
             if (tag is not null && tag != current) Navigate(tag);
         };
         navigation.ItemInvoked += (_, e) =>
@@ -150,7 +150,7 @@ sealed partial class MainWindow : Window
         profile.SelectsOnInvoked = false;
         ToolTipService.SetToolTip(profile, S.Profiles);
         navigation.FooterMenuItems.Add(profile);
-        if (navigation.SettingsItem is NavigationViewItem settings) settings.Content = S.Settings;
+        navigation.FooterMenuItems.Add(Item("settings", S.Settings, "\uE713"));
         Navigate(current);
         ShowUpdate();
     }
@@ -180,9 +180,8 @@ sealed partial class MainWindow : Window
         }
         navigation.Content = page;
         page.Shown();
-        var selected = tag == "settings"
-            ? navigation.SettingsItem
-            : navigation.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(i => (string)i.Tag == tag);
+        var selected = navigation.MenuItems.Concat(navigation.FooterMenuItems)
+            .OfType<NavigationViewItem>().FirstOrDefault(item => item.Tag as string == tag);
         if (!ReferenceEquals(navigation.SelectedItem, selected)) navigation.SelectedItem = selected;
     }
 
