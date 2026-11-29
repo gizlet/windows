@@ -6,8 +6,7 @@ namespace Gizlet.Core.Flash;
 /// <summary>
 /// What the Launcher asks the elevated helper to write, passed on its command line. The helper
 /// trusts none of it: it identifies the disk again, hashes the image itself, and applies its own rules.
-/// It only ever writes the raw disk; anything done through the card's filesystem afterwards (the
-/// panel overlay) is done by the unelevated Launcher.
+/// It only ever writes the raw disk.
 /// </summary>
 public sealed record FlashRequest
 {
@@ -40,7 +39,7 @@ public sealed record FlashRequest
     }
 }
 
-public enum FlashStage { Checking, Writing, Verifying, Configuring, Done, Failed }
+public enum FlashStage { Checking, Writing, Verifying, Done = 4, Failed }
 
 /// <summary>One line of progress from the helper, as JSON.</summary>
 public sealed record FlashEvent

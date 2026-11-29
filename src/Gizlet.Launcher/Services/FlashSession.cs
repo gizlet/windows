@@ -34,16 +34,11 @@ sealed class FlashSession(Launcher launcher)
             .ThenBy(d => d.Number)
             .ToList());
 
-    public static Task<PanelGuess?> PanelAsync(DiskInfo disk) => Task.Run(() =>
-        disk.BootVolume is { } boot ? PanelDetector.FromBootPartition(boot.MountPoint ?? boot.GuidPath, disk.HasGizletOs) : null);
-
     /// <summary>
-    /// Writes <paramref name="image"/> over the card confirmed as <paramref name="confirmed"/>, then,
-    /// for <paramref name="panel4"/>, selects the Panel 4 overlay; busy throughout, so updates and
-    /// closing the window wait. Returns normally when the card was written and read back; throws
-    /// otherwise, <see cref="Panel4Exception"/> when only the overlay failed.
+    /// Writes and verifies <paramref name="image"/> on <paramref name="confirmed"/>.
+    /// Updates and closing the window wait for the helper to finish.
     /// </summary>
-    public async Task WriteAsync(DiskIdentity confirmed, CardImage image, bool panel4, Action<FlashEvent> progress, Action asking, CancellationToken cancellationToken)
+    public async Task WriteAsync(DiskIdentity confirmed, CardImage image, Action<FlashEvent> progress, Action asking, CancellationToken cancellationToken)
     {
         if (Busy) throw new InvalidOperationException("busy");
         Busy = true;
@@ -106,6 +101,7 @@ sealed class FlashSession(Launcher launcher)
                 while (await reader.ReadLineAsync(CancellationToken.None) is { } line)
                 {
                     if (FlashEvent.FromLine(line) is not { } flashEvent) continue;
+                    if (last?.Stage != flashEvent.Stage) App.Log($"Flash helper: {flashEvent.Stage}.");
                     last = flashEvent;
                     progress(flashEvent);
                     if (flashEvent.Stage is FlashStage.Done or FlashStage.Failed) break;
@@ -121,18 +117,6 @@ sealed class FlashSession(Launcher launcher)
                         throw new OperationCanceledException(S.NothingWritten);
                     default:
                         throw new GizletException(GizletError.DiskWriteFailed, $"helper exited with {process.ExitCode}");
-                }
-            }
-            if (panel4)
-            {
-                progress(new FlashEvent { Stage = FlashStage.Configuring });
-                try
-                {
-                    await ConfigurePanel4Async(confirmed, CancellationToken.None);
-                }
-                catch (Exception e) when (e is GizletException or IOException or UnauthorizedAccessException)
-                {
-                    throw new Panel4Exception(e);
                 }
             }
         }
@@ -156,42 +140,4 @@ sealed class FlashSession(Launcher launcher)
         return NamedPipeServerStreamAcl.Create(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 0, 0, security);
     }
-
-    /// <summary>
-    /// Selects the Panel 4 overlay on a card just written: copies <c>r36s-v30-panel4.dtbo</c> to
-    /// <c>mipi-panel.dtbo</c> on its boot partition, as gizlet/os's writer does. Runs as the user,
-    /// on the FAT volume named GIZLETBOOT of the same device (path, serial and size) holding the same
-    /// card (media change count and the reader's arrival time unchanged since it was confirmed).
-    /// </summary>
-    public static Task ConfigurePanel4Async(DiskIdentity written, CancellationToken cancellationToken) => Task.Run(async () =>
-    {
-        for (var attempt = 0; attempt < 40; attempt++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var disk = DiskEnumerator.List().FirstOrDefault(d =>
-                string.Equals(d.DevicePath, written.DevicePath, StringComparison.OrdinalIgnoreCase)
-                && d.Serial == written.Serial && d.Size == written.Size);
-            if (disk is not null && (disk.MediaChangeCount != written.MediaChangeCount || disk.ArrivedAt != written.ArrivedAt))
-            {
-                throw new GizletException(GizletError.DiskChanged, "the card changed before the screen was set up");
-            }
-            var boot = disk?.Volumes.FirstOrDefault(v => string.Equals(v.Label, "GIZLETBOOT", StringComparison.OrdinalIgnoreCase)
-                && v.FileSystem is { } fs && fs.StartsWith("FAT", StringComparison.OrdinalIgnoreCase));
-            if (disk is not null && DiskRules.Refusal(disk) is null && boot is not null)
-            {
-                var root = boot.MountPoint ?? boot.GuidPath;
-                var source = new FileInfo(Path.Combine(root, PanelDetector.Panel4Overlay));
-                if (source.Exists && !source.Attributes.HasFlag(FileAttributes.ReparsePoint) && source.Length < 1 << 20)
-                {
-                    await File.WriteAllBytesAsync(Path.Combine(root, PanelDetector.OverlayFile), await File.ReadAllBytesAsync(source.FullName, cancellationToken), cancellationToken);
-                    return;
-                }
-            }
-            await Task.Delay(500, cancellationToken);
-        }
-        throw new GizletException(GizletError.DiskWriteFailed, "panel 4 overlay");
-    }, cancellationToken);
 }
-
-/// <summary>The card was written and verified, but the Panel 4 overlay could not be selected.</summary>
-sealed class Panel4Exception(Exception inner) : Exception("panel 4 overlay", inner);

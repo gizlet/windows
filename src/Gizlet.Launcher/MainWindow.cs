@@ -144,6 +144,7 @@ sealed partial class MainWindow : Window
         navigation.MenuItems.Add(Item("apps", S.Apps, "\uE71D"));
         navigation.MenuItems.Add(Item("store", S.Store, "\uE719"));
         navigation.MenuItems.Add(Item("flash", S.Flash, "\uE88E"));
+        navigation.MenuItems.Add(Item("logs", S.Logs, "\uE9D9"));
         navigation.FooterMenuItems.Clear();
         var profile = Item("profile", launcher.Profile.Name, "\uE77B");
         profile.SelectsOnInvoked = false;
@@ -171,6 +172,7 @@ sealed partial class MainWindow : Window
             {
                 "store" => new StorePage(launcher),
                 "flash" => new FlashPage(launcher),
+                "logs" => new LogsPage(launcher),
                 "settings" => new SettingsPage(launcher),
                 _ => new AppsPage(launcher),
             };
@@ -206,6 +208,7 @@ sealed partial class MainWindow : Window
         Add(VirtualKey.Number1, VirtualKeyModifiers.Control, () => Navigate("apps"));
         Add(VirtualKey.Number2, VirtualKeyModifiers.Control, () => Navigate("store"));
         Add(VirtualKey.Number3, VirtualKeyModifiers.Control, () => Navigate("flash"));
+        Add(VirtualKey.Number4, VirtualKeyModifiers.Control, () => Navigate("logs"));
         Add((VirtualKey)188, VirtualKeyModifiers.Control, () => Navigate("settings"));
         Add(VirtualKey.F, VirtualKeyModifiers.Control, () =>
         {

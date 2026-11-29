@@ -104,41 +104,6 @@ public class FlashTests
         Assert.All(chunk.AsSpan(3072).ToArray(), b => Assert.Equal(0, b));
     }
 
-    static byte[] Dtb(params byte[] payload)
-    {
-        var dtb = new byte[64 + payload.Length];
-        dtb[20] = 0; dtb[21] = 0; dtb[22] = 0; dtb[23] = 3;
-        payload.CopyTo(dtb, 32);
-        return dtb;
-    }
-
-    [Fact]
-    public void TellsThePanelFromAKernelDtb()
-    {
-        Assert.Equal(R36sPanel.V30Panel4, PanelDetector.FromDtb(Dtb(0x15, 0x00, 0x02, 0xFF, 0x30, 0x15, 0x00, 0x02, 0xFF, 0x52, 0x15, 0x00, 0x02, 0xFF, 0x01)));
-        Assert.Equal(R36sPanel.Original, PanelDetector.FromDtb(Dtb(0x39, 0x00, 0x04, 0xB9, 0xF1, 0x12, 0x83)));
-        Assert.Null(PanelDetector.FromDtb(Dtb(0x05, 0x78, 0x01, 0x11)));
-    }
-
-    [Fact]
-    public void TellsThePanelFromABootPartition()
-    {
-        using var temp = new TempDirectory();
-        File.WriteAllText(temp.Combine("boot.ini"), "odroidgoa-uboot-config\nload mmc 1:1 ${dtb_loadaddr} rk3326-r35s-linux.dtb\n");
-        File.WriteAllBytes(temp.Combine("rk3326-r35s-linux.dtb"), Dtb(0x39, 0x00, 0x04, 0xB9, 0xF1, 0x12, 0x83));
-        Assert.Equal(new PanelGuess(R36sPanel.Original, PanelSource.Stock), PanelDetector.FromBootPartition(temp.Path, gizlet: false));
-
-        File.WriteAllText(temp.Combine("boot.ini"), "load mmc 1:1 ${dtb_loadaddr} ../escape.dtb\n");
-        Assert.Null(PanelDetector.FromBootPartition(temp.Path, gizlet: false));
-
-        Assert.Equal(new PanelGuess(R36sPanel.Original, PanelSource.Gizlet), PanelDetector.FromBootPartition(temp.Path, gizlet: true));
-        File.WriteAllBytes(temp.Combine(PanelDetector.Panel4Overlay), [1, 2, 3]);
-        File.WriteAllBytes(temp.Combine(PanelDetector.OverlayFile), [1, 2, 3]);
-        Assert.Equal(new PanelGuess(R36sPanel.V30Panel4, PanelSource.Gizlet), PanelDetector.FromBootPartition(temp.Path, gizlet: true));
-        File.WriteAllBytes(temp.Combine(PanelDetector.OverlayFile), [9]);
-        Assert.Null(PanelDetector.FromBootPartition(temp.Path, gizlet: true));
-    }
-
     static DiskInfo Card(Action<DiskVolume>? _ = null) => new()
     {
         Number = 3,

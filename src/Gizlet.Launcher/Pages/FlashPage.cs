@@ -18,9 +18,6 @@ sealed class FlashPage : LauncherPage
     readonly StackPanel cards = new() { Spacing = 4 };
     readonly RadioButtons imageChoice = new();
     readonly TextBlock localName = Ui.Secondary(S.NoFileChosen);
-    readonly RadioButtons panelChoice = new();
-    readonly TextBlock panelNote = Ui.Secondary("", "BodyTextBlockStyle");
-    readonly StackPanel panelSection;
     readonly Button writeButton;
     readonly Button cancelButton;
     readonly ProgressBar progress = new() { Visibility = Visibility.Collapsed };
@@ -30,7 +27,6 @@ sealed class FlashPage : LauncherPage
 
     IReadOnlyList<DiskInfo> disks = [];
     DiskInfo? selected;
-    PanelGuess? guess;
     string? localImage;
     OsRelease? release;
     CancellationTokenSource? running;
@@ -44,13 +40,6 @@ sealed class FlashPage : LauncherPage
         Ui.AutomationName(imageChoice, S.ChooseImage);
         imageChoice.SelectionChanged += (_, _) => Update();
         var browse = Ui.Button(S.Browse, () => _ = BrowseAsync(), "\uE8E5");
-
-        panelChoice.Items.Add(S.Panel4);
-        panelChoice.Items.Add(S.Panel0);
-        panelChoice.SelectedIndex = -1;
-        Ui.AutomationName(panelChoice, S.ChoosePanel);
-        panelChoice.SelectionChanged += (_, _) => Update();
-        panelSection = Ui.Stack(8, Ui.Subtitle(S.ChoosePanel), Ui.Card(Ui.Stack(8, panelNote, panelChoice)));
 
         writeButton = Ui.Button(S.WriteCard, () => _ = WriteAsync(), "\uE88E", accent: true);
         cancelButton = Ui.Button(S.Cancel, () => running?.Cancel());
@@ -68,7 +57,6 @@ sealed class FlashPage : LauncherPage
             Ui.Stack(4, Ui.Title(S.Flash), Ui.Secondary(S.FlashIntro, "BodyTextBlockStyle")),
             Ui.Stack(8, cardHeader, cards),
             Ui.Stack(8, Ui.Subtitle(S.ChooseImage), Ui.Card(Ui.Stack(8, imageChoice, Ui.Row(12, browse, localName)))),
-            panelSection,
             status,
             Ui.Stack(8, progressText, progress),
             Ui.Row(8, writeButton, cancelButton)));
@@ -92,13 +80,6 @@ sealed class FlashPage : LauncherPage
     public override void Refresh() => _ = ListAsync();
 
     bool Official => imageChoice.SelectedIndex == 0;
-
-    R36sPanel? Panel => panelChoice.SelectedIndex switch
-    {
-        0 => R36sPanel.V30Panel4,
-        1 => R36sPanel.Original,
-        _ => null,
-    };
 
     async Task LoadReleaseAsync()
     {
@@ -125,14 +106,7 @@ sealed class FlashPage : LauncherPage
             if (same) return;
             disks = found;
             var keep = selected is null ? null : disks.FirstOrDefault(d => DiskIdentity.Of(d).SameAs(DiskIdentity.Of(selected)));
-            if (keep is null && selected is not null)
-            {
-                selected = null;
-                guess = null;
-                panelChoice.SelectedIndex = -1;
-            }
-            if (keep is null && disks.Count > 0 && selected is null) await SelectAsync(disks[0]);
-            else selected = keep;
+            selected = keep ?? (disks.Count > 0 ? disks[0] : null);
             BuildCards();
         }
         catch (Exception e)
@@ -144,20 +118,6 @@ sealed class FlashPage : LauncherPage
             listing = false;
             Update();
         }
-    }
-
-    async Task SelectAsync(DiskInfo disk)
-    {
-        selected = disk;
-        guess = await FlashSession.PanelAsync(disk);
-        panelChoice.SelectedIndex = guess?.Panel switch
-        {
-            R36sPanel.V30Panel4 => 0,
-            R36sPanel.Original => 1,
-            _ => -1,
-        };
-        BuildCards();
-        Update();
     }
 
     void BuildCards()
@@ -180,7 +140,8 @@ sealed class FlashPage : LauncherPage
             Ui.AutomationName(radio, $"{S.Disk(disk.Number)} {disk.Reader} {S.Size(disk.Size)}");
             radio.Checked += (_, _) =>
             {
-                if (selected is null || !DiskIdentity.Of(disk).SameAs(DiskIdentity.Of(selected))) _ = SelectAsync(disk);
+                selected = disk;
+                Update();
             };
             cards.Children.Add(Ui.Card(radio, 12));
         }
@@ -202,18 +163,12 @@ sealed class FlashPage : LauncherPage
     void Update()
     {
         var busy = running is not null;
-        panelSection.Visibility = Official ? Visibility.Visible : Visibility.Collapsed;
         localName.Text = localImage is null ? (Official ? "" : S.NoFileChosen) : Path.GetFileName(localImage);
-        panelNote.Text = guess?.Source switch
-        {
-            PanelSource.Stock => S.PanelFromStock,
-            PanelSource.Gizlet => S.PanelFromGizlet,
-            _ => S.PanelUnknown,
-        };
-        if (!Official) panelNote.Text = S.LocalImagePanel;
-        var ready = selected is not null && (Official ? Panel is not null : localImage is not null);
+        var ready = selected is not null && (Official || localImage is not null);
         writeButton.IsEnabled = ready && !busy;
-        imageChoice.IsEnabled = panelChoice.IsEnabled = cards.IsHitTestVisible = !busy;
+        imageChoice.IsEnabled = cards.IsHitTestVisible = !busy;
+        foreach (var card in cards.Children.OfType<Border>())
+            if (card.Child is RadioButton radio) radio.IsEnabled = !busy;
         cancelButton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -246,30 +201,35 @@ sealed class FlashPage : LauncherPage
 
     async Task WriteAsync()
     {
-        if (selected is null || running is not null) return;
+        if (selected is null || running is not null || (!Official && localImage is null)) return;
+        var target = DiskIdentity.Of(selected);
+        var useOfficial = Official;
+        var localPath = localImage;
         running = new CancellationTokenSource();
         var token = running.Token;
         status.IsOpen = false;
         timer.Stop();
         Update();
+        App.Log($"Flash: preparing {(useOfficial ? "official" : "local")} image for disk {target.Number}.");
         try
         {
             // 1. The image, before anything is asked, so the confirmation is the last step.
             Report(S.PreparingImage, null);
             var stage = new Progress<(string Stage, double Fraction)>(p => Report(S.PreparingImage, p.Fraction));
             CardImage image;
-            if (Official)
+            if (useOfficial)
             {
                 release ??= await Launcher.Flash.Images.LatestAsync(token);
+                App.Log($"Flash: Gizlet OS {release.Tag}.");
                 image = await Launcher.Flash.Images.DownloadAsync(release, stage, token);
             }
             else
             {
-                image = await Launcher.Flash.Images.LocalAsync(localImage!, stage, token);
+                image = await Launcher.Flash.Images.LocalAsync(localPath!, stage, token);
             }
 
             // 2. The card as it is now, confirmed by typing its name.
-            var now = (await FlashSession.CardsAsync()).FirstOrDefault(d => DiskIdentity.Of(d).SameAs(DiskIdentity.Of(selected)));
+            var now = (await FlashSession.CardsAsync()).FirstOrDefault(d => DiskIdentity.Of(d).SameAs(target));
             if (now is null) throw new GizletException(GizletError.DiskChanged, "before confirmation");
             if (DiskRules.Refusal(now, image.Size) is not null) throw new GizletException(GizletError.ImageTooLarge, $"{image.Size} bytes");
             progress.Visibility = Visibility.Collapsed;
@@ -281,12 +241,14 @@ sealed class FlashPage : LauncherPage
             var after = (await FlashSession.CardsAsync()).FirstOrDefault(d => d.Number == now.Number);
             if (after is null || !DiskIdentity.Of(after).SameAs(confirmed))
             {
+                App.Log("Flash: card changed after confirmation.");
                 Show(InfoBarSeverity.Warning, S.CardChanged);
                 return;
             }
 
             // 4. The elevated helper checks it all again and writes.
-            await Launcher.Flash.WriteAsync(confirmed, image, image.Official && Panel == R36sPanel.V30Panel4, flashEvent => DispatcherQueue.TryEnqueue(() =>
+            App.Log($"Flash: confirmed disk {confirmed.Number}, image size {image.Size} bytes.");
+            await Launcher.Flash.WriteAsync(confirmed, image, flashEvent => DispatcherQueue.TryEnqueue(() =>
             {
                 double? fraction = flashEvent.Total > 0 ? (double)flashEvent.Done / flashEvent.Total : null;
                 switch (flashEvent.Stage)
@@ -294,27 +256,23 @@ sealed class FlashPage : LauncherPage
                     case FlashStage.Checking: Report(S.StageChecking, fraction); break;
                     case FlashStage.Writing: Report($"{S.StageWriting} {S.Size(flashEvent.Done)} / {S.Size(flashEvent.Total)}", fraction); cancelButton.IsEnabled = false; break;
                     case FlashStage.Verifying: Report($"{S.StageVerifying} {S.Size(flashEvent.Done)} / {S.Size(flashEvent.Total)}", fraction); break;
-                    case FlashStage.Configuring: Report(S.StageConfiguring, null); break;
                 }
             }), () => DispatcherQueue.TryEnqueue(() => Report(S.AskingPermission, null)), token);
             progress.Visibility = Visibility.Collapsed;
             progressText.Text = "";
+            App.Log("Flash: card written and verified.");
             Show(InfoBarSeverity.Success, S.FlashDone);
-        }
-        catch (Panel4Exception)
-        {
-            progress.Visibility = Visibility.Collapsed;
-            progressText.Text = "";
-            Show(InfoBarSeverity.Warning, S.Panel4Manual);
         }
         catch (OperationCanceledException e)
         {
+            App.Log("Flash: cancelled or permission denied.");
             progress.Visibility = Visibility.Collapsed;
             progressText.Text = "";
             Show(InfoBarSeverity.Warning, string.IsNullOrEmpty(e.Message) || e.Message == new OperationCanceledException().Message ? S.NothingWritten : e.Message);
         }
         catch (Exception e)
         {
+            App.Log(new InvalidOperationException("Flash failed.", e));
             progress.Visibility = Visibility.Collapsed;
             progressText.Text = "";
             Show(InfoBarSeverity.Error, S.FlashFailed(S.Error(e)));
