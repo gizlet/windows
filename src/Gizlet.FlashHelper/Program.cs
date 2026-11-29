@@ -1,5 +1,4 @@
 using System.IO.Pipes;
-using System.Security.Principal;
 using Gizlet.Core;
 using Gizlet.Core.Flash;
 using Gizlet.Windows;
@@ -31,19 +30,20 @@ static class Program
         {
             return 2;
         }
-        using var pipe = new NamedPipeClientStream(".", request.Pipe, PipeDirection.InOut, PipeOptions.None, TokenImpersonationLevel.Identification);
+        using var pipe = FlashPipe.OpenClient(request.Pipe);
         try
         {
             pipe.Connect(10_000);
         }
-        catch (Exception e) when (e is TimeoutException or IOException)
+        catch (Exception e) when (e is TimeoutException or IOException or UnauthorizedAccessException)
         {
             return 3;
         }
         using var writer = new StreamWriter(pipe, Utf8NoBom) { AutoFlush = true, NewLine = "\n" };
         using var cancel = new CancellationTokenSource();
+        using var stopReading = new CancellationTokenSource();
         var report = new Reporter(writer, cancel);
-        WatchForCancel(pipe, cancel);
+        var watcher = WatchForCancelAsync(pipe, cancel, stopReading.Token);
         try
         {
             new Flasher(request, report).Run(cancel.Token);
@@ -65,34 +65,34 @@ static class Program
             report.Send(new FlashEvent { Stage = FlashStage.Failed, Error = GizletError.DiskWriteFailed, Detail = e.Message });
             return 1;
         }
+        finally
+        {
+            stopReading.Cancel();
+            watcher.GetAwaiter().GetResult();
+        }
     }
 
     static readonly System.Text.Encoding Utf8NoBom = new System.Text.UTF8Encoding(false);
 
     /// <summary>The Launcher writes <c>cancel</c>, or closes the pipe, to stop before the write begins.</summary>
-    static void WatchForCancel(NamedPipeClientStream pipe, CancellationTokenSource cancel)
+    static async Task WatchForCancelAsync(NamedPipeClientStream pipe, CancellationTokenSource cancel, CancellationToken stopReading)
     {
-        var thread = new Thread(() =>
+        try
         {
-            try
+            using var reader = new StreamReader(pipe, Utf8NoBom, false, 1024, leaveOpen: true);
+            while (await reader.ReadLineAsync(stopReading).ConfigureAwait(false) is { } line)
             {
-                using var reader = new StreamReader(pipe, Utf8NoBom, false, 1024, leaveOpen: true);
-                while (reader.ReadLine() is { } line)
-                {
-                    if (line.Trim() == "cancel") break;
-                }
+                if (line.Trim() == "cancel") break;
             }
-            catch (IOException)
-            {
-            }
-            catch (ObjectDisposedException)
-            {
-                return;
-            }
-            cancel.Cancel();
-        })
-        { IsBackground = true };
-        thread.Start();
+        }
+        catch (IOException)
+        {
+        }
+        catch (OperationCanceledException) when (stopReading.IsCancellationRequested)
+        {
+            return;
+        }
+        cancel.Cancel();
     }
 }
 

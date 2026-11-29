@@ -1,6 +1,6 @@
 # Gizlet Launcher for Windows
 
-Gizlet Launcher for Windows installs and runs apps from the [Gizlet Store](https://gizlet.io), keeps each local profile's saves and settings apart, and writes Gizlet OS cards for the R36S. It is a C#/.NET 10 WinUI 3 app in a Fluent side bar over Mica, in English and Simplified Chinese, light and dark. Windows 11 x64 is the platform it is accepted on.
+Gizlet Launcher for Windows installs and runs apps from the [Gizlet Store](https://gizlet.io), keeps each local profile's saves and settings apart, and writes Gizlet OS cards for the R36S. It is a C#/.NET 10 WinUI 3 app in a Fluent side bar over Mica with light and dark modes. The interface follows Windows by default. In Settings, each profile can choose English, Japanese, Simplified Chinese or Traditional Chinese. Windows 11 x64 is the platform it is accepted on.
 
 | Page | Does |
 | --- | --- |
@@ -37,7 +37,7 @@ On Windows, `scripts/ci.ps1` runs what CI runs: every test, an unsigned installe
 | --- | --- |
 | `src/Gizlet.Core/` | Platform-independent logic: packages, library, profiles, Store, signatures, updates, card images |
 | `src/Gizlet.Windows/` | Win32: disks, raw disk access, volume locks, Authenticode, starting with Windows |
-| `src/Gizlet.Launcher/` | The WinUI 3 app, built in code except `App.xaml`, which merges the Fluent control resources; `Strings.cs` holds every string in both languages |
+| `src/Gizlet.Launcher/` | The WinUI 3 app, built in code except `App.xaml`, which merges the Fluent control resources. `Strings.cs` holds Launcher text in all four languages |
 | `src/Gizlet.FlashHelper/` | The elevated card writer |
 | `tests/Gizlet.Core.Tests/` | Unit tests, including the ext4 grow against gizlet/os's layout and the release manifest the Launcher accepts |
 | `tests/Gizlet.Windows.Tests/` | Tests against the real Windows APIs, skipped elsewhere |

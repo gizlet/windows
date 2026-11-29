@@ -11,7 +11,7 @@ script:
 1. checks every installer's Authenticode signature and timestamp (osslsigncode), unless --unsigned
    was passed;
 2. writes update.json, the manifest the Launcher reads: the version, the release notes from
-   docs/releases/TAG.{en,zh-CN}.md and each installer's path, size and SHA-256, signed with the
+   docs/releases/TAG.{en,ja,zh-CN,zh-TW}.md and each installer's path, size and SHA-256, signed with the
    update key (ssh-keygen -Y sign, namespace gizlet-windows-update) whose public half is
    devops/update-key.pub and built into the Launcher;
 3. refuses a version that is not newer than the one published;
@@ -67,7 +67,7 @@ def check_authenticode(path):
 
 def notes(tag):
     found = {}
-    for language in ("en", "zh-CN"):
+    for language in ("en", "ja", "zh-CN", "zh-TW"):
         path = ROOT / "docs/releases" / f"{tag}.{language}.md"
         if path.exists():
             found[language] = path.read_text(encoding="utf-8").strip()

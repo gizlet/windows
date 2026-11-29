@@ -1,8 +1,5 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.IO.Pipes;
-using System.Security.AccessControl;
-using System.Security.Principal;
 using System.Security.Cryptography;
 using Gizlet.Core;
 using Gizlet.Core.Flash;
@@ -63,7 +60,7 @@ sealed class FlashSession(Launcher launcher)
                 Pipe = pipeName,
                 Language = S.Language,
             };
-            await using var pipe = CreatePipe(pipeName);
+            await using var pipe = FlashPipe.CreateServer(pipeName);
             asking();
             Process process;
             try
@@ -77,14 +74,24 @@ sealed class FlashSession(Launcher launcher)
             }
             using (process)
             {
+                App.Log("Flash helper: started; waiting for connection.");
                 using var connect = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 connect.CancelAfter(TimeSpan.FromSeconds(30));
-                await pipe.WaitForConnectionAsync(connect.Token);
+                try
+                {
+                    await pipe.WaitForConnectionAsync(connect.Token);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    App.Log("Flash helper: did not connect within 30 seconds.");
+                    throw new InvalidOperationException(S.HelperConnectionTimeout);
+                }
                 // Only the helper this Launcher started may report: its process, whoever it runs as.
                 if (!Native.GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var client) || client != (uint)process.Id)
                 {
                     throw new GizletException(GizletError.DiskWriteFailed, "another process answered on the pipe");
                 }
+                App.Log("Flash helper: connected.");
                 using var reader = new StreamReader(pipe, leaveOpen: true);
                 await using var writer = new StreamWriter(pipe, leaveOpen: true) { AutoFlush = true };
                 await using var stop = cancellationToken.Register(() =>
@@ -126,18 +133,4 @@ sealed class FlashSession(Launcher launcher)
         }
     }
 
-    /// <summary>
-    /// The progress pipe: this user, and elevated administrators. The helper may run as another
-    /// administrator when a standard user enters an administrator's credentials at UAC; an
-    /// unelevated process of that administrator has the Administrators group only to deny. The
-    /// client is checked to be the helper process itself once it connects.
-    /// </summary>
-    static NamedPipeServerStream CreatePipe(string name)
-    {
-        var security = new PipeSecurity();
-        security.AddAccessRule(new PipeAccessRule(WindowsIdentity.GetCurrent().User!, PipeAccessRights.ReadWrite, AccessControlType.Allow));
-        security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), PipeAccessRights.ReadWrite, AccessControlType.Allow));
-        return NamedPipeServerStreamAcl.Create(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-            PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 0, 0, security);
-    }
 }

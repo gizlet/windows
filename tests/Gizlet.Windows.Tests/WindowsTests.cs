@@ -9,6 +9,30 @@ public class WindowsTests
     static void OnlyOnWindows() => Assert.SkipUnless(RuntimeInformation.IsOSPlatform(OSPlatform.Windows), "Windows only");
 
     [Fact]
+    public async Task FlashHelperCanSendProgressWhileWaitingForCancellation()
+    {
+        OnlyOnWindows();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        var name = "gizlet-flash-test-" + Guid.NewGuid().ToString("N");
+        await using var server = FlashPipe.CreateServer(name);
+        await using var client = FlashPipe.OpenClient(name);
+        await Task.WhenAll(server.WaitForConnectionAsync(timeout.Token), client.ConnectAsync(timeout.Token));
+
+        var cancel = new byte[1];
+        var waitingForCancel = client.ReadExactlyAsync(cancel, timeout.Token).AsTask();
+        var progress = new byte[1];
+        await Task.WhenAll(server.ReadExactlyAsync(progress, timeout.Token).AsTask(),
+            client.WriteAsync(new byte[] { 1 }, timeout.Token).AsTask());
+        Assert.Equal(1, progress[0]);
+        Assert.False(waitingForCancel.IsCompleted);
+
+        await server.WriteAsync(new byte[] { 2 }, timeout.Token);
+        await waitingForCancel;
+        Assert.Equal(2, cancel[0]);
+    }
+
+    [Fact]
     public void TheWindowsDiskHoldsTheSystemAndIsNeverWritable()
     {
         OnlyOnWindows();
