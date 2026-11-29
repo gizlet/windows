@@ -1,0 +1,132 @@
+using System.Buffers.Binary;
+
+namespace Gizlet.Core.Flash;
+
+public static class CardUpdate
+{
+    const int SectorSize = 512;
+    const int BootEntry = 446;
+    const int RootEntry = 462;
+    const int DataEntry = 478;
+    static ReadOnlySpan<byte> ProfilesUuid => [0xce, 0xf5, 0x8f, 0x4f, 0xa7, 0xa3, 0x40, 0xac, 0x9c, 0xb3, 0xbd, 0x8d, 0x89, 0xaa, 0xb6, 0x5f];
+
+    public static CardPlan Prepare(Stream image, IBlockDevice card)
+    {
+        if (card.SectorSize != SectorSize) throw Incompatible("logical sector size is not 512 bytes");
+        var imageMbr = new byte[SectorSize];
+        var cardMbr = new byte[SectorSize];
+        image.Position = 0;
+        image.ReadExactly(imageMbr);
+        card.Read(0, cardMbr);
+
+        var imageStart = CheckLayout(imageMbr, image.Length);
+        var cardStart = CheckLayout(cardMbr, card.Length);
+        if (imageStart != cardStart || Sectors(cardMbr, DataEntry) < Sectors(imageMbr, DataEntry)
+            || !SamePartition(imageMbr, cardMbr, BootEntry) || !SamePartition(imageMbr, cardMbr, RootEntry))
+        {
+            throw Incompatible("the image and card partitions differ");
+        }
+
+        Span<byte> superblock = stackalloc byte[1024];
+        image.Position = imageStart + 1024;
+        image.ReadExactly(superblock);
+        CheckDataFilesystem(superblock);
+        card.Read(cardStart + 1024, superblock);
+        CheckDataFilesystem(superblock);
+        CheckBootFiles(card, Start(cardMbr, BootEntry), Sectors(cardMbr, BootEntry) * SectorSize);
+
+        cardMbr.AsSpan(DataEntry, 16).CopyTo(imageMbr.AsSpan(DataEntry));
+        return new CardPlan(cardStart, imageMbr, []) { PartitionTableLast = true };
+    }
+
+    static long CheckLayout(ReadOnlySpan<byte> mbr, long length)
+    {
+        if (mbr[510] != 0x55 || mbr[511] != 0xaa || U32(mbr, 440) != 0x36335030
+            || mbr[BootEntry + 4] != 0x0e || mbr[RootEntry + 4] != 0x83 || mbr[DataEntry + 4] != 0x83
+            || mbr.Slice(494, 16).ContainsAnyExcept((byte)0))
+        {
+            throw Incompatible("the card or image lacks the R36S partition layout");
+        }
+
+        long end = 1;
+        foreach (var entry in new[] { BootEntry, RootEntry, DataEntry })
+        {
+            var start = Start(mbr, entry) / SectorSize;
+            var count = Sectors(mbr, entry);
+            if (start < end || count == 0 || start + count > length / SectorSize)
+                throw Incompatible("a partition overlaps or extends past the disk");
+            end = start + count;
+        }
+
+        var dataStart = Start(mbr, DataEntry);
+        if (dataStart < 2 * 1024 * 1024 || dataStart % (1024 * 1024) != 0 || Sectors(mbr, DataEntry) < 4)
+            throw Incompatible("invalid data partition");
+        return dataStart;
+    }
+
+    static bool SamePartition(ReadOnlySpan<byte> image, ReadOnlySpan<byte> card, int entry) =>
+        image[entry + 4] == card[entry + 4] && image.Slice(entry + 8, 8).SequenceEqual(card.Slice(entry + 8, 8));
+
+    static long Start(ReadOnlySpan<byte> mbr, int entry) => (long)U32(mbr, entry + 8) * SectorSize;
+    static long Sectors(ReadOnlySpan<byte> mbr, int entry) => U32(mbr, entry + 12);
+    static uint U32(ReadOnlySpan<byte> bytes, int offset) => BinaryPrimitives.ReadUInt32LittleEndian(bytes[offset..]);
+    static ushort U16(ReadOnlySpan<byte> bytes, int offset) => BinaryPrimitives.ReadUInt16LittleEndian(bytes[offset..]);
+
+    static void CheckDataFilesystem(ReadOnlySpan<byte> superblock)
+    {
+        if (U16(superblock, 56) != 0xef53 || !superblock.Slice(104, 16).SequenceEqual(ProfilesUuid))
+            throw Incompatible("the data partition is not a Gizlet OS local profiles filesystem");
+    }
+
+    static void CheckBootFiles(IBlockDevice card, long offset, long length)
+    {
+        Span<byte> sector = stackalloc byte[SectorSize];
+        card.Read(offset, sector);
+        var rootEntries = U16(sector, 17);
+        var reserved = U16(sector, 14);
+        var fatCount = sector[16];
+        var fatSectors = U16(sector, 22);
+        var rootStart = (reserved + (long)fatCount * fatSectors) * SectorSize;
+        var rootBytes = (rootEntries * 32 + SectorSize - 1) / SectorSize * SectorSize;
+        if (U16(sector, 11) != SectorSize || reserved == 0 || fatCount == 0 || fatSectors == 0
+            || rootEntries == 0 || rootStart + rootBytes > length)
+        {
+            throw Incompatible("cannot inspect the FAT16 boot partition");
+        }
+
+        var longName = "";
+        ReadOnlySpan<int> nameOffsets = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+        Span<char> fragment = stackalloc char[13];
+        for (var position = 0; position < rootBytes; position += SectorSize)
+        {
+            card.Read(offset + rootStart + position, sector);
+            for (var entryOffset = 0; entryOffset < SectorSize; entryOffset += 32)
+            {
+                var entry = sector.Slice(entryOffset, 32);
+                if (entry[0] == 0) return;
+                if (entry[0] != 0xe5 && entry[11] == 0x0f)
+                {
+                    if ((entry[0] & 0x40) != 0) longName = "";
+                    var count = 0;
+                    foreach (var index in nameOffsets)
+                    {
+                        var character = U16(entry, index);
+                        if (character is 0 or 0xffff) break;
+                        fragment[count++] = (char)character;
+                    }
+                    if (longName.Length < 260) longName = new string(fragment[..count]) + longName;
+                    continue;
+                }
+                if (entry[0] != 0xe5 && (entry[..11].SequenceEqual("SETUP   INI"u8)
+                    || string.Equals(longName, "authorized_keys", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(longName, "setup.ini", StringComparison.OrdinalIgnoreCase)))
+                {
+                    throw new GizletException(GizletError.CardUpdateBootFiles, "the boot partition contains setup.ini or authorized_keys");
+                }
+                longName = "";
+            }
+        }
+    }
+
+    static GizletException Incompatible(string detail) => new(GizletError.CardUpdateIncompatible, detail);
+}

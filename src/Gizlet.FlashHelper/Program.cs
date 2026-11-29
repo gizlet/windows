@@ -142,7 +142,12 @@ sealed class Flasher(FlashRequest request, Reporter report)
         using (image)
         {
             var disk = Identify(image.Name);
-            var plan = CardWriter.Prepare(image, request.ImageSize, request.ImageSha256, disk.Size, report.Progress(FlashStage.Checking), cancellationToken);
+            var checking = report.Progress(FlashStage.Checking);
+            CardPlan? erasePlan = null;
+            if (request.KeepData)
+                CardWriter.CheckImage(image, request.ImageSize, request.ImageSha256, disk.Size, checking, cancellationToken);
+            else
+                erasePlan = CardWriter.Prepare(image, request.ImageSize, request.ImageSha256, disk.Size, checking, cancellationToken);
 
             // The checks again, as late as possible: the card may have been swapped while the image was hashed.
             disk = Identify(image.Name);
@@ -167,6 +172,7 @@ sealed class Flasher(FlashRequest request, Reporter report)
                 var lockedVolumes = disk.Volumes.Select(v => v.GuidPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 if (DiskEnumerator.VolumesOf(facts.Number).Any(v => !lockedVolumes.Contains(v.GuidPath))) throw new GizletException(GizletError.DiskChanged, "a volume appeared");
                 if (DiskEnumerator.HasSystemPartitions(device.Handle)) throw new GizletException(GizletError.DiskNotEligible, "holds an EFI, reserved or recovery partition");
+                var plan = erasePlan ?? CardUpdate.Prepare(image, device);
                 cancellationToken.ThrowIfCancellationRequested();
                 // From here a stop would leave a broken card: the write runs to its end.
                 CardWriter.Write(plan, image, device, report.Progress(FlashStage.Writing), CancellationToken.None);

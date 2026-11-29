@@ -10,6 +10,7 @@ sealed class MemoryDisk(long size, int sectorSize = 512) : IBlockDevice
     public long Length => Data.Length;
     public int SectorSize => sectorSize;
     public int Writes { get; private set; }
+    public long LastWrite { get; private set; }
     public long? CorruptAt { get; set; }
 
     public void Write(long offset, ReadOnlySpan<byte> data)
@@ -19,6 +20,7 @@ sealed class MemoryDisk(long size, int sectorSize = 512) : IBlockDevice
         data.CopyTo(Data.AsSpan((int)offset));
         if (CorruptAt is { } at && at >= offset && at < offset + data.Length) Data[at] ^= 0xFF;
         Writes++;
+        LastWrite = offset;
     }
 
     public void Read(long offset, Span<byte> data) => Data.AsSpan((int)offset, data.Length).CopyTo(data);
@@ -45,6 +47,69 @@ public class FlashTests
     }
 
     static string Sha(byte[] data) => Convert.ToHexStringLower(SHA256.HashData(data));
+
+    const int DataOffset = 2 << 20;
+
+    static byte[] UpdateImage()
+    {
+        var image = new byte[3 << 20];
+        BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(440), 0x36335030);
+        foreach (var (entry, type, start, count) in new (int, byte, uint, uint)[] { (446, 0x0e, 64, 128), (462, 0x83, 192, 3904), (478, 0x83, 4096, 2048) })
+        {
+            image[entry + 4] = type;
+            BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(entry + 8), start);
+            BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(entry + 12), count);
+        }
+        image[510] = 0x55;
+        image[511] = 0xaa;
+        var boot = image.AsSpan(64 * 512);
+        BinaryPrimitives.WriteUInt16LittleEndian(boot[11..], 512);
+        BinaryPrimitives.WriteUInt16LittleEndian(boot[14..], 1);
+        boot[16] = 2;
+        BinaryPrimitives.WriteUInt16LittleEndian(boot[17..], 16);
+        BinaryPrimitives.WriteUInt16LittleEndian(boot[22..], 1);
+        Convert.FromHexString("53ef").CopyTo(image, DataOffset + 1024 + 56);
+        Convert.FromHexString("cef58f4fa7a340ac9cb3bd8d89aab65f").CopyTo(image, DataOffset + 1024 + 104);
+        return image;
+    }
+
+    [Fact]
+    public void UpdatesOnlyTheSystemAndCommitsThePartitionTableLast()
+    {
+        var image = UpdateImage();
+        var disk = new MemoryDisk(5 << 20);
+        image.CopyTo(disk.Data, 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(disk.Data.AsSpan(490), 6144);
+        disk.Data.AsSpan(DataOffset + 2048).Fill(0xab);
+        var saved = disk.Data.AsSpan(DataOffset).ToArray();
+        image[32768 + 4096] = 0x42;
+        using var stream = new MemoryStream(image);
+        var plan = CardUpdate.Prepare(stream, disk);
+        CardWriter.Write(plan, stream, disk);
+        CardWriter.Verify(plan, stream, disk);
+        Assert.Equal(0, disk.LastWrite);
+        Assert.Equal(6144u, BinaryPrimitives.ReadUInt32LittleEndian(disk.Data.AsSpan(490)));
+        Assert.Equal(0x42, disk.Data[32768 + 4096]);
+        Assert.True(disk.Data.AsSpan(DataOffset).SequenceEqual(saved));
+    }
+
+    [Theory]
+    [InlineData(492, GizletError.CardUpdateIncompatible)]
+    [InlineData(DataOffset + 1024 + 104, GizletError.CardUpdateIncompatible)]
+    [InlineData(32768 + 1536, GizletError.CardUpdateBootFiles)]
+    public void RefusesAnUnsafeUpdateBeforeWriting(int offset, GizletError expected)
+    {
+        var image = UpdateImage();
+        var disk = new MemoryDisk(5 << 20);
+        image.CopyTo(disk.Data, 0);
+        if (expected == GizletError.CardUpdateBootFiles)
+            "SETUP   INI"u8.CopyTo(disk.Data.AsSpan(offset));
+        else
+            disk.Data[offset] ^= 1;
+        using var stream = new MemoryStream(image);
+        Assert.Equal(expected, Assert.Throws<GizletException>(() => CardUpdate.Prepare(stream, disk)).Error);
+        Assert.Equal(0, disk.Writes);
+    }
 
     [Fact]
     public void GrowsPartitionThreeToTheCard()
@@ -160,6 +225,9 @@ public class FlashTests
             Language = "zh-CN",
         };
         var decoded = FlashRequest.Decode(request.Encode());
+        Assert.True(FlashRequest.Decode((request with { Schema = 2, KeepData = true }).Encode()).KeepData);
+        Assert.Throws<FormatException>(() => FlashRequest.Decode((request with { KeepData = true }).Encode()));
+        Assert.Throws<FormatException>(() => FlashRequest.Decode((request with { Schema = 2 }).Encode()));
         Assert.True(decoded.Disk.SameAs(request.Disk));
         Assert.Equal(request with { Disk = decoded.Disk }, decoded);
         Assert.Throws<FormatException>(() => FlashRequest.Decode((request with { Pipe = "other" }).Encode()));

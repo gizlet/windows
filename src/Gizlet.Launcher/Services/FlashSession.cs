@@ -35,7 +35,7 @@ sealed class FlashSession(Launcher launcher)
     /// Writes and verifies <paramref name="image"/> on <paramref name="confirmed"/>.
     /// Updates and closing the window wait for the helper to finish.
     /// </summary>
-    public async Task WriteAsync(DiskIdentity confirmed, CardImage image, Action<FlashEvent> progress, Action asking, CancellationToken cancellationToken)
+    public async Task WriteAsync(DiskIdentity confirmed, CardImage image, bool keepData, Action<FlashEvent> progress, Action asking, CancellationToken cancellationToken)
     {
         if (Busy) throw new InvalidOperationException("busy");
         Busy = true;
@@ -53,6 +53,8 @@ sealed class FlashSession(Launcher launcher)
             var pipeName = "gizlet-flash-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12));
             var request = new FlashRequest
             {
+                Schema = keepData ? 2 : 1,
+                KeepData = keepData,
                 Disk = confirmed,
                 ImagePath = image.Path,
                 ImageSize = image.Size,

@@ -17,6 +17,7 @@ public interface IBlockDevice
 /// <summary>What will be written over the card: the image with its grown MBR, then the grow blocks.</summary>
 public sealed record CardPlan(long ImageBytes, byte[] Mbr, IReadOnlyList<CardLayout.Block> Blocks)
 {
+    public bool PartitionTableLast { get; init; }
     public long TotalBytes => ImageBytes + Blocks.Count(b => b.Offset >= ImageBytes) * 4096L;
 }
 
@@ -30,6 +31,26 @@ public static class CardWriter
     /// and plans the write for a card of <paramref name="diskBytes"/>.
     /// </summary>
     public static CardPlan Prepare(Stream image, long expectedSize, string expectedSha256, long diskBytes, IProgress<(long Done, long Total)>? progress = null, CancellationToken cancellationToken = default)
+    {
+        CheckImage(image, expectedSize, expectedSha256, diskBytes, progress, cancellationToken);
+        var mbr = new byte[512];
+        image.Position = 0;
+        image.ReadExactly(mbr);
+        var grown = CardLayout.GrowPartition(mbr, diskBytes);
+        var head = new byte[8192];
+        var start = CardLayout.DataStart(grown);
+        IReadOnlyList<CardLayout.Block> blocks = [];
+        if (start + head.Length <= image.Length)
+        {
+            image.Position = start;
+            image.ReadExactly(head);
+            blocks = CardLayout.GrowFilesystem(grown, head);
+        }
+        if (blocks.Any(b => b.Offset % 4096 != 0 || b.Offset + 4096 > diskBytes)) throw new GizletException(GizletError.ImageBadLayout, "grow block outside the card");
+        return new CardPlan(image.Length, grown, blocks);
+    }
+
+    public static void CheckImage(Stream image, long expectedSize, string expectedSha256, long diskBytes, IProgress<(long Done, long Total)>? progress, CancellationToken cancellationToken)
     {
         if (image.Length != expectedSize) throw new GizletException(GizletError.ImageBadChecksum, $"{image.Length} bytes, expected {expectedSize}");
         if (image.Length > diskBytes) throw new GizletException(GizletError.ImageTooLarge, $"{image.Length} bytes on a {diskBytes}-byte card");
@@ -49,28 +70,13 @@ public static class CardWriter
         {
             throw new GizletException(GizletError.ImageBadChecksum, "SHA-256");
         }
-        var mbr = new byte[512];
-        image.Position = 0;
-        image.ReadExactly(mbr);
-        var grown = CardLayout.GrowPartition(mbr, diskBytes);
-        var head = new byte[8192];
-        var start = CardLayout.DataStart(grown);
-        IReadOnlyList<CardLayout.Block> blocks = [];
-        if (start + head.Length <= image.Length)
-        {
-            image.Position = start;
-            image.ReadExactly(head);
-            blocks = CardLayout.GrowFilesystem(grown, head);
-        }
-        if (blocks.Any(b => b.Offset % 4096 != 0 || b.Offset + 4096 > diskBytes)) throw new GizletException(GizletError.ImageBadLayout, "grow block outside the card");
-        return new CardPlan(image.Length, grown, blocks);
     }
 
     public static void Write(CardPlan plan, Stream image, IBlockDevice device, IProgress<(long Done, long Total)>? progress = null, CancellationToken cancellationToken = default)
     {
         var buffer = new byte[Chunk];
-        long offset = 0;
-        image.Position = 0;
+        long offset = plan.PartitionTableLast ? plan.Mbr.Length : 0;
+        image.Position = offset;
         while (offset < plan.ImageBytes)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -86,6 +92,12 @@ public static class CardWriter
         {
             device.Write(block.Offset, block.Data);
             if (block.Offset >= plan.ImageBytes) progress?.Report((done += 4096, plan.TotalBytes));
+        }
+        if (plan.PartitionTableLast)
+        {
+            device.Flush();
+            device.Write(0, plan.Mbr);
+            progress?.Report((plan.TotalBytes, plan.TotalBytes));
         }
         device.Flush();
     }

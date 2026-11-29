@@ -38,6 +38,8 @@ public enum GizletError
     DiskNotEligible,
     DiskWriteFailed,
     DiskVerifyFailed,
+    CardUpdateIncompatible,
+    CardUpdateBootFiles,
 }
 
 public sealed class GizletException(GizletError error, string detail, Exception? inner = null)

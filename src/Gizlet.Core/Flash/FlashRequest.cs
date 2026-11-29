@@ -15,6 +15,7 @@ public sealed record FlashRequest
     public string ImagePath { get; init; } = "";
     public long ImageSize { get; init; }
     public string ImageSha256 { get; init; } = "";
+    public bool KeepData { get; init; }
     /// <summary>The named pipe the Launcher listens on for progress.</summary>
     public string Pipe { get; init; } = "";
     public string Language { get; init; } = "en";
@@ -29,7 +30,7 @@ public sealed record FlashRequest
         base64 += new string('=', (4 - base64.Length % 4) % 4);
         var request = JsonSerializer.Deserialize(Convert.FromBase64String(base64), FlashJson.Default.FlashRequest)
             ?? throw new FormatException("Empty request");
-        if (request.Schema != 1) throw new FormatException($"Request schema {request.Schema}");
+        if (request.Schema != (request.KeepData ? 2 : 1)) throw new FormatException($"Request schema {request.Schema}");
         if (request.ImageSha256.Length != 64 || !request.ImageSha256.All(Uri.IsHexDigit)) throw new FormatException("Bad image hash");
         if (!request.Pipe.StartsWith("gizlet-flash-", StringComparison.Ordinal) || request.Pipe.Length > 64 || !request.Pipe.All(c => char.IsAsciiLetterOrDigit(c) || c == '-'))
         {
