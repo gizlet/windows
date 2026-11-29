@@ -50,7 +50,10 @@ sealed class Launcher
         Library = new AppLibrary(Layout, Target);
         Library.Clean();
         Profiles = new ProfileStore(Layout);
-        Store = new StoreClient(Http, Target);
+        Mirror = new StoreMirror(Layout);
+        var storeApi = Mirror.Api;
+        MirrorDomain = storeApi.Host;
+        Store = new StoreClient(Http, Target, storeApi);
         Runner = new AppRunner(this);
         _ = Task.Run(Runner.Rediscover);
         AppUpdates = new AppUpdates(this);
@@ -72,7 +75,22 @@ sealed class Launcher
     public HttpClient Http { get; }
     public AppLibrary Library { get; }
     public ProfileStore Profiles { get; }
-    public StoreClient Store { get; }
+    public StoreClient Store { get; private set; }
+    StoreMirror Mirror { get; }
+    public string MirrorDomain { get; private set; }
+    readonly Dictionary<string, StoreDownload> downloads = new(StringComparer.Ordinal);
+    public IEnumerable<StoreDownload> StoreDownloads => downloads.Values;
+    public event EventHandler? StoreDownloadsChanged;
+
+    internal sealed class StoreDownload(string repo, string name)
+    {
+        public string Repo { get; } = repo;
+        public string Name { get; } = name;
+        public double? Fraction { get; set; }
+        public bool Installing { get; set; }
+        public CancellationTokenSource Cancellation { get; } = new();
+        public bool Cancelling => Cancellation.IsCancellationRequested;
+    }
     public AppRunner Runner { get; }
     public AppUpdates AppUpdates { get; }
     public FlashSession Flash { get; }
@@ -129,16 +147,76 @@ sealed class Launcher
         return app;
     }
 
-    public async Task<InstalledApp> InstallFromStoreAsync(StorePackage package, string repo, long repositoryId, string tag, IProgress<double>? progress, CancellationToken cancellationToken = default)
+    public void SetStoreMirror(string domain)
     {
-        var file = await Store.DownloadAsync(package, Layout.Downloads, progress, cancellationToken);
+        if (downloads.Count > 0) return;
+        Mirror.Save(domain);
+        var api = Mirror.Api;
+        MirrorDomain = api.Host;
+        Store = new StoreClient(Http, Target, api);
+        AppUpdates.Reset();
+        RaiseAppsChanged();
+    }
+
+    public void CancelStoreDownload(string repo)
+    {
+        if (!downloads.TryGetValue(repo, out var task) || task.Installing || task.Cancelling) return;
+        task.Cancellation.Cancel();
+        StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public Task<InstalledApp> InstallFromStoreAsync(StoreGizlet gizlet) =>
+        StoreDownloadAsync(gizlet.Repo, gizlet.NameIn(S.Language), async (store, token) =>
+        {
+            var install = await store.InstallAsync(gizlet, token);
+            return (install.Package!, new AppOrigin(install.Repo, install.RepositoryId, install.Tag));
+        });
+
+    public Task<InstalledApp> InstallFromStoreAsync(StorePackage package, AppOrigin origin, string name) =>
+        StoreDownloadAsync(origin.Repo, name, (_, _) => Task.FromResult((package, origin)));
+
+    async Task<InstalledApp> StoreDownloadAsync(string repo, string name,
+        Func<StoreClient, CancellationToken, Task<(StorePackage Package, AppOrigin Origin)>> request)
+    {
+        if (downloads.ContainsKey(repo)) throw new OperationCanceledException();
+        var store = Store;
+        var task = new StoreDownload(repo, name);
+        downloads.Add(repo, task);
+        StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
+        var token = task.Cancellation.Token;
         try
         {
-            return await InstallAsync(file, new AppOrigin(repo, repositoryId, tag), cancellationToken);
+            var (package, origin) = await request(store, token);
+            var progress = new Progress<double>(value =>
+            {
+                if (task.Installing || task.Cancelling || !downloads.TryGetValue(repo, out var current) || current != task) return;
+                var fraction = Math.Floor(value * 100) / 100;
+                if (task.Fraction == fraction) return;
+                task.Fraction = fraction;
+                StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
+            });
+            var file = await store.DownloadAsync(package, Layout.Downloads, progress, token);
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                task.Installing = true;
+                StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
+                return await InstallAsync(file, origin);
+            }
+            finally
+            {
+                File.Delete(file);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(token);
         }
         finally
         {
-            File.Delete(file);
+            downloads.Remove(repo);
+            task.Cancellation.Dispose();
+            StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
         }
     }
 

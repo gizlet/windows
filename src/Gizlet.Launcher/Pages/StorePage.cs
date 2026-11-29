@@ -24,11 +24,12 @@ sealed class StorePage : LauncherPage
     string? cursor;
     StackPanel? results;
     StoreGizlet? detail;
-    readonly Dictionary<string, double> installing = new(StringComparer.Ordinal);
+    StoreClient source;
     readonly List<(StoreGizlet Gizlet, ContentControl Holder)> holders = [];
 
     public StorePage(Services.Launcher launcher) : base(launcher)
     {
+        source = launcher.Store;
         search.PlaceholderText = S.SearchStore;
         Ui.AutomationName(search, S.SearchStore);
         search.QuerySubmitted += (_, e) => Search(e.QueryText);
@@ -56,12 +57,27 @@ sealed class StorePage : LauncherPage
         else Redraw();
     });
 
-    public override void Hidden() => Launcher.AppsChanged -= OnAppsChanged;
+    void OnDownloadsChanged(object? sender, EventArgs e) => Redraw();
+
+    public override void Hidden()
+    {
+        Launcher.AppsChanged -= OnAppsChanged;
+        Launcher.StoreDownloadsChanged -= OnDownloadsChanged;
+    }
 
     public override void Shown()
     {
         Launcher.AppsChanged -= OnAppsChanged;
         Launcher.AppsChanged += OnAppsChanged;
+        Launcher.StoreDownloadsChanged -= OnDownloadsChanged;
+        Launcher.StoreDownloadsChanged += OnDownloadsChanged;
+        if (source != Launcher.Store)
+        {
+            source = Launcher.Store;
+            detail = null;
+            Refresh();
+        }
+        else Redraw();
     }
 
     public override bool FocusSearch() => search.Focus(FocusState.Keyboard);
@@ -318,9 +334,11 @@ sealed class StorePage : LauncherPage
 
     FrameworkElement State(StoreGizlet gizlet)
     {
-        if (installing.TryGetValue(gizlet.Repo, out var progress))
+        if (Launcher.StoreDownloads.FirstOrDefault(task => task.Repo == gizlet.Repo) is { } download)
         {
-            return new ProgressBar { Value = progress * 100, Width = 120, IsIndeterminate = progress <= 0 };
+            if (download.Cancelling) return Ui.Secondary(S.DownloadCancelling);
+            if (download.Installing) return Ui.Secondary(S.Installing);
+            return new ProgressBar { Value = (download.Fraction ?? 0) * 100, Width = 120, IsIndeterminate = download.Fraction is null };
         }
         if (InstalledVersion(gizlet) is { } have)
         {
@@ -345,32 +363,26 @@ sealed class StorePage : LauncherPage
 
     async Task InstallAsync(StoreGizlet gizlet)
     {
-        if (installing.ContainsKey(gizlet.Repo)) return;
-        installing[gizlet.Repo] = 0;
-        Redraw();
         try
         {
-            var install = await Launcher.Store.InstallAsync(gizlet);
-            var progress = new Progress<double>(p =>
-            {
-                installing[gizlet.Repo] = Math.Max(0.01, p);
-                Redraw();
-            });
-            var app = await Launcher.InstallFromStoreAsync(install.Package!, install.Repo, install.RepositoryId, install.Tag, progress);
+            var app = await Launcher.InstallFromStoreAsync(gizlet);
             status.Severity = InfoBarSeverity.Success;
             status.Title = S.Installed(app.Manifest.NameIn(S.Language));
             status.Message = "";
             status.ActionButton = Ui.Button(S.Open, () => Launcher.Runner.Start(app));
             status.IsOpen = true;
         }
+        catch (OperationCanceledException e) when (e is not TaskCanceledException)
+        {
+            status.Severity = InfoBarSeverity.Informational;
+            status.Title = S.DownloadCancelled;
+            status.Message = "";
+            status.ActionButton = null;
+            status.IsOpen = true;
+        }
         catch (Exception e)
         {
             Error(e);
-        }
-        finally
-        {
-            installing.Remove(gizlet.Repo);
-            Redraw();
         }
     }
 

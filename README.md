@@ -8,9 +8,11 @@ Gizlet Launcher for Windows installs and runs apps from the [Gizlet Store](https
 | Store | Featured shelves, search (Ctrl+F) and a page per app, showing only apps with a package this PC runs, with Installed and Update badges |
 | Flash a card | Writes Gizlet OS (the latest release or a local `.img`/`.img.gz`) over a whole R36S card |
 | Logs | View and copy recent Launcher diagnostics and open the Windows GitHub issue form |
-| Settings | Profiles, language, appearance, Launcher updates and starting with Windows |
+| Settings | Profiles, language, appearance, Store downloads and mirror, Launcher updates and starting with Windows |
 
 Ctrl+1 through Ctrl+4 and Ctrl+, switch pages. F5 refreshes the current one.
+
+Under **Settings → Store**, view and cancel Store downloads before installation starts. The mirror domain uses HTTPS and applies to every profile. **Restore official source** returns the Store to `gizlet.io`.
 
 **Update card** replaces the boot and system area of a compatible Gizlet OS card while preserving installed Gizlets, profiles, saves, Wi-Fi networks and settings on the data partition. The elevated helper checks the card and image layouts before writing and verifies the replacement areas by reading them back. For cards with `setup.ini` or `authorized_keys` in the boot partition, use the [Gizlet OS update script](https://github.com/gizlet/os/blob/main/boards/gameconsole/r36s/README.md#writing-a-card) to carry those files forward. **Erase and write** performs a whole-card install.
 
