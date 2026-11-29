@@ -29,7 +29,7 @@ static class S
         _ => english,
     };
 
-    public static string AppName => T("Gizlet Launcher", "Gizlet 启动器", "Gizletランチャー", "Gizlet 啓動器");
+    public static string AppName => T("Gizlet Launcher", "Gizlet 启动器", "Gizletランチャー", "Gizlet 啟動器");
     public static string Apps => T("Apps", "应用", "アプリ", "應用");
     public static string Store => T("Store", "商店", "ストア", "商店");
     public static string Flash => T("Flash a card", "刷写 TF 卡", "カード書き込み", "刷寫 TF 卡");
@@ -48,7 +48,7 @@ static class S
     public static string AllApps => T("All apps", "全部应用", "すべてのアプリ", "全部應用");
     public static string ImportPackage => T("Import .gzl", "导入 .gzl", ".gzlをインポート", "導入 .gzl");
     public static string CheckAppUpdates => T("Check for updates", "检查更新", "更新を確認", "檢查更新");
-    public static string Open => T("Open", "打开", "開く", "打開");
+    public static string Open => T("Open", "打开", "開く", "開啟");
     public static string Running => T("Running", "运行中", "実行中", "運行中");
     public static string AddFavorite => T("Add to favorites", "加入收藏", "お気に入りに追加", "加入收藏");
     public static string RemoveFavorite => T("Remove from favorites", "取消收藏", "お気に入りから削除", "取消收藏");
@@ -56,7 +56,7 @@ static class S
     public static string Uninstall => T("Uninstall", "卸载", "アンインストール", "解除安裝");
     public static string UpdateAvailable => T("Update available", "有更新", "更新あり", "有更新");
     public static string NoApps => T("No apps yet. Find some in the Store, or import a .gzl package.", "还没有应用。去商店看看，或导入一个 .gzl 安装包。", "アプリはまだありません。ストアから入手するか、.gzlパッケージをインポートしてください。", "還沒有應用。去商店看看，或導入一個 .gzl 安裝包。");
-    public static string GoToStore => T("Open the Store", "打开商店", "ストアを開く", "打開商店");
+    public static string GoToStore => T("Open the Store", "打开商店", "ストアを開く", "開啟商店");
     public static string Installing => T("Installing…", "正在安装…", "インストール中…", "正在安裝…");
     public static string Downloading => T("Downloading…", "正在下载…", "ダウンロード中…", "正在下載…");
     public static string Installed(string name) => T($"{name} is installed.", $"已安装 {name}。", $"{name}をインストールしました。", $"已安裝 {name}。");
@@ -87,7 +87,7 @@ static class S
     public static string Developer => T("Developer", "开发者", "開発者", "開發者");
     public static string ViewOnWeb => T("View on gizlet.io", "在 gizlet.io 查看", "gizlet.ioで見る", "在 gizlet.io 查看");
     public static string LoadMore => T("Load more", "加载更多", "さらに読み込む", "加載更多");
-    public static string Game => T("Game", "游戏", "ゲーム", "游戲");
+    public static string Game => T("Game", "游戏", "ゲーム", "遊戲");
     public static string App => T("App", "应用", "アプリ", "應用");
 
     // Settings
@@ -108,19 +108,19 @@ static class S
     public static string ThemeSystem => T("Use Windows' setting", "跟随 Windows", "Windowsの設定に従う", "跟隨 Windows");
     public static string ThemeLight => T("Light", "浅色", "ライト", "淺色");
     public static string ThemeDark => T("Dark", "深色", "ダーク", "深色");
-    public static string LauncherUpdates => T("Launcher updates", "启动器更新", "ランチャーの更新", "啓動器更新");
-    public static string CurrentVersion(string version) => T($"Gizlet Launcher {version}", $"Gizlet 启动器 {version}", $"Gizletランチャー {version}", $"Gizlet 啓動器 {version}");
+    public static string LauncherUpdates => T("Launcher updates", "启动器更新", "ランチャーの更新", "啟動器更新");
+    public static string CurrentVersion(string version) => T($"Gizlet Launcher {version}", $"Gizlet 启动器 {version}", $"Gizletランチャー {version}", $"Gizlet 啟動器 {version}");
     public static string CheckNow => T("Check now", "立即检查", "今すぐ確認", "立即檢查");
     public static string Checking => T("Checking…", "正在检查…", "確認中…", "正在檢查…");
     public static string UpToDate => T("You have the latest version.", "已是最新版本。", "最新バージョンを使用しています。", "已是最新版本。");
     public static string LastChecked(DateTimeOffset when) => T($"Last checked {when.LocalDateTime:t}", $"上次检查 {when.LocalDateTime:t}", $"最終確認：{when.LocalDateTime:t}", $"上次檢查 {when.LocalDateTime:t}");
-    public static string UpdateCheckFailed => T("Could not check for updates. The Launcher keeps working; it will try again shortly.", "检查更新失败。启动器可以照常使用，稍后会再试。", "更新を確認できませんでした。ランチャーは引き続き使用できます。しばらくしてから再試行します。", "檢查更新失敗。啓動器可以照常使用，稍後會再試。");
-    public static string StartWithWindows => T("Open Gizlet Launcher when I sign in to Windows", "登录 Windows 后打开 Gizlet 启动器", "Windowsへのサインイン時にGizletランチャーを開く", "登錄 Windows 後打開 Gizlet 啓動器");
-    public static string DataFolder => T("Data folder", "数据文件夹", "データフォルダー", "數據資料夾");
-    public static string OpenFolder => T("Open folder", "打开文件夹", "フォルダーを開く", "打開資料夾");
+    public static string UpdateCheckFailed => T("Could not check for updates. The Launcher keeps working; it will try again shortly.", "检查更新失败。启动器可以照常使用，稍后会再试。", "更新を確認できませんでした。ランチャーは引き続き使用できます。しばらくしてから再試行します。", "檢查更新失敗。啟動器可以照常使用，稍後會再試。");
+    public static string StartWithWindows => T("Open Gizlet Launcher when I sign in to Windows", "登录 Windows 后打开 Gizlet 启动器", "Windowsへのサインイン時にGizletランチャーを開く", "登入 Windows 後開啟 Gizlet 啟動器");
+    public static string DataFolder => T("Data folder", "数据文件夹", "データフォルダー", "資料夾");
+    public static string OpenFolder => T("Open folder", "打开文件夹", "フォルダーを開く", "開啟資料夾");
 
     // Launcher update
-    public static string NewLauncher(string version) => T($"Gizlet Launcher {version} is available", $"Gizlet 启动器 {version} 已发布", $"Gizletランチャー {version}が利用できます", $"Gizlet 啓動器 {version} 已發佈");
+    public static string NewLauncher(string version) => T($"Gizlet Launcher {version} is available", $"Gizlet 启动器 {version} 已发布", $"Gizletランチャー {version}が利用できます", $"Gizlet 啟動器 {version} 已發佈");
     public static string InstallUpdate => T("Update and restart", "更新并重启", "更新して再起動", "更新並重啓");
     public static string Later => T("Later", "稍后", "あとで", "稍後");
     public static string UpdateDownloading => T("Downloading the update…", "正在下载更新…", "更新をダウンロード中…", "正在下載更新…");
@@ -138,7 +138,7 @@ static class S
     public static string Disk(int number) => T($"Disk {number}", $"磁盘 {number}", $"ディスク {number}", $"磁碟 {number}");
     public static string NoVolumeName => T("no volume name", "无卷标", "ボリューム名なし", "無磁碟區標籤");
     public static string LargeDisk => T("Over 256 GB: probably not a TF card", "超过 256 GB，可能不是 TF 卡", "256 GB超。TFカードではない可能性があります", "超過 256 GB，可能不是 TF 卡");
-    public static string StockCard => T("Looks like the stock card: its games will be lost", "像是原厂卡，上面的游戏会全部丢失", "出荷時のカードと思われます。保存されているゲームは失われます", "像是原廠卡，上面的游戲會全部丟失");
+    public static string StockCard => T("Looks like the stock card: its games will be lost", "像是原厂卡，上面的游戏会全部丢失", "出荷時のカードと思われます。保存されているゲームは失われます", "像是原廠卡，上面的遊戲會全部丟失");
     public static string HasGizlet => T("Has Gizlet OS", "已装有 Gizlet OS", "Gizlet OSあり", "已裝有 Gizlet OS");
     public static string ChooseImage => T("2. Image", "2. 选择镜像", "2. イメージ", "2. 選擇映像檔");
     public static string OfficialImage => T("Latest Gizlet OS", "最新版 Gizlet OS", "最新のGizlet OS", "最新版 Gizlet OS");
@@ -149,7 +149,7 @@ static class S
     public static string ImageFilter => T("Card image", "TF 卡镜像", "カードイメージ", "TF 卡映像檔");
     public static string WriteCard => T("Write card", "开始写卡", "カードに書き込む", "開始寫卡");
     public static string EraseTitle => T("Erase this card?", "清空这张卡？", "このカードを消去しますか？", "清空這張卡？");
-    public static string EraseBody => T("Everything on this card will be erased and cannot be recovered.", "卡上的所有数据都会被清除，无法恢复。", "このカードのデータはすべて消去され、復元できません。", "卡上的所有數據都會被清除，無法恢復。");
+    public static string EraseBody => T("Everything on this card will be erased and cannot be recovered.", "卡上的所有数据都会被清除，无法恢复。", "このカードのデータはすべて消去され、復元できません。", "卡上的所有資料都會被清除，無法恢復。");
     public static string TypeToConfirm(string name) => T($"To confirm, type {name}", $"请输入“{name}”以确认", $"確認のため「{name}」と入力してください", $"請輸入“{name}”以確認");
     public static string Erase => T("Erase and write", "清空并写入", "消去して書き込む", "清空並寫入");
     public static string CardChanged => T("The card changed since it was chosen. Check it and confirm again.", "选择之后卡发生了变化，请检查后重新确认。", "選択後にカードが変わりました。カードを確認してから、もう一度お試しください。", "選擇之後卡發生了變化，請檢查後重新確認。");
@@ -162,14 +162,14 @@ static class S
     public static string FlashDone => T("Done. Eject the card, put it in the R36S and switch it on.", "完成。弹出卡，插进 R36S 开机。", "完了しました。カードを取り出し、R36Sに挿入して電源を入れてください。", "完成。彈出卡，插進 R36S 開機。");
     public static string FlashFailed(string why) => T($"The card was not written: {why}", $"写卡失败：{why}", $"カードに書き込めませんでした：{why}", $"寫卡失敗：{why}");
     public static string NothingWritten => T("Nothing was written.", "未写入任何内容。", "書き込みは行われませんでした。", "未寫入任何內容。");
-    public static string HelperUntrusted => T("the card writer is not the one this Launcher was installed with", "写卡程序不是随这个启动器安装的那一个", "カード書き込みツールがランチャーに付属のものと一致しません", "寫卡程式不是隨這個啓動器安裝的那一個");
+    public static string HelperUntrusted => T("the card writer is not the one this Launcher was installed with", "写卡程序不是随这个启动器安装的那一个", "カード書き込みツールがランチャーに付属のものと一致しません", "寫卡程式不是隨這個啟動器安裝的那一個");
     public static string Logs => T("Logs", "日志", "ログ", "日誌");
     public static string LogsIntro => T("Review the log for private details before pasting it into a GitHub issue.", "将日志粘贴到 GitHub Issue 前，请检查是否包含私人信息。", "GitHubでIssueを作成する前に、ログに個人情報が含まれていないか確認してください。", "將日誌貼上到 GitHub Issue 前，請檢查是否包含私人資訊。");
-    public static string NoLogs => T("No launcher logs yet.", "暂无启动器日志。", "ランチャーのログはまだありません。", "暫無啓動器日誌。");
-    public static string LogReadFailed => T("Could not read the launcher log.", "无法读取启动器日志。", "ランチャーのログを読み込めません。", "無法讀取啓動器日誌。");
+    public static string NoLogs => T("No launcher logs yet.", "暂无启动器日志。", "ランチャーのログはまだありません。", "暫無啟動器日誌。");
+    public static string LogReadFailed => T("Could not read the launcher log.", "无法读取启动器日志。", "ランチャーのログを読み込めません。", "無法讀取啟動器日誌。");
     public static string CopyLogs => T("Copy logs", "复制日志", "ログをコピー", "複製日誌");
     public static string LogsCopied => T("Logs copied.", "已复制日志。", "ログをコピーしました。", "已複製日誌。");
-    public static string OpenGitHubIssue => T("Open GitHub Issue", "打开 GitHub Issue", "GitHubのIssueフォームを開く", "打開 GitHub Issue");
+    public static string OpenGitHubIssue => T("Open GitHub Issue", "打开 GitHub Issue", "GitHubのIssueフォームを開く", "開啟 GitHub Issue");
 
     public static string Size(long bytes) =>
         bytes >= 1_000_000_000 ? string.Create(CultureInfo.CurrentCulture, $"{bytes / 1e9:0.#} GB") : string.Create(CultureInfo.CurrentCulture, $"{bytes / 1e6:0} MB");
