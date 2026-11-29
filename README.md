@@ -12,6 +12,8 @@ Gizlet Launcher for Windows installs and runs apps from the [Gizlet Store](https
 
 Ctrl+1 through Ctrl+4 and Ctrl+, switch pages. F5 refreshes the current one.
 
+**Update card** replaces the boot and system area of a compatible Gizlet OS card while preserving installed Gizlets, profiles, saves, Wi-Fi networks and settings on the data partition. The elevated helper checks the card and image layouts before writing and verifies the replacement areas by reading them back. For cards with `setup.ini` or `authorized_keys` in the boot partition, use the [Gizlet OS update script](https://github.com/gizlet/os/blob/main/boards/gameconsole/r36s/README.md#writing-a-card) to carry those files forward. **Erase and write** performs a whole-card install.
+
 ## How it works
 
 - **Data.** Everything lives in `%LOCALAPPDATA%\Gizlet` (`GIZLET_PREFIX` to choose another folder), laid out as on a Gizlet OS card. `device/` is shared by every profile: installed apps in `device/apps/<id>/`, which repository each Store install came from in `device/store/origins.json`, downloads, cached card images and the current profile. `profiles/<id>/` belongs to one profile: `settings.json` (language, appearance, favourites, recently opened) and each app's saves in `apps/<app-id>/`. Installing, updating and uninstalling the Launcher never touch this folder. [Layout](src/Gizlet.Core/DataLayout.cs)

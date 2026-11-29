@@ -19,6 +19,7 @@ sealed class FlashPage : LauncherPage
     readonly RadioButtons imageChoice = new();
     readonly TextBlock localName = Ui.Secondary(S.NoFileChosen);
     readonly Button writeButton;
+    readonly Button updateButton;
     readonly Button cancelButton;
     readonly ProgressBar progress = new() { Visibility = Visibility.Collapsed };
     readonly TextBlock progressText = Ui.Text("");
@@ -41,7 +42,8 @@ sealed class FlashPage : LauncherPage
         imageChoice.SelectionChanged += (_, _) => Update();
         var browse = Ui.Button(S.Browse, () => _ = BrowseAsync(), "\uE8E5");
 
-        writeButton = Ui.Button(S.WriteCard, () => _ = WriteAsync(), "\uE88E", accent: true);
+        writeButton = Ui.Button(S.WriteCard, () => _ = WriteAsync(keepData: false), "\uE88E");
+        updateButton = Ui.Button(S.UpdateCard, () => _ = WriteAsync(keepData: true), accent: true);
         cancelButton = Ui.Button(S.Cancel, () => running?.Cancel());
         cancelButton.Visibility = Visibility.Collapsed;
 
@@ -59,7 +61,7 @@ sealed class FlashPage : LauncherPage
             Ui.Stack(8, Ui.Subtitle(S.ChooseImage), Ui.Card(Ui.Stack(8, imageChoice, Ui.Row(12, browse, localName)))),
             status,
             Ui.Stack(8, progressText, progress),
-            Ui.Row(8, writeButton, cancelButton)));
+            Ui.Row(8, updateButton, writeButton, cancelButton)));
 
         timer = DispatcherQueue.CreateTimer();
         timer.Interval = TimeSpan.FromSeconds(2);
@@ -166,6 +168,8 @@ sealed class FlashPage : LauncherPage
         localName.Text = localImage is null ? (Official ? "" : S.NoFileChosen) : Path.GetFileName(localImage);
         var ready = selected is not null && (Official || localImage is not null);
         writeButton.IsEnabled = ready && !busy;
+        updateButton.Visibility = selected?.HasGizletOs == true ? Visibility.Visible : Visibility.Collapsed;
+        updateButton.IsEnabled = ready && !busy;
         imageChoice.IsEnabled = cards.IsHitTestVisible = !busy;
         foreach (var card in cards.Children.OfType<Border>())
             if (card.Child is RadioButton radio) radio.IsEnabled = !busy;
@@ -199,9 +203,9 @@ sealed class FlashPage : LauncherPage
         status.IsOpen = true;
     }
 
-    async Task WriteAsync()
+    async Task WriteAsync(bool keepData)
     {
-        if (selected is null || running is not null || (!Official && localImage is null)) return;
+        if (selected is null || running is not null || (!Official && localImage is null) || (keepData && !selected.HasGizletOs)) return;
         var target = DiskIdentity.Of(selected);
         var useOfficial = Official;
         var localPath = localImage;
@@ -234,7 +238,7 @@ sealed class FlashPage : LauncherPage
             if (DiskRules.Refusal(now, image.Size) is not null) throw new GizletException(GizletError.ImageTooLarge, $"{image.Size} bytes");
             progress.Visibility = Visibility.Collapsed;
             progressText.Text = "";
-            if (!await ConfirmAsync(now)) throw new OperationCanceledException(S.NothingWritten);
+            if (!await ConfirmAsync(now, keepData)) throw new OperationCanceledException(S.NothingWritten);
 
             // 3. Taken out, put back or swapped during the dialog: confirm again.
             var confirmed = DiskIdentity.Of(now);
@@ -247,8 +251,8 @@ sealed class FlashPage : LauncherPage
             }
 
             // 4. The elevated helper checks it all again and writes.
-            App.Log($"Flash: confirmed disk {confirmed.Number}, image size {image.Size} bytes.");
-            await Launcher.Flash.WriteAsync(confirmed, image, flashEvent => DispatcherQueue.TryEnqueue(() =>
+            App.Log($"Flash: confirmed disk {confirmed.Number}, image size {image.Size} bytes, keep data: {keepData}.");
+            await Launcher.Flash.WriteAsync(confirmed, image, keepData, flashEvent => DispatcherQueue.TryEnqueue(() =>
             {
                 double? fraction = flashEvent.Total > 0 ? (double)flashEvent.Done / flashEvent.Total : null;
                 switch (flashEvent.Stage)
@@ -261,7 +265,7 @@ sealed class FlashPage : LauncherPage
             progress.Visibility = Visibility.Collapsed;
             progressText.Text = "";
             App.Log("Flash: card written and verified.");
-            Show(InfoBarSeverity.Success, S.FlashDone);
+            Show(InfoBarSeverity.Success, keepData ? S.CardUpdated : S.FlashDone);
         }
         catch (OperationCanceledException e)
         {
@@ -275,7 +279,7 @@ sealed class FlashPage : LauncherPage
             App.Log(new InvalidOperationException("Flash failed.", e));
             progress.Visibility = Visibility.Collapsed;
             progressText.Text = "";
-            Show(InfoBarSeverity.Error, S.FlashFailed(S.Error(e)));
+            Show(InfoBarSeverity.Error, keepData ? S.CardUpdateFailed(S.Error(e)) : S.FlashFailed(S.Error(e)));
         }
         finally
         {
@@ -290,20 +294,20 @@ sealed class FlashPage : LauncherPage
     }
 
     /// <summary>Names the card, warns about large and stock cards, and asks for its name typed out.</summary>
-    async Task<bool> ConfirmAsync(DiskInfo disk)
+    async Task<bool> ConfirmAsync(DiskInfo disk, bool keepData)
     {
         var name = S.Disk(disk.Number);
-        var body = Ui.Stack(12, Ui.Text(S.EraseBody), Ui.Card(Describe(disk), 12));
+        var body = Ui.Stack(12, Ui.Text(keepData ? S.UpdateCardBody : S.EraseBody), Ui.Card(Describe(disk), 12));
         if (disk.Size > DiskRules.LargeCard) body.Children.Add(new InfoBar { Severity = InfoBarSeverity.Warning, Message = S.LargeDisk, IsOpen = true, IsClosable = false });
-        if (disk.LooksLikeStockCard) body.Children.Add(new InfoBar { Severity = InfoBarSeverity.Warning, Message = S.StockCard, IsOpen = true, IsClosable = false });
+        if (!keepData && disk.LooksLikeStockCard) body.Children.Add(new InfoBar { Severity = InfoBarSeverity.Warning, Message = S.StockCard, IsOpen = true, IsClosable = false });
         var typed = new TextBox { Header = S.TypeToConfirm(name), PlaceholderText = name };
         body.Children.Add(typed);
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = S.EraseTitle,
+            Title = keepData ? S.UpdateCard : S.EraseTitle,
             Content = body,
-            PrimaryButtonText = S.Erase,
+            PrimaryButtonText = keepData ? S.Update : S.Erase,
             CloseButtonText = S.Cancel,
             DefaultButton = ContentDialogButton.Close,
             IsPrimaryButtonEnabled = false,

@@ -131,7 +131,7 @@ static class S
     public static string UpdateDevBuild => T("this is a development build", "这是开发版本", "開発ビルドです", "這是開發版本");
 
     // Flash
-    public static string FlashIntro => T("Write Gizlet OS to a TF card for the R36S. The whole card is erased.", "为 R36S 的 TF 卡写入 Gizlet OS。整张卡会被清空。", "R36SのTFカードにGizlet OSを書き込みます。カードのデータはすべて消去されます。", "為 R36S 的 TF 卡寫入 Gizlet OS。整張卡會被清空。");
+    public static string FlashIntro => T("Install or update Gizlet OS on an R36S TF card.", "在 R36S 的 TF 卡上安装或更新 Gizlet OS。", "R36SのTFカードにGizlet OSをインストールまたは更新します。", "在 R36S 的 TF 卡上安裝或更新 Gizlet OS。");
     public static string ChooseCard => T("1. Card", "1. 选择 TF 卡", "1. カード", "1. 選擇 TF 卡");
     public static string NoCards => T("Insert the TF card in a card reader. Only USB and SD card readers are listed; this PC's own disks never are.",
         "请把 TF 卡插入读卡器。这里只列出 USB 和 SD 读卡器，电脑自身的磁盘不会出现。", "TFカードをカードリーダーに挿入してください。USBまたはSDカードリーダーのみが表示され、このPCのディスクは表示されません。", "請把 TF 卡插入讀卡機。這裡只列出 USB 和 SD 讀卡機，電腦自身的磁碟不會出現。");
@@ -147,7 +147,18 @@ static class S
     public static string Browse => T("Browse…", "浏览…", "参照…", "瀏覽…");
     public static string NoFileChosen => T("No file chosen", "未选择文件", "ファイル未選択", "未選擇檔案");
     public static string ImageFilter => T("Card image", "TF 卡镜像", "カードイメージ", "TF 卡映像檔");
-    public static string WriteCard => T("Write card", "开始写卡", "カードに書き込む", "開始寫卡");
+    public static string WriteCard => T("Erase and write…", "清空并写入…", "消去して書き込む…", "清空並寫入…");
+    public static string UpdateCard => T("Update card…", "更新卡片…", "カードを更新…", "更新卡片…");
+    public static string UpdateCardBody => T(
+        "Replace the boot and system partitions and keep installed Gizlets, profiles, saves, Wi-Fi networks and settings.",
+        "替换启动和系统分区，保留已安装的 Gizlets、用户资料、存档、Wi-Fi 网络和设置。",
+        "起動・システムパーティションを更新し、インストール済みのGizlet、プロフィール、セーブデータ、Wi-Fiネットワークと設定を保持します。",
+        "替換開機和系統分割區，保留已安裝的 Gizlets、使用者資料、存檔、Wi-Fi 網路和設定。");
+    public static string CardUpdated => T("Gizlet OS was updated and your data was kept. You can now eject the card.",
+        "Gizlet OS 已更新，卡上的数据已保留。现在可以弹出卡片。", "Gizlet OSを更新しました。データは保持されています。カードを取り出せます。",
+        "Gizlet OS 已更新，卡上的資料已保留。現在可以退出卡片。");
+    public static string CardUpdateFailed(string reason) => T($"Could not update the card. {reason}", $"无法更新卡片。{reason}",
+        $"カードを更新できませんでした。{reason}", $"無法更新卡片。{reason}");
     public static string EraseTitle => T("Erase this card?", "清空这张卡？", "このカードを消去しますか？", "清空這張卡？");
     public static string EraseBody => T("Everything on this card will be erased and cannot be recovered.", "卡上的所有数据都会被清除，无法恢复。", "このカードのデータはすべて消去され、復元できません。", "卡上的所有資料都會被清除，無法恢復。");
     public static string TypeToConfirm(string name) => T($"To confirm, type {name}", $"请输入“{name}”以确认", $"確認のため「{name}」と入力してください", $"請輸入“{name}”以確認");
@@ -214,6 +225,14 @@ static class S
         GizletError.DiskNotEligible => T("this disk may not be written", "不允许写入这个磁盘", "このディスクには書き込めません", "不允許寫入這個磁碟"),
         GizletError.DiskWriteFailed => T("writing failed; the card may need to be written again", "写入失败，可能需要重新写卡", "書き込みに失敗しました。カードに書き込み直す必要がある場合があります", "寫入失敗，可能需要重新寫卡"),
         GizletError.DiskVerifyFailed => T("the card did not read back as written; try another card or reader", "读回校验不一致，请换一张卡或读卡器", "読み戻したデータが書き込んだ内容と一致しません。別のカードかリーダーをお試しください", "讀取驗證不一致，請換一張卡或讀卡機"),
+        GizletError.CardUpdateIncompatible => T("The card and image need matching Gizlet OS partitions and the local profiles layout. Nothing was written.",
+            "卡片与镜像须使用相同的 Gizlet OS 分区及本地用户资料布局。没有写入任何内容。",
+            "カードとイメージのGizlet OSパーティションおよびローカルプロフィールの構成が一致している必要があります。書き込みは行われませんでした。",
+            "卡片與映像檔須使用相同的 Gizlet OS 分割區及本機使用者資料配置。沒有寫入任何內容。"),
+        GizletError.CardUpdateBootFiles => T("Use the Gizlet OS update script to keep setup.ini and authorized_keys on the boot partition. Nothing was written.",
+            "请使用 Gizlet OS 更新脚本保留启动分区上的 setup.ini 和 authorized_keys。没有写入任何内容。",
+            "起動パーティションのsetup.iniとauthorized_keysを保持するには、Gizlet OS更新スクリプトを使ってください。書き込みは行われませんでした。",
+            "請使用 Gizlet OS 更新指令碼保留開機分割區上的 setup.ini 和 authorized_keys。沒有寫入任何內容。"),
         _ => error.ToString(),
     };
 }
