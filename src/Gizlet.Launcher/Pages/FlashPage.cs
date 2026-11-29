@@ -106,7 +106,7 @@ sealed class FlashPage : LauncherPage
             if (same) return;
             disks = found;
             var keep = selected is null ? null : disks.FirstOrDefault(d => DiskIdentity.Of(d).SameAs(DiskIdentity.Of(selected)));
-            selected = keep ?? disks.FirstOrDefault();
+            selected = keep ?? (disks.Count > 0 ? disks[0] : null);
             BuildCards();
         }
         catch (Exception e)
