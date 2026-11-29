@@ -72,6 +72,24 @@ public class LibraryTests
 
 public class ProfileTests
 {
+    [Theory]
+    [InlineData("system", "ja-JP", "ja")]
+    [InlineData("system", "zh-Hant", "zh-TW")]
+    [InlineData("system", "zh-HK", "zh-TW")]
+    [InlineData("system", "zh-SG", "zh-CN")]
+    [InlineData("system", "fr-FR", "en")]
+    [InlineData("zh-TW", "en-US", "zh-TW")]
+    [InlineData("ja", "zh-CN", "ja")]
+    public void ResolvesTheProfileLanguage(string choice, string systemCulture, string expected)
+    {
+        Assert.Equal(expected, ProfileLanguage.Resolve(choice, System.Globalization.CultureInfo.GetCultureInfo(systemCulture)));
+        using var temp = new TempDirectory();
+        var store = new ProfileStore(new DataLayout(temp.Path));
+        var profile = store.Current();
+        store.SaveSettings(profile.Id, new ProfileSettings { Language = choice });
+        Assert.Equal(choice, store.Settings(profile.Id).Language);
+    }
+
     [Fact]
     public void CreatesTheFirstProfileAndKeepsSettingsApart()
     {

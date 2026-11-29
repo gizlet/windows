@@ -9,7 +9,7 @@ public enum ThemeChoice { System, Light, Dark }
 /// <summary>What one profile keeps besides its saves.</summary>
 public sealed record ProfileSettings
 {
-    /// <summary><c>system</c>, <c>en</c> or <c>zh-CN</c>.</summary>
+    /// <summary><c>system</c>, <c>en</c>, <c>ja</c>, <c>zh-CN</c> or <c>zh-TW</c>.</summary>
     public string Language { get; init; } = "system";
     public ThemeChoice Theme { get; init; } = ThemeChoice.System;
     public IReadOnlyList<string> Favorites { get; init; } = [];
@@ -106,7 +106,7 @@ public sealed class ProfileStore(DataLayout layout)
         var settings = JsonFile.Read<ProfileSettings>(layout.ProfileSettings(id)) ?? new ProfileSettings();
         return settings with
         {
-            Language = settings.Language is "en" or "zh-CN" ? settings.Language : "system",
+            Language = ProfileLanguage.Normalize(settings.Language),
             Favorites = settings.Favorites.Where(Packages.PackageManifest.IsValidId).Distinct().ToList(),
             Recent = settings.Recent.Where(Packages.PackageManifest.IsValidId).Distinct().Take(50).ToList(),
         };

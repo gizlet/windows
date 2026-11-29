@@ -114,7 +114,7 @@ sealed class LauncherUpdates
             Process.Start(new ProcessStartInfo(installer)
             {
                 UseShellExecute = false,
-                ArgumentList = { "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/RELAUNCH=1", $"/LANG={(S.Zh ? "zh" : "en")}" },
+                ArgumentList = { "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/RELAUNCH=1", $"/LANG={S.InstallerLanguage}" },
             });
             locked.Dispose();
             Microsoft.UI.Xaml.Application.Current.Exit();

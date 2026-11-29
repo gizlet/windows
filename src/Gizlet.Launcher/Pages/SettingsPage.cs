@@ -148,10 +148,12 @@ sealed class SettingsPage : LauncherPage
     {
         var choices = new RadioButtons();
         Ui.AutomationName(choices, S.Language_);
-        string[] values = ["system", "en", "zh-CN"];
+        string[] values = ["system", "en", "ja", "zh-CN", "zh-TW"];
         choices.Items.Add(S.FollowWindows);
         choices.Items.Add("English");
+        choices.Items.Add("日本語");
         choices.Items.Add("简体中文");
+        choices.Items.Add("繁體中文");
         choices.SelectedIndex = Math.Max(0, Array.IndexOf(values, Launcher.Settings.Language));
         choices.SelectionChanged += (_, _) =>
         {

@@ -5,7 +5,7 @@ public static class AppLaunch
 {
     /// <summary>
     /// <c>GIZLET_APP_ID</c>, <c>GIZLET_APP_DIR</c>, <c>GIZLET_SAVE_DIR</c> (its folder in the profile),
-    /// <c>GIZLET_LANG</c> (<c>en</c> or <c>zh-CN</c>), <c>GIZLET_SWAP_AB</c> and <c>GIZLET_PROFILE</c>.
+    /// <c>GIZLET_LANG</c> (the resolved profile language), <c>GIZLET_SWAP_AB</c> and <c>GIZLET_PROFILE</c>.
     /// </summary>
     public static IReadOnlyDictionary<string, string> Environment(InstalledApp app, string profileId, string saveDirectory, string language) =>
         new Dictionary<string, string>(StringComparer.Ordinal)

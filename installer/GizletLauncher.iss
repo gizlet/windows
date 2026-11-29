@@ -66,13 +66,19 @@ SignedUninstaller=yes
 
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "ja"; MessagesFile: "compiler:Languages\Japanese.isl"
 Name: "zh"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+Name: "zhtw"; MessagesFile: "compiler:Languages\ChineseTraditional.isl"
 
 [CustomMessages]
 en.LaunchNow=Open Gizlet Launcher
+ja.LaunchNow=Gizletランチャーを開く
 zh.LaunchNow=打开 Gizlet 启动器
+zhtw.LaunchNow=開啟 Gizlet 啟動器
 en.StillRunning=Gizlet Launcher is still running. Close it and try again.
+ja.StillRunning=Gizletランチャーが実行中です。終了してからもう一度お試しください。
 zh.StillRunning=Gizlet 启动器仍在运行，请关闭后重试。
+zhtw.StillRunning=Gizlet 啟動器仍在執行，請關閉後再試一次。
 
 [Files]
 Source: "{#Source}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

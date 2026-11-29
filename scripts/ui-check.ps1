@@ -105,6 +105,14 @@ try {
     Press $running '^2' 10; Snap $running '7-store-zh-dark'
     Press $running '^4' 4; Snap $running '8-logs-zh-dark'
     Stop-Process -Id $running.Id -Force
+    foreach ($locale in @('ja', 'zh-TW')) {
+        Start-Sleep -Seconds 2
+        ('{"language":"' + $locale + '","theme":"light"}') | Set-Content -LiteralPath (Join-Path $profile.FullName 'settings.json') -Encoding utf8
+        $running = Open-Launcher
+        Press $running '^,' 3; Snap $running "settings-$locale"
+        Press $running '^4' 3; Snap $running "logs-$locale"
+        Stop-Process -Id $running.Id -Force
+    }
     Show-Log
     Write-Host 'UI check passed'
 } finally {
