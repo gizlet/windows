@@ -15,7 +15,7 @@ public static class FlashPipe
         security.AddAccessRule(new PipeAccessRule(identity.User!, Access, AccessControlType.Allow));
         security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), Access, AccessControlType.Allow));
         return NamedPipeServerStreamAcl.Create(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-            PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 0, 0, security);
+            PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 4096, 4096, security);
     }
 
     public static NamedPipeClientStream OpenClient(string name) =>

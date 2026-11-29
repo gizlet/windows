@@ -21,9 +21,9 @@ public class WindowsTests
 
         var cancel = new byte[1];
         var waitingForCancel = client.ReadExactlyAsync(cancel, timeout.Token).AsTask();
-        await client.WriteAsync(new byte[] { 1 }, timeout.Token);
         var progress = new byte[1];
-        await server.ReadExactlyAsync(progress, timeout.Token);
+        await Task.WhenAll(server.ReadExactlyAsync(progress, timeout.Token).AsTask(),
+            client.WriteAsync(new byte[] { 1 }, timeout.Token).AsTask());
         Assert.Equal(1, progress[0]);
         Assert.False(waitingForCancel.IsCompleted);
 
