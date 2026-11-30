@@ -67,32 +67,42 @@ sealed class FlashPage : LauncherPage
         timer.Interval = TimeSpan.FromSeconds(2);
         timer.IsRepeating = true;
         timer.Tick += (_, _) => _ = ListAsync();
-        _ = LoadReleaseAsync();
         Update();
     }
 
     public override void Shown()
     {
+        Launcher.Flash.ReleaseChanged -= OnReleaseChanged;
+        Launcher.Flash.ReleaseChanged += OnReleaseChanged;
+        ShowRelease();
         timer.Start();
         _ = ListAsync();
     }
 
-    public override void Hidden() => timer.Stop();
+    public override void Hidden()
+    {
+        Launcher.Flash.ReleaseChanged -= OnReleaseChanged;
+        timer.Stop();
+    }
 
     public override void Refresh() => _ = ListAsync();
 
     bool Official => imageChoice.SelectedIndex == 0;
 
-    async Task LoadReleaseAsync()
+    void OnReleaseChanged(object? sender, EventArgs e) => ShowRelease();
+
+    void ShowRelease()
     {
-        try
-        {
-            release = await Launcher.Flash.Images.LatestAsync();
-            imageChoice.Items[0] = S.OfficialImageVersion(release.Tag);
-        }
-        catch (Exception e) when (e is HttpRequestException or GizletException or TaskCanceledException or System.Text.Json.JsonException or KeyNotFoundException)
-        {
-        }
+        if (running is not null || Launcher.Flash.LatestRelease is not { } latest || latest == release) return;
+        release = latest;
+        var index = imageChoice.SelectedIndex;
+        imageChoice.Items[0] = S.OfficialImageVersion(latest.Tag);
+        imageChoice.SelectedIndex = index;
+    }
+
+    public void SelectOfficialImage()
+    {
+        if (running is null) imageChoice.SelectedIndex = 0;
     }
 
     /// <summary>Lists the card readers again, keeping the choice only while it is the same card.</summary>
@@ -223,9 +233,9 @@ sealed class FlashPage : LauncherPage
             CardImage image;
             if (useOfficial)
             {
-                release ??= await Launcher.Flash.Images.LatestAsync(token);
-                App.Log($"Flash: Gizlet OS {release.Tag}.");
-                image = await Launcher.Flash.Images.DownloadAsync(release, stage, token);
+                var officialRelease = release ?? await Launcher.Flash.Images.LatestAsync(token);
+                App.Log($"Flash: Gizlet OS {officialRelease.Tag}.");
+                image = await Launcher.Flash.Images.DownloadAsync(officialRelease, stage, token);
             }
             else
             {
@@ -285,6 +295,7 @@ sealed class FlashPage : LauncherPage
         {
             running.Dispose();
             running = null;
+            ShowRelease();
             cancelButton.IsEnabled = true;
             disks = [];
             timer.Start();

@@ -42,13 +42,15 @@ sealed class LauncherUpdates
 
     public void Start()
     {
-        _ = CheckAsync();
+        _ = CheckInBackgroundAsync();
         var timer = dispatcher.CreateTimer();
         timer.Interval = Interval;
         timer.IsRepeating = true;
-        timer.Tick += (_, _) => _ = CheckAsync();
+        timer.Tick += (_, _) => _ = CheckInBackgroundAsync();
         timer.Start();
     }
+
+    Task CheckInBackgroundAsync() => Task.WhenAll(CheckAsync(), launcher.Flash.CheckReleaseAsync());
 
     bool installing;
 

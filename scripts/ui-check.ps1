@@ -88,6 +88,7 @@ try {
     Press $running '^2' 10; Snap $running '2-store'
     Press $running '^3' 6; Snap $running '3-flash'
     Press $running '^4' 4; Snap $running '4-logs'
+    Press $running '^5' 4; Snap $running 'updates'
     $log = Join-Path $prefix 'device/launcher.log'
     if (-not (Test-Path $log) -or -not (Select-String -LiteralPath $log -Pattern 'Gizlet Launcher .* on Windows' -Quiet)) {
         throw 'The launcher did not record its startup in launcher.log'
@@ -104,6 +105,7 @@ try {
     Snap $running '6-apps-zh-dark'
     Press $running '^2' 10; Snap $running '7-store-zh-dark'
     Press $running '^4' 4; Snap $running '8-logs-zh-dark'
+    Press $running '^5' 4; Snap $running 'updates-zh-dark'
     Stop-Process -Id $running.Id -Force
     foreach ($locale in @('ja', 'zh-TW')) {
         Start-Sleep -Seconds 2
