@@ -20,6 +20,7 @@ namespace Gizlet.Launcher;
 sealed partial class MainWindow : Window
 {
     readonly Services.Launcher launcher;
+    readonly TrayIcon trayIcon;
     readonly Grid root = new();
     readonly NavigationView navigation = new();
     readonly InfoBar updateBar = new() { IsClosable = true, Margin = new Thickness(16, 0, 16, 8) };
@@ -76,6 +77,7 @@ sealed partial class MainWindow : Window
         };
         launcher.Updates.Changed += (_, _) => DispatcherQueue.TryEnqueue(ShowUpdate);
         launcher.ProfileChanged += (_, _) => Rebuild();
+        trayIcon = new TrayIcon(Handle, () => App.Current?.BringToFront());
         Closed += (_, e) =>
         {
             // A card write must finish; the window only hides until then.
@@ -84,6 +86,7 @@ sealed partial class MainWindow : Window
                 e.Handled = true;
                 AppWindow.Hide();
             }
+            else trayIcon.Dispose();
         };
         Rebuild();
     }
