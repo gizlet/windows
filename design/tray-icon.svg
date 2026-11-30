@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <defs>
+    <path id="mark" d="M8.5 7a3.5 3.5 0 1 0-7 0a3.5 3.5 0 1 0 7 0M8.5 3.5v7c0 2.5-1.5 3.5-3.5 3.5H3.5M11.5 12h3"/>
+  </defs>
+  <g fill="none" stroke-linecap="round">
+    <use href="#mark" stroke="#101114" stroke-width="3"/>
+    <use href="#mark" stroke="#ffd23a" stroke-width="1.75"/>
+  </g>
+</svg>
