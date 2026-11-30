@@ -9,17 +9,14 @@ using Microsoft.UI.Xaml.Controls;
 namespace Gizlet.Launcher.Pages;
 
 /// <summary>
-/// Profiles, the current profile's language and appearance, Launcher updates and starting with
+/// Profiles, the current profile's language and appearance, Store settings and starting with
 /// Windows. Language and appearance belong to the profile and apply at once.
 /// </summary>
 sealed class SettingsPage : LauncherPage
 {
     readonly StackPanel profiles = new() { Spacing = 4 };
     readonly InfoBar profileStatus = new() { IsClosable = true };
-    readonly TextBlock updateText = Ui.Text("");
-    readonly TextBlock updateDetail = Ui.Secondary("");
-    readonly Button checkButton;
-    readonly Button installButton;
+    readonly LauncherUpdateCard launcherCard;
     readonly TextBox mirrorDomain = new() { MinWidth = 220, MaxLength = 253 };
     readonly InfoBar mirrorStatus = new() { IsClosable = true };
     readonly StackPanel downloadList = new() { Spacing = 8 };
@@ -31,21 +28,18 @@ sealed class SettingsPage : LauncherPage
 
     public SettingsPage(Services.Launcher launcher) : base(launcher)
     {
-        checkButton = Ui.Button(S.CheckNow, () => _ = launcher.Updates.CheckAsync(), "\uE895");
-        installButton = Ui.Button(S.InstallUpdate, () => _ = launcher.Updates.InstallAsync(), accent: true);
-
+        launcherCard = new(launcher.Updates);
         var page = Ui.Stack(28,
             Ui.Title(S.Settings),
             ProfilesSection(),
             LanguageSection(),
             AppearanceSection(),
             StoreSection(),
-            UpdatesSection(),
+            launcherCard,
             SystemSection());
         Content = Ui.Page(page);
         launcher.Profiles.Changed += OnProfilesChanged;
         BuildProfiles();
-        ShowUpdate();
         ShowDownloads();
     }
 
@@ -66,11 +60,12 @@ sealed class SettingsPage : LauncherPage
         Launcher.StoreDownloadsChanged -= OnDownloadsChanged;
         Launcher.StoreDownloadsChanged += OnDownloadsChanged;
         BuildProfiles();
-        ShowUpdate();
         ShowDownloads();
     }
 
     public override void Refresh() => _ = Launcher.Updates.CheckAsync();
+
+    public void ShowLauncherUpdate() => launcherCard.Refresh();
 
     StackPanel StoreSection()
     {
@@ -269,43 +264,6 @@ sealed class SettingsPage : LauncherPage
             if (value != Launcher.Settings.Theme) DispatcherQueue.TryEnqueue(() => Launcher.ChangeSettings(s => s with { Theme = value }, rebuild: true));
         };
         return Ui.Stack(8, Ui.Subtitle(S.Appearance), Ui.Card(choices));
-    }
-
-    StackPanel UpdatesSection()
-    {
-        var grid = new Grid { ColumnSpacing = 16 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var text = Ui.Stack(4, Ui.Strong(S.CurrentVersion(Services.Launcher.Version.ToString())), updateText, updateDetail);
-        grid.Children.Add(text);
-        var buttons = Ui.Row(8, installButton, checkButton);
-        buttons.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetColumn(buttons, 1);
-        grid.Children.Add(buttons);
-        return Ui.Stack(8, Ui.Subtitle(S.LauncherUpdates), Ui.Card(grid));
-    }
-
-    /// <summary>Shows what the Launcher's update check last found.</summary>
-    public void ShowUpdate()
-    {
-        var updates = Launcher.Updates;
-        checkButton.IsEnabled = updates.State is UpdateState.Idle or UpdateState.Available or UpdateState.Failed;
-        installButton.Visibility = updates.State is UpdateState.Available or UpdateState.Failed ? Visibility.Visible : Visibility.Collapsed;
-        updateText.Text = updates.State switch
-        {
-            UpdateState.Checking => S.Checking,
-            UpdateState.Available or UpdateState.Failed when updates.Available is { } update => S.NewLauncher(update.Version.ToString()),
-            UpdateState.Downloading => $"{S.UpdateDownloading} {updates.Progress:P0}",
-            UpdateState.Verifying or UpdateState.Installing => S.UpdateVerifying,
-            UpdateState.WaitingForFlash => S.UpdateWaitsForFlash,
-            _ when updates.LastCheckFailed => S.UpdateCheckFailed,
-            _ when updates.CheckedAt is not null => S.UpToDate,
-            _ => "",
-        };
-        var notes = updates.State is UpdateState.Available && updates.Available is { } available ? available.Manifest.NotesIn(S.Language) : null;
-        var failure = updates.State == UpdateState.Failed ? S.UpdateFailed(updates.Failure ?? "") : null;
-        var checkedAt = updates.CheckedAt is { } when ? S.LastChecked(when) : null;
-        updateDetail.Text = string.Join("\n", new[] { failure, notes, checkedAt }.Where(t => !string.IsNullOrWhiteSpace(t)));
     }
 
     StackPanel SystemSection()

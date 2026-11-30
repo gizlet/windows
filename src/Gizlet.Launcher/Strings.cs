@@ -117,6 +117,11 @@ static class S
     public static string ThemeLight => T("Light", "浅色", "ライト", "淺色");
     public static string ThemeDark => T("Dark", "深色", "ダーク", "深色");
     public static string LauncherUpdates => T("Launcher updates", "启动器更新", "ランチャーの更新", "啟動器更新");
+    public static string Updates => T("Updates", "更新", "更新", "更新");
+    public static string GizletOsForR36S => T("Gizlet OS for R36S", "R36S 的 Gizlet OS", "R36S用Gizlet OS", "R36S 的 Gizlet OS");
+    public static string LatestOsRelease(string tag) => T($"Latest release: {tag}", $"最新发布版本：{tag}", $"最新リリース：{tag}", $"最新發佈版本：{tag}");
+    public static string OsCheckFailed => T("Could not check for Gizlet OS updates.", "无法检查 Gizlet OS 更新。", "Gizlet OSの更新を確認できませんでした。", "無法檢查 Gizlet OS 更新。");
+    public static string OpenFlash => T("Open Flash", "前往刷机", "カード書き込みを開く", "前往刷寫");
     public static string CurrentVersion(string version) => T($"Gizlet Launcher {version}", $"Gizlet 启动器 {version}", $"Gizletランチャー {version}", $"Gizlet 啟動器 {version}");
     public static string CheckNow => T("Check now", "立即检查", "今すぐ確認", "立即檢查");
     public static string Checking => T("Checking…", "正在检查…", "確認中…", "正在檢查…");

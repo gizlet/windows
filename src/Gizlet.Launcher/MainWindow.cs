@@ -146,6 +146,7 @@ sealed partial class MainWindow : Window
         navigation.MenuItems.Clear();
         navigation.MenuItems.Add(Item("apps", S.Apps, "\uE71D"));
         navigation.MenuItems.Add(Item("store", S.Store, "\uE719"));
+        navigation.MenuItems.Add(Item("updates", S.Updates, "\uE895"));
         navigation.MenuItems.Add(Item("flash", S.Flash, "\uE88E"));
         navigation.MenuItems.Add(Item("logs", S.Logs, "\uE9D9"));
         navigation.FooterMenuItems.Clear();
@@ -174,6 +175,7 @@ sealed partial class MainWindow : Window
             page = tag switch
             {
                 "store" => new StorePage(launcher),
+                "updates" => new UpdatesPage(launcher),
                 "flash" => new FlashPage(launcher),
                 "logs" => new LogsPage(launcher),
                 "settings" => new SettingsPage(launcher),
@@ -211,6 +213,7 @@ sealed partial class MainWindow : Window
         Add(VirtualKey.Number2, VirtualKeyModifiers.Control, () => Navigate("store"));
         Add(VirtualKey.Number3, VirtualKeyModifiers.Control, () => Navigate("flash"));
         Add(VirtualKey.Number4, VirtualKeyModifiers.Control, () => Navigate("logs"));
+        Add(VirtualKey.Number5, VirtualKeyModifiers.Control, () => Navigate("updates"));
         Add((VirtualKey)188, VirtualKeyModifiers.Control, () => Navigate("settings"));
         Add(VirtualKey.F, VirtualKeyModifiers.Control, () =>
         {
@@ -267,7 +270,8 @@ sealed partial class MainWindow : Window
                 updateBar.IsOpen = false;
                 break;
         }
-        if (pages.TryGetValue("settings", out var settings)) ((SettingsPage)settings).ShowUpdate();
+        if (pages.TryGetValue("updates", out var page)) ((UpdatesPage)page).ShowLauncherUpdate();
+        if (pages.TryGetValue("settings", out var settings)) ((SettingsPage)settings).ShowLauncherUpdate();
     }
 
     [LibraryImport("user32.dll")]

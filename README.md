@@ -6,11 +6,12 @@ Gizlet Launcher for Windows installs and runs apps from the [Gizlet Store](https
 | --- | --- |
 | Apps | Favourites, then every installed app: open, favourite, update, uninstall, and import a local `.gzl` (Ctrl+O) |
 | Store | Featured shelves, search (Ctrl+F) and a page per app, showing only apps with a package this PC runs, with Installed and Update badges |
+| Updates | Checks for Launcher and Gizlet OS releases at startup, every two minutes and on request. Open Flash to use the latest Gizlet OS release for an R36S card |
 | Flash a card | Writes Gizlet OS (the latest release or a local `.img`/`.img.gz`) over a whole R36S card |
 | Logs | View and copy recent Launcher diagnostics and open the Windows GitHub issue form |
 | Settings | Profiles, language, appearance, Store downloads and mirror, Launcher updates and starting with Windows |
 
-Ctrl+1 through Ctrl+4 and Ctrl+, switch pages. F5 refreshes the current one.
+Ctrl+1 through Ctrl+5 and Ctrl+, switch pages. F5 refreshes the current one.
 
 Select the `g_` icon in the Windows notification area to restore the Launcher window.
 

@@ -41,7 +41,11 @@ public sealed partial class OsImages(HttpClient http, SshPublicKey trusted, stri
 
     public async Task<OsRelease> LatestAsync(CancellationToken cancellationToken = default)
     {
-        var latest = await http.GetFromJsonAsync<Latest>(new Uri(api, "v1/os/releases/latest"), JsonFile.Options, cancellationToken).ConfigureAwait(false)
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(api, "v1/os/releases/latest"));
+        request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true };
+        using var response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        var latest = await response.Content.ReadFromJsonAsync<Latest>(JsonFile.Options, cancellationToken).ConfigureAwait(false)
             ?? throw new GizletException(GizletError.ImageBadLayout, "no release");
         if (latest is not { Tag: { } tag, ManifestUrl: { } manifestUrl, SignatureUrl: { } signatureUrl }
             || !Pinned(manifestUrl, tag, "manifest.json") || !Pinned(signatureUrl, tag, "manifest.json.sig"))

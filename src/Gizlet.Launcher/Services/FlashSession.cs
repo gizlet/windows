@@ -23,6 +23,34 @@ sealed class FlashSession(Launcher launcher)
 
     public OsImages Images { get; } = new(launcher.Http, SshPublicKey.Parse(OsImages.ReleaseKey), launcher.Layout.Images);
 
+    public OsRelease? LatestRelease { get; private set; }
+    public bool CheckingRelease { get; private set; }
+    public bool ReleaseCheckFailed { get; private set; }
+    public event EventHandler? ReleaseChanged;
+
+    public async Task CheckReleaseAsync()
+    {
+        if (CheckingRelease) return;
+        CheckingRelease = true;
+        ReleaseChanged?.Invoke(this, EventArgs.Empty);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        try
+        {
+            LatestRelease = await Images.LatestAsync(timeout.Token);
+            ReleaseCheckFailed = false;
+        }
+        catch (Exception error)
+        {
+            ReleaseCheckFailed = true;
+            App.Log(new InvalidOperationException("Could not check for Gizlet OS updates.", error));
+        }
+        finally
+        {
+            CheckingRelease = false;
+            ReleaseChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
     /// <summary>Card readers: USB, SD and MMC disks that hold no system volume, smallest first.</summary>
     public static Task<IReadOnlyList<DiskInfo>> CardsAsync() => Task.Run<IReadOnlyList<DiskInfo>>(() =>
         DiskEnumerator.List([AppContext.BaseDirectory, DataLayout.Default.Root])
