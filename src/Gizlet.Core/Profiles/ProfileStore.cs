@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Gizlet.Core.Input;
 
 namespace Gizlet.Core.Profiles;
 
@@ -128,6 +129,34 @@ public sealed class ProfileStore(DataLayout layout)
         Directory.CreateDirectory(directory);
         return directory;
     }
+
+    /// <summary>The profile's key and controller mapping, or the defaults.</summary>
+    public InputMapping Input(string id)
+    {
+        try
+        {
+            return InputMapping.Parse(File.ReadAllText(layout.ProfileInput(id))) ?? InputMapping.Defaults();
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException or IOException or UnauthorizedAccessException)
+        {
+            return InputMapping.Defaults();
+        }
+    }
+
+    /// <summary>Writes the mapping, or removes the file when it is the default one.</summary>
+    public void SaveInput(string id, InputMapping input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        lock (gate)
+        {
+            if (!Directory.Exists(layout.Profile(id))) throw new GizletException(GizletError.ProfileNotFound, id);
+            if (input.Equals(InputMapping.Defaults())) File.Delete(layout.ProfileInput(id));
+            else JsonFile.WriteText(layout.ProfileInput(id), input.Render());
+        }
+    }
+
+    /// <summary><c>GIZLET_INPUT_CONFIG</c> for the apps the profile opens: the mapping's path, when it has one.</summary>
+    public string? InputConfigPath(string id) => File.Exists(layout.ProfileInput(id)) ? layout.ProfileInput(id) : null;
 
     string ProfileFile(string id) => Path.Combine(layout.Profile(id), "profile.json");
 

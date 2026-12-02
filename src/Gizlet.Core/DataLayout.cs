@@ -32,6 +32,9 @@ public sealed class DataLayout(string root)
 
     public string ProfileSettings(string profileId) => Path.Combine(Profile(profileId), "settings.json");
 
+    /// <summary>A profile's key and controller mapping, present only while it differs from the defaults.</summary>
+    public string ProfileInput(string profileId) => Path.Combine(Profile(profileId), "input.json");
+
     /// <summary>An app's saves in a profile (<c>GIZLET_SAVE_DIR</c>).</summary>
     public string Saves(string profileId, string appId) => Path.Combine(Profile(profileId), "apps", CheckId(appId));
 

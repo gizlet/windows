@@ -1,12 +1,13 @@
 # Opens the installed Launcher's real window and walks its pages, as a user would, saving a
-# screenshot of each: Apps, Store, Flash a card, Logs and Settings in English and light, then Apps again
-# in Simplified Chinese and dark from a profile's settings. Fails when the Launcher does not show
-# a window or exits on its own. Uses its own GIZLET_PREFIX, so no user data is touched.
+# screenshot of each: Apps, Store, Flash a card, Logs, Settings and Controllers in English and light, then
+# Apps again in Simplified Chinese and dark from a profile's settings, with Controllers showing a changed
+# mapping. Fails when the Launcher does not show a window or exits on its own. Uses its own GIZLET_PREFIX,
+# so no user data is touched.
 #
 #   scripts/ui-check.ps1 -Launcher <Gizlet.Launcher.exe> -Output <folder for PNGs>
 param([Parameter(Mandatory)][string]$Launcher, [Parameter(Mandatory)][string]$Output)
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
 Add-Type -Namespace Gizlet -Name Win -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
 [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
@@ -82,6 +83,16 @@ function Press($process, [string]$keys, [int]$wait = 4) {
     Start-Sleep -Seconds $wait
 }
 
+# Clicks the button with this automation ID, for pages without a shortcut.
+function Invoke-Button($process, [string]$id, [int]$wait = 3) {
+    $root = [Windows.Automation.AutomationElement]::FromHandle((Window $process))
+    $condition = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::AutomationIdProperty, $id)
+    $button = $root.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+    if (-not $button) { throw "The window has no $id button" }
+    $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Seconds $wait
+}
+
 try {
     $running = Open-Launcher
     Snap $running '1-apps'
@@ -94,18 +105,22 @@ try {
         throw 'The launcher did not record its startup in launcher.log'
     }
     Press $running '^,' 4; Snap $running '5-settings'
+    Invoke-Button $running 'OpenControllers'; Snap $running '5-controllers'
     Stop-Process -Id $running.Id -Force
     Start-Sleep -Seconds 2
 
-    # The same profile, now in Simplified Chinese and dark.
+    # The same profile, now in Simplified Chinese and dark, with K moved from A to B and a larger left dead zone.
     $profile = Get-ChildItem (Join-Path $prefix 'profiles') -Directory | Where-Object { $_.Name -notlike '.*' } | Select-Object -First 1
     if (-not $profile) { throw 'The first start made no profile' }
     '{"language":"zh-CN","theme":"dark","favorites":[],"recent":[]}' | Set-Content -LiteralPath (Join-Path $profile.FullName 'settings.json') -Encoding utf8
+    '{"version":1,"keyboard":{"a":["Space","Enter"],"b":["Backspace","KeyJ","KeyK"]},"sticks":{"left":{"deadzone":0.5}}}' |
+        Set-Content -LiteralPath (Join-Path $profile.FullName 'input.json') -Encoding utf8
     $running = Open-Launcher
     Snap $running '6-apps-zh-dark'
     Press $running '^2' 10; Snap $running '7-store-zh-dark'
     Press $running '^4' 4; Snap $running '8-logs-zh-dark'
     Press $running '^5' 4; Snap $running 'updates-zh-dark'
+    Press $running '^,' 4; Invoke-Button $running 'OpenControllers'; Snap $running 'controllers-zh-dark'
     Stop-Process -Id $running.Id -Force
     foreach ($locale in @('ja', 'zh-TW')) {
         Start-Sleep -Seconds 2

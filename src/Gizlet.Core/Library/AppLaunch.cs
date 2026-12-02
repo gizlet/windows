@@ -5,10 +5,13 @@ public static class AppLaunch
 {
     /// <summary>
     /// <c>GIZLET_APP_ID</c>, <c>GIZLET_APP_DIR</c>, <c>GIZLET_SAVE_DIR</c> (its folder in the profile),
-    /// <c>GIZLET_LANG</c> (the resolved profile language), <c>GIZLET_SWAP_AB</c> and <c>GIZLET_PROFILE</c>.
+    /// <c>GIZLET_LANG</c> (the resolved profile language), <c>GIZLET_SWAP_AB</c>, <c>GIZLET_PROFILE</c>, and
+    /// <c>GIZLET_INPUT_CONFIG</c> (the profile's key and controller mapping) when the profile has one.
     /// </summary>
-    public static IReadOnlyDictionary<string, string> Environment(InstalledApp app, string profileId, string saveDirectory, string language) =>
-        new Dictionary<string, string>(StringComparer.Ordinal)
+    public static IReadOnlyDictionary<string, string> Environment(InstalledApp app, string profileId, string saveDirectory, string language, string? inputConfig = null)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        var environment = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["GIZLET_APP_ID"] = app.Id,
             ["GIZLET_APP_DIR"] = app.Directory,
@@ -17,11 +20,16 @@ public static class AppLaunch
             ["GIZLET_SWAP_AB"] = "0",
             ["GIZLET_PROFILE"] = profileId,
         };
+        if (inputConfig is not null) environment["GIZLET_INPUT_CONFIG"] = inputConfig;
+        return environment;
+    }
 
-    public static System.Diagnostics.ProcessStartInfo StartInfo(InstalledApp app, string profileId, string saveDirectory, string language)
+    public static System.Diagnostics.ProcessStartInfo StartInfo(InstalledApp app, string profileId, string saveDirectory, string language, string? inputConfig = null)
     {
+        ArgumentNullException.ThrowIfNull(app);
         var start = new System.Diagnostics.ProcessStartInfo(app.EntryPath) { WorkingDirectory = app.Directory, UseShellExecute = false };
-        foreach (var (name, value) in Environment(app, profileId, saveDirectory, language)) start.Environment[name] = value;
+        start.Environment.Remove("GIZLET_INPUT_CONFIG");
+        foreach (var (name, value) in Environment(app, profileId, saveDirectory, language, inputConfig)) start.Environment[name] = value;
         return start;
     }
 }

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Reflection;
 using Gizlet.Core;
 using Gizlet.Core.Flash;
+using Gizlet.Core.Input;
 using Gizlet.Core.Library;
 using Gizlet.Core.Packages;
 using Gizlet.Core.Profiles;
@@ -61,6 +62,7 @@ sealed class Launcher
         Updates = new LauncherUpdates(this);
         Profile = Profiles.Current(S.DefaultProfileName);
         Settings = Profiles.Settings(Profile.Id);
+        Input = Profiles.Input(Profile.Id);
         S.Use(Settings.Language);
     }
 
@@ -99,6 +101,9 @@ sealed class Launcher
     public Profile Profile { get; private set; }
     public ProfileSettings Settings { get; private set; }
 
+    /// <summary>The current profile's keyboard and controller mapping for the apps it opens.</summary>
+    public InputMapping Input { get; private set; }
+
     /// <summary>The profile, its language or appearance changed: pages build themselves again.</summary>
     public event EventHandler? ProfileChanged;
 
@@ -118,8 +123,19 @@ sealed class Launcher
     {
         Profile = Profiles.Current(S.DefaultProfileName);
         Settings = Profiles.Settings(Profile.Id);
+        Input = Profiles.Input(Profile.Id);
         S.Use(Settings.Language);
         ProfileChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Changes the mapping and saves it; the file goes when the mapping is back to the defaults.</summary>
+    public void ChangeInput(Action<InputMapping> change)
+    {
+        var next = Input.Clone();
+        change(next);
+        if (next.Equals(Input)) return;
+        Profiles.SaveInput(Profile.Id, next);
+        Input = next;
     }
 
     public void ChangeSettings(Func<ProfileSettings, ProfileSettings> change, bool rebuild)

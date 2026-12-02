@@ -47,4 +47,32 @@
   <ItemGroup>
     <Content Include="Assets\**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <!-- SDL 3 reads controllers for Settings → Controllers. The release's DLL for the target architecture is
+       downloaded once into obj/sdl/, checked against its pinned SHA-256 and shipped beside the Launcher
+       with its license. -->
+  <PropertyGroup>
+    <SdlVersion>3.4.22</SdlVersion>
+    <SdlArch Condition="'$(RuntimeIdentifier)' == 'win-arm64'">arm64</SdlArch>
+    <SdlArch Condition="'$(SdlArch)' == ''">x64</SdlArch>
+    <SdlSha256 Condition="'$(SdlArch)' == 'x64'">274a51d063f1e66dc4a529af80e52e5f9de382be3f045b84f0560d76b277f417</SdlSha256>
+    <SdlSha256 Condition="'$(SdlArch)' == 'arm64'">a3daabbd35969c97dc2c684024bf0e21eb1f8692eac59f7032d48607d8b9cb0b</SdlSha256>
+    <SdlDirectory>$(MSBuildProjectDirectory)/obj/sdl/$(SdlVersion)-$(SdlArch)</SdlDirectory>
+  </PropertyGroup>
+  <Target Name="FetchSdl" Condition="!Exists('$(SdlDirectory)/SDL3.dll')">
+    <DownloadFile SourceUrl="https://github.com/libsdl-org/SDL/releases/download/release-$(SdlVersion)/SDL3-$(SdlVersion)-win32-$(SdlArch).zip" DestinationFolder="$(SdlDirectory)" Retries="3">
+      <Output TaskParameter="DownloadedFile" PropertyName="SdlZip" />
+    </DownloadFile>
+    <GetFileHash Files="$(SdlZip)" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="SdlHash" />
+    </GetFileHash>
+    <Error Condition="'$(SdlHash)' != '$(SdlSha256)'" Text="$(SdlZip) has SHA-256 $(SdlHash), not the pinned $(SdlSha256)." />
+    <Unzip SourceFiles="$(SdlZip)" DestinationFolder="$(SdlDirectory)" />
+    <Delete Files="$(SdlZip)" />
+  </Target>
+  <Target Name="IncludeSdl" BeforeTargets="AssignTargetPaths" DependsOnTargets="FetchSdl">
+    <ItemGroup>
+      <None Include="$(SdlDirectory)/SDL3.dll" Link="SDL3.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+      <None Include="$(SdlDirectory)/LICENSE.txt" Link="SDL3-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
 </Project>
