@@ -49,15 +49,15 @@ jobs:
       - name: The game's own saving replay, at the Store's release
         shell: pwsh
         run: |
-          $tag = (Invoke-RestMethod 'https://gizlet.io/api/v1/gizlets/github.com/gizlet/little-prince').tag
+          $tag = (Invoke-RestMethod 'https://gizlet.io/api/v1/gizlets/github.com/li3g/little-prince').tag
           $replay = Join-Path $env:RUNNER_TEMP 'saves-1-journey.txt'
-          Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/gizlet/little-prince/$tag/tests/scripts/saves-1-journey.txt" -OutFile $replay
+          Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/li3g/little-prince/$tag/tests/scripts/saves-1-journey.txt" -OutFile $replay
           Add-Content $env:GITHUB_ENV "GIZLET_REPLAY=$replay"
       - name: Search, install, open, save
         shell: pwsh
         run: |
           dotnet run --project tools/Gizlet.StoreCheck --configuration Release -- `
-            --query prince --id io.gizlet.littleprince --lang zh-CN --gl $env:GIZLET_GL `
+            --query prince --id io.github.li3g.littleprince --lang zh-CN --gl $env:GIZLET_GL `
             --env "LITTLEPRINCE_SCRIPT=$env:GIZLET_REPLAY" --env LITTLEPRINCE_MUTE=1 --env LITTLEPRINCE_WINDOW=640x480 `
             --env GALLIUM_DRIVER=llvmpipe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
