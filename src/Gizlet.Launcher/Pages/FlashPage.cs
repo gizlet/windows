@@ -29,7 +29,8 @@ sealed class FlashPage : LauncherPage
     IReadOnlyList<DiskInfo> disks = [];
     DiskInfo? selected;
     string? localImage;
-    OsRelease? release;
+    readonly ComboBox cachedChoice = new() { HorizontalAlignment = HorizontalAlignment.Stretch, DisplayMemberPath = "Name", SelectedValuePath = "Board" };
+    sealed record CachedChoice(string Board, string Name);
     CancellationTokenSource? running;
     bool listing;
 
@@ -40,6 +41,7 @@ sealed class FlashPage : LauncherPage
         imageChoice.SelectedIndex = 0;
         Ui.AutomationName(imageChoice, S.ChooseImage);
         imageChoice.SelectionChanged += (_, _) => Update();
+        cachedChoice.SelectionChanged += (_, _) => Update();
         var browse = Ui.Button(S.Browse, () => _ = BrowseAsync(), "\uE8E5");
 
         writeButton = Ui.Button(S.WriteCard, () => _ = WriteAsync(keepData: false), "\uE88E");
@@ -58,7 +60,7 @@ sealed class FlashPage : LauncherPage
         Content = Ui.Page(Ui.Stack(24,
             Ui.Stack(4, Ui.Title(S.Flash), Ui.Secondary(S.FlashIntro, "BodyTextBlockStyle")),
             Ui.Stack(8, cardHeader, cards),
-            Ui.Stack(8, Ui.Subtitle(S.ChooseImage), Ui.Card(Ui.Stack(8, imageChoice, Ui.Row(12, browse, localName)))),
+            Ui.Stack(8, Ui.Subtitle(S.ChooseImage), Ui.Card(Ui.Stack(8, imageChoice, cachedChoice, Ui.Row(12, browse, localName)))),
             status,
             Ui.Stack(8, progressText, progress),
             Ui.Row(8, updateButton, writeButton, cancelButton)));
@@ -93,16 +95,13 @@ sealed class FlashPage : LauncherPage
 
     void ShowRelease()
     {
-        if (running is not null || Launcher.Flash.LatestRelease is not { } latest || latest == release) return;
-        release = latest;
-        var index = imageChoice.SelectedIndex;
-        imageChoice.Items[0] = S.OfficialImageVersion(latest.Tag);
-        imageChoice.SelectedIndex = index;
-    }
-
-    public void SelectOfficialImage()
-    {
-        if (running is null) imageChoice.SelectedIndex = 0;
+        if (running is not null) return;
+        var previous = cachedChoice.SelectedValue as string;
+        var options = Launcher.Flash.Cached.OrderBy(pair => pair.Key)
+            .Select(pair => new CachedChoice(pair.Key, $"{S.BoardName(pair.Key)} {pair.Value.Tag}")).ToList();
+        cachedChoice.ItemsSource = options;
+        cachedChoice.SelectedItem = options.FirstOrDefault(option => option.Board == previous) ?? options.FirstOrDefault();
+        Update();
     }
 
     /// <summary>Lists the card readers again, keeping the choice only while it is the same card.</summary>
@@ -175,8 +174,10 @@ sealed class FlashPage : LauncherPage
     void Update()
     {
         var busy = running is not null;
-        localName.Text = localImage is null ? (Official ? "" : S.NoFileChosen) : Path.GetFileName(localImage);
-        var ready = selected is not null && (Official || localImage is not null);
+        cachedChoice.Visibility = Official && cachedChoice.Items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        cachedChoice.IsEnabled = !busy;
+        localName.Text = Official ? (cachedChoice.SelectedItem is null ? S.GetImageInUpdates : "") : localImage is null ? S.NoFileChosen : Path.GetFileName(localImage);
+        var ready = selected is not null && (Official ? cachedChoice.SelectedItem is not null : localImage is not null);
         writeButton.IsEnabled = ready && !busy;
         updateButton.Visibility = selected?.HasGizletOs == true ? Visibility.Visible : Visibility.Collapsed;
         updateButton.IsEnabled = ready && !busy;
@@ -233,9 +234,10 @@ sealed class FlashPage : LauncherPage
             CardImage image;
             if (useOfficial)
             {
-                var officialRelease = release ?? await Launcher.Flash.Images.LatestAsync(token);
-                App.Log($"Flash: Gizlet OS {officialRelease.Tag}.");
-                image = await Launcher.Flash.Images.DownloadAsync(officialRelease, stage, token);
+                if (cachedChoice.SelectedValue is not string board || !Launcher.Flash.Cached.TryGetValue(board, out var cached))
+                    throw new InvalidOperationException(S.GetImageInUpdates);
+                image = cached;
+                App.Log($"Flash: cached Gizlet OS {board} {cached.Tag}.");
             }
             else
             {

@@ -80,6 +80,23 @@ public class OsImagesTests
     static string Sums(byte[] image) => $"{Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(image))}  gizlet-os-r36s.img.gz\n";
 
     [Fact]
+    public async Task RestoresVerifiedImagesForEachHandheldOffline()
+    {
+        using var temp = new TempDirectory();
+        var images = Signed(temp.Path, Sums(Fixtures.Bytes("os-v9.9.9-image.img.gz")));
+        var release = await images.LatestAsync();
+        var first = await images.DownloadAsync(release);
+        var other = await images.DownloadAsync(release with { Board = "vendor/other" });
+        var offline = new OsImages(new HttpClient(new Server(_ => throw new InvalidOperationException("offline"))), SshPublicKey.Parse(OsImages.ReleaseKey), temp.Path);
+        Assert.Equal(first, offline.CachedImages()[OsImages.R36S]);
+        Assert.Equal(other, offline.CachedImages()["vendor/other"]);
+        var partial = Path.Combine(temp.Path, "v10.0.0");
+        Directory.CreateDirectory(partial);
+        File.WriteAllText(Path.Combine(partial, "card.img.partial"), "incomplete");
+        Assert.Equal(first, offline.CachedImages()[OsImages.R36S]);
+    }
+
+    [Fact]
     public async Task DownloadsAnImageMatchingItsSignedDigest()
     {
         using var temp = new TempDirectory();

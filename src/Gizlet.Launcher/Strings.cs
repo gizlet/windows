@@ -117,6 +117,12 @@ static class S
     public static string ThemeLight => T("Light", "浅色", "ライト", "淺色");
     public static string ThemeDark => T("Dark", "深色", "ダーク", "深色");
     public static string LauncherUpdates => T("Launcher updates", "启动器更新", "ランチャーの更新", "啟動器更新");
+    public static string SystemUpdates => T("System Updates", "系统更新", "システムアップデート", "系統更新");
+    public static string DownloadImage => T("Download", "下载", "ダウンロード", "下載");
+    public static string NotDownloaded => T("Not downloaded", "尚未下载", "未ダウンロード", "尚未下載");
+    public static string BoardName(string board) => board.Length == 0 ? "Gizlet OS" : $"Gizlet OS ({board.Split('/')[^1].ToUpperInvariant()})";
+    public static string AvailableImage(string name, string tag) => T($"{name} {tag} is available", $"{name} {tag} 可下载", $"{name} {tag}をダウンロードできます", $"{name} {tag} 可下載");
+    public static string GetImageInUpdates => T("Download a system image in Updates.", "请在「更新」中下载系统镜像。", "「更新」でシステムイメージをダウンロードしてください。", "請在「更新」中下載系統映像檔。");
     public static string Updates => T("Updates", "更新", "更新", "更新");
     public static string GizletOsForR36S => T("Gizlet OS for R36S", "R36S 的 Gizlet OS", "R36S用Gizlet OS", "R36S 的 Gizlet OS");
     public static string LatestOsRelease(string tag) => T($"Latest release: {tag}", $"最新发布版本：{tag}", $"最新リリース：{tag}", $"最新發佈版本：{tag}");
@@ -154,7 +160,7 @@ static class S
     public static string StockCard => T("Looks like the stock card: its games will be lost", "像是原厂卡，上面的游戏会全部丢失", "出荷時のカードと思われます。保存されているゲームは失われます", "像是原廠卡，上面的遊戲會全部丟失");
     public static string HasGizlet => T("Has Gizlet OS", "已装有 Gizlet OS", "Gizlet OSあり", "已裝有 Gizlet OS");
     public static string ChooseImage => T("2. Image", "2. 选择镜像", "2. イメージ", "2. 選擇映像檔");
-    public static string OfficialImage => T("Latest Gizlet OS", "最新版 Gizlet OS", "最新のGizlet OS", "最新版 Gizlet OS");
+    public static string OfficialImage => T("Downloaded Gizlet OS image", "已下载的 Gizlet OS 镜像", "保存済みGizlet OSイメージ", "已下載的 Gizlet OS 映像檔");
     public static string OfficialImageVersion(string tag) => T($"Latest Gizlet OS ({tag})", $"最新版 Gizlet OS（{tag}）", $"最新のGizlet OS（{tag}）", $"最新版 Gizlet OS（{tag}）");
     public static string LocalImage => T("An image file on this PC", "这台电脑上的镜像文件", "このPC上のイメージファイル", "這台電腦上的映像檔檔案");
     public static string Browse => T("Browse…", "浏览…", "参照…", "瀏覽…");

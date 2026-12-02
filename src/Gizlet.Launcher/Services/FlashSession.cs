@@ -23,7 +23,12 @@ sealed class FlashSession(Launcher launcher)
 
     public OsImages Images { get; } = new(launcher.Http, SshPublicKey.Parse(OsImages.ReleaseKey), launcher.Layout.Images);
 
-    public OsRelease? LatestRelease { get; private set; }
+    public IReadOnlyDictionary<string, OsRelease> Releases { get; private set; } = new Dictionary<string, OsRelease>();
+    IReadOnlyDictionary<string, CardImage>? cached;
+    public IReadOnlyDictionary<string, CardImage> Cached => cached ??= Images.CachedImages();
+    public HashSet<string> Downloading { get; } = [];
+    public Dictionary<string, string> Errors { get; } = [];
+    public DateTimeOffset? CheckedAt { get; private set; }
     public bool CheckingRelease { get; private set; }
     public bool ReleaseCheckFailed { get; private set; }
     public event EventHandler? ReleaseChanged;
@@ -36,7 +41,8 @@ sealed class FlashSession(Launcher launcher)
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         try
         {
-            LatestRelease = await Images.LatestAsync(timeout.Token);
+            Releases = await Images.LatestImagesAsync(timeout.Token);
+            CheckedAt = DateTimeOffset.Now;
             ReleaseCheckFailed = false;
         }
         catch (Exception error)
@@ -47,6 +53,31 @@ sealed class FlashSession(Launcher launcher)
         finally
         {
             CheckingRelease = false;
+            ReleaseChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    public bool HasDownload(string board) => Releases.TryGetValue(board, out var release)
+        && (!Cached.TryGetValue(board, out var local) || Version.Parse(release.Tag[1..]) > Version.Parse(local.Tag![1..]));
+
+    public async Task DownloadAsync(string board)
+    {
+        if (!HasDownload(board) || !Downloading.Add(board)) return;
+        Errors.Remove(board);
+        ReleaseChanged?.Invoke(this, EventArgs.Empty);
+        try
+        {
+            await Images.DownloadAsync(Releases[board]);
+            cached = Images.CachedImages();
+        }
+        catch (Exception error)
+        {
+            Errors[board] = S.Error(error);
+            App.Log(error);
+        }
+        finally
+        {
+            Downloading.Remove(board);
             ReleaseChanged?.Invoke(this, EventArgs.Empty);
         }
     }
