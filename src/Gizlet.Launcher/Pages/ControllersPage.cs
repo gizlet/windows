@@ -403,7 +403,7 @@ sealed class ControllersPage : LauncherPage
             light.CornerRadius = new CornerRadius(4);
             light.IsHitTestVisible = false;
             lights[name] = light;
-            var chip = new Grid();
+            var chip = new Grid { VerticalAlignment = VerticalAlignment.Center };
             chip.Children.Add(button);
             chip.Children.Add(light);
             return chip;
@@ -519,7 +519,10 @@ sealed class ControllersPage : LauncherPage
         }
     }
 
-    /// <summary>Lays its children out left to right, starting a new line when the next one does not fit.</summary>
+    /// <summary>
+    /// Lays its children out left to right, starting a new line when the next one does not fit. Each child gets
+    /// its line's height, so children of different heights line up by their own vertical alignment.
+    /// </summary>
     sealed class WrapPanel(double spacing) : Panel
     {
         protected override global::Windows.Foundation.Size MeasureOverride(global::Windows.Foundation.Size available)
@@ -543,18 +546,29 @@ sealed class ControllersPage : LauncherPage
 
         protected override global::Windows.Foundation.Size ArrangeOverride(global::Windows.Foundation.Size final)
         {
-            double x = 0, y = 0, line = 0;
-            foreach (var child in Children)
+            var y = 0.0;
+            var start = 0;
+            while (start < Children.Count)
             {
-                var size = child.DesiredSize;
-                if (x > 0 && x + size.Width > final.Width)
+                double width = 0, line = 0;
+                var end = start;
+                while (end < Children.Count)
                 {
-                    y += line + spacing;
-                    x = line = 0;
+                    var size = Children[end].DesiredSize;
+                    if (end > start && width + size.Width > final.Width) break;
+                    width += size.Width + spacing;
+                    line = Math.Max(line, size.Height);
+                    end++;
                 }
-                child.Arrange(new global::Windows.Foundation.Rect(x, y, size.Width, size.Height));
-                x += size.Width + spacing;
-                line = Math.Max(line, size.Height);
+                var x = 0.0;
+                for (var i = start; i < end; i++)
+                {
+                    var child = Children[i];
+                    child.Arrange(new global::Windows.Foundation.Rect(x, y, child.DesiredSize.Width, line));
+                    x += child.DesiredSize.Width + spacing;
+                }
+                y += line + spacing;
+                start = end;
             }
             return final;
         }
