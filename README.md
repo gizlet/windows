@@ -13,7 +13,7 @@ Gizlet Launcher for Windows installs and runs apps from the [Gizlet Store](https
 
 Ctrl+1 through Ctrl+5 and Ctrl+, switch pages. F5 refreshes the current one.
 
-Select the `g_` icon in the Windows notification area to restore the Launcher window.
+Select the `g_` icon in the Windows notification area to restore the Launcher window. Right-click it for **Open Gizlet** and **Quit Gizlet**. Starting Gizlet again brings the existing window forward.
 
 Under **Settings → Store**, view and cancel Store downloads before installation starts. The mirror domain uses HTTPS and applies to every profile. **Restore official source** returns the Store to `gizlet.io`.
 

@@ -10,6 +10,8 @@ namespace Gizlet.Launcher;
 static class S
 {
     public static string Language { get; private set; } = "en";
+    public static string OpenLauncher => T("Open Gizlet", "打开 Gizlet", "Gizlet を開く", "開啟 Gizlet");
+    public static string QuitLauncher => T("Quit Gizlet", "退出 Gizlet", "Gizlet を終了", "結束 Gizlet");
     public static string InstallerLanguage => Language switch
     {
         "zh-CN" => "zh",
