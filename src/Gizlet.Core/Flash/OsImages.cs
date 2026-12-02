@@ -15,7 +15,7 @@ public sealed record CardImage(string Path, long Size, string Sha256, bool Offic
 /// The R36S image of a Gizlet OS release. Releases from gizlet/os#58 on sign the image's own
 /// SHA-256 and size; earlier ones only name its <c>SHA256SUMS</c>.
 /// </summary>
-public sealed record OsRelease(string Tag, Uri Image, Uri Checksums, string? ImageSha256 = null, long? ImageBytes = null);
+public sealed record OsRelease(string Tag, Uri Image, Uri Checksums, string? ImageSha256 = null, long? ImageBytes = null, string Board = OsImages.R36S);
 
 /// <summary>
 /// Gizlet OS releases, found with <c>GET /api/v1/os/releases/latest</c> and served from
@@ -30,6 +30,7 @@ public sealed partial class OsImages(HttpClient http, SshPublicKey trusted, stri
     public const string ReleaseKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIC6BHYSIBbKjF/rNLby8IwmqBpqpQDST9maXBVfmBVzf";
     public const string Namespace = "gizlet-launcher";
     public const long MaxImageBytes = 8L << 30;
+    public const string R36S = "gameconsole/r36s";
 
     readonly Uri api = api ?? Store.StoreClient.DefaultApi;
 
@@ -39,7 +40,13 @@ public sealed partial class OsImages(HttpClient http, SshPublicKey trusted, stri
     [GeneratedRegex(@"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")]
     private static partial Regex RelativePath();
 
-    public async Task<OsRelease> LatestAsync(CancellationToken cancellationToken = default)
+    [GeneratedRegex(@"\A[a-z0-9_-]{1,64}/[a-z0-9_-]{1,64}\z")]
+    private static partial Regex BoardId();
+
+    public async Task<OsRelease> LatestAsync(CancellationToken cancellationToken = default) =>
+        (await LatestImagesAsync(cancellationToken).ConfigureAwait(false))[R36S];
+
+    public async Task<IReadOnlyDictionary<string, OsRelease>> LatestImagesAsync(CancellationToken cancellationToken = default)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(api, "v1/os/releases/latest"));
         request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true };
@@ -54,9 +61,7 @@ public sealed partial class OsImages(HttpClient http, SshPublicKey trusted, stri
         }
         var manifest = await GetBytesAsync(manifestUrl, cancellationToken).ConfigureAwait(false);
         var signature = System.Text.Encoding.UTF8.GetString(await GetBytesAsync(signatureUrl, cancellationToken).ConfigureAwait(false));
-        var release = Parse(manifest, signature, manifestUrl);
-        if (release.Tag != tag) throw new GizletException(GizletError.SignatureInvalid, $"signed for {release.Tag}, offered as {tag}");
-        return release;
+        return ParseImages(manifest, signature, manifestUrl);
     }
 
     /// <summary>The API's own host, over HTTPS, under <c>/assets/releases/TAG/</c>: release files come from nowhere else.</summary>
@@ -90,7 +95,9 @@ public sealed partial class OsImages(HttpClient http, SshPublicKey trusted, stri
         public Uri? SignatureUrl { get; init; }
     }
 
-    internal OsRelease Parse(byte[] manifest, string signature, Uri at)
+    internal OsRelease Parse(byte[] manifest, string signature, Uri at) => ParseImages(manifest, signature, at)[R36S];
+
+    Dictionary<string, OsRelease> ParseImages(byte[] manifest, string signature, Uri at)
     {
         if (!SshSignature.Verify(manifest, signature, trusted, Namespace)) throw new GizletException(GizletError.SignatureInvalid, at.ToString());
         using var document = JsonDocument.Parse(manifest);
@@ -101,7 +108,19 @@ public sealed partial class OsImages(HttpClient http, SshPublicKey trusted, stri
         {
             throw new GizletException(GizletError.SignatureInvalid, $"tag {tag} at {at}");
         }
-        var image = root.GetProperty("boards").GetProperty("gameconsole").GetProperty("r36s").GetProperty("image");
+        var releases = new Dictionary<string, OsRelease>();
+        foreach (var vendor in root.GetProperty("boards").EnumerateObject())
+        foreach (var model in vendor.Value.EnumerateObject())
+        {
+            var board = $"{vendor.Name}/{model.Name}";
+            if (BoardId().IsMatch(board) && model.Value.TryGetProperty("image", out var image))
+                releases.Add(board, ParseImage(tag, at, image, board));
+        }
+        return releases;
+    }
+
+    static OsRelease ParseImage(string tag, Uri at, JsonElement image, string board)
+    {
         var imagePath = image.GetProperty("path").GetString() ?? "";
         var checksumPath = image.GetProperty("checksum").GetString() ?? "";
         if (!RelativePath().IsMatch(imagePath) || !RelativePath().IsMatch(checksumPath) || imagePath.Contains("..", StringComparison.Ordinal) || checksumPath.Contains("..", StringComparison.Ordinal))
@@ -118,7 +137,51 @@ public sealed partial class OsImages(HttpClient http, SshPublicKey trusted, stri
             if (!image.TryGetProperty("bytes", out var size) || !size.TryGetInt64(out var b) || b <= 0) throw new GizletException(GizletError.ImageBadLayout, "image bytes");
             bytes = b;
         }
-        return new OsRelease(tag, new Uri(at, imagePath), new Uri(at, checksumPath), digest, bytes);
+        return new OsRelease(tag, new Uri(at, imagePath), new Uri(at, checksumPath), digest, bytes, board);
+    }
+
+    string BoardFolder(string board)
+    {
+        if (!BoardId().IsMatch(board)) throw new GizletException(GizletError.ImageBadLayout, "invalid board");
+        return board == R36S ? directory : Path.Combine(directory, "boards", "id-" + board.Replace("/", "+", StringComparison.Ordinal));
+    }
+
+    public IReadOnlyDictionary<string, CardImage> CachedImages()
+    {
+        var images = new Dictionary<string, CardImage>();
+        var boards = new List<string> { R36S };
+        var folders = Path.Combine(directory, "boards");
+        if (Directory.Exists(folders))
+            boards.AddRange(Directory.GetDirectories(folders, "id-*").Select(folder => Path.GetFileName(folder)[3..].Replace('+', '/')).Where(board => BoardId().IsMatch(board)));
+        foreach (var board in boards)
+        {
+            var folder = BoardFolder(board);
+            if (!Directory.Exists(folder)) continue;
+            var tags = Directory.GetDirectories(folder, "v*").Select(Path.GetFileName).OfType<string>().Where(tag => Tag().IsMatch(tag));
+            foreach (var tag in tags.OrderByDescending(tag => Version.Parse(tag[1..])))
+            {
+                var raw = Path.Combine(folder, tag, "card.img");
+                if (ReadCached(raw, tag) is not { } image) continue;
+                images[board] = image;
+                break;
+            }
+        }
+        return images;
+    }
+
+    static CardImage? ReadCached(string raw, string tag, string? expected = null)
+    {
+        try
+        {
+            if (File.ReadAllText(raw + ".sha256").Split(' ') is [var hash, var bytes, var source]
+                && hash.Length == 64 && hash.All(Uri.IsHexDigit) && source.Length == 64 && source.All(Uri.IsHexDigit)
+                && (expected is null || expected == source) && long.TryParse(bytes, out var size) && size is > 0 and <= MaxImageBytes
+                && new FileInfo(raw).Length == size)
+                return new CardImage(raw, size, hash, true, tag);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return null;
     }
 
     /// <summary>Downloads, checks and unpacks a release's image, reusing an earlier download.</summary>
@@ -130,16 +193,13 @@ public sealed partial class OsImages(HttpClient http, SshPublicKey trusted, stri
         var expected = ChecksumFor(sums, file) ?? throw new GizletException(GizletError.ImageBadChecksum, $"SHA256SUMS does not list {file}");
         // The signed digest, when the release has one, decides; SHA256SUMS must agree with it.
         if (release.ImageSha256 is { } signed && signed != expected) throw new GizletException(GizletError.ImageBadChecksum, "SHA256SUMS differs from the signed manifest");
-        var folder = Path.Combine(directory, release.Tag);
+        if (!Tag().IsMatch(release.Tag)) throw new GizletException(GizletError.ImageBadLayout, "invalid release tag");
+        var folder = Path.Combine(BoardFolder(release.Board), release.Tag);
         Directory.CreateDirectory(folder);
         var raw = Path.Combine(folder, "card.img");
         var rawSum = raw + ".sha256";
         var packed = Path.Combine(folder, file);
-        if (File.Exists(raw) && File.Exists(rawSum) && File.ReadAllText(rawSum).Split(' ') is [var hash, var bytes, var source]
-            && source == expected && long.TryParse(bytes, out var size) && new FileInfo(raw).Length == size)
-        {
-            return new CardImage(raw, size, hash, true, release.Tag);
-        }
+        if (ReadCached(raw, release.Tag, expected) is { } cached) return cached;
         await DownloadFileAsync(release.Image, packed, release.Tag, p => progress?.Report(("download", p)), cancellationToken).ConfigureAwait(false);
         string actual;
         await using (var check = File.OpenRead(packed))
@@ -152,7 +212,8 @@ public sealed partial class OsImages(HttpClient http, SshPublicKey trusted, stri
             throw new GizletException(GizletError.ImageBadChecksum, file);
         }
         var image = await UnpackAsync(packed, raw, p => progress?.Report(("unpack", p)), cancellationToken).ConfigureAwait(false);
-        File.WriteAllText(rawSum, $"{image.Sha256} {image.Size} {expected}");
+        File.WriteAllText(rawSum + ".tmp", $"{image.Sha256} {image.Size} {expected}");
+        File.Move(rawSum + ".tmp", rawSum, overwrite: true);
         File.Delete(packed);
         return image with { Official = true, Tag = release.Tag };
     }

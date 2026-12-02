@@ -7,33 +7,31 @@ namespace Gizlet.Launcher.Pages;
 sealed class UpdatesPage : LauncherPage
 {
     readonly LauncherUpdateCard launcherCard;
-    readonly TextBlock osVersion = Ui.Strong("");
-    readonly TextBlock osStatus = Ui.Secondary("");
-    readonly Button checkOs;
-    readonly Button openFlash;
+    readonly StackPanel imageRows = Ui.Stack(0);
 
     public UpdatesPage(Services.Launcher launcher) : base(launcher)
     {
-        launcherCard = new(launcher.Updates);
-        checkOs = Ui.Button(S.CheckNow, () => _ = launcher.Flash.CheckReleaseAsync(), "\uE895");
-        openFlash = Ui.Button(S.OpenFlash, () => Window.Page<FlashPage>("flash").SelectOfficialImage());
+        launcherCard = new(launcher.Updates, compact: true);
         Content = Ui.Page(Ui.Stack(24,
             Ui.Title(S.Updates),
-            launcherCard,
-            Section(S.GizletOsForR36S, Ui.Stack(4, osVersion, osStatus), openFlash, checkOs)));
+            Ui.Stack(8, Ui.Subtitle(S.SystemUpdates), Ui.Card(Ui.Stack(0, launcherCard, imageRows), 12))));
     }
 
-    internal static StackPanel Section(string title, StackPanel text, Button primary, Button check)
+    internal static Grid Row(string glyph, StackPanel text, params Button[] actions)
     {
-        var grid = new Grid { ColumnSpacing = 16 };
+        var grid = new Grid { ColumnSpacing = 16, Height = 76 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.Children.Add(Ui.Glyph(glyph, 24));
+        text.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(text, 1);
         grid.Children.Add(text);
-        var buttons = Ui.Row(8, primary, check);
+        var buttons = Ui.Row(8, actions);
         buttons.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetColumn(buttons, 1);
+        Grid.SetColumn(buttons, 2);
         grid.Children.Add(buttons);
-        return Ui.Stack(8, Ui.Subtitle(title), Ui.Card(grid));
+        return grid;
     }
 
     public override void Shown()
@@ -56,12 +54,24 @@ sealed class UpdatesPage : LauncherPage
     void ShowOsRelease()
     {
         var flash = Launcher.Flash;
-        osVersion.Text = flash.LatestRelease is { } release ? S.LatestOsRelease(release.Tag) : "";
-        osVersion.Visibility = flash.LatestRelease is null ? Visibility.Collapsed : Visibility.Visible;
-        osStatus.Text = flash.CheckingRelease ? S.Checking : flash.ReleaseCheckFailed ? S.OsCheckFailed : "";
-        osStatus.Visibility = osStatus.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        checkOs.IsEnabled = !flash.CheckingRelease;
-        openFlash.Visibility = flash.LatestRelease is null ? Visibility.Collapsed : Visibility.Visible;
+        imageRows.Children.Clear();
+        foreach (var board in flash.Releases.Keys.Union(flash.Cached.Keys).Order().DefaultIfEmpty(""))
+        {
+            var name = S.BoardName(board);
+            var local = flash.Cached.GetValueOrDefault(board)?.Tag;
+            var available = flash.HasDownload(board) && !flash.ReleaseCheckFailed;
+            var downloading = flash.Downloading.Contains(board);
+            var title = available ? S.AvailableImage(name, flash.Releases[board].Tag) : $"{name} {local}".TrimEnd();
+            var detail = flash.Errors.GetValueOrDefault(board) ?? (downloading ? S.Downloading : flash.CheckingRelease ? S.Checking : flash.ReleaseCheckFailed ? S.OsCheckFailed : null);
+            detail ??= string.Join(" · ", new[] { available ? local ?? S.NotDownloaded : null, flash.CheckedAt is { } when ? S.LastChecked(when) : null }.Where(part => part is not null));
+            var action = available
+                ? Ui.Button(S.DownloadImage, () => _ = flash.DownloadAsync(board))
+                : Ui.Button(S.CheckNow, () => _ = flash.CheckReleaseAsync());
+            action.IsEnabled = !flash.CheckingRelease && !downloading;
+            var subtitle = Ui.Secondary(detail, wrap: false);
+            ToolTipService.SetToolTip(subtitle, detail);
+            imageRows.Children.Add(Row("\uE88E", Ui.Stack(4, Ui.Text(title, wrap: false), subtitle), action));
+        }
     }
 
     public void ShowLauncherUpdate() => launcherCard.Refresh();
@@ -74,22 +84,26 @@ sealed class LauncherUpdateCard : UserControl
     readonly TextBlock launcherDetail = Ui.Secondary("");
     readonly Button checkLauncher;
     readonly Button installLauncher;
+    readonly bool compact;
 
-    public LauncherUpdateCard(LauncherUpdates updates)
+    public LauncherUpdateCard(LauncherUpdates updates, bool compact = false)
     {
         this.updates = updates;
+        this.compact = compact;
         checkLauncher = Ui.Button(S.CheckNow, () => _ = updates.CheckAsync(), "\uE895");
         installLauncher = Ui.Button(S.InstallUpdate, () => _ = updates.InstallAsync(), accent: true);
-        Content = UpdatesPage.Section(S.LauncherUpdates,
-            Ui.Stack(4, Ui.Strong(S.CurrentVersion(Services.Launcher.Version.ToString())), launcherText, launcherDetail),
-            installLauncher, checkLauncher);
+        var title = S.CurrentVersion(Services.Launcher.Version.ToString());
+        Content = compact
+            ? UpdatesPage.Row("\uECAA", Ui.Stack(4, Ui.Text(title), launcherDetail), installLauncher, checkLauncher)
+            : Ui.Stack(8, Ui.Subtitle(S.LauncherUpdates), Ui.Card(Ui.Stack(4, Ui.Strong(title), launcherText, launcherDetail, Ui.Row(8, installLauncher, checkLauncher))));
         Refresh();
     }
 
     public void Refresh()
     {
         checkLauncher.IsEnabled = updates.State is UpdateState.Idle or UpdateState.Available or UpdateState.Failed;
-        installLauncher.Visibility = updates.State is UpdateState.Available or UpdateState.Failed ? Visibility.Visible : Visibility.Collapsed;
+        installLauncher.Visibility = updates.Available is not null && updates.State is (UpdateState.Available or UpdateState.Failed) ? Visibility.Visible : Visibility.Collapsed;
+        checkLauncher.Visibility = compact && installLauncher.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
         launcherText.Text = updates.State switch
         {
             UpdateState.Checking => S.Checking,
@@ -105,5 +119,12 @@ sealed class LauncherUpdateCard : UserControl
         var failure = updates.State == UpdateState.Failed ? S.UpdateFailed(updates.Failure ?? "") : null;
         var checkedAt = updates.CheckedAt is { } when ? S.LastChecked(when) : null;
         launcherDetail.Text = string.Join("\n", new[] { failure, notes, checkedAt }.Where(text => !string.IsNullOrWhiteSpace(text)));
+        if (compact)
+        {
+            launcherDetail.Text = string.Join(" · ", new[] { failure ?? launcherText.Text, checkedAt }.Where(part => !string.IsNullOrWhiteSpace(part)));
+            launcherDetail.MaxLines = 1;
+            launcherDetail.TextTrimming = TextTrimming.CharacterEllipsis;
+            ToolTipService.SetToolTip(launcherDetail, launcherDetail.Text);
+        }
     }
 }
