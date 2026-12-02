@@ -23,6 +23,8 @@ sealed partial class Gamepads
     public void Start()
     {
         if (running || !Available) return;
+        // Otherwise SDL catches SIGINT and SIGTERM while it runs, and turns them into events nobody reads.
+        SDL_SetHint("SDL_NO_SIGNAL_HANDLERS", "1");
         running = SDL_InitSubSystem(InitGamepad);
         if (!running) return;
         // State is polled; queued events would only pile up.
@@ -80,6 +82,10 @@ sealed partial class Gamepads
         }
         return connected;
     }
+
+    [LibraryImport("SDL3", StringMarshalling = StringMarshalling.Utf8)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    private static partial bool SDL_SetHint(string name, string value);
 
     [LibraryImport("SDL3")]
     [return: MarshalAs(UnmanagedType.U1)]
