@@ -45,7 +45,9 @@ sealed class AppRunner
         var saves = launcher.Profiles.SaveDirectory(launcher.Profile.Id, app.Id);
         var start = AppLaunch.StartInfo(app, launcher.Profile.Id, saves, S.Language, launcher.Profiles.InputConfigPath(launcher.Profile.Id));
         if (running.TryRemove(app.Id, out var old)) old.Dispose();
-        running[app.Id] = AppJob.Start(start);
+        var sessions = new HostedSessions(launcher.Layout);
+        running[app.Id] = AppJob.Start(start, start.ArgumentList.Count == 0 ? null :
+            process => sessions.Remember(process.Id, process.StartTime.ToUniversalTime().Ticks, app.Id));
         launcher.ChangeSettings(s => s with { Recent = [app.Id, .. s.Recent.Where(r => r != app.Id).Take(49)] }, rebuild: false);
     }
 
@@ -71,19 +73,25 @@ sealed class AppRunner
     {
         var apps = Path.TrimEndingDirectorySeparator(launcher.Layout.Apps) + Path.DirectorySeparatorChar;
         var found = new Dictionary<string, AppJob>(StringComparer.Ordinal);
+        var sessions = new HostedSessions(launcher.Layout);
+        var gameHost = Path.Combine(AppContext.BaseDirectory, "gizlet-game-host.exe");
+        sessions.ForgetExited();
         foreach (var process in Process.GetProcesses())
         {
             string? path = null;
+            string? hostedId = null;
             try
             {
                 path = process.MainModule?.FileName;
+                if (string.Equals(path, gameHost, StringComparison.OrdinalIgnoreCase))
+                    hostedId = sessions.Find(process.Id, process.StartTime.ToUniversalTime().Ticks);
             }
             catch (Exception e) when (e is Win32Exception or InvalidOperationException or NotSupportedException)
             {
             }
             var id = path is not null && path.StartsWith(apps, StringComparison.OrdinalIgnoreCase)
                 ? path[apps.Length..].Split(Path.DirectorySeparatorChar)[0]
-                : null;
+                : hostedId;
             if (id is null || !PackageManifest.IsValidId(id))
             {
                 process.Dispose();

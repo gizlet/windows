@@ -21,7 +21,7 @@ sealed partial class AppJob : IDisposable
     /// Starts the app suspended, puts it in a new job and only then lets it run, so nothing it
     /// starts can escape the job. A process that cannot join the job is ended before it runs.
     /// </summary>
-    public static unsafe AppJob Start(ProcessStartInfo start)
+    public static unsafe AppJob Start(ProcessStartInfo start, Action<Process>? beforeResume = null)
     {
         var job = CreateJobObject(0, null);
         if (job.IsInvalid) throw new Win32Exception(Marshal.GetLastPInvokeError());
@@ -55,8 +55,18 @@ sealed partial class AppJob : IDisposable
                 TerminateProcess(info.Process, 1);
                 throw new Win32Exception(error, "the app could not be put in its job");
             }
-            app.processes.Add(Process.GetProcessById((int)info.ProcessId));
-            if (ResumeThread(info.Thread) == uint.MaxValue) throw new Win32Exception(Marshal.GetLastPInvokeError());
+            try
+            {
+                var main = Process.GetProcessById((int)info.ProcessId);
+                app.processes.Add(main);
+                beforeResume?.Invoke(main);
+                if (ResumeThread(info.Thread) == uint.MaxValue) throw new Win32Exception(Marshal.GetLastPInvokeError());
+            }
+            catch
+            {
+                TerminateProcess(info.Process, 1);
+                throw;
+            }
             return app;
         }
         catch
