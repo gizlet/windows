@@ -94,7 +94,7 @@ Copy-Item -LiteralPath $helperExe -Destination $publish -Force
 foreach ($stale in 'Gizlet.FlashHelper.dll', 'Gizlet.FlashHelper.deps.json', 'Gizlet.FlashHelper.runtimeconfig.json') {
     if (Test-Path (Join-Path $publish $stale)) { throw "$stale must not be shipped beside the helper" }
 }
-foreach ($exe in 'Gizlet.Launcher.exe', 'Gizlet.FlashHelper.exe') {
+foreach ($exe in 'Gizlet.Launcher.exe', 'Gizlet.FlashHelper.exe', 'SDL3.dll') {
     if (-not (Test-Path (Join-Path $publish $exe))) { throw "$exe was not published" }
 }
 if ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $publish 'Gizlet.FlashHelper.exe')).Hash.ToLowerInvariant() -ne $helperSha256) {

@@ -32,7 +32,12 @@ public static class JsonFile
         }
     }
 
-    public static void Write<T>(string path, T value)
+    public static void Write<T>(string path, T value) => WriteWhole(path, stream => JsonSerializer.Serialize(stream, value, Options));
+
+    /// <summary>JSON text already formatted, written whole as UTF-8.</summary>
+    public static void WriteText(string path, string json) => WriteWhole(path, stream => stream.Write(System.Text.Encoding.UTF8.GetBytes(json)));
+
+    static void WriteWhole(string path, Action<Stream> write)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var temporary = $"{path}.{Guid.NewGuid():N}.tmp";
@@ -40,7 +45,7 @@ public static class JsonFile
         {
             using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
             {
-                JsonSerializer.Serialize(stream, value, Options);
+                write(stream);
                 stream.Flush(flushToDisk: true);
             }
             File.Move(temporary, path, overwrite: true);

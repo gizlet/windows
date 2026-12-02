@@ -179,6 +179,7 @@ sealed partial class MainWindow : Window
                 "flash" => new FlashPage(launcher),
                 "logs" => new LogsPage(launcher),
                 "settings" => new SettingsPage(launcher),
+                "controllers" => new ControllersPage(launcher),
                 _ => new AppsPage(launcher),
             };
             pages[tag] = page;

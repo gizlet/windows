@@ -22,6 +22,7 @@ sealed class SettingsPage : LauncherPage
     readonly StackPanel downloadList = new() { Spacing = 8 };
     readonly Dictionary<string, DownloadRow> downloadRows = new(StringComparer.Ordinal);
     readonly TextBlock emptyDownloads = Ui.Secondary(S.NoDownloads);
+    readonly TextBlock controlsStatus = Ui.Secondary("");
     StackPanel mirrorControls = null!;
 
     sealed record DownloadRow(StackPanel Container, TextBlock Status, ProgressBar Progress, Button Cancel);
@@ -34,6 +35,7 @@ sealed class SettingsPage : LauncherPage
             ProfilesSection(),
             LanguageSection(),
             AppearanceSection(),
+            ControllersSection(),
             StoreSection(),
             launcherCard,
             SystemSection());
@@ -61,6 +63,7 @@ sealed class SettingsPage : LauncherPage
         Launcher.StoreDownloadsChanged += OnDownloadsChanged;
         BuildProfiles();
         ShowDownloads();
+        ShowControls();
     }
 
     public override void Refresh() => _ = Launcher.Updates.CheckAsync();
@@ -265,6 +268,24 @@ sealed class SettingsPage : LauncherPage
         };
         return Ui.Stack(8, Ui.Subtitle(S.Appearance), Ui.Card(choices));
     }
+
+    StackPanel ControllersSection()
+    {
+        var grid = new Grid { ColumnSpacing = 16 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.Children.Add(Ui.Stack(2, Ui.Strong(S.KeyboardAndControllers), controlsStatus));
+        ShowControls();
+        var open = Ui.Button(S.SetUpControllers, () => Window.Navigate("controllers"), "\uE7FC");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(open, "OpenControllers");
+        open.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(open, 1);
+        grid.Children.Add(open);
+        return Ui.Stack(8, Ui.Subtitle(S.Controllers), Ui.Secondary(S.ControllersHelp, "BodyTextBlockStyle"), Ui.Card(grid));
+    }
+
+    void ShowControls() =>
+        controlsStatus.Text = Launcher.Input.Equals(Gizlet.Core.Input.InputMapping.Defaults()) ? S.DefaultControls : S.CustomControls;
 
     StackPanel SystemSection()
     {

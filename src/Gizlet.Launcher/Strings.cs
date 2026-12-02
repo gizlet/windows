@@ -140,6 +140,61 @@ static class S
     public static string DataFolder => T("Data folder", "数据文件夹", "データフォルダー", "資料夾");
     public static string OpenFolder => T("Open folder", "打开文件夹", "フォルダーを開く", "開啟資料夾");
 
+    // Controllers
+    public static string Controllers => T("Controllers", "控制器", "コントローラー", "控制器");
+    public static string KeyboardAndControllers => T("Keyboard and controllers", "键盘和手柄", "キーボードとコントローラー", "鍵盤和手把");
+    public static string DefaultControls => T("Default keys and buttons", "默认按键", "デフォルトのキーとボタン", "預設按鍵");
+    public static string CustomControls => T("Custom keys and buttons", "自定义按键", "カスタムのキーとボタン", "自訂按鍵");
+    public static string SetUpControllers => T("Set up and test", "设置和测试", "設定とテスト", "設定和測試");
+    public static string ControllersHelp => T("Apps that support Gizlet's controller settings, such as Models Viewer, use these keys and buttons from the next time they open. Other apps keep their own keys.",
+        "支持 Gizlet 控制器设置的应用（例如 Models Viewer）下次打开时会使用这些按键。其他应用仍使用各自的按键。",
+        "Gizletのコントローラー設定に対応したアプリ（Models Viewerなど）は、次に開いたときからこのキーとボタンを使います。ほかのアプリはそれぞれのキーのままです。",
+        "支援 Gizlet 控制器設定的應用（例如 Models Viewer）下次開啟時會使用這些按鍵。其他應用仍使用各自的按鍵。");
+    public static string ControllersUnavailable => T("Controllers cannot be read in this build of the Launcher; the keyboard can still be set up and tested.",
+        "这个启动器版本无法读取手柄，键盘仍可设置和测试。", "このランチャーではコントローラーを読み取れません。キーボードは設定とテストができます。", "這個啟動器版本無法讀取手把，鍵盤仍可設定和測試。");
+    public static string NoController => T("No controller connected. Connect one by USB or Bluetooth to test it; press keys to test the keyboard.",
+        "没有连接手柄。用 USB 或蓝牙连接后即可测试；按键盘上的键可以测试键盘。",
+        "コントローラーが接続されていません。USBかBluetoothで接続するとテストできます。キーを押すとキーボードをテストできます。",
+        "沒有連接手把。用 USB 或藍牙連接後即可測試；按鍵盤上的鍵可以測試鍵盤。");
+    public static string ConnectedControllers(string names) => T($"Connected: {names}", $"已连接：{names}", $"接続中：{names}", $"已連接：{names}");
+    public static string TestKeyboard => T("Test keyboard", "测试键盘", "キーボードをテスト", "測試鍵盤");
+    public static string TestKeyboardHelp => T("Also tests Tab, the arrows, Space, Enter and Esc, instead of moving around this page.",
+        "同时测试 Tab、方向键、空格、Enter 和 Esc，而不是在此页面中移动。",
+        "Tab、矢印、スペース、Enter、Escも、このページを移動せずにテストします。",
+        "同時測試 Tab、方向鍵、空白鍵、Enter 和 Esc，而不是在此頁面中移動。");
+    public static string TestingKeyboard => T("Keys act only as Gizlet controls here. Press Esc to stop.",
+        "这里的按键只作为 Gizlet 按键。按 Esc 停止。",
+        "ここではキーはGizletの操作としてのみ働きます。Escで終了します。",
+        "這裡的按鍵只作為 Gizlet 按鍵。按 Esc 停止。");
+    public static string RestoreDefaults => T("Restore defaults", "恢复默认", "デフォルトに戻す", "恢復預設");
+    public static string Control => T("Control", "控制", "操作", "控制");
+    public static string Keyboard => T("Keyboard", "键盘", "キーボード", "鍵盤");
+    public static string Controller => T("Controller", "手柄", "コントローラー", "手把");
+    public static string PressAKey => T("Press a key", "按下一个键", "キーを押す", "按下一個鍵");
+    public static string PressAButton => T("Press a button", "按下一个按钮", "ボタンを押す", "按下一個按鈕");
+    public static string AddBinding => T("Add", "添加", "追加", "新增");
+    public static string RemoveBinding(string name) => T($"Remove {name}", $"移除 {name}", $"{name}を削除", $"移除 {name}");
+    public static string Stick => T("Stick", "摇杆", "スティック", "搖桿");
+    public static string LeftStick => T("Left stick", "左摇杆", "左スティック", "左搖桿");
+    public static string RightStick => T("Right stick", "右摇杆", "右スティック", "右搖桿");
+    public static string DPad => T("D-pad", "十字键", "十字キー", "十字鍵");
+    public static string Reported => T("Reported", "原始值", "入力値", "原始值");
+    public static string PastDeadZone => T("Past dead zone", "死区后", "デッドゾーン適用後", "死區後");
+    public static string DeadZone => T("Dead zone", "死区", "デッドゾーン", "死區");
+    public static string SpaceKey => T("Space", "空格", "スペース", "空白鍵");
+    public static string LeftKey(string key) => T($"Left {key}", $"左 {key}", $"左 {key}", $"左 {key}");
+    public static string RightKey(string key) => T($"Right {key}", $"右 {key}", $"右 {key}", $"右 {key}");
+    public static string FaceBottom => T("Bottom", "下键", "下ボタン", "下鍵");
+    public static string FaceRight => T("Right", "右键", "右ボタン", "右鍵");
+    public static string FaceLeft => T("Left", "左键", "左ボタン", "左鍵");
+    public static string FaceTop => T("Top", "上键", "上ボタン", "上鍵");
+    public static string BackButton => T("Back", "返回键", "バック", "返回鍵");
+    public static string HomeButton => T("Home", "主页键", "ホーム", "主頁鍵");
+    public static string StartButton => T("Start", "开始键", "スタート", "開始鍵");
+    public static string LeftStickPress => T("L stick press", "按下左摇杆", "左スティック押し込み", "按下左搖桿");
+    public static string RightStickPress => T("R stick press", "按下右摇杆", "右スティック押し込み", "按下右搖桿");
+    public static string ControllersSaveFailed => T("The controller settings could not be saved.", "无法保存控制器设置。", "コントローラー設定を保存できません。", "無法保存控制器設定。");
+
     // Launcher update
     public static string NewLauncher(string version) => T($"Gizlet Launcher {version} is available", $"Gizlet 启动器 {version} 已发布", $"Gizletランチャー {version}が利用できます", $"Gizlet 啟動器 {version} 已發佈");
     public static string InstallUpdate => T("Update and restart", "更新并重启", "更新して再起動", "更新並重啓");

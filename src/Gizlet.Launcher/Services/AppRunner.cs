@@ -10,7 +10,8 @@ namespace Gizlet.Launcher.Services;
 /// <summary>
 /// Starts installed apps as gizlet/os's launcher does: the app's folder as the working directory,
 /// and <c>GIZLET_APP_ID</c>, <c>GIZLET_APP_DIR</c>, <c>GIZLET_SAVE_DIR</c> (its folder in the current
-/// profile), <c>GIZLET_LANG</c> and <c>GIZLET_SWAP_AB</c>.
+/// profile), <c>GIZLET_LANG</c> and <c>GIZLET_SWAP_AB</c>, with <c>GIZLET_INPUT_CONFIG</c> when the
+/// profile has its own key and controller mapping.
 /// </summary>
 sealed class AppRunner
 {
@@ -42,7 +43,7 @@ sealed class AppRunner
             return;
         }
         var saves = launcher.Profiles.SaveDirectory(launcher.Profile.Id, app.Id);
-        var start = AppLaunch.StartInfo(app, launcher.Profile.Id, saves, S.Language);
+        var start = AppLaunch.StartInfo(app, launcher.Profile.Id, saves, S.Language, launcher.Profiles.InputConfigPath(launcher.Profile.Id));
         if (running.TryRemove(app.Id, out var old)) old.Dispose();
         running[app.Id] = AppJob.Start(start);
         launcher.ChangeSettings(s => s with { Recent = [app.Id, .. s.Recent.Where(r => r != app.Id).Take(49)] }, rebuild: false);

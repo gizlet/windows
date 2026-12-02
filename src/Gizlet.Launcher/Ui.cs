@@ -21,7 +21,7 @@ static class Ui
     /// theme of the window it is shown in and change with it. A theme brush cannot be read from the
     /// application's resources in code.
     /// </summary>
-    static T Themed<T>(string element, string brushes) where T : DependencyObject =>
+    internal static T Themed<T>(string element, string brushes) where T : DependencyObject =>
         (T)Microsoft.UI.Xaml.Markup.XamlReader.Load($"<{element} {Presentation} {brushes} />");
 
     public static TextBlock Text(string text, string style = "BodyTextBlockStyle", bool wrap = true) => new()
