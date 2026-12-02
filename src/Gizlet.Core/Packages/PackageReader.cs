@@ -98,7 +98,13 @@ public static class PackageReader
                 filled = entryFile.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
             }
             var found = PortableExecutable.Machine(head.AsSpan(0, filled));
-            if (found != machine)
+            if (manifest.Entry.EndsWith(".wasm", StringComparison.Ordinal))
+            {
+                if (!head.AsSpan(0, filled).StartsWith((ReadOnlySpan<byte>)[0, 97, 115, 109, 1, 0, 0, 0]) ||
+                    new FileInfo(PackagePath.Resolve(directory, manifest.Entry)).Length > 4 * 1024 * 1024)
+                    throw new GizletException(GizletError.PackageEntryNotExecutable, "Invalid hosted game module");
+            }
+            else if (found != machine)
             {
                 throw new GizletException(GizletError.PackageEntryNotExecutable,
                     found is null ? $"{manifest.Entry} is not a Windows executable" : $"{manifest.Entry} is for machine 0x{found:x4}, not 0x{machine:x4}");

@@ -24,7 +24,7 @@ Set-Content -LiteralPath $marker -Value 'kept'
 $app = Join-Path $env:LOCALAPPDATA 'Programs\Gizlet Launcher'
 $p = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
 if ($p.ExitCode -ne 0) { throw "Installer exited with $($p.ExitCode)" }
-foreach ($exe in 'Gizlet.Launcher.exe', 'Gizlet.FlashHelper.exe') {
+foreach ($exe in 'Gizlet.Launcher.exe', 'Gizlet.FlashHelper.exe', 'gizlet-game-host.exe') {
     if (-not (Test-Path (Join-Path $app $exe))) { throw "$exe was not installed" }
 }
 $p = Start-Process -FilePath (Join-Path $app 'Gizlet.Launcher.exe') -ArgumentList '--smoke' -Wait -PassThru

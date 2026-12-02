@@ -28,6 +28,12 @@ public static class AppLaunch
     {
         ArgumentNullException.ThrowIfNull(app);
         var start = new System.Diagnostics.ProcessStartInfo(app.EntryPath) { WorkingDirectory = app.Directory, UseShellExecute = false };
+        if (app.Manifest.Entry.EndsWith(".wasm", StringComparison.Ordinal))
+        {
+            start.FileName = Path.Combine(AppContext.BaseDirectory, "gizlet-game-host.exe");
+            start.WorkingDirectory = AppContext.BaseDirectory;
+            start.ArgumentList.Add(app.EntryPath);
+        }
         start.Environment.Remove("GIZLET_INPUT_CONFIG");
         foreach (var (name, value) in Environment(app, profileId, saveDirectory, language, inputConfig)) start.Environment[name] = value;
         return start;

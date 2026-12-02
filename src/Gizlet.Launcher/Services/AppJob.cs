@@ -34,7 +34,8 @@ sealed partial class AppJob : IDisposable
                 environment.Append(name).Append('=').Append(value).Append('\0');
             }
             environment.Append('\0');
-            var commandLine = $"\"{start.FileName}\"\0".ToCharArray();
+            var arguments = start.ArgumentList.Select(path => $"\"{path}\"");
+            var commandLine = (string.Join(" ", arguments.Prepend($"\"{start.FileName}\"")) + "\0").ToCharArray();
             var startup = new StartupInfo { Size = (uint)sizeof(StartupInfo) };
             ProcessInformation info;
             fixed (char* line = commandLine)
