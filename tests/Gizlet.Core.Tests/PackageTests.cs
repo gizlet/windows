@@ -18,6 +18,15 @@ public class PackageTests
         Assert.Throws<GizletException>(() => Unpack(package, target)).Error;
 
     [Fact]
+    public void AcceptsHostedModulesAndRejectsRenamedExecutables()
+    {
+        var package = new TestPackage { Entry = "game.wasm" };
+        Assert.Equal(GizletError.PackageEntryNotExecutable, Refused(package));
+        package.Files[package.Entry] = [0, 97, 115, 109, 1, 0, 0, 0];
+        Assert.Equal(package.Entry, Unpack(package).Manifest.Entry);
+    }
+
+    [Fact]
     public void UnpacksAValidPackage()
     {
         using var temp = new TempDirectory();

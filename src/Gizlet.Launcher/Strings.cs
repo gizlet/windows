@@ -202,6 +202,7 @@ static class S
     public static string UpdateDownloading => T("Downloading the update…", "正在下载更新…", "更新をダウンロード中…", "正在下載更新…");
     public static string UpdateVerifying => T("Checking the update's signature…", "正在验证更新签名…", "更新の署名を検証中…", "正在驗證更新簽名…");
     public static string UpdateWaitsForFlash => T("The update installs when the card is written.", "写卡完成后再安装更新。", "カードへの書き込みが終わると更新をインストールします。", "寫卡完成後再安裝更新。");
+    public static string UpdateWaitsForApps => T("Close your running Gizlet apps to install the update.", "关闭正在运行的 Gizlet 应用后即可安装更新。", "更新するには実行中の Gizlet アプリを閉じてください。", "關閉正在執行的 Gizlet 應用程式後即可安裝更新。");
     public static string UpdateFailed(string why) => T($"The update could not be installed: {why}. This version keeps working.", $"更新未能安装：{why}。当前版本仍可正常使用。", $"更新をインストールできませんでした：{why}。現在のバージョンは引き続き使用できます。", $"更新未能安裝：{why}。目前版本仍可正常使用。");
     public static string UpdateUnsigned => T("the installer is not signed by Gizlet", "安装程序没有 Gizlet 的签名", "インストーラーにはGizletの署名がありません", "安裝程式沒有 Gizlet 的簽名");
     public static string UpdateDevBuild => T("this is a development build", "这是开发版本", "開発ビルドです", "這是開發版本");

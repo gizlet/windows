@@ -1,0 +1,14 @@
+<Project>
+  <PropertyGroup Condition="'$(OS)' == 'Windows_NT' And ('$(MSBuildProjectName)' == 'Gizlet.Launcher' Or '$(MSBuildProjectName)' == 'Gizlet.StoreCheck')">
+    <GizletGameHostDir>$(MSBuildProjectDirectory)\$(BaseIntermediateOutputPath)hosted-input-v0.1.0</GizletGameHostDir>
+    <GizletGameHost>$(GizletGameHostDir)\gizlet-game-host.exe</GizletGameHost>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(GizletGameHost)' != ''">
+    <Content Include="$(GizletGameHost)" Link="gizlet-game-host.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="FetchGizletGameHost" BeforeTargets="PrepareForBuild" Condition="'$(GizletGameHost)' != ''">
+    <MakeDir Directories="$(GizletGameHostDir)" />
+    <DownloadFile Condition="!Exists('$(GizletGameHost)')" SourceUrl="https://github.com/gizlet/skill/releases/download/hosted-input-v0.1.0/gizlet-game-host.exe" DestinationFolder="$(GizletGameHostDir)" DestinationFileName="gizlet-game-host.exe" Retries="3" />
+    <VerifyFileHash File="$(GizletGameHost)" Algorithm="SHA256" Hash="A3A7590E80BEBCEE5005F48EA1B75C7AE34C9E905F2EA29F500CE5575FEA5301" />
+  </Target>
+</Project>

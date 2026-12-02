@@ -7,7 +7,7 @@ using Microsoft.UI.Dispatching;
 
 namespace Gizlet.Launcher.Services;
 
-public enum UpdateState { Idle, Checking, Available, Downloading, Verifying, WaitingForFlash, Installing, Failed }
+public enum UpdateState { Idle, Checking, Available, Downloading, Verifying, WaitingForFlash, WaitingForGames, Installing, Failed }
 
 /// <summary>
 /// Updates of the Launcher itself. It checks the signed manifest at start and every 120 seconds
@@ -107,10 +107,11 @@ sealed class LauncherUpdates
             }
             if (!await UpdateChecker.MatchesAsync(locked, update.Installer)) throw new GizletException(GizletError.UpdateDownloadMismatch, installer);
 
-            if (launcher.Flash.Busy)
+            while (launcher.Flash.Busy || launcher.Runner.AnyRunning)
             {
-                Set(UpdateState.WaitingForFlash);
-                while (launcher.Flash.Busy) await Task.Delay(1000);
+                var waiting = launcher.Flash.Busy ? UpdateState.WaitingForFlash : UpdateState.WaitingForGames;
+                if (State != waiting) Set(waiting);
+                await Task.Delay(1000);
             }
             Set(UpdateState.Installing);
             Process.Start(new ProcessStartInfo(installer)

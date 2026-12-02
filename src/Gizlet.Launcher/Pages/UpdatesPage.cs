@@ -111,6 +111,7 @@ sealed class LauncherUpdateCard : UserControl
             UpdateState.Downloading => $"{S.UpdateDownloading} {updates.Progress:P0}",
             UpdateState.Verifying or UpdateState.Installing => S.UpdateVerifying,
             UpdateState.WaitingForFlash => S.UpdateWaitsForFlash,
+            UpdateState.WaitingForGames => S.UpdateWaitsForApps,
             _ when updates.LastCheckFailed => S.UpdateCheckFailed,
             _ when updates.CheckedAt is not null => S.UpToDate,
             _ => "",

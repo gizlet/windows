@@ -254,9 +254,9 @@ sealed partial class MainWindow : Window
                 updateBar.Message = "";
                 updateBar.IsOpen = true;
                 break;
-            case UpdateState.WaitingForFlash:
+            case UpdateState.WaitingForFlash or UpdateState.WaitingForGames:
                 updateBar.Severity = InfoBarSeverity.Warning;
-                updateBar.Title = S.UpdateWaitsForFlash;
+                updateBar.Title = updates.State == UpdateState.WaitingForFlash ? S.UpdateWaitsForFlash : S.UpdateWaitsForApps;
                 updateBar.Message = "";
                 updateBar.IsOpen = true;
                 break;
