@@ -6,6 +6,7 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Shapes;
 
@@ -13,11 +14,12 @@ namespace Gizlet.Launcher.Pages;
 
 /// <summary>
 /// Settings → Controllers: which keys and controller buttons act as each Gizlet control in the apps the profile
-/// opens, with a live test of the keyboard, controllers, sticks and triggers. While the page is shown, the keys the
-/// mapping covers are tested instead of moving the focus; Ctrl shortcuts still work.
+/// opens, with a live test of the keyboard, controllers, sticks and triggers. Keys still move the focus unless a
+/// binding is being captured or the keyboard test is on; Ctrl shortcuts always work, and Esc ends the keyboard test.
 /// </summary>
 sealed class ControllersPage : LauncherPage
 {
+    const double Narrow = 800;
     static readonly HashSet<string> Nothing = new(StringComparer.Ordinal);
     readonly Gamepads gamepads = new();
     readonly HashSet<string> keysHeld = new(StringComparer.Ordinal);
@@ -26,14 +28,20 @@ sealed class ControllersPage : LauncherPage
     readonly KeyEventHandler keyUp;
     readonly StackPanel rows = new() { Spacing = 2 };
     readonly TextBlock devices = Ui.Text("");
+    readonly ToggleButton testKeys = new() { Content = S.TestKeyboard };
+    readonly TextBlock testKeysHelp = Ui.Secondary(S.TestKeyboardHelp);
     readonly InfoBar status = new() { IsClosable = true, Severity = InfoBarSeverity.Error };
     readonly Button restore;
     readonly List<BindingRow> bindingRows = [];
     readonly StickTest[] sticks;
     readonly TriggerTest[] triggers;
+    readonly Grid body = new();
+    readonly Border bindings;
+    readonly WrapPanel tests = new(20);
     IReadOnlyList<Gamepads.Connected> pads = [];
     (bool Key, int Target)? capture;
     HashSet<string> positionsAtCapture = new(StringComparer.Ordinal);
+    bool escapeEndsTest;
 
     public ControllersPage(Services.Launcher launcher) : base(launcher)
     {
@@ -52,19 +60,34 @@ sealed class ControllersPage : LauncherPage
         sticks = [new StickTest(S.LeftStick, value => Change(mapping => mapping.SetDeadzone(0, value))),
                   new StickTest(S.RightStick, value => Change(mapping => mapping.SetDeadzone(1, value)))];
         triggers = [new TriggerTest("L2"), new TriggerTest("R2")];
-        var tests = Ui.Stack(20, sticks[0].View, sticks[1].View, triggers[0].View, triggers[1].View);
-        tests.Width = 280;
+        foreach (var test in new FrameworkElement[] { sticks[0].View, sticks[1].View, Ui.Stack(20, triggers[0].View, triggers[1].View) })
+        {
+            test.Width = 280;
+            tests.Children.Add(test);
+        }
+        testKeys.Checked += (_, _) => ShowKeyTest();
+        testKeys.Unchecked += (_, _) => ShowKeyTest();
+        testKeysHelp.VerticalAlignment = VerticalAlignment.Center;
+        var keyTest = new Grid { ColumnSpacing = 12 };
+        keyTest.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        keyTest.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        keyTest.Children.Add(testKeys);
+        Grid.SetColumn(testKeysHelp, 1);
+        keyTest.Children.Add(testKeysHelp);
 
         var columns = new Grid { ColumnSpacing = 8, Padding = new Thickness(8, 0, 8, 6) };
         AddColumns(columns, Ui.Strong(S.Control), Ui.Strong(S.Keyboard), Ui.Strong(S.Controller));
-        var body = new Grid { ColumnSpacing = 24 };
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        body.Children.Add(Ui.Card(Ui.Stack(0, columns, rows), 8));
-        Grid.SetColumn(tests, 1);
+        body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        bindings = Ui.Card(Ui.Stack(0, columns, rows), 8);
+        body.Children.Add(bindings);
         body.Children.Add(tests);
+        body.SizeChanged += (_, e) => Arrange(e.NewSize.Width < Narrow);
+        Arrange(false);
 
-        Content = Ui.Page(Ui.Stack(16, header, Ui.Secondary(S.ControllersHelp, "BodyTextBlockStyle"), devices, status, body));
+        Content = Ui.Page(Ui.Stack(16, header, Ui.Secondary(S.ControllersHelp, "BodyTextBlockStyle"), devices, keyTest, status, body));
         timer = DispatcherQueue.CreateTimer();
         timer.Interval = TimeSpan.FromMilliseconds(16);
         timer.Tick += (_, _) => Tick();
@@ -90,6 +113,27 @@ sealed class ControllersPage : LauncherPage
         gamepads.Stop();
         keysHeld.Clear();
         capture = null;
+        testKeys.IsChecked = false;
+        escapeEndsTest = false;
+    }
+
+    /// <summary>Puts the stick and trigger tests beside the bindings, or below them when the page is narrow.</summary>
+    void Arrange(bool narrow)
+    {
+        body.ColumnSpacing = narrow ? 0 : 24;
+        body.RowSpacing = narrow ? 24 : 0;
+        body.ColumnDefinitions[1].Width = narrow ? new GridLength(0) : GridLength.Auto;
+        Grid.SetColumn(tests, narrow ? 0 : 1);
+        Grid.SetRow(tests, narrow ? 1 : 0);
+        tests.Width = narrow ? double.NaN : 280;
+    }
+
+    bool TestingKeys => testKeys.IsChecked == true;
+
+    void ShowKeyTest()
+    {
+        testKeysHelp.Text = TestingKeys ? S.TestingKeyboard : S.TestKeyboardHelp;
+        if (!TestingKeys) escapeEndsTest = false;
     }
 
     void OnActivated(object sender, WindowActivatedEventArgs e)
@@ -104,8 +148,9 @@ sealed class ControllersPage : LauncherPage
     {
         var key = InputMapping.KeyForScanCode(e.KeyStatus.ScanCode, e.KeyStatus.IsExtendedKey);
         if (key is null || (key is not ("ControlLeft" or "ControlRight") && ControlHeld())) return;
-        e.Handled = true;
+        if (TestingKeys || capture is { Key: true }) e.Handled = true;
         if (e.KeyStatus.WasKeyDown) return;
+        if (key == "Escape" && TestingKeys && capture is null) escapeEndsTest = true;
         keysHeld.Add(key);
         if (capture is { Key: true } wanted)
         {
@@ -118,7 +163,14 @@ sealed class ControllersPage : LauncherPage
     {
         if (InputMapping.KeyForScanCode(e.KeyStatus.ScanCode, e.KeyStatus.IsExtendedKey) is not { } key) return;
         keysHeld.Remove(key);
-        if (key is "ControlLeft" or "ControlRight" || !ControlHeld()) e.Handled = true;
+        if (key == "Escape" && escapeEndsTest)
+        {
+            escapeEndsTest = false;
+            testKeys.IsChecked = false;
+            e.Handled = true;
+            return;
+        }
+        if ((TestingKeys || capture is { Key: true }) && (key is "ControlLeft" or "ControlRight" || !ControlHeld())) e.Handled = true;
     }
 
     /// <summary>The positions held on any controller, the triggers past half-way among them.</summary>
@@ -307,14 +359,14 @@ sealed class ControllersPage : LauncherPage
             Target = target;
             dot.Width = dot.Height = 8;
             var grid = new Grid { ColumnSpacing = 8, Padding = new Thickness(8, 4, 8, 4) };
-            var keys = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+            var keys = new WrapPanel(4);
             foreach (var key in mapping.KeysFor(target)) keys.Children.Add(Chip(KeyName(key), () => unbindKey(key), keyLights, key));
             addKey = AddButton(() => toggleCapture(true, target));
             keys.Children.Add(addKey);
             UIElement controller;
             if (target < InputMapping.ButtonCount)
             {
-                var positions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+                var positions = new WrapPanel(4);
                 foreach (var position in mapping.PositionsFor(target)) positions.Children.Add(Chip(PositionName(position), () => unbindPosition(position), positionLights, position));
                 addPosition = AddButton(() => toggleCapture(false, target));
                 positions.Children.Add(addPosition);
@@ -324,7 +376,9 @@ sealed class ControllersPage : LauncherPage
             {
                 controller = Ui.Secondary(S.Stick, "BodyTextBlockStyle");
             }
-            AddColumns(grid, Ui.Row(8, dot, Ui.Text(label)), keys, controller);
+            var name = Ui.Row(8, dot, Ui.Text(label));
+            name.VerticalAlignment = VerticalAlignment.Center;
+            AddColumns(grid, name, keys, controller);
             highlight.CornerRadius = new CornerRadius(6);
             View = new Grid();
             View.Children.Add(highlight);
@@ -462,6 +516,47 @@ sealed class ControllersPage : LauncherPage
         {
             bar.Value = Math.Clamp(pulled, 0, 1);
             value.Text = pulled.ToString("0.00", CultureInfo.InvariantCulture);
+        }
+    }
+
+    /// <summary>Lays its children out left to right, starting a new line when the next one does not fit.</summary>
+    sealed class WrapPanel(double spacing) : Panel
+    {
+        protected override global::Windows.Foundation.Size MeasureOverride(global::Windows.Foundation.Size available)
+        {
+            double x = 0, y = 0, line = 0, width = 0;
+            foreach (var child in Children)
+            {
+                child.Measure(new global::Windows.Foundation.Size(available.Width, double.PositiveInfinity));
+                var size = child.DesiredSize;
+                if (x > 0 && x + size.Width > available.Width)
+                {
+                    y += line + spacing;
+                    x = line = 0;
+                }
+                width = Math.Max(width, x + size.Width);
+                x += size.Width + spacing;
+                line = Math.Max(line, size.Height);
+            }
+            return new global::Windows.Foundation.Size(width, y + line);
+        }
+
+        protected override global::Windows.Foundation.Size ArrangeOverride(global::Windows.Foundation.Size final)
+        {
+            double x = 0, y = 0, line = 0;
+            foreach (var child in Children)
+            {
+                var size = child.DesiredSize;
+                if (x > 0 && x + size.Width > final.Width)
+                {
+                    y += line + spacing;
+                    x = line = 0;
+                }
+                child.Arrange(new global::Windows.Foundation.Rect(x, y, size.Width, size.Height));
+                x += size.Width + spacing;
+                line = Math.Max(line, size.Height);
+            }
+            return final;
         }
     }
 }

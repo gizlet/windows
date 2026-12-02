@@ -157,6 +157,15 @@ static class S
         "コントローラーが接続されていません。USBかBluetoothで接続するとテストできます。キーを押すとキーボードをテストできます。",
         "沒有連接手把。用 USB 或藍牙連接後即可測試；按鍵盤上的鍵可以測試鍵盤。");
     public static string ConnectedControllers(string names) => T($"Connected: {names}", $"已连接：{names}", $"接続中：{names}", $"已連接：{names}");
+    public static string TestKeyboard => T("Test keyboard", "测试键盘", "キーボードをテスト", "測試鍵盤");
+    public static string TestKeyboardHelp => T("Also tests Tab, the arrows, Space, Enter and Esc, instead of moving around this page.",
+        "同时测试 Tab、方向键、空格、Enter 和 Esc，而不是在此页面中移动。",
+        "Tab、矢印、スペース、Enter、Escも、このページを移動せずにテストします。",
+        "同時測試 Tab、方向鍵、空白鍵、Enter 和 Esc，而不是在此頁面中移動。");
+    public static string TestingKeyboard => T("Keys act only as Gizlet controls here. Press Esc to stop.",
+        "这里的按键只作为 Gizlet 按键。按 Esc 停止。",
+        "ここではキーはGizletの操作としてのみ働きます。Escで終了します。",
+        "這裡的按鍵只作為 Gizlet 按鍵。按 Esc 停止。");
     public static string RestoreDefaults => T("Restore defaults", "恢复默认", "デフォルトに戻す", "恢復預設");
     public static string Control => T("Control", "控制", "操作", "控制");
     public static string Keyboard => T("Keyboard", "键盘", "キーボード", "鍵盤");
