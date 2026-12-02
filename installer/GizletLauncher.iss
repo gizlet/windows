@@ -57,7 +57,8 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 ShowLanguageDialog=auto
-CloseApplications=no
+CloseApplications=yes
+CloseApplicationsFilter=gizlet-game-host.exe
 SetupMutex=GizletLauncherSetup
 #ifdef Sign
 SignTool=sign
