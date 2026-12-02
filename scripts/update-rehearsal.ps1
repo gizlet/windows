@@ -86,7 +86,7 @@ try {
     Check ($p.ExitCode -eq 0) "installs $(Split-Path -Leaf $Old)"
     $oldVersion = Installed-Version
     Check-Signature "the installed Launcher $oldVersion"
-    dotnet run --project tools/Gizlet.StoreCheck --configuration Release -- --query prince --id io.gizlet.littleprince --prefix $prefix --install-only
+    dotnet run --project tools/Gizlet.StoreCheck --configuration Release -- --query prince --id io.github.li3g.littleprince --prefix $prefix --install-only
     Check ($LASTEXITCODE -eq 0) 'installs The Little Prince from the Store into the Launcher''s data, with profiles A and B'
     $before = @{
         Profiles = @(Get-ChildItem (Join-Path $prefix 'profiles') -Directory | Where-Object { $_.Name -notlike '.*' } | ForEach-Object Name | Sort-Object)
@@ -164,8 +164,8 @@ try {
     }
     $save = Get-ChildItem (Join-Path $prefix 'profiles') -Recurse -Filter 'rehearsal-save.txt' | Select-Object -First 1
     Check ($save -and (Get-Content $save.FullName) -eq 'kept') 'the save is kept'
-    Check (Test-Path (Join-Path $prefix 'device/apps/io.gizlet.littleprince/manifest.json')) 'the installed app is kept'
-    Check ((Get-Content -Raw (Join-Path $prefix 'device/store/origins.json')) -match 'github.com/gizlet/little-prince') 'and still updates from its repository'
+    Check (Test-Path (Join-Path $prefix 'device/apps/io.github.li3g.littleprince/manifest.json')) 'the installed app is kept'
+    Check ((Get-Content -Raw (Join-Path $prefix 'device/store/origins.json')) -match 'github.com/li3g/little-prince') 'and still updates from its repository'
     Step 'Update rehearsal passed'
 } finally {
     Show-Log

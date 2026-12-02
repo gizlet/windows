@@ -3,7 +3,7 @@
 // let it save, then check that the saves and favourites are profile A's alone and survive an
 // uninstall and a reinstall.
 //
-//   Gizlet.StoreCheck --query prince --id io.gizlet.littleprince [--lang en|zh-CN] [--gl DIR] [--env NAME=VALUE ...]
+//   Gizlet.StoreCheck --query prince --id io.github.li3g.littleprince [--lang en|zh-CN] [--gl DIR] [--env NAME=VALUE ...]
 //
 // --gl copies the OpenGL DLLs in DIR (Mesa's llvmpipe on GPU-less CI runners) next to the app's
 // entry; --env adds variables for the app, such as a scripted replay.
