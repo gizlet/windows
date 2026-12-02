@@ -12,6 +12,13 @@ sealed partial class TrayIcon : IDisposable
     const uint CallbackMessage = 0x8075;
     const uint IconSelected = 0x0400;
     const uint IconKeyboardSelected = 0x0401;
+    const uint ContextMenu = 0x007b;
+    const uint CloseWindow = 0x0010;
+    const uint MenuSeparator = 0x0800;
+    const uint TrackRightButton = 0x0002;
+    const uint TrackReturnCommand = 0x0100;
+    const uint OpenCommand = 1;
+    const uint QuitCommand = 2;
     const uint NotifyMessageIconAndTip = 0x0001 | 0x0002 | 0x0004 | 0x0080;
     const uint ImageIcon = 1;
     const int SmallIconWidth = 49;
@@ -56,14 +63,43 @@ sealed partial class TrayIcon : IDisposable
 
     nint HandleMessage(nint handle, uint message, nuint wParam, nint lParam, nuint subclassId, nuint referenceData)
     {
-        if (message == CallbackMessage && ((uint)lParam & 0xffff) is IconSelected or IconKeyboardSelected)
+        if (message == CallbackMessage)
         {
-            activate();
-            return 0;
+            switch ((uint)lParam & 0xffff)
+            {
+                case IconSelected:
+                case IconKeyboardSelected:
+                    activate();
+                    return 0;
+                case ContextMenu:
+                    ShowMenu(unchecked((short)wParam), unchecked((short)(wParam >> 16)));
+                    return 0;
+            }
         }
         if (message == taskbarCreated && taskbarCreated != 0) Register();
         if (message == WindowDestroyed) Dispose();
         return DefSubclassProc(handle, message, wParam, lParam);
+    }
+
+    void ShowMenu(int x, int y)
+    {
+        var menu = CreatePopupMenu();
+        if (menu == 0) return;
+        try
+        {
+            if (!AppendMenu(menu, 0, OpenCommand, S.OpenLauncher) ||
+                !AppendMenu(menu, MenuSeparator, 0, null) ||
+                !AppendMenu(menu, 0, QuitCommand, S.QuitLauncher)) return;
+            SetForegroundWindow(windowHandle);
+            var command = TrackPopupMenu(menu, TrackReturnCommand | TrackRightButton, x, y, 0, windowHandle, 0);
+            PostMessage(windowHandle, 0, 0, 0);
+            if (command == OpenCommand) activate();
+            if (command == QuitCommand) PostMessage(windowHandle, CloseWindow, 0, 0);
+        }
+        finally
+        {
+            DestroyMenu(menu);
+        }
     }
 
     public void Dispose()
@@ -111,6 +147,28 @@ sealed partial class TrayIcon : IDisposable
 
     [LibraryImport("user32.dll")]
     private static partial int GetSystemMetrics(int index);
+
+    [LibraryImport("user32.dll")]
+    private static partial nint CreatePopupMenu();
+
+    [LibraryImport("user32.dll", EntryPoint = "AppendMenuW", StringMarshalling = StringMarshalling.Utf16)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool AppendMenu(nint menu, uint flags, nuint command, string? text);
+
+    [LibraryImport("user32.dll")]
+    private static partial uint TrackPopupMenu(nint menu, uint flags, int x, int y, int reserved, nint window, nint rect);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool DestroyMenu(nint menu);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SetForegroundWindow(nint window);
+
+    [LibraryImport("user32.dll", EntryPoint = "PostMessageW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool PostMessage(nint window, uint message, nuint wParam, nint lParam);
 
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
