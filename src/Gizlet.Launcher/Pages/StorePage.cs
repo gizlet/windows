@@ -15,7 +15,7 @@ namespace Gizlet.Launcher.Pages;
 /// </summary>
 sealed class StorePage : LauncherPage
 {
-    readonly AutoSuggestBox search = new() { QueryIcon = new SymbolIcon(Symbol.Find), MinWidth = 320 };
+    readonly AutoSuggestBox search = new() { QueryIcon = new SymbolIcon(Symbol.Find) };
     readonly Grid content = new();
     readonly InfoBar status = new() { IsClosable = true };
     CancellationTokenSource? loading;
@@ -42,7 +42,7 @@ sealed class StorePage : LauncherPage
         };
         var header = new Grid { ColumnSpacing = 16 };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MaxWidth = 320 });
         header.Children.Add(Ui.Title(S.Store));
         Grid.SetColumn(search, 1);
         header.Children.Add(search);
@@ -215,19 +215,31 @@ sealed class StorePage : LauncherPage
     {
         var name = gizlet.NameIn(S.Language);
         var grid = new Grid { ColumnSpacing = 24 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var text = Ui.Stack(8, Ui.Title(name), Ui.Text(gizlet.DescriptionIn(S.Language) ?? ""), Ui.Row(8, StateButton(gizlet)));
+        text.VerticalAlignment = VerticalAlignment.Center;
         if (gizlet.CoverUrl is { } cover)
         {
-            grid.Children.Add(new Border
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var art = new Border
             {
                 CornerRadius = new CornerRadius(6),
                 Child = new Image { Source = new BitmapImage(cover) { DecodePixelWidth = 960 }, Stretch = Stretch.UniformToFill, MaxHeight = 280 },
-            });
+            };
+            grid.Children.Add(art);
+            Grid.SetColumn(text, 1);
+            grid.SizeChanged += (_, args) =>
+            {
+                var stacked = args.NewSize.Width < 600;
+                Grid.SetColumnSpan(art, stacked ? 2 : 1);
+                Grid.SetRow(text, stacked ? 1 : 0);
+                Grid.SetColumn(text, stacked ? 0 : 1);
+                Grid.SetColumnSpan(text, stacked ? 2 : 1);
+                grid.RowSpacing = stacked ? 16 : 0;
+            };
         }
-        var text = Ui.Stack(8, Ui.Title(name), Ui.Text(gizlet.DescriptionIn(S.Language) ?? ""), Ui.Row(8, StateButton(gizlet)));
-        text.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetColumn(text, 1);
         grid.Children.Add(text);
         return Clickable(Ui.Card(grid, 16), gizlet);
     }
