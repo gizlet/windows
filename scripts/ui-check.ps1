@@ -12,6 +12,7 @@ Add-Type -Namespace Gizlet -Name Win -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
 [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
 [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out RECT rect);
+[DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr window, int x, int y, int width, int height, bool repaint);
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 public struct RECT { public int Left, Top, Right, Bottom; }
 '@
@@ -97,6 +98,13 @@ try {
     $running = Open-Launcher
     Snap $running '1-apps'
     Press $running '^2' 10; Snap $running '2-store'
+    $storeWindow = Window $running
+    $storeRect = New-Object Gizlet.Win+RECT
+    if (-not [Gizlet.Win]::GetWindowRect($storeWindow, [ref]$storeRect)) { throw 'Cannot read the Store window bounds' }
+    $storeHeight = $storeRect.Bottom - $storeRect.Top
+    if (-not [Gizlet.Win]::MoveWindow($storeWindow, $storeRect.Left, $storeRect.Top, 720, $storeHeight, $true)) { throw 'Cannot narrow the Store window' }
+    Snap $running '2-store-narrow'
+    if (-not [Gizlet.Win]::MoveWindow($storeWindow, $storeRect.Left, $storeRect.Top, ($storeRect.Right - $storeRect.Left), $storeHeight, $true)) { throw 'Cannot restore the Store window' }
     Press $running '^3' 6; Snap $running '3-flash'
     Press $running '^4' 4; Snap $running '4-logs'
     Press $running '^5' 4; Snap $running 'updates'
