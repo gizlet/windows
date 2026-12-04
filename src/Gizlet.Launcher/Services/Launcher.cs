@@ -214,7 +214,7 @@ sealed class Launcher : IDisposable
         {
             OnSiteChanged();
         }
-        else if (!string.Equals(Store.Site.Mirrors.RawText, Sites.Current.Mirrors.RawText, StringComparison.Ordinal))
+        else if (!string.Equals(Store.Site.Mirrors.Text, Sites.Current.Mirrors.Text, StringComparison.Ordinal))
         {
             Store = new StoreClient(Http, Target, Sites.Current);
         }
@@ -224,7 +224,7 @@ sealed class Launcher : IDisposable
     {
         var current = Sites.Current;
         if (string.Equals(Store.Site.OriginText, current.OriginText, StringComparison.Ordinal)
-            && !string.Equals(Store.Site.Mirrors.RawText, current.Mirrors.RawText, StringComparison.Ordinal))
+            && !string.Equals(Store.Site.Mirrors.Text, current.Mirrors.Text, StringComparison.Ordinal))
         {
             Store = new StoreClient(Http, Target, current);
         }
@@ -236,7 +236,7 @@ sealed class Launcher : IDisposable
         var current = Sites.Current;
         if (string.Equals(Store.Site.OriginText, current.OriginText, StringComparison.Ordinal))
         {
-            if (!string.Equals(Store.Site.Mirrors.RawText, current.Mirrors.RawText, StringComparison.Ordinal))
+            if (!string.Equals(Store.Site.Mirrors.Text, current.Mirrors.Text, StringComparison.Ordinal))
             {
                 Store = new StoreClient(Http, Target, current);
             }
