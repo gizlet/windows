@@ -95,7 +95,7 @@ Write-Host "Helper SHA-256: $helperSha256"
 
 Sign (Join-Path $publish 'Gizlet.Launcher.exe')
 $gameHost = Join-Path $publish 'gizlet-game-host.exe'
-if ((Get-FileHash -Algorithm SHA256 -LiteralPath $gameHost).Hash -ne 'A3A7590E80BEBCEE5005F48EA1B75C7AE34C9E905F2EA29F500CE5575FEA5301') {
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $gameHost).Hash -ne '0A3F808A59F7099A8FB6CE12EB5818A7145BFE6DC99D232735FE2A5D072EB9BF') {
     throw 'The Gizlet game host checksum does not match'
 }
 Sign $gameHost

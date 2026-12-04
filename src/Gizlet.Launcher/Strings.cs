@@ -157,10 +157,10 @@ static class S
     public static string DefaultControls => T("Default keys and buttons", "默认按键", "デフォルトのキーとボタン", "預設按鍵");
     public static string CustomControls => T("Custom keys and buttons", "自定义按键", "カスタムのキーとボタン", "自訂按鍵");
     public static string SetUpControllers => T("Set up and test", "设置和测试", "設定とテスト", "設定和測試");
-    public static string ControllersHelp => T("Apps that support Gizlet's controller settings, such as Models Viewer, use these keys and buttons from the next time they open. Other apps keep their own keys.",
-        "支持 Gizlet 控制器设置的应用（例如 Models Viewer）下次打开时会使用这些按键。其他应用仍使用各自的按键。",
-        "Gizletのコントローラー設定に対応したアプリ（Models Viewerなど）は、次に開いたときからこのキーとボタンを使います。ほかのアプリはそれぞれのキーのままです。",
-        "支援 Gizlet 控制器設定的應用（例如 Models Viewer）下次開啟時會使用這些按鍵。其他應用仍使用各自的按鍵。");
+    public static string ControllersHelp => T("Apps that support Gizlet's controller settings, such as Models Viewer, use these keys and buttons from the next time they open. Other apps keep their own keys. Escape, Tab, the function keys and the modifier keys belong to the system and cannot be bound.",
+        "支持 Gizlet 控制器设置的应用（例如 Models Viewer）下次打开时会使用这些按键。其他应用仍使用各自的按键。Esc、Tab、功能键和修饰键属于系统，不能绑定。",
+        "Gizletのコントローラー設定に対応したアプリ（Models Viewerなど）は、次に開いたときからこのキーとボタンを使います。ほかのアプリはそれぞれのキーのままです。Esc、Tab、ファンクションキー、修飾キーはシステムが使うため割り当てられません。",
+        "支援 Gizlet 控制器設定的應用（例如 Models Viewer）下次開啟時會使用這些按鍵。其他應用仍使用各自的按鍵。Esc、Tab、功能鍵和修飾鍵屬於系統，不能綁定。");
     public static string ControllersUnavailable => T("Controllers cannot be read in this build of the Launcher; the keyboard can still be set up and tested.",
         "这个启动器版本无法读取手柄，键盘仍可设置和测试。", "このランチャーではコントローラーを読み取れません。キーボードは設定とテストができます。", "這個啟動器版本無法讀取手把，鍵盤仍可設定和測試。");
     public static string NoController => T("No controller connected. Connect one by USB or Bluetooth to test it; press keys to test the keyboard.",

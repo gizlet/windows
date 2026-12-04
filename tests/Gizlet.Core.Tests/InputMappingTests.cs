@@ -6,8 +6,8 @@ using Gizlet.Core.Profiles;
 namespace Gizlet.Core.Tests;
 
 /// <summary>
-/// <c>desktop-input-cases.json</c> and <c>desktop-input-default.json</c> are copies of gizlet/skill's
-/// <c>skills/gizlet-dev/assets/desktop-input/</c> files, which every implementation of the mapping runs.
+/// <c>desktop-input-cases.json</c> and <c>desktop-input-default.json</c> are copies of gizlet/device-input's
+/// <c>spec/cases.json</c> and <c>spec/default.json</c>, which every implementation of the mapping runs.
 /// </summary>
 public class InputMappingTests
 {
@@ -20,6 +20,18 @@ public class InputMappingTests
         Assert.True(Math.Abs(expected.X - actual.X) < 1e-4 && Math.Abs(expected.Y - actual.Y) < 1e-4, $"{what}: {actual}, expected {expected}");
 
     [Fact]
+    public void NeverBindsReservedKeys()
+    {
+        var mapping = InputMapping.Defaults();
+        var before = mapping.Render();
+        foreach (var key in new[] { "Escape", "Tab", "F5", "MetaLeft", "ControlLeft" }) Assert.False(mapping.BindKey(key, 4), key);
+        Assert.Equal(before, mapping.Render());
+        Assert.True(mapping.BindKey("KeyL", 12));
+        Assert.Contains("\"select\": [\"KeyO\", \"KeyL\"]", mapping.Render());
+        Assert.DoesNotContain(InputMapping.Reserved, key => InputMapping.Defaults().Render().Contains($"\"{key}\"", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void FollowsTheSharedCases()
     {
         using var document = JsonDocument.Parse(Fixtures.Text("desktop-input-cases.json"));
@@ -27,6 +39,8 @@ public class InputMappingTests
         Assert.True(cases.GetArrayLength() > 20);
         foreach (var test in cases.EnumerateArray())
         {
+            // The Launchers pass GIZLET_SWAP_AB=0: they never swap A and B themselves.
+            if (test.TryGetProperty("swap_ab", out var swap) && swap.ValueKind == JsonValueKind.True) continue;
             var name = test.GetProperty("name").GetString();
             var config = test.GetProperty("config");
             var mapping = config.ValueKind switch
@@ -127,6 +141,8 @@ public class InputMappingTests
         Assert.Equal("ArrowUp", InputMapping.KeyForScanCode(0x48, true));
         Assert.Null(InputMapping.KeyForScanCode(0x48, false));
         Assert.Equal("ControlRight", InputMapping.KeyForScanCode(0x1D, true));
+        Assert.Equal("MetaLeft", InputMapping.KeyForScanCode(0x5B, true));
+        Assert.Equal("F12", InputMapping.KeyForScanCode(0x58, false));
         Assert.Equal(InputMapping.Keys.Order(StringComparer.Ordinal), InputMapping.ScanCodeKeys.Order(StringComparer.Ordinal));
     }
 
