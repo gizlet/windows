@@ -22,6 +22,10 @@ public sealed class DataLayout(string root)
     public string Downloads => Path.Combine(Device, "downloads");
     public string Updates => Path.Combine(Device, "updates");
     public string Images => Path.Combine(Device, "images");
+    public string Settings => Path.Combine(Device, "settings");
+    public string Mirrors => Path.Combine(Settings, "mirrors.txt");
+    public string SiteLocation => Path.Combine(Settings, "site-location.json");
+    public string SitePreferences => Path.Combine(Settings, "site.json");
     public string DeviceSettings => Path.Combine(Device, "settings.json");
     public string Origins => Path.Combine(Store, "origins.json");
     public string Profiles => Path.Combine(Root, "profiles");

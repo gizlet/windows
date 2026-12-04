@@ -1,6 +1,6 @@
 using Gizlet.Core;
 using Gizlet.Core.Profiles;
-using Gizlet.Core.Store;
+using Gizlet.Core.Sites;
 using Gizlet.Launcher.Services;
 using Gizlet.Windows;
 using Microsoft.UI.Xaml;
@@ -9,23 +9,32 @@ using Microsoft.UI.Xaml.Controls;
 namespace Gizlet.Launcher.Pages;
 
 /// <summary>
-/// Profiles, the current profile's language and appearance, Store settings and starting with
-/// Windows. Language and appearance belong to the profile and apply at once.
+/// Profiles, the current profile's language and appearance, Gizlet Site selection, Store downloads
+/// and starting with Windows. Language and appearance belong to the profile and apply at once;
+/// Gizlet Site is shared across every profile.
 /// </summary>
 sealed class SettingsPage : LauncherPage
 {
     readonly StackPanel profiles = new() { Spacing = 4 };
     readonly InfoBar profileStatus = new() { IsClosable = true };
     readonly LauncherUpdateCard launcherCard;
-    readonly TextBox mirrorDomain = new() { MinWidth = 220, MaxLength = 253 };
-    readonly InfoBar mirrorStatus = new() { IsClosable = true };
+    readonly ComboBox regionChoice = new() { MinWidth = 240, MaxWidth = 360 };
+    readonly TextBlock effectiveRegion = Ui.Text("");
+    readonly ComboBox mirrorChoice = new() { MinWidth = 240, MaxWidth = 360 };
+    readonly TextBlock effectiveSite = Ui.Strong("");
+    readonly InfoBar siteStatus = new() { IsClosable = true };
     readonly StackPanel downloadList = new() { Spacing = 8 };
     readonly Dictionary<string, DownloadRow> downloadRows = new(StringComparer.Ordinal);
     readonly TextBlock emptyDownloads = Ui.Secondary(S.NoDownloads);
     readonly TextBlock controlsStatus = Ui.Secondary("");
-    StackPanel mirrorControls = null!;
+    List<SiteChoice> regionOptions = [];
+    List<SiteChoice> mirrorOptions = [];
+    string[] mirrorHosts = [];
+    Button refreshSite = null!;
+    bool updatingSiteUi;
 
     sealed record DownloadRow(StackPanel Container, TextBlock Status, ProgressBar Progress, Button Cancel);
+    sealed record SiteChoice(string? Value, string Label);
 
     public SettingsPage(Services.Launcher launcher) : base(launcher)
     {
@@ -36,22 +45,28 @@ sealed class SettingsPage : LauncherPage
             LanguageSection(),
             AppearanceSection(),
             ControllersSection(),
+            SiteSection(),
             StoreSection(),
             launcherCard,
             SystemSection());
         Content = Ui.Page(page);
         launcher.Profiles.Changed += OnProfilesChanged;
+        launcher.SiteStateChanged += OnSiteStateChanged;
         BuildProfiles();
+        ShowSite();
         ShowDownloads();
     }
 
     void OnProfilesChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(BuildProfiles);
+
+    void OnSiteStateChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(ShowSite);
 
     void OnDownloadsChanged(object? sender, EventArgs e) => ShowDownloads();
 
     public override void Hidden()
     {
         Launcher.Profiles.Changed -= OnProfilesChanged;
+        Launcher.SiteStateChanged -= OnSiteStateChanged;
         Launcher.StoreDownloadsChanged -= OnDownloadsChanged;
     }
 
@@ -59,50 +74,129 @@ sealed class SettingsPage : LauncherPage
     {
         Launcher.Profiles.Changed -= OnProfilesChanged;
         Launcher.Profiles.Changed += OnProfilesChanged;
+        Launcher.SiteStateChanged -= OnSiteStateChanged;
+        Launcher.SiteStateChanged += OnSiteStateChanged;
         Launcher.StoreDownloadsChanged -= OnDownloadsChanged;
         Launcher.StoreDownloadsChanged += OnDownloadsChanged;
         BuildProfiles();
+        ShowSite();
         ShowDownloads();
         ShowControls();
     }
 
-    public override void Refresh() => _ = Launcher.Updates.CheckAsync();
+    public override void Refresh()
+    {
+        _ = Launcher.Updates.CheckAsync();
+        _ = Launcher.RefreshSiteAsync();
+    }
 
     public void ShowLauncherUpdate() => launcherCard.Refresh();
 
-    StackPanel StoreSection()
+    StackPanel SiteSection()
     {
-        mirrorDomain.Header = S.MirrorDomain;
-        mirrorDomain.Text = Launcher.MirrorDomain;
-        mirrorControls = Ui.Stack(8, mirrorDomain, Ui.Row(8,
-            Ui.Button(S.Save, () => SaveMirror(mirrorDomain.Text)),
-            Ui.Button(S.RestoreOfficialSource, () => SaveMirror(StoreMirror.OfficialDomain))));
-        return Ui.Stack(8, Ui.Subtitle(S.Store), Ui.Card(mirrorControls), mirrorStatus,
-            Ui.Strong(S.DownloadCenter), emptyDownloads, downloadList);
+        regionOptions =
+        [
+            new SiteChoice(null, S.SiteRegionAutomatic),
+            .. SiteRegions.All.Select(region => new SiteChoice(region.Code, SiteRegions.Label(region.Code, S.Language))),
+        ];
+        regionChoice.ItemsSource = regionOptions.Select(option => option.Label).ToList();
+        Ui.AutomationName(regionChoice, S.SiteRegion);
+        regionChoice.SelectionChanged += (_, _) =>
+        {
+            if (updatingSiteUi || regionChoice.SelectedIndex < 0 || regionChoice.SelectedIndex >= regionOptions.Count) return;
+            SaveSitePreference(() => Launcher.SetSiteRegion(regionOptions[regionChoice.SelectedIndex].Value));
+        };
+
+        Ui.AutomationName(mirrorChoice, S.SiteOfficialMirror);
+        mirrorChoice.SelectionChanged += (_, _) =>
+        {
+            if (updatingSiteUi || mirrorChoice.SelectedIndex < 0 || mirrorChoice.SelectedIndex >= mirrorOptions.Count) return;
+            SaveSitePreference(() => Launcher.SetSiteMirror(mirrorOptions[mirrorChoice.SelectedIndex].Value));
+        };
+
+        var grid = new Grid { ColumnSpacing = 16, RowSpacing = 12 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MinWidth = 140 });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (var row = 0; row < 4; row++) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        void AddRow(int row, string label, FrameworkElement value)
+        {
+            var title = Ui.Text(label);
+            title.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetRow(title, row);
+            grid.Children.Add(title);
+            value.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetRow(value, row);
+            Grid.SetColumn(value, 1);
+            grid.Children.Add(value);
+        }
+
+        AddRow(0, S.SiteRegion, regionChoice);
+        AddRow(1, S.SiteEffectiveRegion, effectiveRegion);
+        AddRow(2, S.SiteOfficialMirror, mirrorChoice);
+        AddRow(3, S.SiteEffectiveSite, effectiveSite);
+
+        refreshSite = Ui.Button(S.SiteRefresh, () => _ = Launcher.RefreshSiteAsync(), "\uE72C");
+        return Ui.Stack(8,
+            Ui.Subtitle(S.GizletSite),
+            siteStatus,
+            Ui.Card(Ui.Stack(12, grid, refreshSite, Ui.Secondary(S.SiteSharedHelp))));
     }
 
-    void SaveMirror(string value)
+    void SaveSitePreference(Action save)
     {
         try
         {
-            if (StoreMirror.Domain(value) is not { } domain)
-            {
-                mirrorStatus.Severity = InfoBarSeverity.Error;
-                mirrorStatus.Message = S.MirrorInvalid;
-                mirrorStatus.IsOpen = true;
-                return;
-            }
-            Launcher.SetStoreMirror(domain);
-            mirrorDomain.Text = Launcher.MirrorDomain;
-            mirrorStatus.IsOpen = false;
+            save();
+            siteStatus.IsOpen = false;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            mirrorStatus.Severity = InfoBarSeverity.Error;
-            mirrorStatus.Message = S.Error(e);
-            mirrorStatus.IsOpen = true;
+            siteStatus.Severity = InfoBarSeverity.Error;
+            siteStatus.Message = S.Error(e);
+            siteStatus.IsOpen = true;
+            ShowSite();
         }
     }
+
+    void ShowSite()
+    {
+        updatingSiteUi = true;
+        try
+        {
+            var sites = Launcher.Sites;
+            var regionIndex = regionOptions.FindIndex(option => string.Equals(option.Value, sites.Preferences.Region, StringComparison.OrdinalIgnoreCase));
+            regionChoice.SelectedIndex = regionIndex >= 0 ? regionIndex : 0;
+
+            effectiveRegion.Text = sites.EffectiveRegion is { } code
+                ? SiteRegions.Label(code, S.Language)
+                : sites.Refreshing ? S.SiteDetecting : S.SiteUnavailable;
+
+            var hosts = sites.Mirrors.Hosts().ToArray();
+            if (!hosts.SequenceEqual(mirrorHosts, StringComparer.Ordinal))
+            {
+                mirrorHosts = hosts;
+                mirrorOptions =
+                [
+                    new SiteChoice(null, S.SiteMirrorAutomatic),
+                    .. hosts.Select(host => new SiteChoice(host, host)),
+                ];
+                mirrorChoice.ItemsSource = mirrorOptions.Select(option => option.Label).ToList();
+            }
+            var mirrorIndex = mirrorOptions.FindIndex(option => string.Equals(option.Value, sites.Preferences.Mirror, StringComparison.OrdinalIgnoreCase));
+            mirrorChoice.SelectedIndex = mirrorIndex >= 0 ? mirrorIndex : 0;
+
+            effectiveSite.Text = Launcher.Site.DisplayText;
+            refreshSite.IsEnabled = !sites.Refreshing && !sites.Current.IsOverride;
+        }
+        finally
+        {
+            updatingSiteUi = false;
+        }
+    }
+
+    StackPanel StoreSection() =>
+        Ui.Stack(8, Ui.Subtitle(S.Store), Ui.Card(Ui.Stack(8, Ui.Strong(S.DownloadCenter), emptyDownloads, downloadList)));
 
     void ShowDownloads()
     {
@@ -131,14 +225,6 @@ sealed class SettingsPage : LauncherPage
             row.Cancel.IsEnabled = !download.Installing && !download.Cancelling;
         }
         emptyDownloads.Visibility = downloads.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        foreach (var child in mirrorControls.Children)
-        {
-            if (child is Control control) control.IsEnabled = downloads.Length == 0;
-            if (child is StackPanel buttons)
-            {
-                foreach (var button in buttons.Children.OfType<Button>()) button.IsEnabled = downloads.Length == 0;
-            }
-        }
     }
 
     StackPanel ProfilesSection()

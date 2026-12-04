@@ -14,14 +14,29 @@ namespace Gizlet.Launcher.Services;
 /// with what the user confirmed and follows its progress over a named pipe. The helper decides for
 /// itself whether the write may go ahead.
 /// </summary>
-sealed class FlashSession(Launcher launcher)
+sealed class FlashSession
 {
     public const string HelperName = "Gizlet.FlashHelper.exe";
     const int ErrorCancelled = 1223;
 
+    readonly Launcher launcher;
+    readonly SshPublicKey releaseKey = SshPublicKey.Parse(OsImages.ReleaseKey);
+    readonly SemaphoreSlim releaseCheckLock = new(1, 1);
+    CancellationTokenSource? releaseCheckCts;
+    int releaseGeneration;
+    bool releaseCheckStarted;
+
+    public FlashSession(Launcher launcher)
+    {
+        this.launcher = launcher;
+        Images = CreateImages();
+    }
+
+    OsImages CreateImages() => new(launcher.Http, releaseKey, launcher.Layout.Images, launcher.Site);
+
     public bool Busy { get; private set; }
 
-    public OsImages Images { get; } = new(launcher.Http, SshPublicKey.Parse(OsImages.ReleaseKey), launcher.Layout.Images);
+    public OsImages Images { get; private set; }
 
     public IReadOnlyDictionary<string, OsRelease> Releases { get; private set; } = new Dictionary<string, OsRelease>();
     IReadOnlyDictionary<string, CardImage>? cached;
@@ -33,27 +48,61 @@ sealed class FlashSession(Launcher launcher)
     public bool ReleaseCheckFailed { get; private set; }
     public event EventHandler? ReleaseChanged;
 
-    public async Task CheckReleaseAsync()
+    public void ResetForSiteChange()
     {
-        if (CheckingRelease) return;
-        CheckingRelease = true;
+        releaseGeneration++;
+        Images = CreateImages();
+        releaseCheckCts?.Cancel();
+        Releases = new Dictionary<string, OsRelease>();
+        CheckedAt = null;
+        ReleaseCheckFailed = false;
+        CheckingRelease = false;
         ReleaseChanged?.Invoke(this, EventArgs.Empty);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        if (releaseCheckStarted) _ = CheckReleaseAsync(forceAfterReset: true);
+    }
+
+    public Task CheckReleaseAsync() => CheckReleaseAsync(forceAfterReset: false);
+
+    async Task CheckReleaseAsync(bool forceAfterReset)
+    {
+        releaseCheckStarted = true;
+        var targetGeneration = releaseGeneration;
+        if (forceAfterReset) await releaseCheckLock.WaitAsync();
+        else if (!await releaseCheckLock.WaitAsync(0)) return;
+        CancellationTokenSource? timeout = null;
         try
         {
-            Releases = await Images.LatestImagesAsync(timeout.Token);
+            if (targetGeneration != releaseGeneration) return;
+            var images = Images;
+            CheckingRelease = true;
+            ReleaseChanged?.Invoke(this, EventArgs.Empty);
+            timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            releaseCheckCts = timeout;
+            var latest = await images.LatestImagesAsync(timeout.Token);
+            if (targetGeneration != releaseGeneration) return;
+            Releases = latest;
             CheckedAt = DateTimeOffset.Now;
             ReleaseCheckFailed = false;
         }
+        catch (OperationCanceledException) when (targetGeneration != releaseGeneration)
+        {
+        }
         catch (Exception error)
         {
+            if (targetGeneration != releaseGeneration) return;
             ReleaseCheckFailed = true;
             App.Log(new InvalidOperationException("Could not check for Gizlet OS updates.", error));
         }
         finally
         {
-            CheckingRelease = false;
+            if (timeout is not null)
+            {
+                if (ReferenceEquals(releaseCheckCts, timeout)) releaseCheckCts = null;
+                timeout.Dispose();
+            }
+            if (targetGeneration == releaseGeneration) CheckingRelease = false;
             ReleaseChanged?.Invoke(this, EventArgs.Empty);
+            releaseCheckLock.Release();
         }
     }
 
@@ -63,11 +112,13 @@ sealed class FlashSession(Launcher launcher)
     public async Task DownloadAsync(string board)
     {
         if (!HasDownload(board) || !Downloading.Add(board)) return;
+        var images = Images;
+        var release = Releases[board];
         Errors.Remove(board);
         ReleaseChanged?.Invoke(this, EventArgs.Empty);
         try
         {
-            await Images.DownloadAsync(Releases[board]);
+            await images.DownloadAsync(release);
             cached = Images.CachedImages();
         }
         catch (Exception error)

@@ -44,7 +44,7 @@ static class Program
             var library = new Core.Library.AppLibrary(layout, Core.Packages.WindowsTarget.Current);
             _ = library.List();
             _ = new Core.Profiles.ProfileStore(layout).List();
-            _ = Core.Signing.SshPublicKey.Parse(Services.Launcher.UpdateKey);
+            _ = Core.Signing.SshPublicKey.Parse(Core.Updates.UpdateManifest.TrustedKey);
             return File.Exists(Path.Combine(AppContext.BaseDirectory, Services.FlashSession.HelperName)) ? 0 : 3;
         }
         catch (Exception e)

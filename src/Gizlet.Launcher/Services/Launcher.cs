@@ -6,25 +6,15 @@ using Gizlet.Core.Input;
 using Gizlet.Core.Library;
 using Gizlet.Core.Packages;
 using Gizlet.Core.Profiles;
-using Gizlet.Core.Signing;
+using Gizlet.Core.Sites;
 using Gizlet.Core.Store;
-using Gizlet.Core.Updates;
+using Microsoft.UI.Dispatching;
 
 namespace Gizlet.Launcher.Services;
 
 /// <summary>Everything the pages share. Created once, on the UI thread.</summary>
-sealed class Launcher
+sealed class Launcher : IDisposable
 {
-    /// <summary>
-    /// The key <c>windows/update.json</c> must be signed with: the Release workflow's, unless this is
-    /// a rehearsal build given a throwaway one (<c>-p:GizletTestUpdateKey</c>).
-    /// </summary>
-    public static string UpdateKey { get; } =
-        typeof(Launcher).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
-            .FirstOrDefault(a => a.Key == "GizletTestUpdateKey")?.Value is { Length: > 0 } test
-            ? $"ssh-ed25519 {test}"
-            : UpdateManifest.TrustedKey;
-
     /// <summary>Whether this build was made by scripts/package.ps1 (<c>-p:GizletPackaged=true</c>), not a development build.</summary>
     public static bool Packaged { get; } =
         typeof(Launcher).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
@@ -39,6 +29,10 @@ sealed class Launcher
         typeof(Launcher).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
             .FirstOrDefault(a => a.Key == "GizletHelperSha256")?.Value is { Length: > 0 } sha ? sha : null;
 
+    readonly DispatcherQueue dispatcher = DispatcherQueue.GetForCurrentThread();
+    readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    bool started;
+
     public Launcher()
     {
         Layout = DataLayout.Default;
@@ -51,15 +45,15 @@ sealed class Launcher
         Library = new AppLibrary(Layout, Target);
         Library.Clean();
         Profiles = new ProfileStore(Layout);
-        Mirror = new StoreMirror(Layout);
-        var storeApi = Mirror.Api;
-        MirrorDomain = storeApi.Host;
-        Store = new StoreClient(Http, Target, storeApi);
+        Sites = new SiteManager(Layout, Http, watchNetwork: true);
+        Store = new StoreClient(Http, Target, Sites.Current);
         Runner = new AppRunner(this);
         _ = Task.Run(Runner.Rediscover);
         AppUpdates = new AppUpdates(this);
         Flash = new FlashSession(this);
         Updates = new LauncherUpdates(this);
+        Sites.SiteChanged += (_, _) => OnUiThread(OnSiteChanged);
+        Sites.StateChanged += (_, _) => OnUiThread(OnSiteStateChanged);
         Profile = Profiles.Current(S.DefaultProfileName);
         Settings = Profiles.Settings(Profile.Id);
         Input = Profiles.Input(Profile.Id);
@@ -77,12 +71,15 @@ sealed class Launcher
     public HttpClient Http { get; }
     public AppLibrary Library { get; }
     public ProfileStore Profiles { get; }
+    public SiteManager Sites { get; }
+    public GizletSite Site => Sites.Current;
     public StoreClient Store { get; private set; }
-    StoreMirror Mirror { get; }
-    public string MirrorDomain { get; private set; }
+    public Task Ready => ready.Task;
     readonly Dictionary<string, StoreDownload> downloads = new(StringComparer.Ordinal);
     public IEnumerable<StoreDownload> StoreDownloads => downloads.Values;
     public event EventHandler? StoreDownloadsChanged;
+    public event EventHandler? SiteChanged;
+    public event EventHandler? SiteStateChanged;
 
     internal sealed class StoreDownload(string repo, string name)
     {
@@ -163,16 +160,104 @@ sealed class Launcher
         return app;
     }
 
-    public void SetStoreMirror(string domain)
+    public async Task StartAsync()
     {
-        if (downloads.Count > 0) return;
-        Mirror.Save(domain);
-        var api = Mirror.Api;
-        MirrorDomain = api.Host;
-        Store = new StoreClient(Http, Target, api);
-        AppUpdates.Reset();
-        RaiseAppsChanged();
+        try
+        {
+            await Sites.InitializeAsync();
+        }
+        catch (Exception e)
+        {
+            App.Log(e);
+        }
+        finally
+        {
+            SyncSiteClientsIfNeeded();
+            started = true;
+            ready.TrySetResult();
+        }
+        Updates.Start();
+        _ = CheckAppUpdatesAsync();
     }
+
+    public void SetSiteRegion(string? region) => Sites.SetRegion(region);
+
+    public void SetSiteMirror(string? mirror) => Sites.SetMirror(mirror);
+
+    public async Task RefreshSiteAsync()
+    {
+        try
+        {
+            await Sites.RefreshAsync(forceMirrors: true, forceLocation: true);
+        }
+        catch (Exception e)
+        {
+            App.Log(e);
+        }
+    }
+
+    public async Task CheckAppUpdatesAsync()
+    {
+        try
+        {
+            await AppUpdates.CheckAsync();
+        }
+        catch (Exception e)
+        {
+            App.Log(e);
+        }
+    }
+
+    void SyncSiteClientsIfNeeded()
+    {
+        if (!string.Equals(Store.Site.OriginText, Sites.Current.OriginText, StringComparison.Ordinal))
+        {
+            OnSiteChanged();
+        }
+        else if (!string.Equals(Store.Site.Mirrors.Text, Sites.Current.Mirrors.Text, StringComparison.Ordinal))
+        {
+            Store = new StoreClient(Http, Target, Sites.Current);
+        }
+    }
+
+    void OnSiteStateChanged()
+    {
+        var current = Sites.Current;
+        if (string.Equals(Store.Site.OriginText, current.OriginText, StringComparison.Ordinal)
+            && !string.Equals(Store.Site.Mirrors.Text, current.Mirrors.Text, StringComparison.Ordinal))
+        {
+            Store = new StoreClient(Http, Target, current);
+        }
+        SiteStateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    void OnSiteChanged()
+    {
+        var current = Sites.Current;
+        if (string.Equals(Store.Site.OriginText, current.OriginText, StringComparison.Ordinal))
+        {
+            if (!string.Equals(Store.Site.Mirrors.Text, current.Mirrors.Text, StringComparison.Ordinal))
+            {
+                Store = new StoreClient(Http, Target, current);
+            }
+            return;
+        }
+        Store = new StoreClient(Http, Target, current);
+        AppUpdates.Reset();
+        Updates.ResetForSiteChange();
+        Flash.ResetForSiteChange();
+        SiteChanged?.Invoke(this, EventArgs.Empty);
+        RaiseAppsChanged();
+        if (started) _ = CheckAppUpdatesAsync();
+    }
+
+    void OnUiThread(Action action)
+    {
+        if (dispatcher.HasThreadAccess) action();
+        else dispatcher.TryEnqueue(() => action());
+    }
+
+    public void Dispose() => Sites.Dispose();
 
     public void CancelStoreDownload(string repo)
     {

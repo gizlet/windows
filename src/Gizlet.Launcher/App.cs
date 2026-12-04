@@ -36,20 +36,7 @@ sealed partial class App : Application
         Log($"Gizlet Launcher {Services.Launcher.Version} on Windows {Environment.OSVersion.Version} ({Services.Launcher.Architecture}).");
         Window = new MainWindow(Launcher);
         Window.Show(minimized: autostart);
-        Launcher.Updates.Start();
-        _ = CheckAppUpdatesAsync();
-    }
-
-    async Task CheckAppUpdatesAsync()
-    {
-        try
-        {
-            await Launcher!.AppUpdates.CheckAsync();
-        }
-        catch (Exception e)
-        {
-            Log(e);
-        }
+        _ = Launcher.StartAsync();
     }
 
     public void BringToFront() => Window?.DispatcherQueue.TryEnqueue(() => Window.Show(minimized: false));
