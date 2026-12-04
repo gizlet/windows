@@ -185,8 +185,8 @@ public sealed class SiteManager : IDisposable
                 var nextLocation = needLocation
                     ? new SiteLocation
                     {
-                        Ip = address.Ip,
-                        Region = address.Region,
+                        Ip = address.Ip ?? cachedLocation?.Ip,
+                        Region = address.Region ?? cachedLocation?.Region,
                         Complete = address.IsComplete && nextMirrorsFresh,
                         CheckedAt = finishedAt,
                     }

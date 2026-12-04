@@ -586,4 +586,87 @@ public class SiteSelectionTests
         Assert.Equal("EU · European Union", SiteRegions.Label("eu", "en"));
         Assert.Equal("EU · 欧盟", SiteRegions.Label("eu", "zh-CN"));
     }
+
+    [Fact]
+    public async Task PreservesCachedRegionWhenLocationRefreshFails()
+    {
+        using var temp = new TempDirectory();
+        var layout = new DataLayout(temp.Path);
+        var now = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
+        var failIp = false;
+        var handler = new StubHandler((request, _) =>
+        {
+            var host = request.RequestUri!.Host;
+            if (host is "doh.pub" or "cloudflare-dns.com")
+            {
+                return Task.FromResult(JsonResponse("""{"Status":0,"Answer":[{"name":"sites.gizlet.io.","type":16,"data":"\"cn: gizlet.cc\""}]}"""));
+            }
+            if (failIp)
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+            }
+            if (host == "api.myip.la")
+            {
+                return Task.FromResult(JsonResponse("""{"ip":"203.0.113.10","location":{"country_code":"CN"}}"""));
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+        });
+        using var http = new HttpClient(handler);
+        using var manager = new SiteManager(layout, http, mirrorEnv: () => null, clock: () => now, watchNetwork: false);
+
+        await manager.RefreshAsync(forceMirrors: true, forceLocation: true);
+        Assert.Equal("cn", manager.EffectiveRegion);
+        Assert.Equal("https://gizlet.cc", manager.Current.OriginText);
+        Assert.True(manager.Location!.Complete);
+
+        // On a later refresh when both IP providers fail, preserve the last detected region and mark incomplete for retry.
+        failIp = true;
+        now = now.AddHours(2);
+        await manager.RefreshAsync(forceMirrors: false, forceLocation: true);
+        Assert.Equal("cn", manager.EffectiveRegion);
+        Assert.Equal("https://gizlet.cc", manager.Current.OriginText);
+        Assert.False(manager.Location!.Complete);
+    }
+
+    [Fact]
+    public async Task PropagatesMirrorTableUpdateWhenOriginIsUnchanged()
+    {
+        using var temp = new TempDirectory();
+        var layout = new DataLayout(temp.Path);
+        var now = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
+        var txt = "cn: gizlet.cc";
+        var handler = new StubHandler((request, _) =>
+        {
+            var host = request.RequestUri!.Host;
+            if (host is "doh.pub" or "cloudflare-dns.com")
+            {
+                return Task.FromResult(JsonResponse($$"""{"Status":0,"Answer":[{"name":"sites.gizlet.io.","type":16,"data":"\"{{txt}}\""}]}"""));
+            }
+            if (host == "api.myip.la")
+            {
+                return Task.FromResult(JsonResponse("""{"ip":"203.0.113.10","location":{"country_code":"CN"}}"""));
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+        });
+        using var http = new HttpClient(handler);
+        using var manager = new SiteManager(layout, http, mirrorEnv: () => null, clock: () => now, watchNetwork: false);
+
+        await manager.RefreshAsync(forceMirrors: true, forceLocation: true);
+        Assert.Equal("https://gizlet.cc", manager.Current.OriginText);
+        Assert.Equal("https://jp.gizlet.io/assets/a.png", manager.Current.AssetUri(new Uri("https://jp.gizlet.io/assets/a.png")).ToString());
+
+        var stateChanged = 0;
+        var siteChanged = 0;
+        manager.StateChanged += (_, _) => stateChanged++;
+        manager.SiteChanged += (_, _) => siteChanged++;
+
+        txt = "cn: gizlet.cc, jp: jp.gizlet.io";
+        now = now.AddHours(2);
+        await manager.RefreshAsync(forceMirrors: true, forceLocation: false);
+
+        Assert.Equal("https://gizlet.cc", manager.Current.OriginText);
+        Assert.Equal(0, siteChanged);
+        Assert.True(stateChanged > 0);
+        Assert.Equal("https://gizlet.cc/assets/a.png", manager.Current.AssetUri(new Uri("https://jp.gizlet.io/assets/a.png")).ToString());
+    }
 }

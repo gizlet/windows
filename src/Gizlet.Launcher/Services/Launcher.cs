@@ -53,7 +53,7 @@ sealed class Launcher : IDisposable
         Flash = new FlashSession(this);
         Updates = new LauncherUpdates(this);
         Sites.SiteChanged += (_, _) => OnUiThread(OnSiteChanged);
-        Sites.StateChanged += (_, _) => OnUiThread(() => SiteStateChanged?.Invoke(this, EventArgs.Empty));
+        Sites.StateChanged += (_, _) => OnUiThread(OnSiteStateChanged);
         Profile = Profiles.Current(S.DefaultProfileName);
         Settings = Profiles.Settings(Profile.Id);
         Input = Profiles.Input(Profile.Id);
@@ -214,12 +214,34 @@ sealed class Launcher : IDisposable
         {
             OnSiteChanged();
         }
+        else if (!string.Equals(Store.Site.Mirrors.RawText, Sites.Current.Mirrors.RawText, StringComparison.Ordinal))
+        {
+            Store = new StoreClient(Http, Target, Sites.Current);
+        }
+    }
+
+    void OnSiteStateChanged()
+    {
+        var current = Sites.Current;
+        if (string.Equals(Store.Site.OriginText, current.OriginText, StringComparison.Ordinal)
+            && !string.Equals(Store.Site.Mirrors.RawText, current.Mirrors.RawText, StringComparison.Ordinal))
+        {
+            Store = new StoreClient(Http, Target, current);
+        }
+        SiteStateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     void OnSiteChanged()
     {
         var current = Sites.Current;
-        if (string.Equals(Store.Site.OriginText, current.OriginText, StringComparison.Ordinal)) return;
+        if (string.Equals(Store.Site.OriginText, current.OriginText, StringComparison.Ordinal))
+        {
+            if (!string.Equals(Store.Site.Mirrors.RawText, current.Mirrors.RawText, StringComparison.Ordinal))
+            {
+                Store = new StoreClient(Http, Target, current);
+            }
+            return;
+        }
         Store = new StoreClient(Http, Target, current);
         AppUpdates.Reset();
         Updates.ResetForSiteChange();
