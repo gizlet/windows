@@ -35,6 +35,7 @@ public static class AppLaunch
             start.ArgumentList.Add(app.EntryPath);
         }
         start.Environment.Remove("GIZLET_INPUT_CONFIG");
+        start.Environment.Remove(Sites.GizletSite.MirrorEnvVar);
         foreach (var (name, value) in Environment(app, profileId, saveDirectory, language, inputConfig)) start.Environment[name] = value;
         return start;
     }

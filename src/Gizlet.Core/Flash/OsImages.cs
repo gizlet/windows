@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Gizlet.Core.Signing;
+using Gizlet.Core.Sites;
 
 namespace Gizlet.Core.Flash;
 
@@ -19,12 +20,12 @@ public sealed record OsRelease(string Tag, Uri Image, Uri Checksums, string? Ima
 
 /// <summary>
 /// Gizlet OS releases, found with <c>GET /api/v1/os/releases/latest</c> and served from
-/// <c>gizlet.io/assets/releases/</c>. A release's <c>manifest.json</c> is trusted only
+/// <c>&lt;site&gt;/assets/releases/</c>. A release's <c>manifest.json</c> is trusted only
 /// with a valid <c>manifest.json.sig</c>, made with the Gizlet OS release key under the
 /// <c>gizlet-launcher</c> namespace, as the handheld Launcher checks it; its image is then checked
 /// against the release's <c>SHA256SUMS</c>.
 /// </summary>
-public sealed partial class OsImages(HttpClient http, SshPublicKey trusted, string directory, Uri? api = null)
+public sealed partial class OsImages
 {
     /// <summary>gizlet/os's <c>rootfs/usr/lib/gizlet/launcher/allowed_signers</c>.</summary>
     public const string ReleaseKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIC6BHYSIBbKjF/rNLby8IwmqBpqpQDST9maXBVfmBVzf";
@@ -32,7 +33,39 @@ public sealed partial class OsImages(HttpClient http, SshPublicKey trusted, stri
     public const long MaxImageBytes = 8L << 30;
     public const string R36S = "gameconsole/r36s";
 
-    readonly Uri api = api ?? Store.StoreClient.DefaultApi;
+    readonly HttpClient http;
+    readonly SshPublicKey trusted;
+    readonly string directory;
+    readonly GizletSite site;
+    readonly Uri api;
+
+    public OsImages(HttpClient http, SshPublicKey trusted, string directory, GizletSite site)
+    {
+        this.http = http ?? throw new ArgumentNullException(nameof(http));
+        this.trusted = trusted ?? throw new ArgumentNullException(nameof(trusted));
+        this.directory = directory ?? throw new ArgumentNullException(nameof(directory));
+        this.site = site ?? throw new ArgumentNullException(nameof(site));
+        api = site.ApiUri;
+    }
+
+    public OsImages(HttpClient http, SshPublicKey trusted, string directory, Uri? api = null)
+    {
+        this.http = http ?? throw new ArgumentNullException(nameof(http));
+        this.trusted = trusted ?? throw new ArgumentNullException(nameof(trusted));
+        this.directory = directory ?? throw new ArgumentNullException(nameof(directory));
+        if (api is null)
+        {
+            site = GizletSite.OfficialDefault;
+            this.api = Store.StoreClient.DefaultApi;
+        }
+        else
+        {
+            site = new GizletSite(new Uri(GizletSite.FormatOrigin(api)), MirrorTable.Empty, isOverride: false);
+            this.api = api;
+        }
+    }
+
+    public GizletSite Site => site;
 
     [GeneratedRegex(@"^v(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}$")]
     private static partial Regex Tag();
@@ -48,28 +81,65 @@ public sealed partial class OsImages(HttpClient http, SshPublicKey trusted, stri
 
     public async Task<IReadOnlyDictionary<string, OsRelease>> LatestImagesAsync(CancellationToken cancellationToken = default)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(api, "v1/os/releases/latest"));
+        var latestUri = new Uri(api, "v1/os/releases/latest");
+        if (!site.AllowsScheme(latestUri))
+        {
+            throw new GizletException(GizletError.SignatureInvalid, $"HTTPS required: {latestUri}");
+        }
+        using var request = new HttpRequestMessage(HttpMethod.Get, latestUri);
         request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true };
         using var response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        if (response.RequestMessage?.RequestUri is { } final && !site.AllowsScheme(final))
+        {
+            throw new GizletException(GizletError.SignatureInvalid, $"HTTPS required: {final}");
+        }
         response.EnsureSuccessStatusCode();
         var latest = await response.Content.ReadFromJsonAsync<Latest>(JsonFile.Options, cancellationToken).ConfigureAwait(false)
             ?? throw new GizletException(GizletError.ImageBadLayout, "no release");
         if (latest is not { Tag: { } tag, ManifestUrl: { } manifestUrl, SignatureUrl: { } signatureUrl }
-            || !Pinned(manifestUrl, tag, "manifest.json") || !Pinned(signatureUrl, tag, "manifest.json.sig"))
+            || !Tag().IsMatch(tag)
+            || !IsPinnedInput(manifestUrl, tag, "manifest.json") || !IsPinnedInput(signatureUrl, tag, "manifest.json.sig"))
         {
             throw new GizletException(GizletError.SignatureInvalid, "the latest release has no signed manifest on the Gizlet server");
         }
-        var manifest = await GetBytesAsync(manifestUrl, cancellationToken).ConfigureAwait(false);
-        var signature = System.Text.Encoding.UTF8.GetString(await GetBytesAsync(signatureUrl, cancellationToken).ConfigureAwait(false));
-        return ParseImages(manifest, signature, manifestUrl);
+        var fetchManifestUrl = OnCurrentSite(manifestUrl);
+        var fetchSignatureUrl = OnCurrentSite(signatureUrl);
+        var manifest = await GetBytesAsync(fetchManifestUrl, cancellationToken).ConfigureAwait(false);
+        var signature = System.Text.Encoding.UTF8.GetString(await GetBytesAsync(fetchSignatureUrl, cancellationToken).ConfigureAwait(false));
+        return ParseImages(manifest, signature, fetchManifestUrl);
     }
 
-    /// <summary>The API's own host, over HTTPS, under <c>/assets/releases/TAG/</c>: release files come from nowhere else.</summary>
+    /// <summary>
+    /// Accepts manifest/signature URLs from <c>/api/v1/os/releases/latest</c> on either the current
+    /// site origin or canonical <c>https://gizlet.io</c>, under <c>/assets/releases/TAG/FILE</c>.
+    /// </summary>
+    bool IsPinnedInput(Uri url, string tag, string file)
+    {
+        if (!url.IsAbsoluteUri || !string.IsNullOrEmpty(url.UserInfo) || !string.IsNullOrEmpty(url.Query) || !string.IsNullOrEmpty(url.Fragment))
+        {
+            return false;
+        }
+        if (url.AbsolutePath != $"/assets/releases/{tag}/{file}" || url.AbsolutePath.Contains("/../", StringComparison.Ordinal))
+        {
+            return false;
+        }
+        var onCurrentSite = site.AllowsScheme(url) && site.IsSameOrigin(url);
+        var onCanonical = url.Scheme == Uri.UriSchemeHttps
+            && string.Equals(url.Host, MirrorTable.DefaultHost, StringComparison.OrdinalIgnoreCase)
+            && url.IsDefaultPort;
+        return onCurrentSite || onCanonical;
+    }
+
+    Uri OnCurrentSite(Uri url) => new($"{site.OriginText}{url.AbsolutePath}");
+
+    /// <summary>The current site's own origin, over HTTPS (or an exact <c>http://</c> <c>GIZLET_MIRROR</c>), under <c>/assets/releases/TAG/</c>.</summary>
     bool Pinned(Uri url, string tag, string? file = null) =>
-        url.Scheme == Uri.UriSchemeHttps && string.Equals(url.Host, api.Host, StringComparison.OrdinalIgnoreCase) && url.Port == api.Port
+        site.AllowsScheme(url) && site.IsSameOrigin(url)
+        && string.IsNullOrEmpty(url.UserInfo)
         && url.AbsolutePath.StartsWith($"/assets/releases/{tag}/", StringComparison.Ordinal)
         && (file is null || url.AbsolutePath == $"/assets/releases/{tag}/{file}")
-        && string.IsNullOrEmpty(url.Query) && !url.AbsolutePath.Contains("/../", StringComparison.Ordinal);
+        && string.IsNullOrEmpty(url.Query) && string.IsNullOrEmpty(url.Fragment)
+        && !url.AbsolutePath.Contains("/../", StringComparison.Ordinal);
 
     void CheckFinal(HttpResponseMessage response, string tag)
     {

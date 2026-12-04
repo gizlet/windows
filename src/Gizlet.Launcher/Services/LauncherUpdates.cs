@@ -21,15 +21,22 @@ sealed class LauncherUpdates
     public static readonly TimeSpan Interval = TimeSpan.FromSeconds(120);
 
     readonly Launcher launcher;
-    readonly UpdateChecker checker;
+    readonly SshPublicKey trustedKey = SshPublicKey.Parse(UpdateManifest.TrustedKey);
     readonly DispatcherQueue dispatcher = DispatcherQueue.GetForCurrentThread();
     readonly SemaphoreSlim checking = new(1, 1);
+    UpdateChecker checker;
+    CancellationTokenSource? checkCts;
+    int generation;
+    bool started;
 
     public LauncherUpdates(Launcher launcher)
     {
         this.launcher = launcher;
-        checker = new UpdateChecker(launcher.Http, Launcher.Version, Launcher.Architecture, SshPublicKey.Parse(Launcher.UpdateKey));
+        checker = CreateChecker();
     }
+
+    UpdateChecker CreateChecker() =>
+        new(launcher.Http, Launcher.Version, Launcher.Architecture, trustedKey, launcher.Site);
 
     public UpdateState State { get; private set; }
     public LauncherUpdate? Available { get; private set; }
@@ -42,40 +49,92 @@ sealed class LauncherUpdates
 
     public void Start()
     {
+        started = true;
         _ = CheckInBackgroundAsync();
         var timer = dispatcher.CreateTimer();
         timer.Interval = Interval;
         timer.IsRepeating = true;
-        timer.Tick += (_, _) => _ = CheckInBackgroundAsync();
+        timer.Tick += (_, _) => _ = PeriodicCheckAsync();
         timer.Start();
+    }
+
+    async Task PeriodicCheckAsync()
+    {
+        var before = launcher.Site.OriginText;
+        try
+        {
+            await launcher.Sites.RefreshIfStaleAsync();
+        }
+        catch (Exception e)
+        {
+            App.Log(e);
+        }
+        if (string.Equals(launcher.Site.OriginText, before, StringComparison.Ordinal))
+        {
+            await CheckInBackgroundAsync();
+        }
     }
 
     Task CheckInBackgroundAsync() => Task.WhenAll(CheckAsync(), launcher.Flash.CheckReleaseAsync());
 
+    public void ResetForSiteChange()
+    {
+        generation++;
+        checker = CreateChecker();
+        checkCts?.Cancel();
+        if (!installing)
+        {
+            Available = null;
+            CheckedAt = null;
+            LastCheckFailed = false;
+            Failure = null;
+            Set(UpdateState.Idle);
+        }
+        if (started && !installing) _ = CheckAsync(forceAfterReset: true);
+    }
+
     bool installing;
 
-    public async Task CheckAsync()
+    public Task CheckAsync() => CheckAsync(forceAfterReset: false);
+
+    async Task CheckAsync(bool forceAfterReset)
     {
         if (installing) return;
-        if (!await checking.WaitAsync(0)) return;
+        var targetGeneration = generation;
+        if (forceAfterReset) await checking.WaitAsync();
+        else if (!await checking.WaitAsync(0)) return;
+        CancellationTokenSource? cts = null;
         try
         {
+            if (installing || targetGeneration != generation) return;
+            var activeChecker = checker;
+            cts = new CancellationTokenSource();
+            checkCts = cts;
             if (State != UpdateState.Available) Set(UpdateState.Checking);
-            var update = await Task.Run(() => checker.CheckAsync());
+            var update = await Task.Run(() => activeChecker.CheckAsync(cts.Token), cts.Token);
+            if (installing || targetGeneration != generation) return;
             LastCheckFailed = false;
             CheckedAt = DateTimeOffset.Now;
-            if (installing) return;
             if (update is not null && (Available is null || update.Version >= Available.Version)) Available = update;
             Set(Available is null ? UpdateState.Idle : UpdateState.Available);
         }
+        catch (OperationCanceledException) when (targetGeneration != generation)
+        {
+        }
         catch (Exception e) when (e is GizletException or HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
         {
+            if (targetGeneration != generation) return;
             LastCheckFailed = true;
             CheckedAt = DateTimeOffset.Now;
             if (!installing) Set(Available is null ? UpdateState.Idle : UpdateState.Available);
         }
         finally
         {
+            if (cts is not null)
+            {
+                if (ReferenceEquals(checkCts, cts)) checkCts = null;
+                cts.Dispose();
+            }
             checking.Release();
         }
     }
@@ -85,6 +144,7 @@ sealed class LauncherUpdates
     {
         if (installing || Available is not { } update || State is not (UpdateState.Available or UpdateState.Failed)) return;
         installing = true;
+        var activeChecker = checker;
         try
         {
             Failure = null;
@@ -94,7 +154,7 @@ sealed class LauncherUpdates
                 Progress = p;
                 Changed?.Invoke(this, EventArgs.Empty);
             });
-            var installer = await Task.Run(() => checker.DownloadAsync(update, launcher.Layout.Updates, progress));
+            var installer = await Task.Run(() => activeChecker.DownloadAsync(update, launcher.Layout.Updates, progress));
 
             Set(UpdateState.Verifying);
             // Hold the verified installer open through process launch.

@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Gizlet.Core.Signing;
+using Gizlet.Core.Sites;
 
 namespace Gizlet.Core.Updates;
 
@@ -50,24 +51,62 @@ public sealed record LauncherUpdate(UpdateManifest Manifest, SemVersion Version,
 /// Reads the signed update manifest, bypassing caches, and downloads its installer. Nothing is
 /// offered unless the signature verifies with the trusted key and the version is newer.
 /// </summary>
-public sealed partial class UpdateChecker(HttpClient http, SemVersion current, string architecture, SshPublicKey trusted, Uri? manifestUrl = null)
+public sealed partial class UpdateChecker
 {
-    public static readonly Uri DefaultManifest = new(
-        Environment.GetEnvironmentVariable("GIZLET_UPDATE_URL") is { Length: > 0 } url ? url : "https://gizlet.io/assets/windows/update.json");
+    public static readonly Uri DefaultManifest = new("https://gizlet.io/assets/windows/update.json");
 
-    readonly Uri manifestUrl = manifestUrl ?? DefaultManifest;
+    readonly HttpClient http;
+    readonly SemVersion current;
+    readonly string architecture;
+    readonly SshPublicKey trusted;
+    readonly GizletSite site;
+    readonly Uri manifestUrl;
+
+    public UpdateChecker(HttpClient http, SemVersion current, string architecture, SshPublicKey trusted, GizletSite site)
+    {
+        this.http = http ?? throw new ArgumentNullException(nameof(http));
+        this.current = current;
+        this.architecture = architecture ?? throw new ArgumentNullException(nameof(architecture));
+        this.trusted = trusted ?? throw new ArgumentNullException(nameof(trusted));
+        this.site = site ?? throw new ArgumentNullException(nameof(site));
+        manifestUrl = site.WindowsUpdateManifestUri;
+    }
+
+    public UpdateChecker(HttpClient http, SemVersion current, string architecture, SshPublicKey trusted, Uri? manifestUrl = null)
+    {
+        this.http = http ?? throw new ArgumentNullException(nameof(http));
+        this.current = current;
+        this.architecture = architecture ?? throw new ArgumentNullException(nameof(architecture));
+        this.trusted = trusted ?? throw new ArgumentNullException(nameof(trusted));
+        if (manifestUrl is null)
+        {
+            site = GizletSite.OfficialDefault;
+            this.manifestUrl = DefaultManifest;
+        }
+        else
+        {
+            site = new GizletSite(new Uri(GizletSite.FormatOrigin(manifestUrl)), MirrorTable.Empty, isOverride: false);
+            this.manifestUrl = manifestUrl;
+        }
+    }
 
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$")]
     private static partial Regex FileName();
 
     public SemVersion Current => current;
+    public Uri ManifestUrl => manifestUrl;
 
     public async Task<LauncherUpdate?> CheckAsync(CancellationToken cancellationToken = default)
     {
+        if (!site.AllowsScheme(manifestUrl)) throw new GizletException(GizletError.UpdateBadManifest, $"HTTPS required: {manifestUrl}");
         using var request = new HttpRequestMessage(HttpMethod.Get, manifestUrl);
         request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
         request.Headers.Pragma.Add(new NameValueHeaderValue("no-cache"));
         using var response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        if (response.RequestMessage?.RequestUri is { } final && !site.AllowsScheme(final))
+        {
+            throw new GizletException(GizletError.UpdateBadManifest, $"HTTPS required: {final}");
+        }
         if (!response.IsSuccessStatusCode) throw new GizletException(GizletError.UpdateBadManifest, $"{(int)response.StatusCode} from {manifestUrl}");
         var envelope = await response.Content.ReadFromJsonAsync<Envelope>(JsonFile.Options, cancellationToken).ConfigureAwait(false);
         return Accept(envelope, response.RequestMessage?.RequestUri ?? manifestUrl);
@@ -102,6 +141,7 @@ public sealed partial class UpdateChecker(HttpClient http, SemVersion current, s
             throw new GizletException(GizletError.UpdateBadManifest, $"installer {installer.Path}");
         }
         var url = new Uri(manifestUrl, $"releases/{manifest.Tag}/{installer.Path}");
+        if (!site.AllowsScheme(url)) throw new GizletException(GizletError.UpdateBadManifest, $"HTTPS required: {url}");
         return new LauncherUpdate(manifest, version.Value, installer, url);
     }
 
@@ -111,6 +151,7 @@ public sealed partial class UpdateChecker(HttpClient http, SemVersion current, s
     /// </summary>
     public async Task<string> DownloadAsync(LauncherUpdate update, string directory, IProgress<double>? progress = null, CancellationToken cancellationToken = default)
     {
+        if (!site.AllowsScheme(update.InstallerUrl)) throw new GizletException(GizletError.UpdateDownloadMismatch, $"HTTPS required: {update.InstallerUrl}");
         Directory.CreateDirectory(directory);
         var final = Path.Combine(directory, update.Installer.Path);
         var partial = final + ".partial";
@@ -126,6 +167,10 @@ public sealed partial class UpdateChecker(HttpClient http, SemVersion current, s
             using var request = new HttpRequestMessage(HttpMethod.Get, update.InstallerUrl);
             if (have > 0) request.Headers.Range = new RangeHeaderValue(have, null);
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            if (response.RequestMessage?.RequestUri is { } finalUri && !site.AllowsScheme(finalUri))
+            {
+                throw new GizletException(GizletError.UpdateDownloadMismatch, $"HTTPS required: {finalUri}");
+            }
             if (!response.IsSuccessStatusCode) throw new GizletException(GizletError.UpdateDownloadMismatch, $"{(int)response.StatusCode} from {update.InstallerUrl}");
             var append = have > 0 && response.StatusCode == System.Net.HttpStatusCode.PartialContent;
             await using var output = new FileStream(partial, append ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16, FileOptions.Asynchronous);

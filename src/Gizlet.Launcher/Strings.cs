@@ -66,9 +66,20 @@ static class S
     public static string CancelDownload => T("Cancel download", "取消下载", "ダウンロードをキャンセル", "取消下載");
     public static string DownloadCancelling => T("Cancelling…", "正在取消…", "キャンセル中…", "正在取消…");
     public static string DownloadCancelled => T("Download cancelled", "已取消下载", "ダウンロードをキャンセルしました", "已取消下載");
-    public static string MirrorDomain => T("Mirror domain", "镜像域名", "ミラードメイン", "鏡像網域");
-    public static string MirrorInvalid => T("Enter a domain like mirror.example.com", "请输入域名，例如 mirror.example.com", "mirror.example.com のようなドメインを入力してください", "請輸入網域，例如 mirror.example.com");
-    public static string RestoreOfficialSource => T("Restore official source", "恢复官方源", "公式の配信元に戻す", "恢復官方來源");
+    public static string GizletSite => T("Gizlet Site", "Gizlet 站点", "Gizlet サイト", "Gizlet 站點");
+    public static string SiteRegion => T("Region", "地区", "地域", "地區");
+    public static string SiteRegionAutomatic => T("Automatic (by public IP)", "自动（按公网 IP）", "自動（パブリックIPによる）", "自動（依公網 IP）");
+    public static string SiteEffectiveRegion => T("Effective region", "生效地区", "適用中の地域", "生效地區");
+    public static string SiteOfficialMirror => T("Official mirror", "官方镜像", "公式ミラー", "官方鏡像");
+    public static string SiteMirrorAutomatic => T("Automatic (by region)", "自动（按地区）", "自動（地域による）", "自動（依地區）");
+    public static string SiteEffectiveSite => T("Effective site", "生效站点", "適用中のサイト", "生效站點");
+    public static string SiteRefresh => T("Refresh detection and site list", "刷新网络检测和站点列表", "地域検出とサイト一覧を更新", "重新整理網路偵測與站點清單");
+    public static string SiteDetecting => T("Detecting…", "检测中…", "検出中…", "偵測中…");
+    public static string SiteUnavailable => T("Unavailable", "无法获取", "取得できません", "無法取得");
+    public static string SiteSharedHelp => T("The Store, Launcher updates and OS images all use this site, shared by every profile.",
+        "Store、Launcher 更新和 OS 镜像都从这个站点取，所有 Profile 共用。",
+        "ストア、ランチャーの更新、OSイメージはすべてこのサイトから取得され、すべてのプロフィールで共有されます。",
+        "Store、Launcher 更新和 OS 映像檔都從這個站點取得，所有 Profile 共用。");
     public static string Installed(string name) => T($"{name} is installed.", $"已安装 {name}。", $"{name}をインストールしました。", $"已安裝 {name}。");
     public static string UninstallTitle(string name) => T($"Uninstall {name}?", $"卸载 {name}？", $"{name}をアンインストールしますか？", $"解除安裝 {name}？");
     public static string UninstallBody => T("The app is removed for every profile. Each profile keeps its saves, so installing it again carries on from there.",

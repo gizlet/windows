@@ -15,10 +15,7 @@
 param(
     [Parameter(Mandatory)][string]$Version,
     [ValidateSet('x64', 'arm64')][string]$Arch = 'x64',
-    [string]$Output = 'artifacts',
-    # Rehearsals only: the base64 of a throwaway ssh-ed25519 update key the Launcher trusts instead
-    # of the release key. The Release workflow never passes it.
-    [string]$TestUpdateKey
+    [string]$Output = 'artifacts'
 )
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
@@ -82,12 +79,6 @@ $launcherArgs = @('publish', 'src/Gizlet.Launcher/Gizlet.Launcher.csproj', '--co
     '--self-contained', 'true', "-p:Version=$Version", "-p:Platform=$Arch", '-p:PublishReadyToRun=true', '-p:GizletPackaged=true',
     "-p:GizletHelperSha256=$helperSha256", '--output', $publish)
 if (-not $signLine) { $launcherArgs += '-p:GizletUnsignedUpdates=true' }
-if ($TestUpdateKey) {
-    if ($TestUpdateKey -notmatch '^AAAAC3NzaC1lZDI1NTE5[A-Za-z0-9+/]{40,}$') { throw 'TestUpdateKey is not an ssh-ed25519 public key blob' }
-    if ($env:GITHUB_WORKFLOW -eq 'Release') { throw 'A release never trusts a test update key' }
-    Write-Warning 'Rehearsal build: trusting a test update key'
-    $launcherArgs += "-p:GizletTestUpdateKey=$TestUpdateKey"
-}
 Invoke dotnet $launcherArgs
 
 Copy-Item -LiteralPath $helperExe -Destination $publish -Force

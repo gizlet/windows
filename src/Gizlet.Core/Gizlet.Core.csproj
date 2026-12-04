@@ -7,6 +7,9 @@
     <InternalsVisibleTo Include="Gizlet.Core.Tests" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Sites/territories.tsv" LogicalName="Gizlet.Core.Sites.territories.tsv" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="BouncyCastle.Cryptography" />
   </ItemGroup>
 </Project>

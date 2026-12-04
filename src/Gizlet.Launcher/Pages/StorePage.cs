@@ -48,6 +48,7 @@ sealed class StorePage : LauncherPage
         header.Children.Add(search);
         Content = Ui.Page(Ui.Stack(16, header, status, content));
         launcher.AppsChanged += OnAppsChanged;
+        launcher.SiteChanged += OnSiteChanged;
         _ = LoadFeaturedAsync();
     }
 
@@ -59,10 +60,19 @@ sealed class StorePage : LauncherPage
 
     void OnDownloadsChanged(object? sender, EventArgs e) => Redraw();
 
+    void OnSiteChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (source == Launcher.Store) return;
+        source = Launcher.Store;
+        detail = null;
+        Refresh();
+    });
+
     public override void Hidden()
     {
         Launcher.AppsChanged -= OnAppsChanged;
         Launcher.StoreDownloadsChanged -= OnDownloadsChanged;
+        Launcher.SiteChanged -= OnSiteChanged;
     }
 
     public override void Shown()
@@ -71,6 +81,8 @@ sealed class StorePage : LauncherPage
         Launcher.AppsChanged += OnAppsChanged;
         Launcher.StoreDownloadsChanged -= OnDownloadsChanged;
         Launcher.StoreDownloadsChanged += OnDownloadsChanged;
+        Launcher.SiteChanged -= OnSiteChanged;
+        Launcher.SiteChanged += OnSiteChanged;
         if (source != Launcher.Store)
         {
             source = Launcher.Store;
@@ -117,7 +129,9 @@ sealed class StorePage : LauncherPage
         Set(Spinner());
         try
         {
-            var featured = await Launcher.Store.FeaturedAsync(token);
+            await Launcher.Ready.WaitAsync(token);
+            source = Launcher.Store;
+            var featured = await source.FeaturedAsync(token);
             Fresh();
             var panel = new StackPanel { Spacing = 24 };
             if (featured.Hero.Count > 0) panel.Children.Add(Hero(featured.Hero[0]));
@@ -173,12 +187,14 @@ sealed class StorePage : LauncherPage
         list.Children.Add(spinner);
         try
         {
+            await Launcher.Ready.WaitAsync(token);
+            source = Launcher.Store;
             // The Store filters by platform here, not on the server: a page may hold nothing for this
             // PC while later ones do, so keep going until something is found or the catalogue ends.
             var added = 0;
             for (var pages = 0; pages < 10; pages++)
             {
-                var page = await Launcher.Store.SearchAsync(query, cursor, 48, token);
+                var page = await source.SearchAsync(query, cursor, 48, token);
                 foreach (var gizlet in page.Gizlets)
                 {
                     list.Children.Insert(list.Children.Count - 1, Row(gizlet));
@@ -418,7 +434,9 @@ sealed class StorePage : LauncherPage
         Set(Spinner());
         try
         {
-            var gizlet = await Launcher.Store.GizletAsync(repo, token);
+            await Launcher.Ready.WaitAsync(token);
+            source = Launcher.Store;
+            var gizlet = await source.GizletAsync(repo, token);
             detail = gizlet;
             ShowDetail(gizlet);
             if (gizlet.AboutUrls.Count > 0) _ = LoadAboutAsync(gizlet, token);
@@ -503,6 +521,7 @@ sealed class StorePage : LauncherPage
     async Task LoadAboutAsync(StoreGizlet gizlet, CancellationToken token)
     {
         var url = gizlet.AboutUrls.TryGetValue(S.Language, out var local) ? local : gizlet.AboutUrls.GetValueOrDefault("en") ?? gizlet.AboutUrls.Values.First();
+        if (!Launcher.Site.AllowsScheme(url)) return;
         try
         {
             var markdown = await Launcher.Http.GetStringAsync(url, token);

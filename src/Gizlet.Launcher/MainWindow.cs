@@ -76,6 +76,11 @@ sealed partial class MainWindow : Window
             launcher.Updates.Dismiss();
         };
         launcher.Updates.Changed += (_, _) => DispatcherQueue.TryEnqueue(ShowUpdate);
+        launcher.SiteChanged += (_, _) => DispatcherQueue.TryEnqueue(() =>
+        {
+            dismissedUpdate = null;
+            ShowUpdate();
+        });
         launcher.ProfileChanged += (_, _) => Rebuild();
         trayIcon = new TrayIcon(Handle, () => App.Current?.BringToFront());
         Closed += (_, e) =>
@@ -86,7 +91,11 @@ sealed partial class MainWindow : Window
                 e.Handled = true;
                 AppWindow.Hide();
             }
-            else trayIcon.Dispose();
+            else
+            {
+                trayIcon.Dispose();
+                launcher.Dispose();
+            }
         };
         Rebuild();
     }

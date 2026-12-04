@@ -2,30 +2,58 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using Gizlet.Core.Packages;
+using Gizlet.Core.Sites;
 
 namespace Gizlet.Core.Store;
 
-/// <summary>The Gizlet Store API (<c>gizlet.io/api/v1</c>), asked for packages this machine runs.</summary>
-public sealed class StoreClient(HttpClient http, WindowsTarget target, Uri? api = null)
+/// <summary>The Gizlet Store API (<c>&lt;site&gt;/api/v1</c>), asked for packages this machine runs.</summary>
+public sealed class StoreClient
 {
-    public static readonly Uri DefaultApi = new(
-        Environment.GetEnvironmentVariable("GIZLET_STORE_API") is { Length: > 0 } url ? url.TrimEnd('/') + "/" : "https://gizlet.io/api/");
+    public static readonly Uri DefaultApi = new("https://gizlet.io/api/");
 
-    readonly Uri api = api ?? DefaultApi;
+    readonly HttpClient http;
+    readonly WindowsTarget target;
+    readonly GizletSite site;
+    readonly Uri api;
+
+    public StoreClient(HttpClient http, WindowsTarget target, GizletSite site)
+    {
+        this.http = http ?? throw new ArgumentNullException(nameof(http));
+        this.target = target;
+        this.site = site ?? throw new ArgumentNullException(nameof(site));
+        api = site.ApiUri;
+    }
+
+    public StoreClient(HttpClient http, WindowsTarget target, Uri? api = null)
+    {
+        this.http = http ?? throw new ArgumentNullException(nameof(http));
+        this.target = target;
+        if (api is null)
+        {
+            site = GizletSite.OfficialDefault;
+            this.api = DefaultApi;
+        }
+        else
+        {
+            site = new GizletSite(new Uri(GizletSite.FormatOrigin(api)), MirrorTable.Empty, isOverride: false);
+            this.api = api;
+        }
+    }
 
     /// <summary>Desktops run packages of either tier; the Store falls back to lite when there is no full one.</summary>
     public const string Tier = "full";
 
     public WindowsTarget Target => target;
+    public GizletSite Site => site;
 
     public async Task<StoreFeatured> FeaturedAsync(CancellationToken cancellationToken = default)
     {
         var featured = await GetAsync<StoreFeatured>("v1/featured?kind=app", cancellationToken).ConfigureAwait(false);
         return featured with
         {
-            Hero = featured.Hero.Where(Runs).ToList(),
+            Hero = featured.Hero.Where(Runs).Select(Rewrite).ToList(),
             Sections = featured.Sections
-                .Select(s => s with { Gizlets = s.Gizlets.Where(Runs).ToList() })
+                .Select(s => s with { Gizlets = s.Gizlets.Where(Runs).Select(Rewrite).ToList() })
                 .Where(s => s.Gizlets.Count > 0)
                 .ToList(),
         };
@@ -38,11 +66,11 @@ public sealed class StoreClient(HttpClient http, WindowsTarget target, Uri? api 
         var path = $"v1/gizlets?kind=app&q={Uri.EscapeDataString(query.Trim())}&limit={limit}";
         if (cursor is not null) path += $"&cursor={Uri.EscapeDataString(cursor)}";
         var search = await GetAsync<StoreSearch>(path, cancellationToken).ConfigureAwait(false);
-        return search with { Gizlets = search.Gizlets.Where(Runs).ToList() };
+        return search with { Gizlets = search.Gizlets.Where(Runs).Select(Rewrite).ToList() };
     }
 
-    public Task<StoreGizlet> GizletAsync(string repo, CancellationToken cancellationToken = default) =>
-        GetAsync<StoreGizlet>($"v1/gizlets/{RepoPath(repo)}", cancellationToken);
+    public async Task<StoreGizlet> GizletAsync(string repo, CancellationToken cancellationToken = default) =>
+        Rewrite(await GetAsync<StoreGizlet>($"v1/gizlets/{RepoPath(repo)}", cancellationToken).ConfigureAwait(false));
 
     /// <summary>Whether the gizlet has a package for this machine.</summary>
     public bool Runs(StoreGizlet gizlet) => gizlet.Kind == "app" && gizlet.Targets.Any(target.Runs);
@@ -54,14 +82,16 @@ public sealed class StoreClient(HttpClient http, WindowsTarget target, Uri? api 
             ?? throw new GizletException(GizletError.StoreNoPackage, gizlet.Repo);
         var install = await GetAsync<StoreInstall>(
             $"v1/gizlets/{RepoPath(gizlet.Repo)}/install?target={Uri.EscapeDataString(triple)}&tier={Tier}", cancellationToken).ConfigureAwait(false);
-        if (install.Package is not { Url: not null, Sha256: not null, Size: not null }) throw new GizletException(GizletError.StoreNotReady, gizlet.Repo);
+        if (install.Package is not { Url: not null, Sha256: not null, Size: not null } package) throw new GizletException(GizletError.StoreNotReady, gizlet.Repo);
         if (install.Kind != "app") throw new GizletException(GizletError.PackageService, install.Id);
-        return install;
+        return install with { Package = Rewrite(package) };
     }
 
     /// <summary>Update status for Store installs, per target they were installed for.</summary>
     public async Task<IReadOnlyList<StoreUpdate>> UpdatesAsync(IEnumerable<(StoreInstalled App, string Target)> installed, CancellationToken cancellationToken = default)
     {
+        var requestUri = new Uri(api, "v1/updates");
+        EnsureAllowed(requestUri);
         var results = new List<StoreUpdate>();
         foreach (var group in installed.GroupBy(i => i.Target))
         {
@@ -73,10 +103,14 @@ public sealed class StoreClient(HttpClient http, WindowsTarget target, Uri? api 
                     tier = Tier,
                     installed = chunk.Select(a => new { repo = a.Repo, repository_id = a.RepositoryId, id = a.Id, version = a.Version }),
                 };
-                using var response = await http.PostAsJsonAsync(new Uri(api, "v1/updates"), body, JsonFile.Options, cancellationToken).ConfigureAwait(false);
+                using var response = await http.PostAsJsonAsync(requestUri, body, JsonFile.Options, cancellationToken).ConfigureAwait(false);
+                EnsureAllowed(response.RequestMessage?.RequestUri);
                 await EnsureSuccess(response).ConfigureAwait(false);
                 var answer = await response.Content.ReadFromJsonAsync<UpdatesAnswer>(JsonFile.Options, cancellationToken).ConfigureAwait(false);
-                results.AddRange(answer?.Gizlets ?? []);
+                if (answer?.Gizlets is { } gizlets)
+                {
+                    results.AddRange(gizlets.Select(update => update.Package is { } package ? update with { Package = Rewrite(package) } : update));
+                }
             }
         }
         return results;
@@ -88,13 +122,16 @@ public sealed class StoreClient(HttpClient http, WindowsTarget target, Uri? api 
     /// </summary>
     public async Task<string> DownloadAsync(StorePackage package, string directory, IProgress<double>? progress = null, CancellationToken cancellationToken = default)
     {
-        if (package is not { Url: { } url, Sha256: { } sha256, Size: { } size }) throw new GizletException(GizletError.StoreNotReady, package.File);
+        if (package is not { Url: { } rawUrl, Sha256: { } sha256, Size: { } size }) throw new GizletException(GizletError.StoreNotReady, package.File);
         if (size > PackageReader.MaxPackageBytes) throw new GizletException(GizletError.PackageTooLarge, $"{size} bytes");
+        var url = site.AssetUri(rawUrl);
+        EnsureAllowed(url);
         Directory.CreateDirectory(directory);
         var path = Path.Combine(directory, $"{Guid.NewGuid():N}.gzl");
         try
         {
             using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            EnsureAllowed(response.RequestMessage?.RequestUri);
             await EnsureSuccess(response).ConfigureAwait(false);
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             await using (var input = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false))
@@ -126,6 +163,36 @@ public sealed class StoreClient(HttpClient http, WindowsTarget target, Uri? api 
         }
     }
 
+    StoreGizlet Rewrite(StoreGizlet gizlet) => gizlet with
+    {
+        IconUrl = RewriteAllowed(gizlet.IconUrl),
+        CoverUrl = RewriteAllowed(gizlet.CoverUrl),
+        Screenshots = gizlet.Screenshots.Select(RewriteAllowed).OfType<Uri>().ToList(),
+        AboutUrls = gizlet.AboutUrls
+            .Select(pair => (pair.Key, Url: RewriteAllowed(pair.Value)))
+            .Where(pair => pair.Url is not null)
+            .ToDictionary(pair => pair.Key, pair => pair.Url!, StringComparer.Ordinal),
+    };
+
+    StorePackage Rewrite(StorePackage package) => package.Url is { } url
+        ? package with { Url = site.AssetUri(url) }
+        : package;
+
+    Uri? RewriteAllowed(Uri? url)
+    {
+        if (url is null) return null;
+        var rewritten = site.AssetUri(url);
+        return site.AllowsScheme(rewritten) ? rewritten : null;
+    }
+
+    void EnsureAllowed(Uri? url)
+    {
+        if (url is not null && !site.AllowsScheme(url))
+        {
+            throw new GizletException(GizletError.StoreUnavailable, $"HTTPS required: {url}");
+        }
+    }
+
     /// <summary><c>github.com/owner/repo</c>, checked, as an API path.</summary>
     internal static string RepoPath(string repo)
     {
@@ -139,10 +206,12 @@ public sealed class StoreClient(HttpClient http, WindowsTarget target, Uri? api 
 
     async Task<T> GetAsync<T>(string path, CancellationToken cancellationToken)
     {
+        var requestUri = new Uri(api, path);
+        EnsureAllowed(requestUri);
         HttpResponseMessage response;
         try
         {
-            response = await http.GetAsync(new Uri(api, path), cancellationToken).ConfigureAwait(false);
+            response = await http.GetAsync(requestUri, cancellationToken).ConfigureAwait(false);
         }
         catch (HttpRequestException e)
         {
@@ -150,6 +219,7 @@ public sealed class StoreClient(HttpClient http, WindowsTarget target, Uri? api 
         }
         using (response)
         {
+            EnsureAllowed(response.RequestMessage?.RequestUri);
             await EnsureSuccess(response).ConfigureAwait(false);
             return await response.Content.ReadFromJsonAsync<T>(JsonFile.Options, cancellationToken).ConfigureAwait(false)
                 ?? throw new GizletException(GizletError.StoreUnavailable, $"empty answer for {path}");

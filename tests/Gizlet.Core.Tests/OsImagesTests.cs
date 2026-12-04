@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using Gizlet.Core.Flash;
 using Gizlet.Core.Signing;
+using Gizlet.Core.Sites;
 
 namespace Gizlet.Core.Tests;
 
@@ -138,5 +139,75 @@ public class OsImagesTests
         File.WriteAllBytes(Path.Combine(temp.Path, "v9.9.9", "gizlet-os-r36s.img.gz.partial"), image);
         var card = await images.DownloadAsync(release);
         Assert.Equal(16 * 4096, card.Size);
+    }
+
+    [Fact]
+    public async Task AcceptsCanonicalGizletIoManifestUrlsAndFetchesFromActiveMirror()
+    {
+        var mirrors = MirrorTable.Parse("cn: gizlet.cc")!;
+        var cnSite = GizletSite.Resolve(new SitePreferences { Region = "cn" }, mirrors, null);
+        var seenHosts = new List<string>();
+        var server = new Server(uri =>
+        {
+            seenHosts.Add($"{uri.Scheme}://{uri.Authority}{uri.AbsolutePath}");
+            return uri.AbsolutePath switch
+            {
+                "/api/v1/os/releases/latest" => Ok(Encoding.UTF8.GetBytes("""{"tag":"v0.4.4","manifest_url":"https://gizlet.io/assets/releases/v0.4.4/manifest.json","signature_url":"https://gizlet.io/assets/releases/v0.4.4/manifest.json.sig"}""")),
+                "/assets/releases/v0.4.4/manifest.json" => Ok(Fixtures.Bytes("os-v0.4.4-manifest.json")),
+                "/assets/releases/v0.4.4/manifest.json.sig" => Ok(Fixtures.Bytes("os-v0.4.4-manifest.json.sig")),
+                _ => null,
+            };
+        });
+        var images = new OsImages(new HttpClient(server), SshPublicKey.Parse(OsImages.ReleaseKey), Path.GetTempPath(), cnSite);
+        var release = await images.LatestAsync();
+        Assert.Equal("v0.4.4", release.Tag);
+        Assert.Equal("https://gizlet.cc/assets/releases/v0.4.4/boards/gameconsole/r36s/gizlet-os-r36s.img.gz", release.Image.ToString());
+        Assert.Equal("https://gizlet.cc/assets/releases/v0.4.4/boards/gameconsole/r36s/SHA256SUMS", release.Checksums.ToString());
+        Assert.Equal([
+            "https://gizlet.cc/api/v1/os/releases/latest",
+            "https://gizlet.cc/assets/releases/v0.4.4/manifest.json",
+            "https://gizlet.cc/assets/releases/v0.4.4/manifest.json.sig",
+        ], seenHosts);
+    }
+
+    [Fact]
+    public async Task AllowsHttpOnlyWhenMatchingAnHttpGizletMirrorOverride()
+    {
+        using var temp = new TempDirectory();
+        var imageBytes = Fixtures.Bytes("os-v9.9.9-image.img.gz");
+        var sums = Sums(imageBytes);
+        var localHttp = GizletSite.Resolve(new SitePreferences(), MirrorTable.Empty, null, "http://127.0.0.1:8080");
+        var seen = new List<string>();
+        var server = new Server(uri =>
+        {
+            seen.Add(uri.ToString());
+            return uri.AbsolutePath switch
+            {
+                "/api/v1/os/releases/latest" => Ok(Encoding.UTF8.GetBytes("""{"tag":"v9.9.9","manifest_url":"https://gizlet.io/assets/releases/v9.9.9/manifest.json","signature_url":"http://127.0.0.1:8080/assets/releases/v9.9.9/manifest.json.sig"}""")),
+                "/assets/releases/v9.9.9/manifest.json" => Ok(Fixtures.Bytes("os-v9.9.9-manifest.json")),
+                "/assets/releases/v9.9.9/manifest.json.sig" => Ok(Fixtures.Bytes("os-v9.9.9-manifest.json.sig")),
+                "/assets/releases/v9.9.9/boards/gameconsole/r36s/SHA256SUMS" => Ok(Encoding.ASCII.GetBytes(sums)),
+                "/assets/releases/v9.9.9/boards/gameconsole/r36s/gizlet-os-r36s.img.gz" => Ok(imageBytes),
+                _ => null,
+            };
+        });
+        var images = new OsImages(new HttpClient(server), SshPublicKey.Parse(Fixtures.Text("test-os-key.pub")), temp.Path, localHttp);
+        var release = await images.LatestAsync();
+        Assert.Equal("http://127.0.0.1:8080/assets/releases/v9.9.9/boards/gameconsole/r36s/gizlet-os-r36s.img.gz", release.Image.ToString());
+        var card = await images.DownloadAsync(release);
+        Assert.True(card.Official);
+        Assert.All(seen, url => Assert.StartsWith("http://127.0.0.1:8080/", url, StringComparison.Ordinal));
+
+        // Plain HTTP on a different port or without an http:// GIZLET_MIRROR override is refused.
+        var badPortServer = new Server(uri => uri.AbsolutePath switch
+        {
+            "/api/v1/os/releases/latest" => Ok(Encoding.UTF8.GetBytes("""{"tag":"v9.9.9","manifest_url":"http://127.0.0.1:9999/assets/releases/v9.9.9/manifest.json","signature_url":"http://127.0.0.1:8080/assets/releases/v9.9.9/manifest.json.sig"}""")),
+            _ => null,
+        });
+        var badPortImages = new OsImages(new HttpClient(badPortServer), SshPublicKey.Parse(Fixtures.Text("test-os-key.pub")), temp.Path, localHttp);
+        Assert.Equal(GizletError.SignatureInvalid, (await Assert.ThrowsAsync<GizletException>(() => badPortImages.LatestAsync())).Error);
+
+        var nonOverrideHttp = new OsImages(new HttpClient(server), SshPublicKey.Parse(Fixtures.Text("test-os-key.pub")), temp.Path, new Uri("http://127.0.0.1:8080/api/"));
+        Assert.Equal(GizletError.SignatureInvalid, (await Assert.ThrowsAsync<GizletException>(() => nonOverrideHttp.LatestAsync())).Error);
     }
 }
