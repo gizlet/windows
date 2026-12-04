@@ -156,7 +156,8 @@ sealed class ControllersPage : LauncherPage
         {
             capture = null;
             // A reserved key (Escape, Tab, ...) ends the capture without binding anything.
-            if (!InputMapping.Reserved.Contains(key)) Change(mapping => mapping.BindKey(key, wanted.Target));
+            if (InputMapping.Reserved.Contains(key)) BuildRows();
+            else Change(mapping => mapping.BindKey(key, wanted.Target));
         }
     }
 

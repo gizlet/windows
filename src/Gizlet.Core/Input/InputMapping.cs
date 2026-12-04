@@ -296,7 +296,10 @@ public sealed class InputMapping : IEquatable<InputMapping>
         [(0x2B, false)] = "Backslash", [(0x27, false)] = "Semicolon", [(0x28, false)] = "Quote", [(0x29, false)] = "Backquote",
         [(0x33, false)] = "Comma", [(0x34, false)] = "Period", [(0x35, false)] = "Slash",
         [(0x2A, false)] = "ShiftLeft", [(0x36, false)] = "ShiftRight", [(0x1D, false)] = "ControlLeft", [(0x1D, true)] = "ControlRight",
-        [(0x38, false)] = "AltLeft", [(0x38, true)] = "AltRight",
+        [(0x38, false)] = "AltLeft", [(0x38, true)] = "AltRight", [(0x5B, true)] = "MetaLeft", [(0x5C, true)] = "MetaRight",
+        [(0x3B, false)] = "F1", [(0x3C, false)] = "F2", [(0x3D, false)] = "F3", [(0x3E, false)] = "F4", [(0x3F, false)] = "F5",
+        [(0x40, false)] = "F6", [(0x41, false)] = "F7", [(0x42, false)] = "F8", [(0x43, false)] = "F9", [(0x44, false)] = "F10",
+        [(0x57, false)] = "F11", [(0x58, false)] = "F12",
     };
 
     internal static IEnumerable<string> ScanCodeKeys => ScanCodes.Values;

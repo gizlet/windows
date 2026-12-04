@@ -141,6 +141,8 @@ public class InputMappingTests
         Assert.Equal("ArrowUp", InputMapping.KeyForScanCode(0x48, true));
         Assert.Null(InputMapping.KeyForScanCode(0x48, false));
         Assert.Equal("ControlRight", InputMapping.KeyForScanCode(0x1D, true));
+        Assert.Equal("MetaLeft", InputMapping.KeyForScanCode(0x5B, true));
+        Assert.Equal("F12", InputMapping.KeyForScanCode(0x58, false));
         Assert.Equal(InputMapping.Keys.Order(StringComparer.Ordinal), InputMapping.ScanCodeKeys.Order(StringComparer.Ordinal));
     }
 
