@@ -32,8 +32,19 @@ public sealed class InputMapping : IEquatable<InputMapping>
         "Digit0", "Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8", "Digit9",
         "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", "Space", "Escape", "Backspace", "Tab",
         "Minus", "Equal", "BracketLeft", "BracketRight", "Backslash", "Semicolon", "Quote", "Backquote", "Comma", "Period", "Slash",
-        "ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight",
+        "ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight",
+        "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
     ];
+
+    /// <summary>
+    /// Keys no Gizlet button may use: the system's and the browser's own (gizlet/device-input's
+    /// <c>spec/reserved.json</c>). A file that lists them has them dropped, and they cannot be bound.
+    /// </summary>
+    public static IReadOnlySet<string> Reserved { get; } = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "Escape", "Tab", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+        "ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight",
+    };
 
     /// <summary>Controller buttons by position, in SDL 3's <c>SDL_GamepadButton</c> order, then the triggers.</summary>
     public static IReadOnlyList<string> Positions { get; } =
@@ -47,7 +58,7 @@ public sealed class InputMapping : IEquatable<InputMapping>
     [
         ["ArrowUp", "KeyW"], ["ArrowDown", "KeyS"], ["ArrowLeft", "KeyA"], ["ArrowRight", "KeyD"],
         ["Space", "Enter", "KeyK"], ["Backspace", "KeyJ"], ["KeyI"], ["KeyU"],
-        ["KeyQ"], ["KeyE"], ["KeyZ"], ["KeyC"], ["Tab"], ["Escape", "KeyP"], [], [],
+        ["KeyQ"], ["KeyE"], ["KeyZ"], ["KeyC"], ["KeyO"], ["KeyP"], [], [],
         [], [], [], [], ["KeyR"], ["KeyF"], [], [],
     ];
 
@@ -98,8 +109,9 @@ public sealed class InputMapping : IEquatable<InputMapping>
     public static double ClampDeadzone(double value) => double.IsNaN(value) ? 0 : Math.Clamp(value, 0, MaximumDeadzone);
 
     /// <summary>
-    /// A configuration file's mapping: the defaults with each target it lists replaced. <c>null</c> when the file
-    /// is not a version 1 configuration.
+    /// A configuration file's mapping: the defaults with each target it lists replaced. Reserved keys are dropped;
+    /// a target whose listed keys were all reserved keeps its defaults. <c>null</c> when the file is not a version
+    /// 1 configuration.
     /// </summary>
     public static InputMapping? Parse(string text)
     {
@@ -120,7 +132,11 @@ public sealed class InputMapping : IEquatable<InputMapping>
             {
                 for (var target = 0; target < Targets.Count; target++)
                 {
-                    if (keys.TryGetProperty(Targets[target], out var list) && list.ValueKind == JsonValueKind.Array) mapping.keyboard[target] = Known(list, Keys);
+                    if (!keys.TryGetProperty(Targets[target], out var list) || list.ValueKind != JsonValueKind.Array) continue;
+                    var listed = Known(list, Keys);
+                    var allowed = listed.Where(key => !Reserved.Contains(key)).ToList();
+                    if (allowed.Count == 0 && listed.Count > 0) continue;
+                    mapping.keyboard[target] = allowed;
                 }
             }
             if (root.TryGetProperty("gamepad", out var buttons) && buttons.ValueKind == JsonValueKind.Object)
@@ -176,11 +192,16 @@ public sealed class InputMapping : IEquatable<InputMapping>
         return text.ToString();
     }
 
-    /// <summary>Makes <paramref name="key"/> act as <paramref name="target"/> alone: one key drives one target.</summary>
-    public void BindKey(string key, int target)
+    /// <summary>
+    /// Makes <paramref name="key"/> act as <paramref name="target"/> alone: one key drives one target. False, and
+    /// nothing changes, for a reserved key.
+    /// </summary>
+    public bool BindKey(string key, int target)
     {
+        if (Reserved.Contains(key)) return false;
         foreach (var keys in keyboard) keys.Remove(key);
         keyboard[target].Add(key);
+        return true;
     }
 
     /// <summary>Makes the controller button at <paramref name="position"/> act as the Gizlet button <paramref name="target"/> alone.</summary>
