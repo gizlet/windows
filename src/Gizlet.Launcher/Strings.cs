@@ -168,13 +168,18 @@ static class S
     public static string SystemUpdates => T("System Updates", "系统更新", "システムアップデート", "系統更新");
     public static string DownloadImage => T("Download", "下载", "ダウンロード", "下載");
     public static string NotDownloaded => T("Not downloaded", "尚未下载", "未ダウンロード", "尚未下載");
-    public static string BoardName(string board) => board.Length == 0 ? "Gizlet OS" : $"Gizlet OS ({board.Split('/')[^1].ToUpperInvariant()})";
+    public static string BoardName(string board)
+    {
+        if (board.Length == 0) return T("Gizlet OS", "质子 OS", "Gizlet OS", "質子 OS");
+        var model = board.Split('/')[^1].ToUpperInvariant();
+        return T($"Gizlet OS ({model})", $"质子 OS（{model}）", $"Gizlet OS ({model})", $"質子 OS（{model}）");
+    }
     public static string AvailableImage(string name, string tag) => T($"{name} {tag} is available", $"{name} {tag} 可下载", $"{name} {tag}をダウンロードできます", $"{name} {tag} 可下載");
     public static string GetImageInUpdates => T("Download a system image in Updates.", "请在「更新」中下载系统镜像。", "「更新」でシステムイメージをダウンロードしてください。", "請在「更新」中下載系統映像檔。");
     public static string Updates => T("Updates", "更新", "更新", "更新");
-    public static string GizletOsForR36S => T("Gizlet OS for R36S", "R36S 的 Gizlet OS", "R36S用Gizlet OS", "R36S 的 Gizlet OS");
+    public static string GizletOsForR36S => T("Gizlet OS for R36S", "R36S 的质子 OS", "R36S用Gizlet OS", "R36S 的質子 OS");
     public static string LatestOsRelease(string tag) => T($"Latest release: {tag}", $"最新发布版本：{tag}", $"最新リリース：{tag}", $"最新發佈版本：{tag}");
-    public static string OsCheckFailed => T("Could not check for Gizlet OS updates.", "无法检查 Gizlet OS 更新。", "Gizlet OSの更新を確認できませんでした。", "無法檢查 Gizlet OS 更新。");
+    public static string OsCheckFailed => T("Could not check for Gizlet OS updates.", "无法检查质子 OS 更新。", "Gizlet OSの更新を確認できませんでした。", "無法檢查質子 OS 更新。");
     public static string OpenFlash => T("Open Flash", "前往刷机", "カード書き込みを開く", "前往刷寫");
     public static string CurrentVersion(string version) => T($"Gizlet Launcher {version}", $"Gizlet 启动器 {version}", $"Gizletランチャー {version}", $"Gizlet 啟動器 {version}");
     public static string CheckNow => T("Check now", "立即检查", "今すぐ確認", "立即檢查");
@@ -254,7 +259,7 @@ static class S
     public static string UpdateDevBuild => T("this is a development build", "这是开发版本", "開発ビルドです", "這是開發版本");
 
     // Flash
-    public static string FlashIntro => T("Install or update Gizlet OS on an R36S TF card.", "在 R36S 的 TF 卡上安装或更新 Gizlet OS。", "R36SのTFカードにGizlet OSをインストールまたは更新します。", "在 R36S 的 TF 卡上安裝或更新 Gizlet OS。");
+    public static string FlashIntro => T("Install or update Gizlet OS on an R36S TF card.", "在 R36S 的 TF 卡上安装或更新质子 OS。", "R36SのTFカードにGizlet OSをインストールまたは更新します。", "在 R36S 的 TF 卡上安裝或更新質子 OS。");
     public static string ChooseCard => T("1. Card", "1. 选择 TF 卡", "1. カード", "1. 選擇 TF 卡");
     public static string NoCards => T("Insert the TF card in a card reader. Only USB and SD card readers are listed; this PC's own disks never are.",
         "请把 TF 卡插入读卡器。这里只列出 USB 和 SD 读卡器，电脑自身的磁盘不会出现。", "TFカードをカードリーダーに挿入してください。USBまたはSDカードリーダーのみが表示され、このPCのディスクは表示されません。", "請把 TF 卡插入讀卡機。這裡只列出 USB 和 SD 讀卡機，電腦自身的磁碟不會出現。");
@@ -262,10 +267,10 @@ static class S
     public static string NoVolumeName => T("no volume name", "无卷标", "ボリューム名なし", "無磁碟區標籤");
     public static string LargeDisk => T("Over 256 GB: probably not a TF card", "超过 256 GB，可能不是 TF 卡", "256 GB超。TFカードではない可能性があります", "超過 256 GB，可能不是 TF 卡");
     public static string StockCard => T("Looks like the stock card: its games will be lost", "像是原厂卡，上面的游戏会全部丢失", "出荷時のカードと思われます。保存されているゲームは失われます", "像是原廠卡，上面的遊戲會全部丟失");
-    public static string HasGizlet => T("Has Gizlet OS", "已装有 Gizlet OS", "Gizlet OSあり", "已裝有 Gizlet OS");
+    public static string HasGizlet => T("Has Gizlet OS", "已装有质子 OS", "Gizlet OSあり", "已裝有質子 OS");
     public static string ChooseImage => T("2. Image", "2. 选择镜像", "2. イメージ", "2. 選擇映像檔");
-    public static string OfficialImage => T("Downloaded Gizlet OS image", "已下载的 Gizlet OS 镜像", "保存済みGizlet OSイメージ", "已下載的 Gizlet OS 映像檔");
-    public static string OfficialImageVersion(string tag) => T($"Latest Gizlet OS ({tag})", $"最新版 Gizlet OS（{tag}）", $"最新のGizlet OS（{tag}）", $"最新版 Gizlet OS（{tag}）");
+    public static string OfficialImage => T("Downloaded Gizlet OS image", "已下载的质子 OS 镜像", "保存済みGizlet OSイメージ", "已下載的質子 OS 映像檔");
+    public static string OfficialImageVersion(string tag) => T($"Latest Gizlet OS ({tag})", $"最新版质子 OS（{tag}）", $"最新のGizlet OS（{tag}）", $"最新版質子 OS（{tag}）");
     public static string LocalImage => T("An image file on this PC", "这台电脑上的镜像文件", "このPC上のイメージファイル", "這台電腦上的映像檔檔案");
     public static string Browse => T("Browse…", "浏览…", "参照…", "瀏覽…");
     public static string NoFileChosen => T("No file chosen", "未选择文件", "ファイル未選択", "未選擇檔案");
@@ -278,8 +283,8 @@ static class S
         "起動・システムパーティションを更新し、インストール済みのGizlet、プロフィール、セーブデータ、Wi-Fiネットワークと設定を保持します。",
         "替換開機和系統分割區，保留已安裝的 Gizlets、使用者資料、存檔、Wi-Fi 網路和設定。");
     public static string CardUpdated => T("Gizlet OS was updated and your data was kept. You can now eject the card.",
-        "Gizlet OS 已更新，卡上的数据已保留。现在可以弹出卡片。", "Gizlet OSを更新しました。データは保持されています。カードを取り出せます。",
-        "Gizlet OS 已更新，卡上的資料已保留。現在可以退出卡片。");
+        "质子 OS 已更新，卡上的数据已保留。现在可以弹出卡片。", "Gizlet OSを更新しました。データは保持されています。カードを取り出せます。",
+        "質子 OS 已更新，卡上的資料已保留。現在可以退出卡片。");
     public static string CardUpdateFailed(string reason) => T($"Could not update the card. {reason}", $"无法更新卡片。{reason}",
         $"カードを更新できませんでした。{reason}", $"無法更新卡片。{reason}");
     public static string EraseTitle => T("Erase this card?", "清空这张卡？", "このカードを消去しますか？", "清空這張卡？");
@@ -349,13 +354,13 @@ static class S
         GizletError.DiskWriteFailed => T("writing failed; the card may need to be written again", "写入失败，可能需要重新写卡", "書き込みに失敗しました。カードに書き込み直す必要がある場合があります", "寫入失敗，可能需要重新寫卡"),
         GizletError.DiskVerifyFailed => T("the card did not read back as written; try another card or reader", "读回校验不一致，请换一张卡或读卡器", "読み戻したデータが書き込んだ内容と一致しません。別のカードかリーダーをお試しください", "讀取驗證不一致，請換一張卡或讀卡機"),
         GizletError.CardUpdateIncompatible => T("The card and image need matching Gizlet OS partitions and the local profiles layout. Nothing was written.",
-            "卡片与镜像须使用相同的 Gizlet OS 分区及本地用户资料布局。没有写入任何内容。",
+            "卡片与镜像须使用相同的质子 OS 分区及本地用户资料布局。没有写入任何内容。",
             "カードとイメージのGizlet OSパーティションおよびローカルプロフィールの構成が一致している必要があります。書き込みは行われませんでした。",
-            "卡片與映像檔須使用相同的 Gizlet OS 分割區及本機使用者資料配置。沒有寫入任何內容。"),
+            "卡片與映像檔須使用相同的質子 OS 分割區及本機使用者資料配置。沒有寫入任何內容。"),
         GizletError.CardUpdateBootFiles => T("Use the Gizlet OS update script to keep setup.ini and authorized_keys on the boot partition. Nothing was written.",
-            "请使用 Gizlet OS 更新脚本保留启动分区上的 setup.ini 和 authorized_keys。没有写入任何内容。",
+            "请使用质子 OS 更新脚本保留启动分区上的 setup.ini 和 authorized_keys。没有写入任何内容。",
             "起動パーティションのsetup.iniとauthorized_keysを保持するには、Gizlet OS更新スクリプトを使ってください。書き込みは行われませんでした。",
-            "請使用 Gizlet OS 更新指令碼保留開機分割區上的 setup.ini 和 authorized_keys。沒有寫入任何內容。"),
+            "請使用質子 OS 更新指令碼保留開機分割區上的 setup.ini 和 authorized_keys。沒有寫入任何內容。"),
         _ => error.ToString(),
     };
 }
