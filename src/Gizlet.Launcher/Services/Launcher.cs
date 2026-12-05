@@ -266,12 +266,20 @@ sealed class Launcher : IDisposable
         StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    public Task<InstalledApp> InstallFromStoreAsync(StoreGizlet gizlet) =>
-        StoreDownloadAsync(gizlet.Repo, gizlet.NameIn(S.Language), async (store, token) =>
+    /// <summary>
+    /// Installs the gizlet from <paramref name="channel"/> and records that channel for it; a gizlet
+    /// with only development releases is installed from, and follows, dev.
+    /// </summary>
+    public Task<InstalledApp> InstallFromStoreAsync(StoreGizlet gizlet, ReleaseChannel channel)
+    {
+        channel = ReleaseChannels.ForInstall(gizlet, channel);
+        AppUpdates.Remember(gizlet);
+        return StoreDownloadAsync(gizlet.Repo, gizlet.NameIn(S.Language), async (store, token) =>
         {
-            var install = await store.InstallAsync(gizlet, token);
-            return (install.Package!, new AppOrigin(install.Repo, install.RepositoryId, install.Tag));
+            var install = await store.InstallAsync(gizlet, channel, token);
+            return (install.Package!, new AppOrigin(install.Repo, install.RepositoryId, install.Tag) { Channel = channel.Name() });
         });
+    }
 
     public Task<InstalledApp> InstallFromStoreAsync(StorePackage package, AppOrigin origin, string name) =>
         StoreDownloadAsync(origin.Repo, name, (_, _) => Task.FromResult((package, origin)));
@@ -319,6 +327,17 @@ sealed class Launcher : IDisposable
             task.Cancellation.Dispose();
             StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
         }
+    }
+
+    /// <summary>
+    /// Sets a Store install's update channel for every profile. What is installed stays until an
+    /// update from that channel is installed; check with <see cref="AppUpdates.CheckAsync(string, CancellationToken)"/>.
+    /// </summary>
+    public async Task SetChannelAsync(string id, ReleaseChannel channel)
+    {
+        await Task.Run(() => Library.SetChannel(id, channel));
+        AppUpdates.Forget(id);
+        RaiseAppsChanged();
     }
 
     public async Task UninstallAsync(string id)

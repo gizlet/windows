@@ -1,5 +1,6 @@
 using Gizlet.Core;
 using Gizlet.Core.Library;
+using Gizlet.Core.Store;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -9,7 +10,8 @@ namespace Gizlet.Launcher.Pages;
 
 /// <summary>
 /// The installed apps, favourites first. Each opens with its current profile's saves; updates
-/// come from the repository it was installed from; uninstalling keeps every profile's saves.
+/// come from the repository it was installed from, on the update channel it follows (stable or
+/// dev, marked DEV); uninstalling keeps every profile's saves.
 /// </summary>
 sealed class AppsPage : LauncherPage
 {
@@ -80,10 +82,11 @@ sealed class AppsPage : LauncherPage
         var update = Launcher.AppUpdates.For(app.Id);
         var working = busy.Contains(app.Id);
 
-        var icon = Ui.AppIcon(app.IconPath is { } path && File.Exists(path) ? new Uri(path) : null, manifest.Color, name, 48);
+        var channel = app.Origin?.UpdateChannel;
+        var icon = Ui.DevMarked(Ui.AppIcon(app.IconPath is { } path && File.Exists(path) ? new Uri(path) : null, manifest.Color, name, 48), channel == ReleaseChannel.Dev);
         var badges = Ui.Row(6);
         if (running) badges.Children.Add(Ui.Badge(S.Running, accent: true));
-        if (update is not null) badges.Children.Add(Ui.Badge(S.UpdateAvailable, accent: true));
+        if (update is not null) badges.Children.Add(Ui.Badge(update.Downgrade ? S.StableAvailable : S.UpdateAvailable, accent: true));
         var details = S.Version(manifest.Version) + (app.Origin is { } origin ? $" · {origin.Repo}" : $" · {S.LocalPackage}");
         var text = Ui.Stack(2, Ui.Row(8, Ui.Strong(name, wrap: false), badges), Ui.Secondary(details, wrap: false));
         text.VerticalAlignment = VerticalAlignment.Center;
@@ -103,10 +106,17 @@ sealed class AppsPage : LauncherPage
         var menu = new MenuFlyout();
         if (update is not null)
         {
-            var updateItem = new MenuFlyoutItem { Text = $"{S.Update} ({update.Version})", Icon = new FontIcon { Glyph = "\uE896" }, IsEnabled = !running && !working };
+            var version = update.Version ?? "";
+            var updateItem = new MenuFlyoutItem
+            {
+                Text = update.Downgrade ? S.SwitchBackToStableVersion(version) : S.UpdateTo(version),
+                Icon = new FontIcon { Glyph = "\uE896" },
+                IsEnabled = !running && !working,
+            };
             updateItem.Click += (_, _) => _ = UpdateAsync(app);
             menu.Items.Add(updateItem);
         }
+        if (app.Origin is { } storeOrigin) menu.Items.Add(ChannelMenu(app, storeOrigin, name, menu, enabled: !working));
         var folder = new MenuFlyoutItem { Text = S.OpenFolder, Icon = new FontIcon { Glyph = "\uE838" } };
         folder.Click += (_, _) => Services.Launcher.OpenInExplorer(Launcher.Profiles.SaveDirectory(Launcher.Profile.Id, app.Id));
         menu.Items.Add(folder);
@@ -116,11 +126,13 @@ sealed class AppsPage : LauncherPage
         menu.Items.Add(uninstall);
         var more = new Button { Content = Ui.Glyph("\uE712", 14), Flyout = menu };
         Ui.AutomationName(more, S.Details);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(more, $"AppActions:{app.Id}");
 
         var actions = Ui.Row(8);
         if (update is not null)
         {
-            var updateButton = Ui.Button(S.Update, () => _ = UpdateAsync(app), "\uE896");
+            var updateButton = Ui.Button(update.Downgrade ? S.SwitchBackToStable : S.Update, () => _ = UpdateAsync(app), "\uE896");
+            ToolTipService.SetToolTip(updateButton, update.Downgrade ? S.SwitchBackToStableVersion(update.Version ?? "") : S.UpdateTo(update.Version ?? ""));
             updateButton.IsEnabled = !running && !working;
             actions.Children.Add(updateButton);
         }
@@ -141,6 +153,83 @@ sealed class AppsPage : LauncherPage
         grid.Children.Add(actions);
         grid.DoubleTapped += (_, _) => Start(app);
         return Ui.Card(grid, 12);
+    }
+
+    /// <summary>
+    /// "Update channel: Dev ›", choosing stable or dev for every profile, each with the version it
+    /// installs, read from the Store when the menu opens.
+    /// </summary>
+    MenuFlyoutSubItem ChannelMenu(InstalledApp app, AppOrigin origin, string name, MenuFlyout menu, bool enabled)
+    {
+        var current = origin.UpdateChannel;
+        var sub = new MenuFlyoutSubItem { Text = S.UpdateChannelIs(current), Icon = new FontIcon { Glyph = "\uE8AB" }, IsEnabled = enabled };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(sub, "UpdateChannel");
+        var items = new Dictionary<ReleaseChannel, RadioMenuFlyoutItem>();
+        foreach (var channel in new[] { ReleaseChannel.Stable, ReleaseChannel.Dev })
+        {
+            var item = new RadioMenuFlyoutItem { Text = S.Channel(channel), GroupName = $"channel:{app.Id}", IsChecked = channel == current };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(item, $"Channel:{channel.Name()}");
+            item.Click += (_, _) =>
+            {
+                if (channel != current) _ = SwitchChannelAsync(app, name, channel);
+            };
+            items[channel] = item;
+            sub.Items.Add(item);
+        }
+        void Fill(StoreChannels? channels)
+        {
+            if (channels is null) return;
+            items[ReleaseChannel.Stable].Text = channels.Stable is { } stable ? S.ChannelRelease(ReleaseChannel.Stable, stable.Version) : S.NoStableRelease;
+            items[ReleaseChannel.Dev].Text = S.ChannelRelease(ReleaseChannel.Dev, (channels.Dev ?? channels.Stable)?.Version);
+        }
+        Fill(Launcher.AppUpdates.Channels(origin.Repo));
+        menu.Opening += async (_, _) =>
+        {
+            try
+            {
+                Fill(await Launcher.AppUpdates.LoadChannelsAsync(origin.Repo));
+            }
+            catch (Exception e)
+            {
+                // Offline: the channels are still listed, without their versions.
+                App.Log(e);
+            }
+        };
+        return sub;
+    }
+
+    async Task SwitchChannelAsync(InstalledApp app, string name, ReleaseChannel channel)
+    {
+        if (!busy.Add(app.Id)) return;
+        Build();
+        try
+        {
+            try
+            {
+                await Launcher.SetChannelAsync(app.Id, channel);
+            }
+            catch (Exception e)
+            {
+                Show(InfoBarSeverity.Error, S.Error(e));
+                return;
+            }
+            var set = S.ChannelSet(name, channel);
+            Show(InfoBarSeverity.Informational, $"{set} {S.Checking}");
+            try
+            {
+                var update = await Launcher.AppUpdates.CheckAsync(app.Id);
+                Show(InfoBarSeverity.Success, $"{set} {S.ChannelChecked(update)}");
+            }
+            catch (Exception e)
+            {
+                Show(InfoBarSeverity.Warning, $"{set} {S.ChannelCheckFailed(S.Error(e))}");
+            }
+        }
+        finally
+        {
+            busy.Remove(app.Id);
+            Build();
+        }
     }
 
     void Start(InstalledApp app)
@@ -204,7 +293,8 @@ sealed class AppsPage : LauncherPage
         try
         {
             Show(InfoBarSeverity.Informational, S.Downloading);
-            var source = new AppOrigin(origin.Repo, update.RepositoryId ?? origin.RepositoryId, update.Tag ?? origin.Tag);
+            // Same repository, same channel: only where the package came from changes.
+            var source = origin with { RepositoryId = update.RepositoryId ?? origin.RepositoryId, Tag = update.Tag ?? origin.Tag };
             var installed = await Launcher.InstallFromStoreAsync(package, source, app.Manifest.NameIn(S.Language));
             Show(InfoBarSeverity.Success, S.Installed($"{installed.Manifest.NameIn(S.Language)} {installed.Manifest.Version}"));
         }
