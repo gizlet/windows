@@ -1,8 +1,10 @@
 # Opens the installed Launcher's real window and walks its pages, as a user would, saving a
 # screenshot of each: Apps, Store, Flash a card, Logs, Settings and Controllers in English and light, then
 # Apps again in Simplified Chinese and dark from a profile's settings, with Controllers showing a changed
-# mapping. Fails when the Launcher does not show a window or exits on its own. Uses its own GIZLET_PREFIX,
-# so no user data is touched.
+# mapping. The Apps page holds a Store install that follows the dev channel (the unlisted
+# gizlet/channels-test), shown with its DEV marker and its Update channel menu open. Fails when the
+# Launcher does not show a window or exits on its own. Uses its own GIZLET_PREFIX, so no user data is
+# touched.
 #
 #   scripts/ui-check.ps1 -Launcher <Gizlet.Launcher.exe> -Output <folder for PNGs>
 param([Parameter(Mandatory)][string]$Launcher, [Parameter(Mandatory)][string]$Output)
@@ -77,6 +79,17 @@ function Snap($process, [string]$name) {
     Write-Host "Saved $name.png ($width x $height)"
 }
 
+# The whole screen, for menus that open beyond the window.
+function Snap-Screen([string]$name) {
+    $bounds = [Windows.Forms.SystemInformation]::VirtualScreen
+    $bitmap = New-Object Drawing.Bitmap $bounds.Width, $bounds.Height
+    $graphics = [Drawing.Graphics]::FromImage($bitmap)
+    $graphics.CopyFromScreen($bounds.Left, $bounds.Top, 0, 0, $bitmap.Size)
+    $bitmap.Save((Join-Path $Output "$name.png"), [Drawing.Imaging.ImageFormat]::Png)
+    $graphics.Dispose(); $bitmap.Dispose()
+    Write-Host "Saved $name.png ($($bounds.Width) x $($bounds.Height))"
+}
+
 function Press($process, [string]$keys, [int]$wait = 4) {
     [void][Gizlet.Win]::SetForegroundWindow((Window $process))
     Start-Sleep -Milliseconds 400
@@ -94,9 +107,46 @@ function Invoke-Button($process, [string]$id, [int]$wait = 3) {
     Start-Sleep -Seconds $wait
 }
 
+# The element with this automation ID in any of the Launcher's windows: menus may open in their own.
+function Find-Element($process, [string]$id) {
+    $mine = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id)
+    $named = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::AutomationIdProperty, $id)
+    foreach ($window in [Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children, $mine)) {
+        $found = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $named)
+        if ($found) { return $found }
+    }
+    return $null
+}
+
+# Opens the seeded app's actions and their Update channel submenu, which reads the versions from the Store.
+function Show-ChannelMenu($process, [string]$name) {
+    Invoke-Button $process 'AppActions:io.gizlet.channels-test' 2
+    $channel = $null
+    for ($i = 0; $i -lt 10 -and -not $channel; $i++) { $channel = Find-Element $process 'UpdateChannel'; if (-not $channel) { Start-Sleep -Milliseconds 500 } }
+    if (-not $channel) { Snap-Screen "$name-missing"; throw 'The app actions have no Update channel menu' }
+    try {
+        $channel.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    } catch {
+        Write-Warning "Could not expand the Update channel menu: $_"
+    }
+    Start-Sleep -Seconds 4
+    Snap-Screen $name
+    Press $process '{ESC}' 1
+    Press $process '{ESC}' 1
+}
+
 try {
+    # A Store install as gizlet/channels-test's dev release would leave it, following the dev channel.
+    $seed = Join-Path $prefix 'device/apps/io.gizlet.channels-test'
+    New-Item -ItemType Directory -Force $seed, (Join-Path $prefix 'device/store') | Out-Null
+    '{"schema":2,"kind":"app","id":"io.gizlet.channels-test","name":"Channels Test","version":"0.1.0-dev.18","runtime":1,"target":"x86_64-pc-windows-msvc","tier":"full","entry":"bin/channels-test.exe","color":"#6D3FE0"}' |
+        Set-Content -LiteralPath (Join-Path $seed 'manifest.json') -Encoding utf8
+    '{"io.gizlet.channels-test":{"repo":"github.com/gizlet/channels-test","repository_id":1484299885,"tag":"v0.1.0-dev.18","channel":"dev"}}' |
+        Set-Content -LiteralPath (Join-Path $prefix 'device/store/origins.json') -Encoding utf8
+
     $running = Open-Launcher
     Snap $running '1-apps'
+    Show-ChannelMenu $running '1-apps-channel'
     Press $running '^2' 10; Snap $running '2-store'
     $storeWindow = Window $running
     $storeRect = New-Object Gizlet.Win+RECT
@@ -125,6 +175,7 @@ try {
         Set-Content -LiteralPath (Join-Path $profile.FullName 'input.json') -Encoding utf8
     $running = Open-Launcher
     Snap $running '6-apps-zh-dark'
+    Show-ChannelMenu $running '6-apps-channel-zh-dark'
     Press $running '^2' 10; Snap $running '7-store-zh-dark'
     Press $running '^4' 4; Snap $running '8-logs-zh-dark'
     Press $running '^5' 4; Snap $running 'updates-zh-dark'
