@@ -1,6 +1,6 @@
 # Gizlet Launcher for Windows
 
-Gizlet Launcher for Windows installs and runs apps from the [Gizlet Store](https://gizlet.io), keeps each local profile's saves and settings apart, and writes Gizlet OS cards for the R36S. It is a C#/.NET 10 WinUI 3 app in a Fluent side bar over Mica with light and dark modes. The interface follows Windows by default. In Settings, each profile can choose English, Japanese, Simplified Chinese or Traditional Chinese. Windows 11 x64 is the platform it is accepted on.
+Gizlet Launcher for Windows installs and runs apps from the [Gizlet Store](https://gizlet.io), keeps each local profile's saves and settings apart, and writes Gizlet OS cards for the R36S and R36MAX2. It is a C#/.NET 10 WinUI 3 app in a Fluent side bar over Mica with light and dark modes. The interface follows Windows by default. In Settings, each profile can choose English, Japanese, Simplified Chinese or Traditional Chinese. Windows 11 x64 is the platform it is accepted on.
 
 | Page | Does |
 | --- | --- |

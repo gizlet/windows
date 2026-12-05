@@ -177,7 +177,6 @@ static class S
     public static string AvailableImage(string name, string tag) => T($"{name} {tag} is available", $"{name} {tag} 可下载", $"{name} {tag}をダウンロードできます", $"{name} {tag} 可下載");
     public static string GetImageInUpdates => T("Download a system image in Updates.", "请在「更新」中下载系统镜像。", "「更新」でシステムイメージをダウンロードしてください。", "請在「更新」中下載系統映像檔。");
     public static string Updates => T("Updates", "更新", "更新", "更新");
-    public static string GizletOsForR36S => T("Gizlet OS for R36S", "R36S 的质子 OS", "R36S用Gizlet OS", "R36S 的質子 OS");
     public static string LatestOsRelease(string tag) => T($"Latest release: {tag}", $"最新发布版本：{tag}", $"最新リリース：{tag}", $"最新發佈版本：{tag}");
     public static string OsCheckFailed => T("Could not check for Gizlet OS updates.", "无法检查质子 OS 更新。", "Gizlet OSの更新を確認できませんでした。", "無法檢查質子 OS 更新。");
     public static string OpenFlash => T("Open Flash", "前往刷机", "カード書き込みを開く", "前往刷寫");
@@ -259,7 +258,7 @@ static class S
     public static string UpdateDevBuild => T("this is a development build", "这是开发版本", "開発ビルドです", "這是開發版本");
 
     // Flash
-    public static string FlashIntro => T("Install or update Gizlet OS on an R36S TF card.", "在 R36S 的 TF 卡上安装或更新质子 OS。", "R36SのTFカードにGizlet OSをインストールまたは更新します。", "在 R36S 的 TF 卡上安裝或更新質子 OS。");
+    public static string FlashIntro => T("Install or update Gizlet OS on the TF card of an R36S or R36MAX2.", "在 R36S 或 R36MAX2 的 TF 卡上安装或更新质子 OS。", "R36S・R36MAX2のTFカードにGizlet OSをインストールまたは更新します。", "在 R36S 或 R36MAX2 的 TF 卡上安裝或更新質子 OS。");
     public static string ChooseCard => T("1. Card", "1. 选择 TF 卡", "1. カード", "1. 選擇 TF 卡");
     public static string NoCards => T("Insert the TF card in a card reader. Only USB and SD card readers are listed; this PC's own disks never are.",
         "请把 TF 卡插入读卡器。这里只列出 USB 和 SD 读卡器，电脑自身的磁盘不会出现。", "TFカードをカードリーダーに挿入してください。USBまたはSDカードリーダーのみが表示され、このPCのディスクは表示されません。", "請把 TF 卡插入讀卡機。這裡只列出 USB 和 SD 讀卡機，電腦自身的磁碟不會出現。");
@@ -298,7 +297,7 @@ static class S
     public static string StageChecking => T("Checking the card and image…", "正在检查卡和镜像…", "カードとイメージを確認中…", "正在檢查卡和映像檔…");
     public static string StageWriting => T("Writing…", "正在写入…", "書き込み中…", "正在寫入…");
     public static string StageVerifying => T("Reading back to verify…", "正在读回校验…", "読み戻して検証中…", "正在讀取驗證…");
-    public static string FlashDone => T("Done. Eject the card, put it in the R36S and switch it on.", "完成。弹出卡，插进 R36S 开机。", "完了しました。カードを取り出し、R36Sに挿入して電源を入れてください。", "完成。彈出卡，插進 R36S 開機。");
+    public static string FlashDone => T("Done. Eject the card, put it in the handheld's TF1 slot and switch it on.", "完成。弹出卡，插进掌机的 TF1 卡槽后开机。", "完了しました。カードを取り出し、携帯機のTF1スロットに挿入して電源を入れてください。", "完成。彈出卡，插進掌機的 TF1 卡槽後開機。");
     public static string FlashFailed(string why) => T($"The card was not written: {why}", $"写卡失败：{why}", $"カードに書き込めませんでした：{why}", $"寫卡失敗：{why}");
     public static string NothingWritten => T("Nothing was written.", "未写入任何内容。", "書き込みは行われませんでした。", "未寫入任何內容。");
     public static string HelperUntrusted => T("the card writer is not the one this Launcher was installed with", "写卡程序不是随这个启动器安装的那一个", "カード書き込みツールがランチャーに付属のものと一致しません", "寫卡程式不是隨這個啟動器安裝的那一個");
@@ -347,7 +346,7 @@ static class S
         GizletError.UpdateDownloadMismatch => T("the downloaded installer does not match", "下载的安装程序校验不一致", "ダウンロードしたインストーラーが一致しません", "下載的安裝程式驗證不一致"),
         GizletError.UpdatePublisher => T("the installer is not signed by Gizlet", "安装程序没有 Gizlet 的签名", "インストーラーにはGizletの署名がありません", "安裝程式沒有 Gizlet 的簽名"),
         GizletError.ImageBadChecksum => T("the image does not match its checksum", "镜像校验不一致", "イメージのチェックサムが一致しません", "映像檔驗證不一致"),
-        GizletError.ImageBadLayout => T("the file is not an R36S card image", "这个文件不是 R36S 的镜像", "このファイルはR36S用のカードイメージではありません", "這個檔案不是 R36S 的映像檔"),
+        GizletError.ImageBadLayout => T("the file is not an R36S or R36MAX2 card image", "这个文件不是 R36S 或 R36MAX2 的镜像", "このファイルはR36S・R36MAX2用のカードイメージではありません", "這個檔案不是 R36S 或 R36MAX2 的映像檔"),
         GizletError.ImageTooLarge => T("the image is larger than the card", "镜像比卡还大", "イメージがカードの容量を超えています", "映像檔比卡還大"),
         GizletError.DiskChanged => T("the card changed or was taken out; nothing was written", "卡被更换或拔出，未写入任何内容", "カードが交換または取り外されたため、書き込みは行われませんでした", "卡被更換或拔出，未寫入任何內容"),
         GizletError.DiskNotEligible => T("this disk may not be written", "不允许写入这个磁盘", "このディスクには書き込めません", "不允許寫入這個磁碟"),

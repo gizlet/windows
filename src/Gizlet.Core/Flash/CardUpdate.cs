@@ -45,7 +45,7 @@ public static class CardUpdate
             || mbr[BootEntry + 4] != 0x0e || mbr[RootEntry + 4] != 0x83 || mbr[DataEntry + 4] != 0x83
             || mbr.Slice(494, 16).ContainsAnyExcept((byte)0))
         {
-            throw Incompatible("the card or image lacks the R36S partition layout");
+            throw Incompatible("the card or image lacks the Gizlet OS partition layout");
         }
 
         long end = 1;
