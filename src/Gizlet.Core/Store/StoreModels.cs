@@ -44,8 +44,27 @@ public sealed record StoreGizlet
     public Uri? ShareUrl { get; init; }
     public Uri? GithubUrl { get; init; }
 
+    /// <summary>
+    /// The newest release on each channel; null from a Store without channels. The other fields
+    /// describe the newest stable release, else the newest development release.
+    /// </summary>
+    public StoreChannels? Channels { get; init; }
+
     public string NameIn(string language) => Names.TryGetValue(language, out var name) ? name : Name;
     public string? DescriptionIn(string language) => Descriptions.TryGetValue(language, out var text) ? text : Description;
+}
+
+/// <summary>A gizlet's <c>channels</c>: <c>dev</c> only while a development release is newer than every stable one.</summary>
+public sealed record StoreChannels
+{
+    public StoreChannelRelease? Stable { get; init; }
+    public StoreChannelRelease? Dev { get; init; }
+}
+
+public sealed record StoreChannelRelease
+{
+    public string Version { get; init; } = "";
+    public string? Tag { get; init; }
 }
 
 public sealed record StoreSection
@@ -85,7 +104,8 @@ public sealed record StoreInstall
     public StorePackage? Package { get; init; }
 }
 
-public sealed record StoreInstalled(string Repo, long RepositoryId, string Id, string Version);
+/// <summary>An installed Store gizlet, asked about on the channel it follows.</summary>
+public sealed record StoreInstalled(string Repo, long RepositoryId, string Id, string Version, ReleaseChannel Channel = ReleaseChannel.Stable);
 
 /// <summary>One installed gizlet's answer from <c>POST /v1/updates</c>.</summary>
 public sealed record StoreUpdate
@@ -98,6 +118,12 @@ public sealed record StoreUpdate
     public string? Version { get; init; }
     public string? Tag { get; init; }
     public StorePackage? Package { get; init; }
+
+    /// <summary>The channel the question named, echoed back; null from a Store without channels.</summary>
+    public string? Channel { get; init; }
+
+    /// <summary>The update is a stable release older than the installed development release: switching back to stable.</summary>
+    public bool Downgrade { get; init; }
 
     public bool HasUpdate => Status == "update" && Package?.Url is not null;
 }

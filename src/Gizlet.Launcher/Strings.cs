@@ -1,6 +1,7 @@
 using System.Globalization;
 using Gizlet.Core;
 using Gizlet.Core.Profiles;
+using Gizlet.Core.Store;
 
 namespace Gizlet.Launcher;
 
@@ -90,6 +91,40 @@ static class S
     public static string LocalPackage => T("Installed from a file", "从文件安装", "ファイルからインストール済み", "從檔案安裝");
     public static string Version(string version) => T($"Version {version}", $"版本 {version}", $"バージョン {version}", $"版本 {version}");
     public static string PackageFilter => T("Gizlet package", "Gizlet 安装包", "Gizletパッケージ", "Gizlet 安裝包");
+
+    // Update channels
+    /// <summary>The marker on the icon of an app that follows the dev channel, as on Gizlet OS.</summary>
+    public static string DevMarker => "DEV";
+    public static string UpdateChannel => T("Update channel", "更新通道", "更新チャンネル", "更新通道");
+    public static string UpdateChannelIs(ReleaseChannel channel) => T($"Update channel: {Channel(channel)}", $"更新通道：{Channel(channel)}", $"更新チャンネル：{Channel(channel)}", $"更新通道：{Channel(channel)}");
+    public static string ChannelStable => T("Stable", "稳定版", "安定版", "穩定版");
+    public static string ChannelDev => T("Dev", "开发版", "開発版", "開發版");
+    public static string Channel(ReleaseChannel channel) => channel == ReleaseChannel.Dev ? ChannelDev : ChannelStable;
+    /// <summary>A channel and the version it installs, when known.</summary>
+    public static string ChannelRelease(ReleaseChannel channel, string? version) => version is null ? Channel(channel) : $"{Channel(channel)} {version}";
+    public static string NoStableRelease => T("Stable: no release yet", "稳定版：还没有发布", "安定版：まだリリースがありません", "穩定版：還沒有發佈");
+    public static string DevOnly => T("Dev only", "只有开发版", "開発版のみ", "只有開發版");
+    public static string InstallDev => T("Install dev version", "安装开发版", "開発版をインストール", "安裝開發版");
+    public static string UpdateTo(string version) => T($"Update to {version}", $"更新到 {version}", $"{version} に更新", $"更新到 {version}");
+    public static string SwitchBackToStable => T("Switch back to stable", "切回稳定版", "安定版に戻す", "切回穩定版");
+    public static string SwitchBackToStableVersion(string version) => T($"Switch back to stable {version}", $"切回稳定版 {version}", $"安定版 {version} に戻す", $"切回穩定版 {version}");
+    public static string StableAvailable => T("Stable available", "有稳定版", "安定版あり", "有穩定版");
+    public static string ChannelSet(string name, ReleaseChannel channel) => T($"{name} now follows the {Channel(channel)} channel.", $"{name} 已切换到{Channel(channel)}通道。",
+        $"{name}を{Channel(channel)}チャンネルに切り替えました。", $"{name} 已切換到{Channel(channel)}通道。");
+    public static string ChannelOffers(string version) => T($"{version} is available.", $"可以安装 {version}。", $"{version} をインストールできます。", $"可以安裝 {version}。");
+    public static string ChannelDowngrade(string version) => T($"Switch back to stable to install {version}.", $"切回稳定版即可安装 {version}。",
+        $"安定版に戻すと {version} がインストールされます。", $"切回穩定版即可安裝 {version}。");
+    public static string ChannelKeeps => T("The installed version stays until this channel has a newer one.", "已安装的版本会保留，直到这个通道有更新的版本。",
+        "このチャンネルに新しいバージョンが出るまで、インストール済みのバージョンを使います。", "已安裝的版本會保留，直到這個通道有更新的版本。");
+    /// <summary>What a channel's update check found, after switching to it.</summary>
+    public static string ChannelChecked(StoreUpdate? update) => update switch
+    {
+        { Downgrade: true } => ChannelDowngrade(update.Version ?? ""),
+        not null => ChannelOffers(update.Version ?? ""),
+        null => ChannelKeeps,
+    };
+    public static string ChannelCheckFailed(string why) => T($"Could not check this channel for updates: {why}.", $"无法检查这个通道的更新：{why}。",
+        $"このチャンネルの更新を確認できませんでした：{why}。", $"無法檢查這個通道的更新：{why}。");
 
     // Store
     public static string SearchStore => T("Search the Store", "搜索商店", "ストアを検索", "搜尋商店");

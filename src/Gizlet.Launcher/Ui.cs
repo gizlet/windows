@@ -134,6 +134,40 @@ static class Ui
         return border;
     }
 
+    /// <summary>
+    /// An icon or cover with the DEV marker in its top-left corner when the app follows the dev
+    /// update channel; as it was otherwise.
+    /// </summary>
+    public static FrameworkElement DevMarked(FrameworkElement art, bool dev)
+    {
+        if (!dev) return art;
+        var label = Themed<TextBlock>("TextBlock", "Foreground=\"{ThemeResource TextOnAccentFillColorPrimaryBrush}\"");
+        label.Text = S.DevMarker;
+        label.FontSize = 10;
+        label.FontWeight = FontWeights.Bold;
+        label.CharacterSpacing = 40;
+        var marker = Themed<Border>("Border", "Background=\"{ThemeResource AccentFillColorDefaultBrush}\" BorderBrush=\"{ThemeResource CardBackgroundFillColorDefaultBrush}\"");
+        marker.Child = label;
+        marker.Padding = new Thickness(5, 1, 5, 2);
+        marker.BorderThickness = new Thickness(1);
+        marker.CornerRadius = new CornerRadius(4);
+        marker.Margin = new Thickness(3);
+        marker.HorizontalAlignment = HorizontalAlignment.Left;
+        marker.VerticalAlignment = VerticalAlignment.Top;
+        AutomationName(marker, S.ChannelDev);
+        // The size and place of the art itself, so the marker sits on its corner, not the slot's.
+        var holder = new Grid
+        {
+            Width = art.Width,
+            Height = art.Height,
+            HorizontalAlignment = art.HorizontalAlignment,
+            VerticalAlignment = art.VerticalAlignment,
+        };
+        holder.Children.Add(art);
+        holder.Children.Add(marker);
+        return holder;
+    }
+
     public static Border Badge(string text, bool accent = false)
     {
         var label = Themed<TextBlock>("TextBlock", $"Foreground=\"{{ThemeResource {(accent ? "TextOnAccentFillColorPrimaryBrush" : "TextFillColorPrimaryBrush")}}}\"");

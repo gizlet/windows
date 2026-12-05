@@ -266,15 +266,54 @@ sealed class Launcher : IDisposable
         StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    public Task<InstalledApp> InstallFromStoreAsync(StoreGizlet gizlet) =>
-        StoreDownloadAsync(gizlet.Repo, gizlet.NameIn(S.Language), async (store, token) =>
+    /// <summary>
+    /// Installs the gizlet from <paramref name="channel"/>. A new install follows that channel; a
+    /// gizlet with only development releases is installed from, and follows, dev. An update of a
+    /// Store install keeps the channel the app follows when it is installed, which may have changed
+    /// during the download (see <see cref="AppLibrary.Install"/>).
+    /// </summary>
+    public async Task<InstalledApp> InstallFromStoreAsync(StoreGizlet gizlet, ReleaseChannel channel)
+    {
+        channel = ReleaseChannels.ForInstall(gizlet, channel);
+        AppUpdates.Remember(gizlet);
+        var app = await StoreDownloadAsync(gizlet.Repo, gizlet.NameIn(S.Language), async (store, token) =>
         {
-            var install = await store.InstallAsync(gizlet, token);
-            return (install.Package!, new AppOrigin(install.Repo, install.RepositoryId, install.Tag));
+            var install = await store.InstallAsync(gizlet, channel, token);
+            var update = Library.Find(install.Id)?.Origin is { } existing && existing.RepositoryId == install.RepositoryId;
+            return (install.Package!, new AppOrigin(install.Repo, install.RepositoryId, install.Tag) { Channel = update ? null : channel.Name() });
         });
+        CheckAgainIfChannelMoved(app, channel);
+        return app;
+    }
 
-    public Task<InstalledApp> InstallFromStoreAsync(StorePackage package, AppOrigin origin, string name) =>
-        StoreDownloadAsync(origin.Repo, name, (_, _) => Task.FromResult((package, origin)));
+    /// <summary>
+    /// Installs an update the Store offered for <paramref name="channel"/>. <paramref name="origin"/>
+    /// names no channel, so the app keeps the one it follows when the update is installed.
+    /// </summary>
+    public async Task<InstalledApp> InstallFromStoreAsync(StorePackage package, AppOrigin origin, string name, ReleaseChannel channel)
+    {
+        var app = await StoreDownloadAsync(origin.Repo, name, (_, _) => Task.FromResult((package, origin with { Channel = null })));
+        CheckAgainIfChannelMoved(app, channel);
+        return app;
+    }
+
+    /// <summary>The channel changed while the package downloaded: what is installed now may not be what it offers.</summary>
+    void CheckAgainIfChannelMoved(InstalledApp app, ReleaseChannel installedFrom)
+    {
+        if (app.Origin is { } origin && origin.UpdateChannel != installedFrom) _ = CheckAppAsync(app.Id);
+    }
+
+    async Task CheckAppAsync(string id)
+    {
+        try
+        {
+            await AppUpdates.CheckAsync(id);
+        }
+        catch (Exception e)
+        {
+            App.Log(e);
+        }
+    }
 
     async Task<InstalledApp> StoreDownloadAsync(string repo, string name,
         Func<StoreClient, CancellationToken, Task<(StorePackage Package, AppOrigin Origin)>> request)
@@ -319,6 +358,17 @@ sealed class Launcher : IDisposable
             task.Cancellation.Dispose();
             StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
         }
+    }
+
+    /// <summary>
+    /// Sets a Store install's update channel for every profile. What is installed stays until an
+    /// update from that channel is installed; check with <see cref="AppUpdates.CheckAsync(string, CancellationToken)"/>.
+    /// </summary>
+    public async Task SetChannelAsync(string id, ReleaseChannel channel)
+    {
+        await Task.Run(() => Library.SetChannel(id, channel));
+        AppUpdates.Forget(id);
+        RaiseAppsChanged();
     }
 
     public async Task UninstallAsync(string id)

@@ -46,9 +46,15 @@ public sealed class StoreClient
     public WindowsTarget Target => target;
     public GizletSite Site => site;
 
+    /// <summary>
+    /// Lists ask for the dev channel, so gizlets with only development releases are shown too; every
+    /// card then carries its <see cref="StoreGizlet.Channels"/>.
+    /// </summary>
+    const string ListChannel = "channel=dev";
+
     public async Task<StoreFeatured> FeaturedAsync(CancellationToken cancellationToken = default)
     {
-        var featured = await GetAsync<StoreFeatured>("v1/featured?kind=app", cancellationToken).ConfigureAwait(false);
+        var featured = await GetAsync<StoreFeatured>($"v1/featured?kind=app&{ListChannel}", cancellationToken).ConfigureAwait(false);
         return featured with
         {
             Hero = featured.Hero.Where(Runs).Select(Rewrite).ToList(),
@@ -63,7 +69,7 @@ public sealed class StoreClient
     {
         // Filtered here rather than by the server, which takes one target: this PC runs several
         // (msvc, gnullvm and gnu builds; on Arm64, x64 ones too).
-        var path = $"v1/gizlets?kind=app&q={Uri.EscapeDataString(query.Trim())}&limit={limit}";
+        var path = $"v1/gizlets?kind=app&q={Uri.EscapeDataString(query.Trim())}&limit={limit}&{ListChannel}";
         if (cursor is not null) path += $"&cursor={Uri.EscapeDataString(cursor)}";
         var search = await GetAsync<StoreSearch>(path, cancellationToken).ConfigureAwait(false);
         return search with { Gizlets = search.Gizlets.Where(Runs).Select(Rewrite).ToList() };
@@ -75,19 +81,26 @@ public sealed class StoreClient
     /// <summary>Whether the gizlet has a package for this machine.</summary>
     public bool Runs(StoreGizlet gizlet) => gizlet.Kind == "app" && gizlet.Targets.Any(target.Runs);
 
-    /// <summary>The package to install: the best target the gizlet has for this machine.</summary>
-    public async Task<StoreInstall> InstallAsync(StoreGizlet gizlet, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// The package to install from <paramref name="channel"/>: the best target the gizlet has for
+    /// this machine. A channel with nothing to install answers 404 (<see cref="GizletError.StoreNoPackage"/>).
+    /// </summary>
+    public async Task<StoreInstall> InstallAsync(StoreGizlet gizlet, ReleaseChannel channel = ReleaseChannel.Stable, CancellationToken cancellationToken = default)
     {
         var triple = target.Triples.FirstOrDefault(gizlet.Targets.Contains)
             ?? throw new GizletException(GizletError.StoreNoPackage, gizlet.Repo);
         var install = await GetAsync<StoreInstall>(
-            $"v1/gizlets/{RepoPath(gizlet.Repo)}/install?target={Uri.EscapeDataString(triple)}&tier={Tier}", cancellationToken).ConfigureAwait(false);
+            $"v1/gizlets/{RepoPath(gizlet.Repo)}/install?target={Uri.EscapeDataString(triple)}&tier={Tier}&channel={channel.Name()}", cancellationToken).ConfigureAwait(false);
         if (install.Package is not { Url: not null, Sha256: not null, Size: not null } package) throw new GizletException(GizletError.StoreNotReady, gizlet.Repo);
         if (install.Kind != "app") throw new GizletException(GizletError.PackageService, install.Id);
         return install with { Package = Rewrite(package) };
     }
 
-    /// <summary>Update status for Store installs, per target they were installed for.</summary>
+    /// <summary>
+    /// Update status for Store installs, per target they were installed for, each on its own
+    /// channel. On stable, an installed development release gets the stable release as an update,
+    /// marked <see cref="StoreUpdate.Downgrade"/> when that is older, and stays current while there is none.
+    /// </summary>
     public async Task<IReadOnlyList<StoreUpdate>> UpdatesAsync(IEnumerable<(StoreInstalled App, string Target)> installed, CancellationToken cancellationToken = default)
     {
         var requestUri = new Uri(api, "v1/updates");
@@ -101,7 +114,7 @@ public sealed class StoreClient
                 {
                     target = group.Key,
                     tier = Tier,
-                    installed = chunk.Select(a => new { repo = a.Repo, repository_id = a.RepositoryId, id = a.Id, version = a.Version }),
+                    installed = chunk.Select(a => new { repo = a.Repo, repository_id = a.RepositoryId, id = a.Id, version = a.Version, channel = a.Channel.Name() }),
                 };
                 using var response = await http.PostAsJsonAsync(requestUri, body, JsonFile.Options, cancellationToken).ConfigureAwait(false);
                 EnsureAllowed(response.RequestMessage?.RequestUri);

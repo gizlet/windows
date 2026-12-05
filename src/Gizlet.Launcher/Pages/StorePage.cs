@@ -1,4 +1,5 @@
 using Gizlet.Core;
+using Gizlet.Core.Library;
 using Gizlet.Core.Store;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -11,7 +12,9 @@ namespace Gizlet.Launcher.Pages;
 
 /// <summary>
 /// The Gizlet Store, showing only apps with a package this PC runs: featured shelves, search,
-/// and a page per app with its screenshots, controls and an Install, Update or Open button.
+/// and a page per app with its screenshots, controls, update channel and an Install, Update or
+/// Open button. Lists include gizlets with only development releases, labelled Dev; installed
+/// apps that follow the dev channel are marked DEV.
 /// </summary>
 sealed class StorePage : LauncherPage
 {
@@ -24,8 +27,12 @@ sealed class StorePage : LauncherPage
     string? cursor;
     StackPanel? results;
     StoreGizlet? detail;
+    /// <summary>The channel chosen on the detail page for an install, until another gizlet is opened.</summary>
+    ReleaseChannel? chosenChannel;
     StoreClient source;
     readonly List<(StoreGizlet Gizlet, ContentControl Holder)> holders = [];
+    /// <summary>Icons and badges that show how an app is installed, built again when apps change.</summary>
+    readonly List<(StoreGizlet Gizlet, ContentControl Holder, Func<StoreGizlet, UIElement> Build)> marks = [];
 
     public StorePage(Services.Launcher launcher) : base(launcher)
     {
@@ -52,11 +59,19 @@ sealed class StorePage : LauncherPage
         _ = LoadFeaturedAsync();
     }
 
-    void OnAppsChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(() =>
+    void OnAppsChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(Rebuild);
+
+    /// <summary>Everything that shows how apps are installed, as they are now: a detail page is built again.</summary>
+    void Rebuild()
     {
-        if (detail is not null) ShowDetail(detail);
-        else Redraw();
-    });
+        if (detail is not null)
+        {
+            ShowDetail(detail);
+            return;
+        }
+        foreach (var (gizlet, holder, build) in marks) holder.Content = build(gizlet);
+        Redraw();
+    }
 
     void OnDownloadsChanged(object? sender, EventArgs e) => Redraw();
 
@@ -89,7 +104,8 @@ sealed class StorePage : LauncherPage
             detail = null;
             Refresh();
         }
-        else Redraw();
+        // Apps may have changed, or changed channel, while this page was hidden.
+        else Rebuild();
     }
 
     public override bool FocusSearch() => search.Focus(FocusState.Keyboard);
@@ -117,7 +133,27 @@ sealed class StorePage : LauncherPage
         content.Children.Add(element);
     }
 
-    void Fresh() => holders.Clear();
+    void Fresh()
+    {
+        holders.Clear();
+        marks.Clear();
+    }
+
+    /// <summary>An icon or badges kept up to date with how the app is installed.</summary>
+    ContentControl Marked(StoreGizlet gizlet, Func<StoreGizlet, UIElement> build, bool stretch = false)
+    {
+        var holder = new ContentControl
+        {
+            Content = build(gizlet),
+            IsTabStop = false,
+            VerticalAlignment = stretch ? VerticalAlignment.Stretch : VerticalAlignment.Center,
+            HorizontalContentAlignment = stretch ? HorizontalAlignment.Stretch : HorizontalAlignment.Center,
+            VerticalContentAlignment = stretch ? VerticalAlignment.Stretch : VerticalAlignment.Center,
+        };
+        if (stretch) holder.HorizontalAlignment = HorizontalAlignment.Stretch;
+        marks.Add((gizlet, holder, build));
+        return holder;
+    }
 
     static ProgressRing Spinner() => new() { IsActive = true, Width = 32, Height = 32, Margin = new Thickness(0, 48, 0, 48), HorizontalAlignment = HorizontalAlignment.Center };
 
@@ -231,7 +267,8 @@ sealed class StorePage : LauncherPage
     {
         var name = gizlet.NameIn(S.Language);
         var grid = new Grid { ColumnSpacing = 24 };
-        var text = Ui.Stack(8, Ui.Title(name), Ui.Text(gizlet.DescriptionIn(S.Language) ?? ""), Ui.Row(8, StateButton(gizlet)));
+        var heading = gizlet.IsDevOnly() ? Ui.Row(12, Ui.Title(name), Ui.Badge(S.ChannelDev)) : (UIElement)Ui.Title(name);
+        var text = Ui.Stack(8, heading, Ui.Text(gizlet.DescriptionIn(S.Language) ?? ""), Ui.Row(8, StateButton(gizlet)));
         text.VerticalAlignment = VerticalAlignment.Center;
         if (gizlet.CoverUrl is { } cover)
         {
@@ -239,11 +276,11 @@ sealed class StorePage : LauncherPage
             grid.ColumnDefinitions.Add(new ColumnDefinition());
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            var art = new Border
+            var art = Marked(gizlet, g => Ui.DevMarked(new Border
             {
                 CornerRadius = new CornerRadius(6),
                 Child = new Image { Source = new BitmapImage(cover) { DecodePixelWidth = 960 }, Stretch = Stretch.UniformToFill, MaxHeight = 280 },
-            };
+            }, Following(g) == ReleaseChannel.Dev), stretch: true);
             grid.Children.Add(art);
             Grid.SetColumn(text, 1);
             grid.SizeChanged += (_, args) =>
@@ -267,9 +304,9 @@ sealed class StorePage : LauncherPage
         {
             var name = gizlet.NameIn(S.Language);
             var card = Ui.Card(Ui.Stack(8,
-                Ui.AppIcon(gizlet.IconUrl, gizlet.Color, name, 96),
+                Marked(gizlet, g => Icon(g, 96)),
                 Ui.Strong(name, wrap: false),
-                Ui.Secondary(Category(gizlet), wrap: false)), 12);
+                Ui.Secondary(gizlet.IsDevOnly() ? $"{Category(gizlet)} · {S.ChannelDev}" : Category(gizlet), wrap: false)), 12);
             card.Width = 132;
             row.Children.Add(Clickable(card, gizlet));
         }
@@ -298,13 +335,8 @@ sealed class StorePage : LauncherPage
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.Children.Add(Ui.AppIcon(gizlet.IconUrl, gizlet.Color, name, 48));
-        var badges = Ui.Row(6);
-        if (InstalledVersion(gizlet) is { } have)
-        {
-            badges.Children.Add(Ui.Badge(Services.AppUpdates.IsNewer(gizlet, have) ? S.UpdateAvailable : S.InstalledBadge, accent: Services.AppUpdates.IsNewer(gizlet, have)));
-        }
-        var text = Ui.Stack(2, Ui.Row(8, Ui.Strong(name, wrap: false), badges), Ui.Secondary($"{Category(gizlet)} · {gizlet.DescriptionIn(S.Language)}", wrap: false));
+        grid.Children.Add(Marked(gizlet, g => Icon(g, 48)));
+        var text = Ui.Stack(2, Ui.Row(8, Ui.Strong(name, wrap: false), Marked(gizlet, Badges)), Ui.Secondary($"{Category(gizlet)} · {gizlet.DescriptionIn(S.Language)}", wrap: false));
         text.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(text, 1);
         grid.Children.Add(text);
@@ -346,11 +378,54 @@ sealed class StorePage : LauncherPage
 
     static string Category(StoreGizlet gizlet) => gizlet.Category == "game" ? S.Game : S.App;
 
-    /// <summary>The installed version, when this gizlet's repository installed it.</summary>
-    string? InstalledVersion(StoreGizlet gizlet) =>
+    /// <summary>Installed, Update available or Stable available, and Dev for a gizlet with only development releases.</summary>
+    StackPanel Badges(StoreGizlet gizlet)
+    {
+        var badges = Ui.Row(6);
+        if (Installed(gizlet) is { } app)
+        {
+            var offer = Offer(gizlet, app);
+            badges.Children.Add(Ui.Badge(offer switch
+            {
+                StoreOffer.Update => S.UpdateAvailable,
+                StoreOffer.Downgrade => S.StableAvailable,
+                _ => S.InstalledBadge,
+            }, accent: offer != StoreOffer.None));
+        }
+        if (gizlet.IsDevOnly()) badges.Children.Add(Ui.Badge(S.ChannelDev));
+        return badges;
+    }
+
+    /// <summary>The installed app, when this gizlet's repository installed it (or a file did).</summary>
+    InstalledApp? Installed(StoreGizlet gizlet) =>
         Launcher.Library.Find(gizlet.Id) is { } app && (app.Origin is null || string.Equals(app.Origin.Repo, gizlet.Repo, StringComparison.OrdinalIgnoreCase))
-            ? app.Manifest.Version
+            ? app
             : null;
+
+    /// <summary>The installed version, when this gizlet's repository installed it.</summary>
+    string? InstalledVersion(StoreGizlet gizlet) => Installed(gizlet)?.Manifest.Version;
+
+    /// <summary>The channel a Store install of this gizlet follows; null when it is not one.</summary>
+    ReleaseChannel? Following(StoreGizlet gizlet) => Installed(gizlet)?.Origin?.UpdateChannel;
+
+    /// <summary>The channel the next install or update of this gizlet comes from.</summary>
+    ReleaseChannel ChannelFor(StoreGizlet gizlet) =>
+        Following(gizlet) ?? ReleaseChannels.ForInstall(gizlet, detail?.Repo == gizlet.Repo ? chosenChannel ?? ReleaseChannel.Stable : ReleaseChannel.Stable);
+
+    /// <summary>
+    /// What the Store has over the installed app: the last update check's answer for a Store install,
+    /// else what this page's data says the app's channel offers. A file install is only updated.
+    /// </summary>
+    StoreOffer Offer(StoreGizlet gizlet, InstalledApp app)
+    {
+        if (app.Origin is not null && Launcher.AppUpdates.For(app.Id) is { } update) return update.Downgrade ? StoreOffer.Downgrade : StoreOffer.Update;
+        var offer = ReleaseChannels.Offer(gizlet, app.Manifest.Version, ChannelFor(gizlet));
+        return app.Origin is null && offer == StoreOffer.Downgrade ? StoreOffer.None : offer;
+    }
+
+    /// <summary>The gizlet's icon, marked DEV when its install follows the dev channel.</summary>
+    FrameworkElement Icon(StoreGizlet gizlet, double size) =>
+        Ui.DevMarked(Ui.AppIcon(gizlet.IconUrl, gizlet.Color, gizlet.NameIn(S.Language), size), Following(gizlet) == ReleaseChannel.Dev);
 
     /// <summary>Install, Update, Open, or the install's progress, kept up to date in place.</summary>
     ContentControl StateButton(StoreGizlet gizlet)
@@ -368,9 +443,14 @@ sealed class StorePage : LauncherPage
             if (download.Installing) return Ui.Secondary(S.Installing);
             return new ProgressBar { Value = (download.Fraction ?? 0) * 100, Width = 120, IsIndeterminate = download.Fraction is null };
         }
-        if (InstalledVersion(gizlet) is { } have)
+        if (Installed(gizlet) is { } installed)
         {
-            if (Services.AppUpdates.IsNewer(gizlet, have)) return Ui.Button(S.Update, () => _ = InstallAsync(gizlet), "\uE896", accent: true);
+            var offer = Offer(gizlet, installed);
+            if (offer != StoreOffer.None)
+            {
+                var channel = ChannelFor(gizlet);
+                return Ui.Button(offer == StoreOffer.Downgrade ? S.SwitchBackToStable : S.Update, () => _ = InstallAsync(gizlet, channel), "\uE896", accent: true);
+            }
             return Ui.Button(S.Open, () =>
             {
                 if (Launcher.Library.Find(gizlet.Id) is { } app)
@@ -386,14 +466,15 @@ sealed class StorePage : LauncherPage
                 }
             }, "\uE768");
         }
-        return Ui.Button(S.Get, () => _ = InstallAsync(gizlet), "\uE896", accent: true);
+        var install = ChannelFor(gizlet);
+        return Ui.Button(install == ReleaseChannel.Dev ? S.InstallDev : S.Get, () => _ = InstallAsync(gizlet, install), "\uE896", accent: true);
     }
 
-    async Task InstallAsync(StoreGizlet gizlet)
+    async Task InstallAsync(StoreGizlet gizlet, ReleaseChannel channel)
     {
         try
         {
-            var app = await Launcher.InstallFromStoreAsync(gizlet);
+            var app = await Launcher.InstallFromStoreAsync(gizlet, channel);
             status.Severity = InfoBarSeverity.Success;
             status.Title = S.Installed(app.Manifest.NameIn(S.Language));
             status.Message = "";
@@ -419,13 +500,87 @@ sealed class StorePage : LauncherPage
         foreach (var (gizlet, holder) in holders) holder.Content = State(gizlet);
     }
 
-    void Error(Exception e)
+    void Error(Exception e) => Notice(InfoBarSeverity.Error, S.Error(e));
+
+    void Notice(InfoBarSeverity severity, string title)
     {
-        status.Severity = InfoBarSeverity.Error;
-        status.Title = S.Error(e);
+        status.Severity = severity;
+        status.Title = title;
         status.Message = "";
         status.ActionButton = null;
         status.IsOpen = true;
+    }
+
+    /// <summary>
+    /// "Update channel" and a menu of stable and dev, each with the version it installs. For a Store
+    /// install it changes the channel for every profile and checks it for an update; before an
+    /// install it chooses where the install comes from. A gizlet with only development releases
+    /// cannot be installed from stable. Not shown for a file install or a Store without channels.
+    /// </summary>
+    StackPanel? ChannelRow(StoreGizlet gizlet)
+    {
+        if (gizlet.Channels is not { } channels) return null;
+        var app = Installed(gizlet);
+        if (app is { Origin: null }) return null;
+        var following = app?.Origin?.UpdateChannel;
+        var shown = following ?? ChannelFor(gizlet);
+        var menu = new MenuFlyout { Placement = FlyoutPlacementMode.Bottom };
+        foreach (var channel in new[] { ReleaseChannel.Stable, ReleaseChannel.Dev })
+        {
+            var item = new RadioMenuFlyoutItem
+            {
+                Text = channel == ReleaseChannel.Stable
+                    ? channels.Stable is { } stable ? S.ChannelRelease(channel, stable.Version) : S.NoStableRelease
+                    : S.ChannelRelease(channel, (channels.Dev ?? channels.Stable)?.Version),
+                GroupName = "store-channel",
+                IsChecked = channel == shown,
+                // Before an install, stable is only a choice when it has a release.
+                IsEnabled = following is not null || channel == ReleaseChannel.Dev || channels.Stable is not null,
+            };
+            item.Click += (_, _) =>
+            {
+                // As things are now: the channel may have changed elsewhere since this menu was built.
+                if (Installed(gizlet) is { Origin: { } origin } now)
+                {
+                    if (channel != origin.UpdateChannel) _ = SwitchChannelAsync(now, gizlet, channel);
+                    else ShowDetail(gizlet);
+                }
+                else
+                {
+                    chosenChannel = channel;
+                    ShowDetail(gizlet);
+                }
+            };
+            menu.Items.Add(item);
+        }
+        var button = new DropDownButton { Content = S.Channel(shown), Flyout = menu };
+        Ui.AutomationName(button, S.UpdateChannelIs(shown));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(button, "StoreUpdateChannel");
+        return Ui.Row(12, Ui.Text(S.UpdateChannel), button);
+    }
+
+    async Task SwitchChannelAsync(InstalledApp app, StoreGizlet gizlet, ReleaseChannel channel)
+    {
+        var set = S.ChannelSet(gizlet.NameIn(S.Language), channel);
+        try
+        {
+            await Launcher.SetChannelAsync(app.Id, channel);
+        }
+        catch (Exception e)
+        {
+            Error(e);
+            return;
+        }
+        Notice(InfoBarSeverity.Informational, $"{set} {S.Checking}");
+        try
+        {
+            var update = await Launcher.AppUpdates.CheckAsync(app.Id);
+            Notice(InfoBarSeverity.Success, $"{set} {S.ChannelChecked(update)}");
+        }
+        catch (Exception e)
+        {
+            Notice(InfoBarSeverity.Warning, $"{set} {S.ChannelCheckFailed(S.Error(e))}");
+        }
     }
 
     async Task OpenAsync(string repo)
@@ -437,6 +592,8 @@ sealed class StorePage : LauncherPage
             await Launcher.Ready.WaitAsync(token);
             source = Launcher.Store;
             var gizlet = await source.GizletAsync(repo, token);
+            if (detail?.Repo != gizlet.Repo) chosenChannel = null;
+            Launcher.AppUpdates.Remember(gizlet);
             detail = gizlet;
             ShowDetail(gizlet);
             if (gizlet.AboutUrls.Count > 0) _ = LoadAboutAsync(gizlet, token);
@@ -469,10 +626,12 @@ sealed class StorePage : LauncherPage
         var head = new Grid { ColumnSpacing = 20 };
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        head.Children.Add(Ui.AppIcon(gizlet.IconUrl, gizlet.Color, name, 112));
+        head.Children.Add(Icon(gizlet, 112));
         var installed = InstalledVersion(gizlet);
-        var facts = $"{Category(gizlet)} · {S.Version(gizlet.Version ?? "?")}" + (installed is not null ? $" · {S.InstalledBadge} {installed}" : "");
-        var title = Ui.Stack(6, Ui.Title(name), Ui.Secondary(facts, "BodyTextBlockStyle"), Ui.Text(gizlet.DescriptionIn(S.Language) ?? ""), Ui.Row(8, StateButton(gizlet)));
+        var facts = $"{Category(gizlet)} · {S.Version(gizlet.Version ?? "?")}" + (gizlet.IsDevOnly() ? $" · {S.DevOnly}" : "") + (installed is not null ? $" · {S.InstalledBadge} {installed}" : "");
+        var title = Ui.Stack(6, Ui.Title(name), Ui.Secondary(facts, "BodyTextBlockStyle"), Ui.Text(gizlet.DescriptionIn(S.Language) ?? ""));
+        if (ChannelRow(gizlet) is { } channelRow) title.Children.Add(channelRow);
+        title.Children.Add(Ui.Row(8, StateButton(gizlet)));
         Grid.SetColumn(title, 1);
         head.Children.Add(title);
 
