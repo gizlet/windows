@@ -1,9 +1,30 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Gizlet.Core.Packages;
+using Gizlet.Core.Store;
 
 namespace Gizlet.Core.Library;
 
-/// <summary>Where a Store install came from: only that GitHub repository updates it.</summary>
-public sealed record AppOrigin(string Repo, long RepositoryId, string Tag);
+/// <summary>
+/// Where a Store install came from, one entry of <c>device/store/origins.json</c>: only that GitHub
+/// repository updates it, on the channel it follows. The file has the same layout as on a Gizlet OS
+/// card, so fields this version does not know are kept when it is written again.
+/// </summary>
+public sealed record AppOrigin(string Repo, long RepositoryId, string Tag)
+{
+    /// <summary>
+    /// The update channel as stored, <c>stable</c> or <c>dev</c>, shared by every profile. Missing
+    /// (as every install before channels) or a value this version does not know follows stable.
+    /// </summary>
+    public string? Channel { get; init; }
+
+    /// <summary>Fields this version does not know, written back as they were read.</summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? Unknown { get; init; }
+
+    [JsonIgnore]
+    public ReleaseChannel UpdateChannel => ReleaseChannels.Parse(Channel);
+}
 
 public sealed record InstalledApp(PackageManifest Manifest, string Directory, AppOrigin? Origin)
 {
@@ -51,8 +72,9 @@ public sealed class AppLibrary(DataLayout layout, WindowsTarget target)
 
     /// <summary>
     /// Installs a package, replacing an installed app with the same ID. A Store install
-    /// (<paramref name="origin"/> set) refuses to replace an app another repository installed;
-    /// a file install forgets where the app came from.
+    /// (<paramref name="origin"/> set) refuses to replace an app another repository installed; over
+    /// one from the same repository it keeps the channel (unless <paramref name="origin"/> names one)
+    /// and the fields this version does not know. A file install forgets where the app came from.
     /// </summary>
     public InstalledApp Install(string packagePath, AppOrigin? origin, Func<string, bool> isRunning, CancellationToken cancellationToken = default)
     {
@@ -95,7 +117,9 @@ public sealed class AppLibrary(DataLayout layout, WindowsTarget target)
                     throw;
                 }
                 if (origin is null) origins.Remove(id);
-                else origins[id] = origin;
+                else origins[id] = origins.TryGetValue(id, out var before) && before.RepositoryId == origin.RepositoryId
+                    ? origin with { Channel = origin.Channel ?? before.Channel, Unknown = Merge(before.Unknown, origin.Unknown) }
+                    : origin;
                 WriteOrigins(origins);
                 if (old is not null) TryDelete(old);
                 return Load(final, origins) ?? throw new GizletException(GizletError.PackageBadManifest, id);
@@ -104,6 +128,25 @@ public sealed class AppLibrary(DataLayout layout, WindowsTarget target)
         finally
         {
             TryDelete(staging);
+        }
+    }
+
+    /// <summary>
+    /// Sets the update channel of a Store install, for every profile. The installed package stays
+    /// until an update from the new channel is installed.
+    /// </summary>
+    public InstalledApp SetChannel(string id, ReleaseChannel channel)
+    {
+        lock (gate)
+        {
+            var origins = ReadOrigins();
+            if (!Directory.Exists(layout.App(id)) || !origins.TryGetValue(id, out var origin))
+            {
+                throw new GizletException(GizletError.AppNotInstalled, $"{id} is not a Store install");
+            }
+            origins[id] = origin with { Channel = channel.Name() };
+            WriteOrigins(origins);
+            return Load(layout.App(id), origins) ?? throw new GizletException(GizletError.AppNotInstalled, id);
         }
     }
 
@@ -160,6 +203,15 @@ public sealed class AppLibrary(DataLayout layout, WindowsTarget target)
             : new Dictionary<string, AppOrigin>(StringComparer.Ordinal);
 
     void WriteOrigins(Dictionary<string, AppOrigin> origins) => JsonFile.Write(layout.Origins, origins);
+
+    static Dictionary<string, JsonElement>? Merge(Dictionary<string, JsonElement>? kept, Dictionary<string, JsonElement>? given)
+    {
+        if (kept is null || kept.Count == 0) return given;
+        if (given is null || given.Count == 0) return kept;
+        var merged = new Dictionary<string, JsonElement>(kept, StringComparer.Ordinal);
+        foreach (var (name, value) in given) merged[name] = value;
+        return merged;
+    }
 
     static void TryDelete(string directory)
     {
