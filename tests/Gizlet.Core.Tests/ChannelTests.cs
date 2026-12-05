@@ -101,6 +101,24 @@ public class ChannelTests
     }
 
     [Fact]
+    public void AnUpdateKeepsTheChannelChosenWhileItDownloaded()
+    {
+        var (temp, _, library) = Installed("0.2.3-dev.40", new AppOrigin("github.com/a/b", 1, "v0.2.3-dev.40") { Channel = "dev" });
+        using (temp)
+        {
+            // The dev update is downloading when stable is chosen; the Launcher installs updates without naming a channel.
+            var package = new TestPackage { Version = "0.2.3-dev.41" }.WriteTo(temp.Combine("in"));
+            library.SetChannel("io.gizlet.test", ReleaseChannel.Stable);
+            var app = library.Install(package, new AppOrigin("github.com/a/b", 1, "v0.2.3-dev.41"), NotRunning);
+            Assert.Equal("0.2.3-dev.41", app.Manifest.Version);
+            Assert.Equal(ReleaseChannel.Stable, app.Origin!.UpdateChannel);
+            Assert.Equal(ReleaseChannel.Stable, library.Find("io.gizlet.test")!.Origin!.UpdateChannel);
+            // Stable then offers its older release as a downgrade.
+            Assert.Equal(StoreOffer.Downgrade, ReleaseChannels.Offer(Gizlet("0.2.2", "0.2.2", "0.2.3-dev.41"), app.Manifest.Version, app.Origin.UpdateChannel));
+        }
+    }
+
+    [Fact]
     public void TheLauncherBeforeChannelsStillReadsOriginsWithAChannel()
     {
         var (temp, layout, library) = Installed();

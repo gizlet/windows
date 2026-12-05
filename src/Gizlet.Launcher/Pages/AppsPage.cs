@@ -171,7 +171,8 @@ sealed class AppsPage : LauncherPage
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(item, $"Channel:{channel.Name()}");
             item.Click += (_, _) =>
             {
-                if (channel != current) _ = SwitchChannelAsync(app, name, channel);
+                // As it is now, not as when the page was built.
+                if (channel != (Launcher.Library.Find(app.Id)?.Origin?.UpdateChannel ?? current)) _ = SwitchChannelAsync(app, name, channel);
             };
             items[channel] = item;
             sub.Items.Add(item);
@@ -293,9 +294,10 @@ sealed class AppsPage : LauncherPage
         try
         {
             Show(InfoBarSeverity.Informational, S.Downloading);
-            // Same repository, same channel: only where the package came from changes.
-            var source = origin with { RepositoryId = update.RepositoryId ?? origin.RepositoryId, Tag = update.Tag ?? origin.Tag };
-            var installed = await Launcher.InstallFromStoreAsync(package, source, app.Manifest.NameIn(S.Language));
+            // Same repository: only where the package came from changes. The channel stays the one
+            // the app follows when the update is installed, which may change during the download.
+            var source = new AppOrigin(origin.Repo, update.RepositoryId ?? origin.RepositoryId, update.Tag ?? origin.Tag);
+            var installed = await Launcher.InstallFromStoreAsync(package, source, app.Manifest.NameIn(S.Language), update.Channel is { } answered ? ReleaseChannels.Parse(answered) : origin.UpdateChannel);
             Show(InfoBarSeverity.Success, S.Installed($"{installed.Manifest.NameIn(S.Language)} {installed.Manifest.Version}"));
         }
         catch (OperationCanceledException e) when (e is not TaskCanceledException)
