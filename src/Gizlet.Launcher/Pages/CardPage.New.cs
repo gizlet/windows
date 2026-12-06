@@ -290,13 +290,13 @@ sealed partial class CardPage
             var closed = await open.Client.CloseAsync(CancellationToken.None);
             if (!closed.Ok) throw new CardToolException(CardToolException.FsErrors, string.Join("; ", closed.Problems));
             StepTo(5);
-            await open.Client.EjectAsync(CancellationToken.None);
-            App.Log("Card: written, favorites staged, checked and ejected.");
+            var ejected = await EjectAfterWriteAsync(open);
+            App.Log($"Card: written, favorites staged, checked{(ejected ? " and ejected" : "")}.");
             card = null;
             CloseOpen(open);
             open = null;
             doneTitle = S.ChangesWritten(now.Name);
-            doneText = S.ChangesWill(0, chosen.Count, false);
+            doneText = S.ChangesWill(0, chosen.Count, false) + (ejected ? "" : " " + S.NotEjectedAfterWrite);
             view = View.Done;
         }
         catch (Exception e)

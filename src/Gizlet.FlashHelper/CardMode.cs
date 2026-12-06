@@ -16,8 +16,10 @@ namespace Gizlet.FlashHelper;
 /// Card mode: one UAC prompt opens a Gizlet OS card for the TF card page until it is ejected. The
 /// helper identifies the disk again as for a write, copies gizlet-card.exe into a folder only
 /// administrators can write and runs it only when its SHA-256 is the one pinned at build time
-/// (<see cref="CardTool.Sha256"/>), as <c>gizlet-card serve --device \\.\PhysicalDriveN --offset
-/// &lt;partition 3&gt;</c>, the offset read from the card's own partition table. Requests from the
+/// (<see cref="CardTool.Sha256"/>), as <c>gizlet-card serve --device \\.\&lt;reader&gt; --offset
+/// &lt;partition 3&gt;</c>: the confirmed reader's own device path, never a disk number another disk could
+/// take, with the card's volumes locked and dismounted for as long as it runs, and the offset read from
+/// the card's own partition table. Requests from the
 /// Launcher are checked (<see cref="CardRelay"/>) and relayed over the same named pipe as writes;
 /// paths on this PC are read and written as the signed-in user, never as administrator. A card
 /// taken out, put back or swapped stops gizlet-card at once. The same helper writes a system
@@ -105,6 +107,7 @@ sealed class CardHost : IDisposable
     readonly StringBuilder errors = new();
     DiskIdentity confirmed;
     Process? process;
+    LockedVolumes? locks;
     CancellationTokenSource? imageWrite;
     volatile bool diskChanged;
 
@@ -337,6 +340,9 @@ sealed class CardHost : IDisposable
     JsonObject Exchange(long id, JsonObject body)
     {
         var running = EnsureTool();
+        // The card is checked again on each side of every request, so a card swapped in the reader
+        // meanwhile gets no further request and its answer is not taken.
+        CheckCard();
         running.StandardInput.WriteLine(body.ToJsonString());
         running.StandardInput.Flush();
         while (running.StandardOutput.ReadLine() is { } line)
@@ -352,7 +358,11 @@ sealed class CardHost : IDisposable
             }
             if (message is null || Nodes.Number(message["id"]) != id) continue;
             if (message["progress"] is JsonObject) output.Send(message.ToJsonString());
-            else if (message["ok"] is not null) return message;
+            else if (message["ok"] is not null)
+            {
+                CheckCard();
+                return message;
+            }
         }
         Kill();
         string detail;
@@ -369,6 +379,7 @@ sealed class CardHost : IDisposable
             process?.Dispose();
             process = null;
             CheckCard();
+            HoldVolumes();
             var mbr = new byte[disk.SectorSize];
             disk.Read(0, mbr);
             var offset = CardUpdate.DataOffset(mbr, disk.Length);
@@ -385,7 +396,7 @@ sealed class CardHost : IDisposable
                 WorkingDirectory = folder.Path,
             };
             start.ArgumentList.Add("--device");
-            start.ArgumentList.Add($@"\\.\PhysicalDrive{confirmed.Number}");
+            start.ArgumentList.Add(CardTool.Device(confirmed.DevicePath));
             start.ArgumentList.Add("--offset");
             start.ArgumentList.Add(offset.ToString(System.Globalization.CultureInfo.InvariantCulture));
             start.ArgumentList.Add("serve");
@@ -407,12 +418,32 @@ sealed class CardHost : IDisposable
         }
     }
 
+    /// <summary>
+    /// Locks and dismounts every volume of the card, held while gizlet-card runs, so no filesystem
+    /// driver of Windows has its partitions mounted while it writes. A volume that cannot be locked
+    /// refuses the request.
+    /// </summary>
+    void HoldVolumes()
+    {
+        if (locks is not null) return;
+        locks = LockedVolumes.Lock(DiskEnumerator.VolumesOf(confirmed.Number), TimeSpan.FromSeconds(10));
+        CheckCard();
+    }
+
+    void ReleaseVolumes()
+    {
+        locks?.Dispose();
+        locks = null;
+    }
+
     /// <summary>The card is the one confirmed, still in the reader.</summary>
     void CheckCard()
     {
         if (diskChanged || disk.MediaChangeCount() != confirmed.MediaChangeCount || DiskEnumerator.ArrivalOf(confirmed.DevicePath) != confirmed.ArrivedAt)
         {
+            // gizlet-card stops at once: the watchdog no longer looks once this is set.
             diskChanged = true;
+            Kill();
             throw new CardToolException(CardToolException.DiskChanged, "the card was taken out or changed");
         }
     }
@@ -444,6 +475,8 @@ sealed class CardHost : IDisposable
         {
             case "system" or "write":
                 StopTool();
+                // The write locks the volumes itself, after reading the card's model from its boot partition.
+                lock (gate) ReleaseVolumes();
                 using (var cancel = new CancellationTokenSource())
                 {
                     lock (gate) imageWrite = cancel;
@@ -470,13 +503,19 @@ sealed class CardHost : IDisposable
                 var ejected = false;
                 try
                 {
-                    using var locked = LockedVolumes.Lock(DiskEnumerator.VolumesOf(confirmed.Number), TimeSpan.FromSeconds(5));
+                    lock (gate) HoldVolumes();
                     ejected = disk.Eject();
                 }
-                catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception)
+                catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or CardToolException)
                 {
                 }
-                output.Send(CardRelay.Ok(request.Id, new JsonObject { ["ejected"] = ejected }));
+                finally
+                {
+                    lock (gate) ReleaseVolumes();
+                }
+                // Not ejected is an error: the Launcher keeps the card open to try again.
+                if (!ejected) throw new CardToolException(diskChanged ? CardToolException.DiskChanged : CardToolException.NotEjected, "Windows could not eject the card");
+                output.Send(CardRelay.Ok(request.Id, new JsonObject { ["ejected"] = true }));
                 break;
         }
     }
@@ -549,6 +588,7 @@ sealed class CardHost : IDisposable
     {
         watchdog.Dispose();
         StopTool();
+        lock (gate) ReleaseVolumes();
         disk.Dispose();
         folder.Dispose();
         user.Dispose();

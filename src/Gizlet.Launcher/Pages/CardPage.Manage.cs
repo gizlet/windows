@@ -219,6 +219,7 @@ sealed partial class CardPage
         var panel = new StackPanel { Spacing = 8 };
         void Add(InfoBarSeverity severity, string message) =>
             panel.Children.Add(new InfoBar { Severity = severity, Message = message, IsOpen = true, IsClosable = false });
+        if (editor is { Blocked: true }) Add(InfoBarSeverity.Warning, S.PlanUnreadable);
         if (openState?.State == CardOpenState.Interrupted) Add(InfoBarSeverity.Warning, S.Interrupted);
         else if (openState?.State == CardOpenState.Errors) Add(InfoBarSeverity.Error, S.FsErrors);
         else if (openState is { Writable: false }) Add(InfoBarSeverity.Warning, S.WriteProtected);
@@ -408,11 +409,15 @@ sealed partial class CardPage
         if (!Manageable) return null;
         var list = new StackPanel { Spacing = 4 };
         var target = Target;
+        var shown = new HashSet<string>(StringComparer.Ordinal);
         foreach (var favorite in Favorites().Where(f => !(info?.Packages.Any(p => p.Id == f.Id) ?? false)))
         {
             if (!favorite.Handheld) continue;
             var (state, error, cached) = Launcher.Handhelds.For(favorite.Id);
             var pending = editor?.PendingFor(favorite.Id) ?? Pending.None;
+            // Its row shows its install only with a package of this PC it can take; otherwise it is listed below.
+            if (pending == Pending.Install && (cached is null || !target.Runs(cached.Target) || !target.RunsTier(cached.Tier))) continue;
+            shown.Add(favorite.Id);
             var icon = Ui.AppIcon(null, cached?.Color ?? favorite.Color, favorite.Name, 40);
             string detail;
             Border? tag = pending == Pending.Install ? Ui.Badge(S.WillInstall, accent: true) : null;
@@ -455,11 +460,14 @@ sealed partial class CardPage
             }
             list.Children.Add(Ui.Card(Item(icon, cached?.NameIn(S.Language) ?? favorite.Name, detail, tag, [.. actions], dim), 12));
         }
-        // Local packages added this time, as they show nowhere else.
-        foreach (var install in editor?.Installs.Where(i => !i.InInbox && !i.Change.IsStore && !(info?.Packages.Any(p => p.Id == i.Id) ?? false)) ?? [])
+        // Every other new install pending: added from a file, staged on an earlier visit, by another profile
+        // or another PC. Each can be undone.
+        foreach (var install in editor?.Installs.Where(i => !shown.Contains(i.Id) && !(info?.Packages.Any(p => p.Id == i.Id) ?? false)) ?? [])
         {
-            list.Children.Add(Ui.Card(Item(Ui.AppIcon(null, null, install.Name, 40), install.Name,
-                string.Join(" · ", install.Change.Version, install.Change.Kind == "service" ? S.Service : S.App, S.Size(install.Change.Size), S.FromFile),
+            var name = install.InInbox ? NameOf(install.Id) : install.Name;
+            var source = install.InInbox ? S.OnTheCard : install.Change.IsStore ? null : S.FromFile;
+            var detail = string.Join(" · ", new[] { install.Change.Version, install.Change.Kind == "service" ? S.Service : S.App, S.Size(install.Change.Size), source }.OfType<string>());
+            list.Children.Add(Ui.Card(Item(Ui.AppIcon(null, null, name, 40), name, detail,
                 Ui.Badge(S.WillInstall, accent: true), [Action(S.Undo, $"CardUndo:{install.Id}", () => Undo(install.Id))]), 12));
         }
         if (list.Children.Count == 0) list.Children.Add(Ui.Card(Ui.Secondary(S.NoFavoritesForCard, "BodyTextBlockStyle"), 16));
@@ -472,9 +480,11 @@ sealed partial class CardPage
     /// <summary>Adds an install; a service is confirmed first, as in the Store, so the handheld does not ask again.</summary>
     async Task AddAsync(InstallSource install, bool service)
     {
-        if (editor is null) return;
+        if (editor is not { } edit) return;
         if (service && !await ConfirmServiceAsync(install.Name)) return;
-        editor.Install(install);
+        // The card may have been ejected, or another opened, while the dialog was up.
+        if (editor != edit) return;
+        edit.Install(install);
         Build();
     }
 
@@ -522,25 +532,32 @@ sealed partial class CardPage
     }
 
     /// <summary>Puts a newer package of an installed app into the changes, downloading it when it is not on this PC.</summary>
+    /// <remarks>
+    /// An update that turns an app into a background service is confirmed as a service install is. The
+    /// download is bound to the card it was asked for: when that card is no longer open, it is dropped.
+    /// </remarks>
     async Task UpdateAsync(CardPackage package, (string Version, CachedPackage? Cached, StoreUpdate? Update) offer)
     {
-        if (editor is null || info is null || !info.Origins.TryGetValue(package.Id, out var origin)) return;
+        if (card is not { } open || editor is null || info is null || !info.Origins.TryGetValue(package.Id, out var origin)) return;
         var channel = origin.UpdateChannel.Name();
+        var wasService = package.Kind == "service";
         if (offer.Cached is { } cached)
         {
             var change = cached.Change(favorite: false) with { Channel = channel, Repo = origin.Repo, RepositoryId = cached.RepositoryId };
-            await AddAsync(new InstallSource(change, cached.Path, Math.Max(cached.UnpackedBytes, cached.Size), package.NameIn(S.Language)), service: false);
+            await AddAsync(new InstallSource(change, cached.Path, Math.Max(cached.UnpackedBytes, cached.Size), package.NameIn(S.Language)), service: cached.IsService && !wasService);
             return;
         }
         if (offer.Update is not { Package: { } storePackage } update || !fetching.Add(package.Id)) return;
         Build();
+        var target = Target;
         try
         {
             var folder = Path.Combine(Launcher.Layout.Downloads, "card");
             var file = await Launcher.Store.DownloadAsync(storePackage, folder);
-            var target = Target;
             var checkedPackage = await Task.Run(() => HandheldPackage.Read(file, target));
             if (checkedPackage.Id != package.Id) throw new GizletException(GizletError.HandheldBadId, checkedPackage.Id);
+            if (card != open || editor is not { } edit) return;
+            if (checkedPackage.Kind == "service" && !wasService && (!await ConfirmServiceAsync(package.NameIn(S.Language)) || card != open || editor != edit)) return;
             var change = new PlanChange
             {
                 Op = PlanChange.Install,
@@ -554,11 +571,11 @@ sealed partial class CardPage
                 RepositoryId = update.RepositoryId ?? origin.RepositoryId,
                 Channel = channel,
             };
-            editor.Install(new InstallSource(change, file, Math.Max(checkedPackage.UnpackedBytes, checkedPackage.Size), package.NameIn(S.Language)));
+            edit.Install(new InstallSource(change, file, Math.Max(checkedPackage.UnpackedBytes, checkedPackage.Size), package.NameIn(S.Language)));
         }
         catch (Exception e)
         {
-            Show(InfoBarSeverity.Error, S.HandheldFailed(S.Error(e)));
+            if (card == open) Show(InfoBarSeverity.Error, S.HandheldFailed(S.Error(e)));
         }
         finally
         {
@@ -587,7 +604,7 @@ sealed partial class CardPage
             summary = editor.Any ? S.ChangesSummary(uninstall, install, update, system) : S.NoChanges;
             var check = editor.Space();
             space = !check.Fits ? S.SpaceShort(check.Missing) : check.Adding > 0 ? S.SpaceNeeded(check.Adding, check.Free) : S.SpaceFree(check.Free);
-            write.IsEnabled = running is null && editor.Changed && check.Fits;
+            write.IsEnabled = running is null && !editor.Blocked && editor.Changed && check.Fits;
         }
         var text = Ui.Stack(2, Ui.Strong(summary), Ui.Secondary(space));
         text.VerticalAlignment = VerticalAlignment.Center;

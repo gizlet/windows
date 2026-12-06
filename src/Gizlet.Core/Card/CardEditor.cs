@@ -66,6 +66,9 @@ public sealed class CardEditor
     public IReadOnlyList<InstallSource> Installs => installs;
     public SystemSource? System { get; private set; }
 
+    /// <summary>The card's plan cannot be read whole (<see cref="CardInfo.PlanUnreadable"/>): nothing may be written over it.</summary>
+    public bool Blocked => Card.PlanUnreadable;
+
     public bool IsInstalled(string id) => Card.Packages.Any(p => p.Id == id);
 
     public Pending PendingFor(string id) =>
@@ -117,7 +120,6 @@ public sealed class CardEditor
         {
             var existing = Existing?.Changes ?? [];
             var now = Changes;
-            if (Existing is { Unreadable: > 0 }) return true;
             if (existing.Count != now.Count) return true;
             if (installs.Any(i => !i.InInbox) || System is { Directory: not null }) return true;
             return !existing.Zip(now).All(pair => pair.First.SameAs(pair.Second));
@@ -148,17 +150,19 @@ public sealed class CardEditor
     public long Adding => installs.Where(i => !i.InInbox).Sum(i => i.Change.Size) + (System is { Directory: not null } s ? s.Bytes : 0);
 
     /// <summary>
-    /// Whether the changes fit on the card: the new files in the inbox first (what the plan no
-    /// longer names is deleted), then each change as the handheld makes it. Uninstalling frees
-    /// space the card's listing does not tell, so it is not counted; each install needs its
-    /// unpacked size while its package is still in the inbox, and frees the package once done.
+    /// Whether the changes fit on the card: the new files in the inbox first, copied while everything
+    /// there now is still there (<c>stage</c> deletes what the plan no longer names only after), then
+    /// each change as the handheld makes it. Uninstalling frees space the card's listing does not tell,
+    /// so it is not counted; each install needs its unpacked size while its package is still in the
+    /// inbox, and frees the package once done.
     /// </summary>
     public SpaceCheck Space()
     {
         var referenced = Changes.Select(c => c.File ?? c.Dir).OfType<string>().ToHashSet(StringComparer.Ordinal);
         var freed = Card.Staged.Where(e => !referenced.Contains(e.Name)).Sum(e => e.Bytes);
-        var free = Card.FreeBytes + freed - Adding;
-        var lowest = free;
+        var staging = Card.FreeBytes - Adding;
+        var free = staging + freed;
+        var lowest = Math.Min(staging, free);
         foreach (var install in installs)
         {
             free -= install.UnpackedBytes;

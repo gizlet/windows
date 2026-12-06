@@ -356,6 +356,21 @@ sealed partial class CardPage : LauncherPage
         _ = ListAsync(force: true);
     }
 
+    /// <summary>Ejects once a write is done; false when Windows could not, which the done view then says.</summary>
+    static async Task<bool> EjectAfterWriteAsync(OpenCard open)
+    {
+        try
+        {
+            await open.Client.EjectAsync(CancellationToken.None);
+            return true;
+        }
+        catch (CardToolException e) when (e.Code == CardToolException.NotEjected)
+        {
+            App.Log(new InvalidOperationException("Windows could not eject the card after writing.", e));
+            return false;
+        }
+    }
+
     async Task EjectAsync()
     {
         if (card is not { } open || running is not null) return;
@@ -372,6 +387,12 @@ sealed partial class CardPage : LauncherPage
             CloseOpen(open);
             Show(check.Ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning, check.Ok ? S.CardEjected : S.CardEjectedNotChecked(string.Join("; ", check.Problems)));
         }
+        catch (CardToolException e) when (e.Code == CardToolException.NotEjected && !open.Client.IsClosed)
+        {
+            // Still open, and still the same card: Eject can be tried again.
+            App.Log(new InvalidOperationException("Windows could not eject the card.", e));
+            Show(InfoBarSeverity.Warning, S.CardError(e));
+        }
         catch (Exception e)
         {
             App.Log(new InvalidOperationException("Ejecting the card failed.", e));
@@ -384,7 +405,7 @@ sealed partial class CardPage : LauncherPage
             EndReport();
             running.Dispose();
             running = null;
-            view = View.Pick;
+            view = card is null ? View.Pick : View.Manage;
             Build();
             _ = ListAsync(force: true);
         }

@@ -24,6 +24,8 @@ public sealed class CardToolException(string code, string message, Exception? in
     public const string Closed = "closed";
     /// <summary>The helper's own: a card write failed; <see cref="Gizlet"/> says why.</summary>
     public const string Write = "write";
+    /// <summary>The helper's own: Windows could not eject the card (a volume in use, or the reader refused).</summary>
+    public const string NotEjected = "not_ejected";
 
     public string Code { get; } = code;
     /// <summary>For <see cref="NoSpace"/>: the bytes needed and free.</summary>
@@ -165,6 +167,11 @@ public sealed record CardInfo
     public DeviceInfo? Device { get; init; }
     /// <summary>The pending <c>plan.json</c>, as read.</summary>
     public InboxPlan? Plan { get; init; }
+    /// <summary>
+    /// A <c>plan.json</c> this version cannot read whole: another schema, or changes it does not know.
+    /// Writing would drop them, so the card's apps are not changed until the handheld has made them.
+    /// </summary>
+    public bool PlanUnreadable { get; init; }
     public CardResults? Results { get; init; }
     /// <summary>Every entry of <c>device/inbox/</c>, <c>plan.json</c> and <c>results.json</c> included.</summary>
     public IReadOnlyList<InboxEntry> Inbox { get; init; } = [];
@@ -222,6 +229,7 @@ public sealed record CardInfo
             Origins = origins,
             Device = ParseDevice(node?["info"] as JsonObject),
             Plan = node?["plan"] is JsonObject plan ? InboxPlan.Parse(plan) : null,
+            PlanUnreadable = node?["plan"] is JsonObject unread && InboxPlan.Parse(unread) is not { Unreadable: 0 },
             Results = CardResults.Parse(node?["results"]),
             Inbox = inbox,
             Profiles = profiles,

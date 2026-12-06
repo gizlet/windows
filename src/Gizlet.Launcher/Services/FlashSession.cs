@@ -362,10 +362,10 @@ sealed class FlashSession
             }
             var reader = new StreamReader(pipe, new System.Text.UTF8Encoding(false), false, 4096, leaveOpen: true);
             var writer = new StreamWriter(pipe, new System.Text.UTF8Encoding(false), 4096, leaveOpen: true) { AutoFlush = true, NewLine = "\n" };
-            var cardClient = new Core.Card.CardClient(reader, writer);
             var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             OpenCard? opened = null;
-            cardClient.Event += line =>
+            // Given to the client before it reads, so the helper's one "ready" cannot go by unseen.
+            void OnEvent(System.Text.Json.Nodes.JsonObject line)
             {
                 switch (Core.Card.Nodes.Text(line["event"]))
                 {
@@ -381,7 +381,8 @@ sealed class FlashSession
                         opened?.RaiseDiskChanged();
                         break;
                 }
-            };
+            }
+            var cardClient = new Core.Card.CardClient(reader, writer, OnEvent);
             _ = cardClient.Ended.ContinueWith(_ => ready.TrySetException(new Core.Card.CardToolException(Core.Card.CardToolException.Closed, "the card helper stopped")), TaskScheduler.Default);
             await ready.Task.WaitAsync(TimeSpan.FromSeconds(60), cancellationToken);
             App.Log($"Card helper: disk {disk.Disk.Number} open.");

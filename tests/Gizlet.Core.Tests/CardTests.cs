@@ -211,6 +211,76 @@ public class CardTests
     }
 
     [Fact]
+    public void StagingNeedsItsNewFilesBeforeTheOldOnesGo()
+    {
+        // 100 MB free and a 500 MB package the plan no longer names: a new 200 MB package, 300 MB unpacked,
+        // would fit once the old one is deleted, but stage copies it while the old one is still there.
+        var card = new CardInfo { FreeBytes = 100_000_000, Inbox = [new InboxEntry("old.gzl", 500_000_000)] };
+        var editor = new CardEditor(card);
+        editor.Install(new InstallSource(Install("io.gizlet.a", "1.0.0", 200_000_000), @"C:\a.gzl", 300_000_000, "A"));
+        var space = editor.Space();
+        Assert.False(space.Fits);
+        Assert.Equal(CardEditor.Margin + 100_000_000, space.Missing);
+        // Kept in the inbox, it adds nothing to copy.
+        var kept = new CardEditor(new CardInfo { FreeBytes = 100_000_000, Inbox = [new InboxEntry("old.gzl", 500_000_000)] });
+        kept.Install(new InstallSource(Install("io.gizlet.a", "1.0.0", 20_000_000), @"C:\a.gzl", 30_000_000, "A"));
+        Assert.True(kept.Space().Fits);
+    }
+
+    [Fact]
+    public void APlanThisVersionCannotReadIsNotWrittenOver()
+    {
+        var other = CardInfo.Parse(JsonNode.Parse("""{"free_bytes":1000000000,"plan":{"schema":2,"id":"20261206T120000Z-abcd","changes":[]}}"""));
+        Assert.Null(other.Plan);
+        Assert.True(other.PlanUnreadable);
+        Assert.True(new CardEditor(other).Blocked);
+        var unknown = CardInfo.Parse(JsonNode.Parse("""{"free_bytes":1000000000,"plan":{"schema":1,"id":"20261206T120000Z-abcd","changes":[{"op":"reboot"}]}}"""));
+        Assert.Equal(1, unknown.Plan!.Unreadable);
+        Assert.True(unknown.PlanUnreadable);
+        var editor = new CardEditor(unknown);
+        Assert.True(editor.Blocked);
+        // Reading it is not a change to write.
+        Assert.False(editor.Changed);
+        var readable = CardInfo.Parse(JsonNode.Parse("""{"free_bytes":1000000000,"plan":{"schema":1,"id":"20261206T120000Z-abcd","changes":[]}}"""));
+        Assert.False(readable.PlanUnreadable);
+        Assert.False(new CardEditor(readable).Blocked);
+        Assert.False(CardInfo.Parse(JsonNode.Parse("""{"free_bytes":1}""")).PlanUnreadable);
+    }
+
+    [Fact]
+    public void GivesGizletCardTheReadersOwnPath()
+    {
+        Assert.Equal(@"\\.\usbstor#disk&ven_generic&prod_sd_card&rev_1.00#000000000001&0#{53f56307-b6bf-11d0-94f2-00a0c91efb8b}",
+            CardTool.Device(@"\\?\usbstor#disk&ven_generic&prod_sd_card&rev_1.00#000000000001&0#{53f56307-b6bf-11d0-94f2-00a0c91efb8b}"));
+        foreach (var bad in new[] { @"\\.\PhysicalDrive3", @"\\?\", @"\\?\GLOBALROOT\Device\Harddisk3\DR3", @"\\?\usbstor#a/b", @"C:\x", "", "\\\\?\\a\u0001" })
+        {
+            Assert.Throws<ArgumentException>(() => CardTool.Device(bad));
+        }
+    }
+
+    [Fact]
+    public async Task EventsFromTheFirstLineReachTheirHandler()
+    {
+        // The helper's "ready" may be read before anyone could subscribe; given to the constructor, it is not lost.
+        var seen = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var client = new CardClient(new StringReader("{\"event\":\"ready\"}\n"), TextWriter.Null, line => seen.TrySetResult(Nodes.Text(line["event"])!));
+        Assert.Equal("ready", await seen.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    [Fact]
+    public async Task AFailedEjectIsAnError()
+    {
+        using var fake = new FakeCard();
+        fake.Card.EjectFails = true;
+        Assert.Equal(CardToolException.NotEjected, (await Assert.ThrowsAsync<CardToolException>(() => fake.Client.EjectAsync())).Code);
+        Assert.False(fake.Card.Ejected);
+        Assert.False(fake.Client.IsClosed);
+        fake.Card.EjectFails = false;
+        await fake.Client.EjectAsync();
+        Assert.True(fake.Card.Ejected);
+    }
+
+    [Fact]
     public void AChangeIsPendingForOneIdAtATime()
     {
         var card = new CardInfo { Packages = [new CardPackage { Kind = "service", Id = "io.gizlet.s", Name = "S", Version = "1.0.0" }] };

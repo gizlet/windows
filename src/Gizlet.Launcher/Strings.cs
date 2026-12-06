@@ -385,6 +385,19 @@ static class S
         "这张卡还没有记录它装在哪台掌机上。选择掌机型号后才能更新；写入前还会再次核对系统与这张卡是否匹配。",
         "このカードにはまだどの携帯ゲーム機で使われているかの記録がありません。更新するには機種を選んでください。書き込む前に、システムがこのカードに合うかもう一度確認します。",
         "這張卡還沒有記錄它裝在哪台掌機上。選擇掌機型號後才能更新；寫入前還會再次核對系統與這張卡是否相符。");
+    public static string SystemImageChanged => T("The downloaded system image is not the release chosen for this card any more. Choose Update system again.",
+        "已下载的系统镜像已不是为这张卡选择的版本。请重新选择「更新系统」。",
+        "ダウンロード済みのシステムイメージが、このカード用に選んだリリースではなくなりました。もう一度「システムを更新」を選んでください。",
+        "已下載的系統映像檔已不是為這張卡選擇的版本。請重新選擇「更新系統」。");
+    public static string PlanUnreadable => T("This card has changes waiting that this version of the Launcher cannot read, made by a newer Gizlet app. Start the handheld with the card once so it makes them; then you can change the apps here.",
+        "这张卡上有等待执行的更改，由更新版本的 Gizlet 应用写入，这个版本的启动器读不懂。请把卡插回掌机开机一次，让掌机完成这些更改，之后就能在这里修改应用。",
+        "このカードには、新しいバージョンのGizletアプリが書き込んだ、このランチャーでは読めない変更が待機しています。カードを携帯ゲーム機に入れて一度起動し、変更を実行させてください。その後ここでアプリを変更できます。",
+        "這張卡上有等待執行的更改，由更新版本的 Gizlet 應用寫入，這個版本的啟動器讀不懂。請把卡插回掌機開機一次，讓掌機完成這些更改，之後就能在這裡修改應用。");
+    public static string OnTheCard => T("On the card", "已在卡上", "カード上", "已在卡上");
+    public static string NotEjectedAfterWrite => T("Windows could not eject the card: eject it in File Explorer before you take it out.",
+        "Windows 无法推出这张卡：请先在文件资源管理器中推出，再拔出卡。",
+        "Windowsがカードを取り出せませんでした。抜く前にエクスプローラーで取り出してください。",
+        "Windows 無法退出這張卡：請先在檔案總管中退出，再拔出卡。");
     public static string SystemNoImage => T("Download a system image in Updates to update it.", "在「更新」中下载系统镜像后可以更新。", "「更新」でシステムイメージをダウンロードすると更新できます。", "在「更新」中下載系統映像檔後可以更新。");
     public static string OldCard => T("This card's system cannot have its apps changed from a PC yet. Update the system first (apps, saves and settings are kept); then you can change them here.",
         "这张卡的系统还不支持从电脑修改应用。先更新系统（应用、存档和设置都会保留），之后在这里就能修改。",
@@ -538,6 +551,10 @@ static class S
             Core.Card.CardToolException.NotFound => T("it is not on the card any more", "卡上已经没有它了", "カードにはもうありません", "卡上已經沒有它了"),
             Core.Card.CardToolException.Forbidden => T("that place on the card is not open to the desktop app", "桌面版不能改动卡上的这个位置", "カードのその場所はデスクトップ版から変更できません", "桌面版不能改動卡上的這個位置"),
             Core.Card.CardToolException.Checksum => T("a file changed while it was copied", "拷贝时文件发生了变化", "コピー中にファイルが変更されました", "拷貝時檔案發生了變化"),
+            Core.Card.CardToolException.NotEjected => T("Windows could not eject the card; close any window that shows it and choose Eject again",
+                "Windows 无法推出这张卡，请关闭正在显示它的窗口后再点「推出」",
+                "Windowsがカードを取り出せませんでした。カードを表示しているウィンドウを閉じて、もう一度「取り出す」を選んでください",
+                "Windows 無法退出這張卡，請關閉正在顯示它的視窗後再點「退出」"),
             Core.Card.CardToolException.DiskChanged => T("the card was taken out or changed; open it again", "卡被拔出或更换了，请重新打开", "カードが取り外されたか交換されました。もう一度開いてください", "卡被拔出或更換了，請重新開啟"),
             Core.Card.CardToolException.Closed => T("the connection to the card ended; open it again", "与卡的连接断开了，请重新打开", "カードとの接続が切れました。もう一度開いてください", "與卡的連線斷開了，請重新開啟"),
             Core.Card.CardToolException.Unsupported => T("this card's data partition uses features the card tool does not support", "这张卡的数据分区用了读写工具不支持的功能", "このカードのデータパーティションはツールが対応していない機能を使っています", "這張卡的資料分割區用了讀寫工具不支援的功能"),

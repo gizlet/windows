@@ -21,10 +21,13 @@ public sealed class CardClient : IDisposable
     CardToolException? closed;
     long nextId;
 
-    public CardClient(TextReader reader, TextWriter writer)
+    /// <param name="events">Gets every event from the first line on: set before reading starts, so the helper's
+    /// one <c>ready</c> is never missed.</param>
+    public CardClient(TextReader reader, TextWriter writer, Action<JsonObject>? events = null)
     {
         this.reader = reader;
         this.writer = writer;
+        Event = events;
         _ = Task.Run(ReadAsync);
     }
 

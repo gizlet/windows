@@ -5,7 +5,8 @@
 # gizlet/channels-test), shown with its DEV marker and its Update channel menu open. The TF card page
 # runs on in-memory demo cards (GIZLET_DEMO_CARDS=1) and the profile has Store favorites, two of them
 # with cached handheld packages: it is walked through choosing a card, managing it, a service's
-# confirmation, the changes, writing, the result, an older card, an interrupted one, the Files tab and
+# confirmation, the changes, writing, the result, the same card again with its pending changes and a
+# second write, an older card, an interrupted one, the Files tab and
 # erasing a new card, in both runs; the erase view is built again with favorites off and on, an image
 # file is chosen in the real file dialog, and a write that fails gives the page back. Fails when the Launcher does not show a window or exits on its own.
 # Uses its own GIZLET_PREFIX, so no user data is touched.
@@ -166,27 +167,29 @@ function Assert-Enabled($process, [string]$id, [bool]$enabled = $true, [int]$sec
     throw "$id is not $(if ($enabled) { 'enabled' } else { 'disabled' })"
 }
 
-# Chooses a file in the open file dialog by typing its full path into File name (control 1148).
+# Chooses a file in the open file dialog: its full path in File name (control 1148), then Enter. The
+# dialog is owned by the Launcher's window, so it is looked for anywhere under the desktop; when
+# automation cannot reach the box, the path is typed into it, as it has the focus when the dialog opens.
 function Pick-File($process, [string]$path) {
     $edit = New-Object Windows.Automation.AndCondition(
+        (New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id)),
         (New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::AutomationIdProperty, '1148')),
         (New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)))
-    $dialogs = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ClassNameProperty, '#32770')
     $box = $null
-    for ($i = 0; $i -lt 40 -and -not $box; $i++) {
+    for ($i = 0; $i -lt 20 -and -not $box; $i++) {
         Start-Sleep -Milliseconds 500
-        foreach ($dialog in [Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children, $dialogs)) {
-            if ($dialog.Current.ProcessId -ne $process.Id) { continue }
-            $box = $dialog.FindFirst([Windows.Automation.TreeScope]::Descendants, $edit)
-            if ($box) { break }
-        }
+        $box = [Windows.Automation.AutomationElement]::RootElement.FindFirst([Windows.Automation.TreeScope]::Descendants, $edit)
     }
-    if (-not $box) { Snap-Screen 'missing-file-dialog'; throw 'The file dialog did not open' }
     $value = $null
-    if (-not $box.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$value)) { throw 'The file dialog has no File name box' }
-    $value.SetValue($path)
-    $box.SetFocus()
-    Start-Sleep -Milliseconds 400
+    if ($box -and $box.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$value)) {
+        $value.SetValue($path)
+        $box.SetFocus()
+    } else {
+        Write-Host 'The File name box was not found by automation; typing the path into the focused dialog.'
+        [Windows.Forms.SendKeys]::SendWait(($path -replace '[+^%~(){}\[\]]', '{$0}'))
+    }
+    Start-Sleep -Milliseconds 600
+    Snap-Screen "file-dialog$script:suffix"
     [Windows.Forms.SendKeys]::SendWait('{ENTER}')
     Start-Sleep -Seconds 2
 }
@@ -194,6 +197,7 @@ function Pick-File($process, [string]$path) {
 # The TF card page, state by state, on the demo cards: a Gizlet OS card (4), one with an older system
 # (5), one whose last desktop write was cut short (6) and another card (7).
 function Walk-Card($process, [string]$suffix) {
+    $script:suffix = $suffix
     Press $process '^3' 5
     Use-Element $process 'Card:4'
     Snap $process "3-card-pick$suffix"
@@ -211,6 +215,18 @@ function Walk-Card($process, [string]$suffix) {
     $null = Wait-Element $process 'CardFinish' 40
     Start-Sleep -Seconds 1
     Snap $process "3-card-done$suffix"
+    Use-Element $process 'CardFinish' 2
+    # The same card again: what the handheld has not made yet is pending, and a second write in this window
+    # builds the writing view again.
+    Use-Element $process 'Card:4'
+    Use-Element $process 'CardOpen' 4
+    Scroll-CardPage $process
+    Snap $process "3-card-pending$suffix"
+    Use-Element $process 'CardUndo:io.gizlet.hello' 1
+    Scroll-CardPage $process
+    Use-Element $process 'CardWrite' 0.8
+    Snap $process "3-card-writing-again$suffix"
+    $null = Wait-Element $process 'CardFinish' 40
     Use-Element $process 'CardFinish' 2
     Use-Element $process 'Card:5'
     Use-Element $process 'CardOpen' 4

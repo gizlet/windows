@@ -37,6 +37,8 @@ sealed partial class CardPage
         });
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(stop, "CardStop");
         writingPanel.Children.Clear();
+        // Kept across writes, so still in the last write's card: an element has one parent.
+        foreach (var kept in new FrameworkElement[] { writingTitle, stepList, stepBar, stepDetail }) Detach(kept);
         writingPanel.Children.Add(Ui.Card(Ui.Stack(12, writingTitle, stepList, stepBar, stepDetail)));
         writingPanel.Children.Add(WithHint(stop, S.WritingHint));
         PaintSteps();
@@ -117,18 +119,28 @@ sealed partial class CardPage
     }
 
     /// <summary>
-    /// Writes the changes: a system update first (the existing card update over the boot and system
-    /// areas), then a full check of the data partition, the packages and the plan into the inbox, a
-    /// check again with the filesystem marked valid, and the card ejected. A failed check writes nothing.
+    /// Writes the changes: a system update asked for this time first (the existing card update over the
+    /// boot and system areas, from the image of the same release as the update files staged with it),
+    /// then a full check of the data partition, the packages and the plan into the inbox, a check again
+    /// with the filesystem marked valid, and the card ejected. A system update already on the card was
+    /// written then and is only kept. A failed check writes nothing.
     /// </summary>
     async Task WriteAsync()
     {
-        if (card is not { } open || editor is not { } edit || running is not null || !Manageable || !edit.Space().Fits) return;
+        if (card is not { } open || editor is not { } edit || running is not null || !Manageable || edit.Blocked || !edit.Space().Fits) return;
         var (uninstall, install, update, system) = edit.Counts;
-        var image = system ? ImageFor(open.Disk)?.Image : null;
-        if (system && image is null) return;
+        CardImage? image = null;
+        if (edit.System is { Directory: not null } requested)
+        {
+            if (ImageFor(open.Disk) is not { } found || found.Image.Tag != requested.Tag)
+            {
+                Show(InfoBarSeverity.Warning, S.SystemImageChanged);
+                return;
+            }
+            image = found.Image;
+        }
         var names = new List<string>();
-        if (system) names.Add(S.StepSystem);
+        if (image is not null) names.Add(S.StepSystem);
         names.AddRange([S.StepCheck, S.StepPackages(install + update), S.StepPlan, S.StepCheckAgain, S.StepEject]);
         running = new CancellationTokenSource();
         var token = running.Token;
@@ -137,10 +149,10 @@ sealed partial class CardPage
         try
         {
             BeginSteps(S.WritingCard(open.Disk.Name), names);
-            App.Log($"Card: writing changes (uninstall {uninstall}, install {install}, update {update}, system {system}).");
-            if (system)
+            App.Log($"Card: writing changes (uninstall {uninstall}, install {install}, update {update}, system {system}, image {image?.Tag ?? "kept"}).");
+            if (image is not null)
             {
-                await open.Client.UpdateSystemAsync(image!, StepProgress(), token);
+                await open.Client.UpdateSystemAsync(image, StepProgress(), token);
                 StepTo(++at);
             }
             token.ThrowIfCancellationRequested();
@@ -162,12 +174,12 @@ sealed partial class CardPage
                 throw new CardToolException(CardToolException.FsErrors, string.Join("; ", closed.Problems));
             }
             StepTo(++at);
-            await open.Client.EjectAsync();
-            App.Log($"Card: changes written ({plan?.Id ?? "no plan"}), checked and ejected.");
+            var ejected = await EjectAfterWriteAsync(open);
+            App.Log($"Card: changes written ({plan?.Id ?? "no plan"}), checked{(ejected ? " and ejected" : "")}.");
             card = null;
             CloseOpen(open);
             doneTitle = S.ChangesWritten(open.Disk.Name);
-            doneText = S.ChangesWill(uninstall, install + update, system);
+            doneText = S.ChangesWill(uninstall, install + update, system) + (ejected ? "" : " " + S.NotEjectedAfterWrite);
             view = View.Done;
         }
         catch (Exception e)
@@ -214,13 +226,14 @@ sealed partial class CardPage
             }, CancellationToken.None);
             open.Disk = open.Disk with { Boot = open.Disk.Boot with { Features = features } };
             StepTo(1);
-            if (open.Disk.Boot.Manageable && systemDir is not null)
+            var fresh = open.Disk.Boot.Manageable && systemDir is not null ? new CardEditor(await open.Client.InfoAsync(CancellationToken.None)) : null;
+            // A plan this version cannot read whole is left for the handheld.
+            if (fresh is { Blocked: false })
             {
                 var check = await open.Client.CheckAsync(CancellationToken.None);
                 if (!check.Ok) throw new CardToolException(CardToolException.FsErrors, string.Join("; ", check.Problems));
                 StepTo(2);
-                var fresh = new CardEditor(await open.Client.InfoAsync(CancellationToken.None));
-                fresh.SetSystem(new SystemSource(found.Image.Tag!, systemDir, OsImages.FolderBytes(systemDir)));
+                fresh.SetSystem(new SystemSource(found.Image.Tag!, systemDir, OsImages.FolderBytes(systemDir!)));
                 await open.Client.StageAsync(fresh.Stage(fresh.Plan(From, DateTimeOffset.UtcNow)), StepProgress(), CancellationToken.None);
                 StepTo(3);
                 var closed = await open.Client.CloseAsync(CancellationToken.None);
