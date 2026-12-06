@@ -45,7 +45,11 @@ static class Program
             _ = library.List();
             _ = new Core.Profiles.ProfileStore(layout).List();
             _ = Core.Signing.SshPublicKey.Parse(Core.Updates.UpdateManifest.TrustedKey);
-            return File.Exists(Path.Combine(AppContext.BaseDirectory, Services.FlashSession.HelperName)) ? 0 : 3;
+            if (!File.Exists(Path.Combine(AppContext.BaseDirectory, Services.FlashSession.HelperName))) return 3;
+            // The card tool ships once it is pinned (Directory.Build.props).
+            if (Core.Card.CardTool.Pinned && !File.Exists(Path.Combine(AppContext.BaseDirectory, Core.Card.CardTool.FileName))) return 4;
+            _ = new Core.Card.HandheldCache(layout).List();
+            return 0;
         }
         catch (Exception e)
         {

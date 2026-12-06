@@ -1,0 +1,300 @@
+using Gizlet.Core.Card;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.Windows.Storage.Pickers;
+
+namespace Gizlet.Launcher.Pages;
+
+/// <summary>
+/// The files of each profile's home folder on an open card (<c>/home</c> on the handheld), and
+/// nothing else of the card: copy files or folders in, export to this PC, delete. Each operation goes
+/// to the card at once. Links and special files are never shown; copies skip them and say how many.
+/// </summary>
+sealed class CardFiles : UserControl
+{
+    readonly CardClient client;
+    readonly IReadOnlyList<CardProfile> profiles;
+    readonly bool writable;
+    readonly Func<Task<bool>> checkBeforeWrite;
+    readonly Action<string> error;
+    readonly ListView profileList = new() { SelectionMode = ListViewSelectionMode.Single, MinWidth = 160 };
+    readonly ListView entries = new() { SelectionMode = ListViewSelectionMode.Extended, IsMultiSelectCheckBoxEnabled = false };
+    readonly TextBlock crumb = Ui.Strong("", wrap: false);
+    readonly TextBlock free = Ui.Secondary("");
+    readonly TextBlock empty = Ui.Secondary(S.EmptyFolder, "BodyTextBlockStyle");
+    readonly InfoBar result = new() { IsClosable = true };
+    readonly ProgressBar progress = new() { Visibility = Visibility.Collapsed, Maximum = 100 };
+    readonly TextBlock progressText = Ui.Secondary("");
+    readonly Button up;
+    readonly DropDownButton add;
+    readonly Button export;
+    readonly Button delete;
+    CardProfile? profile;
+    readonly List<string> path = [];
+    List<CardEntry> shown = [];
+    bool busy;
+
+    public CardFiles(CardClient client, IReadOnlyList<CardProfile> profiles, long freeBytes, bool writable, Func<Task<bool>> checkBeforeWrite, Action<string> error)
+    {
+        this.client = client;
+        this.profiles = profiles;
+        this.writable = writable;
+        this.checkBeforeWrite = checkBeforeWrite;
+        this.error = error;
+        free.Text = S.PartitionFree(freeBytes);
+        up = Ui.Button(S.Up, () => Go(path.Count > 0 ? path.Take(path.Count - 1).ToList() : path), "\uE74A");
+        var addMenu = new MenuFlyout();
+        var addFiles = new MenuFlyoutItem { Text = S.AddFilesMenu, Icon = new FontIcon { Glyph = "\uE8E5" } };
+        addFiles.Click += (_, _) => _ = AddAsync(folder: false);
+        var addFolder = new MenuFlyoutItem { Text = S.AddFolderMenu, Icon = new FontIcon { Glyph = "\uE8F4" } };
+        addFolder.Click += (_, _) => _ = AddAsync(folder: true);
+        addMenu.Items.Add(addFiles);
+        addMenu.Items.Add(addFolder);
+        add = new DropDownButton { Content = S.AddFiles, Flyout = addMenu };
+        Ui.AutomationName(add, S.AddFiles);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(add, "CardAddFiles");
+        export = Ui.Button(S.ExportTo, () => _ = ExportAsync(), "\uEDE1");
+        delete = Ui.Button(S.Delete, () => _ = DeleteAsync(), "\uE74D");
+        entries.SelectionChanged += (_, _) => Update();
+
+        foreach (var p in profiles)
+        {
+            var item = new ListViewItem { Content = Ui.Row(8, Ui.Glyph("\uE77B", 14), Ui.Text(p.Name, wrap: false)), Tag = p };
+            Ui.AutomationName(item, p.Name);
+            profileList.Items.Add(item);
+        }
+        profileList.SelectionChanged += (_, _) =>
+        {
+            if ((profileList.SelectedItem as ListViewItem)?.Tag is CardProfile chosen && chosen != profile)
+            {
+                profile = chosen;
+                Go([]);
+            }
+        };
+
+        var header = new Grid { ColumnSpacing = 12, Padding = new Thickness(12, 0, 12, 0) };
+        Columns(header);
+        AddCell(header, Ui.Secondary(S.NameColumn), 0);
+        AddCell(header, Ui.Secondary(S.SizeColumn), 1);
+        AddCell(header, Ui.Secondary(S.ModifiedColumn), 2);
+
+        var toolbar = new Grid { ColumnSpacing = 8 };
+        toolbar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        toolbar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        toolbar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        toolbar.Children.Add(up);
+        crumb.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(crumb, 1);
+        toolbar.Children.Add(crumb);
+        var actions = Ui.Row(8, add, export, delete);
+        Grid.SetColumn(actions, 2);
+        toolbar.Children.Add(actions);
+
+        var foot = new Grid();
+        foot.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        foot.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        foot.Children.Add(Ui.Secondary(S.DoubleClickHint));
+        Grid.SetColumn(free, 1);
+        foot.Children.Add(free);
+
+        entries.MinHeight = 240;
+        var main = Ui.Stack(8, toolbar, header, entries, empty, Ui.Stack(4, progressText, progress), foot);
+        var side = Ui.Stack(8, Ui.Strong(S.Profiles_), profileList);
+        var layout = new Grid { ColumnSpacing = 16 };
+        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        layout.Children.Add(side);
+        Grid.SetColumn(main, 1);
+        layout.Children.Add(main);
+        var panel = Ui.Stack(12, result, Ui.Card(layout));
+        if (!writable) panel.Children.Insert(0, new InfoBar { Severity = InfoBarSeverity.Informational, Message = S.FilesReadOnly, IsOpen = true, IsClosable = false });
+        if (profiles.Count == 0)
+        {
+            Content = Ui.Card(Ui.Secondary(S.NoCardProfiles, "BodyTextBlockStyle"), 24);
+            return;
+        }
+        Content = panel;
+        profileList.SelectedIndex = 0;
+    }
+
+    static void Columns(Grid grid)
+    {
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(140) });
+    }
+
+    static void AddCell(Grid grid, FrameworkElement cell, int column)
+    {
+        cell.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(cell, column);
+        grid.Children.Add(cell);
+    }
+
+    string Here(params string[] more) => profile!.Home([.. path, .. more]);
+
+    void Go(List<string> next)
+    {
+        if (profile is null || busy) return;
+        path.Clear();
+        path.AddRange(next);
+        _ = LoadAsync();
+    }
+
+    async Task LoadAsync()
+    {
+        if (profile is null) return;
+        crumb.Text = string.Join(" › ", new[] { profile.Name }.Concat(path));
+        try
+        {
+            var found = await client.ListAsync(Here());
+            shown = found.OrderByDescending(e => e.IsDirectory).ThenBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+        }
+        catch (Exception e)
+        {
+            shown = [];
+            error(S.CardError(e));
+        }
+        entries.Items.Clear();
+        foreach (var entry in shown)
+        {
+            var row = new Grid { ColumnSpacing = 12 };
+            Columns(row);
+            AddCell(row, Ui.Row(8, Ui.Glyph(entry.IsDirectory ? "\uE8B7" : "\uE8A5", 16), Ui.Text(entry.Name, wrap: false)), 0);
+            AddCell(row, Ui.Secondary(entry.IsDirectory ? "—" : S.FileSize(entry.Bytes)), 1);
+            AddCell(row, Ui.Secondary(S.Day(entry.Modified)), 2);
+            var item = new ListViewItem { Content = row, Tag = entry, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+            Ui.AutomationName(item, entry.Name);
+            if (entry.IsDirectory) item.DoubleTapped += (_, _) => Go([.. path, entry.Name]);
+            entries.Items.Add(item);
+        }
+        empty.Visibility = shown.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        Update();
+    }
+
+    List<CardEntry> Selected() => entries.SelectedItems.OfType<ListViewItem>().Select(i => (CardEntry)i.Tag).ToList();
+
+    void Update()
+    {
+        var any = entries.SelectedItems.Count > 0;
+        up.IsEnabled = !busy && path.Count > 0;
+        add.IsEnabled = !busy && writable;
+        export.IsEnabled = !busy && any;
+        delete.IsEnabled = !busy && any && writable;
+        profileList.IsEnabled = entries.IsEnabled = !busy;
+    }
+
+    async Task RunAsync(Func<Task> work)
+    {
+        if (busy) return;
+        busy = true;
+        result.IsOpen = false;
+        Update();
+        try
+        {
+            await work();
+        }
+        catch (Exception e)
+        {
+            Say(InfoBarSeverity.Error, S.CardError(e));
+        }
+        finally
+        {
+            busy = false;
+            progress.Visibility = Visibility.Collapsed;
+            progressText.Text = "";
+            try
+            {
+                free.Text = S.PartitionFree((await client.OpenAsync()).FreeBytes);
+            }
+            catch (Exception e)
+            {
+                App.Log(e);
+            }
+            await LoadAsync();
+        }
+    }
+
+    void Say(InfoBarSeverity severity, string message)
+    {
+        result.Severity = severity;
+        result.Message = message;
+        result.IsOpen = true;
+    }
+
+    Progress<CardProgress> Progress(string name) => new Progress<CardProgress>(p =>
+    {
+        progress.Visibility = Visibility.Visible;
+        progress.IsIndeterminate = p.Total <= 0;
+        if (p.Total > 0) progress.Value = Math.Clamp((double)p.Done / p.Total * 100, 0, 100);
+        progressText.Text = S.Copying(p.Name is { Length: > 0 } n && n is not ("preparing" or "copying") ? n : name);
+    });
+
+    /// <summary>Copies files, or a folder, of this PC into the folder shown. A name taken gets " (2)".</summary>
+    async Task AddAsync(bool folder)
+    {
+        if (profile is null || !writable) return;
+        var window = App.Current!.Window!.AppWindow.Id;
+        List<string> sources;
+        if (folder)
+        {
+            var picked = await new FolderPicker(window).PickSingleFolderAsync();
+            sources = picked?.Path is { Length: > 0 } p ? [p] : [];
+        }
+        else
+        {
+            var picker = new FileOpenPicker(window);
+            picker.FileTypeFilter.Add("*");
+            sources = (await picker.PickMultipleFilesAsync()).Select(f => f.Path).Where(p => p.Length > 0).ToList();
+        }
+        if (sources.Count == 0) return;
+        await RunAsync(async () =>
+        {
+            if (!await checkBeforeWrite()) return;
+            long files = 0;
+            int links = 0, other = 0;
+            foreach (var source in sources)
+            {
+                var copied = await client.PutAsync(source, Here(), Progress(Path.GetFileName(source)));
+                files += copied.Files;
+                links += copied.Skipped.Count(s => s.Reason is "link" or "special");
+                other += copied.Skipped.Count(s => s.Reason is not ("link" or "special"));
+            }
+            Say(links + other > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success, $"{S.CopiedFiles(files)} {S.SkippedFiles(links, other)}".Trim());
+        });
+    }
+
+    /// <summary>Copies what is selected to a folder of this PC, renamed as Windows needs.</summary>
+    async Task ExportAsync()
+    {
+        var chosen = Selected();
+        if (profile is null || chosen.Count == 0) return;
+        var picked = await new FolderPicker(App.Current!.Window!.AppWindow.Id).PickSingleFolderAsync();
+        if (picked?.Path is not { Length: > 0 } folder) return;
+        await RunAsync(async () =>
+        {
+            long files = 0, skipped = 0;
+            foreach (var entry in chosen)
+            {
+                var destination = Core.Card.HostNames.Unique(folder, Core.Card.HostNames.ForWindows(entry.Name));
+                var copied = await client.GetAsync(Here(entry.Name), destination, Progress(entry.Name));
+                files += copied.Files;
+                skipped += copied.Skipped.Count;
+            }
+            Say(skipped > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success, $"{S.CopiedFiles(files)} {S.SkippedFiles((int)skipped, 0)}".Trim());
+        });
+    }
+
+    async Task DeleteAsync()
+    {
+        var chosen = Selected();
+        if (profile is null || chosen.Count == 0 || !writable) return;
+        var title = chosen.Count == 1 ? S.DeleteFromCard(chosen[0].Name) : S.DeleteItems(chosen.Count);
+        if (!await Ui.ConfirmAsync(XamlRoot, title, S.DeleteCannotUndo, S.Delete, destructive: true)) return;
+        await RunAsync(async () =>
+        {
+            if (!await checkBeforeWrite()) return;
+            foreach (var entry in chosen) await client.RemoveAsync(Here(entry.Name));
+        });
+    }
+}

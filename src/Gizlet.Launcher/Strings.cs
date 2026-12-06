@@ -35,7 +35,7 @@ static class S
     public static string AppName => T("Gizlet Launcher", "Gizlet 启动器", "Gizletランチャー", "Gizlet 啟動器");
     public static string Apps => T("Apps", "应用", "アプリ", "應用");
     public static string Store => T("Store", "商店", "ストア", "商店");
-    public static string Flash => T("Flash a card", "刷写 TF 卡", "カード書き込み", "刷寫 TF 卡");
+    public static string Flash => T("TF card", "TF 卡", "TFカード", "TF 卡");
     public static string Settings => T("Settings", "设置", "設定", "設定");
     public static string Cancel => T("Cancel", "取消", "キャンセル", "取消");
     public static string Close => T("Close", "关闭", "閉じる", "關閉");
@@ -130,8 +130,8 @@ static class S
     public static string SearchStore => T("Search the Store", "搜索商店", "ストアを検索", "搜尋商店");
     public static string Featured => T("Featured", "精选", "注目", "精選");
     public static string Results(string query) => T($"Results for “{query}”", $"“{query}”的搜索结果", $"「{query}」の検索結果", $"“{query}”的搜尋結果");
-    public static string NothingFound => T("Nothing found for Windows.", "没有找到能在 Windows 上运行的应用。", "Windows向けの結果はありません。", "沒有找到能在 Windows 上運行的應用。");
-    public static string NothingForWindows => T("No apps for this PC yet.", "暂时还没有适合这台电脑的应用。", "このPCに対応するアプリはまだありません。", "暫時還沒有適合這台電腦的應用。");
+    public static string NothingFound => T("Nothing found.", "没有找到。", "見つかりませんでした。", "沒有找到。");
+    public static string NothingForWindows => T("The Store has nothing yet.", "商店里暂时还没有作品。", "ストアにはまだ何もありません。", "商店裡暫時還沒有作品。");
     public static string StoreOffline => T("The Store cannot be reached. Check the internet connection.", "无法连接商店，请检查网络。", "ストアに接続できません。ネットワーク接続を確認してください。", "無法連接商店，請檢查網路。");
     public static string Get => T("Install", "安装", "インストール", "安裝");
     public static string InstalledBadge => T("Installed", "已安装", "インストール済み", "已安裝");
@@ -179,7 +179,7 @@ static class S
     public static string Updates => T("Updates", "更新", "更新", "更新");
     public static string LatestOsRelease(string tag) => T($"Latest release: {tag}", $"最新发布版本：{tag}", $"最新リリース：{tag}", $"最新發佈版本：{tag}");
     public static string OsCheckFailed => T("Could not check for Gizlet OS updates.", "无法检查质子 OS 更新。", "Gizlet OSの更新を確認できませんでした。", "無法檢查質子 OS 更新。");
-    public static string OpenFlash => T("Open Flash", "前往刷机", "カード書き込みを開く", "前往刷寫");
+    public static string OpenFlash => T("Open TF card", "前往 TF 卡", "TFカードを開く", "前往 TF 卡");
     public static string CurrentVersion(string version) => T($"Gizlet Launcher {version}", $"Gizlet 启动器 {version}", $"Gizletランチャー {version}", $"Gizlet 啟動器 {version}");
     public static string CheckNow => T("Check now", "立即检查", "今すぐ確認", "立即檢查");
     public static string Checking => T("Checking…", "正在检查…", "確認中…", "正在檢查…");
@@ -258,7 +258,10 @@ static class S
     public static string UpdateDevBuild => T("this is a development build", "这是开发版本", "開発ビルドです", "這是開發版本");
 
     // Flash
-    public static string FlashIntro => T("Install or update Gizlet OS on the TF card of an R36S or R36MAX2.", "在 R36S 或 R36MAX2 的 TF 卡上安装或更新质子 OS。", "R36S・R36MAX2のTFカードにGizlet OSをインストールまたは更新します。", "在 R36S 或 R36MAX2 的 TF 卡上安裝或更新質子 OS。");
+    public static string FlashIntro => T("Write Gizlet OS to the TF card of an R36S or R36MAX2, or open a Gizlet OS card to manage its apps and files.",
+        "为 R36S 或 R36MAX2 的 TF 卡写入质子 OS，或打开一张质子 OS 卡，管理上面的应用和文件。",
+        "R36S・R36MAX2のTFカードにGizlet OSを書き込むか、Gizlet OSのカードを開いてアプリとファイルを管理します。",
+        "為 R36S 或 R36MAX2 的 TF 卡寫入質子 OS，或開啟一張質子 OS 卡，管理上面的應用和檔案。");
     public static string ChooseCard => T("1. Card", "1. 选择 TF 卡", "1. カード", "1. 選擇 TF 卡");
     public static string NoCards => T("Insert the TF card in a card reader. Only USB and SD card readers are listed; this PC's own disks never are.",
         "请把 TF 卡插入读卡器。这里只列出 USB 和 SD 读卡器，电脑自身的磁盘不会出现。", "TFカードをカードリーダーに挿入してください。USBまたはSDカードリーダーのみが表示され、このPCのディスクは表示されません。", "請把 TF 卡插入讀卡機。這裡只列出 USB 和 SD 讀卡機，電腦自身的磁碟不會出現。");
@@ -309,6 +312,235 @@ static class S
     public static string LogsCopied => T("Logs copied.", "已复制日志。", "ログをコピーしました。", "已複製日誌。");
     public static string OpenGitHubIssue => T("Open GitHub Issue", "打开 GitHub Issue", "GitHubのIssueフォームを開く", "開啟 GitHub Issue");
 
+
+    // Store: favorites and handheld packages
+    public static string Handheld => T("Handheld", "掌机", "携帯ゲーム機", "掌機");
+    public static string HandheldTip => T("Runs on Gizlet OS handhelds; there is no PC version yet.", "运行在质子 OS 掌机上，暂无 PC 版。", "Gizlet OS搭載の携帯ゲーム機で動作します。PC版はまだありません。", "運行在質子 OS 掌機上，暫無 PC 版。");
+    public static string Starred => T("Favorited", "已收藏", "お気に入り済み", "已收藏");
+    public static string HandheldReady(string version, long bytes) => T(
+        $"Handheld version {version} downloaded ({Size(bytes)}). Insert the handheld's TF card to put it on the card in TF card.",
+        $"掌机版 {version} 已下载（{Size(bytes)}）。插上掌机的 TF 卡，就能在「TF 卡」页把它装进卡里。",
+        $"携帯ゲーム機版 {version} をダウンロードしました（{Size(bytes)}）。携帯ゲーム機のTFカードを挿すと、「TFカード」でカードに入れられます。",
+        $"掌機版 {version} 已下載（{Size(bytes)}）。插上掌機的 TF 卡，就能在「TF 卡」頁把它裝進卡裡。");
+    public static string StarToCard => T("Favorite it to put it on a handheld in TF card.", "收藏后，可以在「TF 卡」页把它装进掌机。", "お気に入りに追加すると、「TFカード」で携帯ゲーム機に入れられます。", "收藏後，可以在「TF 卡」頁把它裝進掌機。");
+    public static string HandheldDownloading => T("Downloading the handheld version…", "正在下载掌机版…", "携帯ゲーム機版をダウンロード中…", "正在下載掌機版…");
+    public static string HandheldWaiting => T("The handheld version downloads when the Store can be reached.", "联网后会下载掌机版。", "ストアに接続できるようになると携帯ゲーム機版をダウンロードします。", "連網後會下載掌機版。");
+    public static string HandheldFailed(string why) => T($"The handheld version could not be downloaded: {why}", $"掌机版下载失败：{why}", $"携帯ゲーム機版をダウンロードできませんでした：{why}", $"掌機版下載失敗：{why}");
+    public static string NoHandheldVersion => T("No handheld version", "没有掌机版", "携帯ゲーム機版なし", "沒有掌機版");
+    public static string HandheldDownload(string name) => T($"{name} (handheld)", $"{name}（掌机版）", $"{name}（携帯ゲーム機版）", $"{name}（掌機版）");
+
+    // TF card
+    public static string Cards => T("Cards", "卡片", "カード", "卡片");
+    public static string GizletCard => T("Gizlet OS card", "质子 OS 卡", "Gizlet OSカード", "質子 OS 卡");
+    public static string OtherCard => T("Other card", "其他卡", "その他のカード", "其他卡");
+    public static string ThisCard => T("This card", "这张卡", "このカード", "這張卡");
+    public static string ModelLabel => T("Model", "型号", "モデル", "型號");
+    public static string HandheldLabel => T("Handheld", "掌机", "携帯ゲーム機", "掌機");
+    public static string LastBoot => T("Last started", "上次开机", "前回の起動", "上次開機");
+    public static string NotKnown => T("Unknown", "未知", "不明", "未知");
+    public static string OpenCardHint => T("Opening shows the card's apps and lets you change them. Windows asks for permission once, and not again until the card is ejected.",
+        "打开后可以查看和修改卡上的应用。需要在 Windows 的提示中允许一次，推出这张卡之前不会再问。",
+        "開くとカード上のアプリを確認・変更できます。Windowsの確認で一度だけ許可が必要で、カードを取り出すまで再び確認されません。",
+        "開啟後可以查看和修改卡上的應用。需要在 Windows 的提示中允許一次，退出這張卡之前不會再問。");
+    public static string OpenCard => T("Open this card…", "打开这张卡…", "このカードを開く…", "開啟這張卡…");
+    public static string UpdateSystemEllipsis => T("Update system…", "更新系统…", "システムを更新…", "更新系統…");
+    public static string UpdateSystem => T("Update system", "更新系统", "システムを更新", "更新系統");
+    public static string AppsTab => T("Apps", "应用", "アプリ", "應用");
+    public static string FilesTab => T("Files", "文件", "ファイル", "檔案");
+    public static string InstalledCount => T("Installed", "已装", "インストール済み", "已裝");
+    public static string Count(int n) => T(n.ToString(CultureInfo.CurrentCulture), $"{n} 个", $"{n}個", $"{n} 個");
+    public static string SystemLabel => T("System", "系统", "システム", "系統");
+    public static string FreeSpace => T("Free space", "剩余空间", "空き容量", "剩餘空間");
+    public static string LastChanges(int done, int rejected, int deferred)
+    {
+        var parts = new List<string>();
+        if (done > 0 || (rejected == 0 && deferred == 0)) parts.Add(T($"{done} done", $"装好 {done} 个", $"{done}件完了", $"裝好 {done} 個"));
+        if (rejected > 0) parts.Add(T($"{rejected} not installed", $"{rejected} 个没装上", $"{rejected}件は入りませんでした", $"{rejected} 個沒裝上"));
+        if (deferred > 0) parts.Add(T($"{deferred} at the next start", $"{deferred} 个下次开机再做", $"{deferred}件は次回の起動時", $"{deferred} 個下次開機再做"));
+        return T("Last changes: ", "上次的更改：", "前回の変更：", "上次的更改：") + string.Join(T(", ", "，", "、", "，"), parts);
+    }
+    public static string ChangesWaiting => T("Last changes: waiting for the handheld to start", "上次的更改：等掌机开机后执行", "前回の変更：携帯ゲーム機の起動待ち", "上次的更改：等掌機開機後執行");
+    public static string FailedCount(int n) => T($"{n} failed", $"{n} 个失败", $"{n}件失敗", $"{n} 個失敗");
+    public static string RanAt(DateTimeOffset when) => T($"made when it started on {Day(when)}", $"{Day(when)}开机时执行", $"{Day(when)}の起動時に実行", $"{Day(when)}開機時執行");
+    public static string ResultCode(string? code) => code switch
+    {
+        "checksum" => T("the package was damaged", "包已损坏", "パッケージが壊れていました", "包已損壞"),
+        "target" => T("not for this handheld", "不是给这台掌机的", "この携帯ゲーム機向けではありません", "不是給這台掌機的"),
+        "tier" => T("needs a full-tier device", "需要 full 档的设备", "fullティアの機器が必要です", "需要 full 檔的設備"),
+        "id" => T("its ID does not match", "包 ID 不对", "IDが一致しません", "包 ID 不對"),
+        "origin" => T("installed from another repository", "卡上已装的同 ID 应用来自别的仓库", "同じIDのアプリが別のリポジトリからインストールされています", "卡上已裝的同 ID 應用來自別的倉庫"),
+        "signature" => T("its signature does not verify", "签名校验没有通过", "署名を検証できません", "簽名驗證沒有通過"),
+        "space" => T("not enough space", "空间不够", "容量が足りません", "空間不夠"),
+        "running" => T("it was running", "当时正在运行", "実行中でした", "當時正在運行"),
+        "missing" => T("a file was missing", "缺少文件", "ファイルがありません", "缺少檔案"),
+        _ => T("it failed", "没有成功", "失敗しました", "沒有成功"),
+    };
+    public static string SystemUpgrade(string from, string to) => $"{BoardName("")} {from} → {to}";
+    public static string SystemKeeps => T("Downloaded · keeps apps, saves and settings", "已下载 · 保留应用、存档和设置", "ダウンロード済み・アプリ、セーブデータ、設定は保持", "已下載 · 保留應用、存檔和設定");
+    public static string SystemDownloaded => T("Downloaded", "已下载", "ダウンロード済み", "已下載");
+    public static string SystemCurrent => T("Up to date", "已是最新", "最新です", "已是最新");
+    public static string SystemNoImage => T("Download a system image in Updates to update it.", "在「更新」中下载系统镜像后可以更新。", "「更新」でシステムイメージをダウンロードすると更新できます。", "在「更新」中下載系統映像檔後可以更新。");
+    public static string OldCard => T("This card's system cannot have its apps changed from a PC yet. Update the system first (apps, saves and settings are kept); then you can change them here.",
+        "这张卡的系统还不支持从电脑修改应用。先更新系统（应用、存档和设置都会保留），之后在这里就能修改。",
+        "このカードのシステムはまだPCからのアプリ変更に対応していません。先にシステムを更新すると（アプリ、セーブデータ、設定は保持されます）、ここで変更できるようになります。",
+        "這張卡的系統還不支援從電腦修改應用。先更新系統（應用、存檔和設定都會保留），之後在這裡就能修改。");
+    public static string Interrupted => T("A write from a computer was cut short on this card. Put it in the handheld and start it once; then it can be changed here.",
+        "这张卡上次从电脑写入时被打断了。把卡插回掌机开一次机，之后就能在这里修改。",
+        "このカードへのPCからの書き込みが途中で中断されました。携帯ゲーム機に挿して一度起動すると、ここで変更できるようになります。",
+        "這張卡上次從電腦寫入時被打斷了。把卡插回掌機開一次機，之後就能在這裡修改。");
+    public static string FsErrors => T("The data partition has errors; the desktop app does not change it.", "数据分区有错误，桌面版不修改它。", "データパーティションにエラーがあるため、デスクトップ版は変更しません。", "資料分割區有錯誤，桌面版不修改它。");
+    public static string WriteProtected => T("The card cannot be written; check its write-protect switch.", "这张卡不能写入，请检查写保护开关。", "このカードには書き込めません。書き込み禁止スイッチを確認してください。", "這張卡不能寫入，請檢查防寫開關。");
+    public static string PendingOnCard => T("This card has changes the handheld has not made yet. They are marked below: change them or undo them.",
+        "卡上有还没被掌机执行的更改，已在下面标出，可以继续修改，也可以撤销。",
+        "このカードには携帯ゲーム機がまだ実行していない変更があります。下に表示しています。続けて変更することも、元に戻すこともできます。",
+        "卡上有還沒被掌機執行的更改，已在下面標出，可以繼續修改，也可以復原。");
+    public static string CardApps => T("Apps on the card", "卡上的应用", "カード上のアプリ", "卡上的應用");
+    public static string NoCardApps => T("No apps on this card yet.", "卡上还没有应用。", "このカードにはまだアプリがありません。", "卡上還沒有應用。");
+    public static string FromFile => T("installed from a file", "文件安装", "ファイルからインストール", "檔案安裝");
+    public static string Service => T("Service", "服务", "サービス", "服務");
+    public static string NewVersion(string version) => T($"new version {version}", $"有新版本 {version}", $"新しいバージョン {version}", $"有新版本 {version}");
+    public static string AddFromFavorites => T("Add from favorites", "从收藏添加", "お気に入りから追加", "從收藏新增");
+    public static string NoFavoritesForCard => T("Favorite gizlets in the Store to put them on the card from here.", "在商店里收藏作品后，可以从这里装进卡里。", "ストアでお気に入りに追加すると、ここからカードに入れられます。", "在商店裡收藏作品後，可以從這裡裝進卡裡。");
+    public static string OfflineNotDownloaded => T("Offline, not downloaded yet", "离线，还没下载", "オフライン・未ダウンロード", "離線，還沒下載");
+    public static string DownloadsWhenOnline => T("Downloads when online", "联网后下载", "オンライン時にダウンロード", "連網後下載");
+    public static string CannotInstallHere => T("This handheld cannot install it", "这台掌机装不了", "この携帯ゲーム機にはインストールできません", "這台掌機裝不了");
+    public static string NeedsFull => T("Needs a full-tier device", "需要 full 档的设备", "fullティアの機器が必要です", "需要 full 檔的設備");
+    public static string NotForThisHandheld => T("No package for this handheld", "没有适合这台掌机的包", "この携帯ゲーム機用のパッケージがありません", "沒有適合這台掌機的包");
+    public static string OpenGzl => T("Open .gzl file…", "打开 .gzl 文件…", ".gzlファイルを開く…", "開啟 .gzl 檔案…");
+    public static string Undo => T("Undo", "撤销", "元に戻す", "復原");
+    public static string WillInstall => T("Will install", "将安装", "インストール予定", "將安裝");
+    public static string WillUninstall => T("Will uninstall", "将卸载", "アンインストール予定", "將解除安裝");
+    public static string WillUpdate(string version) => T($"Will update to {version}", $"将更新到 {version}", $"{version} に更新予定", $"將更新到 {version}");
+    public static string WillUpdateSystem => T("Will update the system", "将更新系统", "システム更新予定", "將更新系統");
+    public static string NoChanges => T("No changes yet", "还没有更改", "変更はまだありません", "還沒有更改");
+    public static string ChangesSummary(int uninstall, int install, int update, bool system)
+    {
+        var parts = new List<string>();
+        if (uninstall > 0) parts.Add(T($"uninstall {uninstall}", $"卸载 {uninstall}", $"アンインストール {uninstall}", $"解除安裝 {uninstall}"));
+        if (install > 0) parts.Add(T($"install {install}", $"安装 {install}", $"インストール {install}", $"安裝 {install}"));
+        if (update > 0) parts.Add(T($"update {update}", $"更新 {update}", $"更新 {update}", $"更新 {update}"));
+        if (system) parts.Add(T("update the system", "更新系统", "システムを更新", "更新系統"));
+        return T("Changes: ", "更改：", "変更：", "更改：") + string.Join(" · ", parts);
+    }
+    public static string SpaceNeeded(long needed, long free) => T($"Needs {Size(needed)} · {Size(free)} free", $"需要 {Size(needed)} · 剩余 {Size(free)}", $"必要 {Size(needed)}・空き {Size(free)}", $"需要 {Size(needed)} · 剩餘 {Size(free)}");
+    public static string SpaceFree(long free) => T($"{Size(free)} free", $"剩余 {Size(free)}", $"空き {Size(free)}", $"剩餘 {Size(free)}");
+    public static string SpaceShort(long missing) => T($"Not enough space: {Size(missing)} more is needed", $"空间不够，还差 {Size(missing)}", $"容量が {Size(missing)} 足りません", $"空間不夠，還差 {Size(missing)}");
+    public static string WriteChanges => T("Write changes", "写入更改", "変更を書き込む", "寫入更改");
+    public static string Eject => T("Eject", "推出", "取り出す", "退出");
+    public static string ServiceTitle(string name) => T($"Install the service “{name}”?", $"安装服务「{name}」？", $"サービス「{name}」をインストールしますか？", $"安裝服務「{name}」？");
+    public static string ServiceBody => T("A service runs in the background on the handheld as root and may start when the handheld starts. As in the Store, it needs your confirmation.",
+        "服务会在掌机后台以 root 身份运行，可能开机自启。和在商店里安装服务一样，需要你确认。",
+        "サービスは携帯ゲーム機のバックグラウンドで root として動作し、起動時に自動で開始することがあります。ストアと同じく確認が必要です。",
+        "服務會在掌機後台以 root 身分運行，可能開機自啟。和在商店裡安裝服務一樣，需要你確認。");
+    public static string ServiceNote => T("Once confirmed, the handheld does not ask again when it installs it.", "确认后，掌机安装它时不会再问。", "確認すると、携帯ゲーム機がインストールするときに再び確認されません。", "確認後，掌機安裝它時不會再問。");
+    public static string AddToChanges => T("Add to changes", "加入更改", "変更に追加", "加入更改");
+    public static string WritingCard(string name) => T($"Writing “{name}”", $"正在写入「{name}」", $"「{name}」に書き込み中", $"正在寫入「{name}」");
+    public static string StepImage => T("Write the image and read it back", "写入镜像并读回比对", "イメージを書き込んで読み戻す", "寫入映像檔並讀回比對");
+    public static string StepSystem => T("Update the boot and system areas", "更新启动和系统区域", "起動・システム領域を更新", "更新開機和系統區域");
+    public static string StepCheck => T("Check the data partition", "检查数据分区", "データパーティションを確認", "檢查資料分割區");
+    public static string StepPackages(int n) => n == 0 ? T("No packages to put in", "没有要放入的包", "入れるパッケージはありません", "沒有要放入的包")
+        : T(n == 1 ? "Put in 1 package" : $"Put in {n} packages", $"放入 {n} 个包", $"{n}個のパッケージを入れる", $"放入 {n} 個包");
+    public static string StepPlan => T("Write the list of changes", "写入更改清单", "変更リストを書き込む", "寫入更改清單");
+    public static string StepCheckAgain => T("Check again", "再检查一遍", "もう一度確認", "再檢查一遍");
+    public static string StepEject => T("Eject", "推出", "取り出す", "退出");
+    public static string Stop => T("Stop", "停止", "停止", "停止");
+    public static string WritingHint => T("Nothing is written if the check fails; if writing stops or the card is pulled out, the handheld does not make these changes.",
+        "检查不通过时不写；写到一半停止或拔卡，掌机不会执行这次的更改。",
+        "確認に失敗した場合は書き込みません。途中で停止したりカードを抜いたりしても、携帯ゲーム機はこの変更を実行しません。",
+        "檢查不通過時不寫；寫到一半停止或拔卡，掌機不會執行這次的更改。");
+    public static string ChangesWritten(string name) => T($"Changes written to “{name}” and checked", $"更改已写入「{name}」，并检查过", $"変更を「{name}」に書き込み、確認しました", $"更改已寫入「{name}」，並檢查過");
+    public static string ChangesDone => T("Put it back in the handheld and switch it on: the changes are made automatically, offline.", "插回掌机开机，更改会自动完成，不用联网。", "携帯ゲーム機に戻して電源を入れると、変更が自動で行われます。ネット接続は不要です。", "插回掌機開機，更改會自動完成，不用連網。");
+    public static string ChangesWill(int uninstall, int install, bool system)
+    {
+        var parts = new List<string>();
+        if (uninstall > 0) parts.Add(T($"uninstalls {uninstall}", $"先卸载 {uninstall} 个", $"{uninstall}個をアンインストール", $"先解除安裝 {uninstall} 個"));
+        if (install > 0) parts.Add(T($"installs or updates {install}", parts.Count > 0 ? $"再安装和更新 {install} 个" : $"安装和更新 {install} 个", $"{install}個をインストール・更新", parts.Count > 0 ? $"再安裝和更新 {install} 個" : $"安裝和更新 {install} 個"));
+        if (system) parts.Add(T("updates the system", parts.Count > 0 ? "最后更新系统" : "更新系统", "システムを更新", parts.Count > 0 ? "最後更新系統" : "更新系統"));
+        if (parts.Count == 0) return ChangesDone;
+        return T($"Put it back in the handheld and switch it on: it {string.Join(", then ", parts)}, offline.",
+            $"插回掌机开机，掌机会{string.Join("，", parts)}。不用联网。",
+            $"携帯ゲーム機に戻して電源を入れると、{string.Join("、", parts)}します。ネット接続は不要です。",
+            $"插回掌機開機，掌機會{string.Join("，", parts)}。不用連網。");
+    }
+    public static string Finish => T("Done", "完成", "完了", "完成");
+    public static string ImageSection => T("Image", "镜像", "イメージ", "映像檔");
+    public static string ImageSource => T("Source", "来源", "ソース", "來源");
+    public static string ShipApps => T("Apps written with the card", "随卡写入的应用", "カードと一緒に書き込むアプリ", "隨卡寫入的應用");
+    public static string WriteFavorites => T("Also write favorite apps", "同时写入收藏的应用", "お気に入りのアプリも書き込む", "同時寫入收藏的應用");
+    public static string WriteFavoritesHint => T("Installed automatically at the handheld's first start and starred on its Home", "掌机第一次开机时自动安装，并在首页标 ★", "携帯ゲーム機の初回起動時に自動でインストールし、ホームで ★ を付けます", "掌機第一次開機時自動安裝，並在首頁標 ★");
+    public static string ConfirmWhenChecked => T("confirmed when checked", "勾选时确认", "チェック時に確認", "勾選時確認");
+    public static string SelectedApps(int n, long bytes) => T($"{n} selected · {Size(bytes)}", $"已选 {n} 个 · {Size(bytes)}", $"{n}個選択・{Size(bytes)}", $"已選 {n} 個 · {Size(bytes)}");
+    public static string NoAppsWritten => T("No apps written", "不写入应用", "アプリは書き込みません", "不寫入應用");
+    public static string MoreInStore => T("Favorite more in the Store", "在商店收藏更多", "ストアでお気に入りを増やす", "在商店收藏更多");
+    public static string NewCardHint => T("Checks the image, writes the card and reads it back, then puts in the apps.", "先校验镜像，写入卡片并读回比对，再放入应用。", "イメージを確認してカードに書き込み、読み戻して比較してからアプリを入れます。", "先校驗映像檔，寫入卡片並讀回比對，再放入應用。");
+    public static string OpeningCard => T("Opening the card…", "正在打开这张卡…", "カードを開いています…", "正在開啟這張卡…");
+    public static string AskingCardPermission => T("Windows asks for permission to open the card…", "Windows 正在请求打开这张卡的权限…", "Windowsがカードを開く許可を求めています…", "Windows 正在請求開啟這張卡的權限…");
+    public static string CardEjected => T("You can take the card out now.", "现在可以拔出这张卡了。", "カードを取り出せます。", "現在可以拔出這張卡了。");
+    public static string CardEjectedNotChecked(string problems) => T($"The card was ejected, but its data partition did not check clean: {problems}", $"已推出，但数据分区检查没有通过：{problems}", $"取り出しましたが、データパーティションの確認で問題が見つかりました：{problems}", $"已退出，但資料分割區檢查沒有通過：{problems}");
+    public static string CardOpenFailed(string why) => T($"The card could not be opened: {why}", $"无法打开这张卡：{why}", $"カードを開けませんでした：{why}", $"無法開啟這張卡：{why}");
+    public static string ChangesNotWritten(string why) => T($"The changes were not written: {why}", $"更改没有写入：{why}", $"変更は書き込まれませんでした：{why}", $"更改沒有寫入：{why}");
+    public static string PackageChecked(string name) => T($"{name} can be installed on this handheld.", $"{name} 可以装到这台掌机上。", $"{name} はこの携帯ゲーム機にインストールできます。", $"{name} 可以裝到這台掌機上。");
+    public static string PackageRefused(string why) => T($"This package cannot go on the card: {why}", $"这个包不能写进卡里：{why}", $"このパッケージはカードに入れられません：{why}", $"這個包不能寫進卡裡：{why}");
+
+    // File browser
+    public static string Profiles_ => T("Profiles", "用户", "ユーザー", "使用者");
+    public static string AddFiles => T("Add files…", "添加文件…", "ファイルを追加…", "新增檔案…");
+    public static string AddFilesMenu => T("Files…", "文件…", "ファイル…", "檔案…");
+    public static string AddFolderMenu => T("A folder…", "文件夹…", "フォルダー…", "資料夾…");
+    public static string ExportTo => T("Export to…", "导出到…", "書き出す…", "匯出到…");
+    public static string NameColumn => T("Name", "名称", "名前", "名稱");
+    public static string SizeColumn => T("Size", "大小", "サイズ", "大小");
+    public static string ModifiedColumn => T("Modified", "修改时间", "更新日時", "修改時間");
+    public static string Up => T("Up", "上一级", "上へ", "上一層");
+    public static string DoubleClickHint => T("Double-click a folder to open it", "双击文件夹进入", "フォルダーをダブルクリックして開く", "按兩下資料夾進入");
+    public static string PartitionFree(long free) => T($"{Size(free)} free on the data partition", $"数据分区剩余 {Size(free)}", $"データパーティションの空き {Size(free)}", $"資料分割區剩餘 {Size(free)}");
+    public static string EjectHint => T("Ejecting checks the data partition again.", "推出时再检查一遍数据分区。", "取り出すときにデータパーティションをもう一度確認します。", "退出時再檢查一遍資料分割區。");
+    public static string EmptyFolder => T("This folder is empty.", "这个文件夹是空的。", "このフォルダーは空です。", "這個資料夾是空的。");
+    public static string NoCardProfiles => T("This card has no profiles yet: start it in the handheld once.", "这张卡上还没有用户，先在掌机上开一次机。", "このカードにはまだユーザーがいません。携帯ゲーム機で一度起動してください。", "這張卡上還沒有使用者，先在掌機上開一次機。");
+    public static string Copying(string name) => T($"Copying {name}…", $"正在拷贝 {name}…", $"{name} をコピー中…", $"正在拷貝 {name}…");
+    public static string CopiedFiles(long n) => T(n == 1 ? "1 file copied." : $"{n} files copied.", $"已拷贝 {n} 个文件。", $"{n}個のファイルをコピーしました。", $"已拷貝 {n} 個檔案。");
+    public static string SkippedFiles(int links, int other) => (links, other) switch
+    {
+        (0, 0) => "",
+        (_, 0) => T($"{links} links or special files were skipped.", $"跳过了 {links} 个符号链接或特殊文件。", $"{links}個のリンクまたは特殊ファイルをスキップしました。", $"跳過了 {links} 個符號連結或特殊檔案。"),
+        _ => T($"{links + other} were skipped: links, special files, system files or names over 255 bytes.", $"跳过了 {links + other} 个：符号链接、特殊文件、系统文件或超过 255 字节的名字。",
+            $"{links + other}個をスキップしました：リンク、特殊ファイル、システムファイル、255バイトを超える名前。", $"跳過了 {links + other} 個：符號連結、特殊檔案、系統檔案或超過 255 位元組的名字。"),
+    };
+    public static string DeleteFromCard(string name) => T($"Delete “{name}” from the card?", $"从卡上删除「{name}」？", $"「{name}」をカードから削除しますか？", $"從卡上刪除「{name}」？");
+    public static string DeleteItems(int n) => T($"Delete {n} items from the card?", $"从卡上删除 {n} 项？", $"{n}項目をカードから削除しますか？", $"從卡上刪除 {n} 項？");
+    public static string DeleteCannotUndo => T("This cannot be undone.", "删除后无法恢复。", "この操作は取り消せません。", "刪除後無法恢復。");
+    public static string FilesReadOnly => T("Files can be viewed but not changed on this card.", "这张卡上的文件只能查看，不能修改。", "このカードのファイルは表示のみで、変更できません。", "這張卡上的檔案只能查看，不能修改。");
+
+    public static string Day(DateTimeOffset when)
+    {
+        var local = when.ToLocalTime();
+        return T(local.ToString("MMM d", CultureInfo.GetCultureInfo("en-US")), $"{local.Month} 月 {local.Day} 日", $"{local.Month}月{local.Day}日", $"{local.Month} 月 {local.Day} 日");
+    }
+    public static string DayTime(DateTimeOffset when) => string.Create(CultureInfo.InvariantCulture, $"{Day(when)} {when.ToLocalTime():HH:mm}");
+    public static string FileSize(long bytes) => bytes < 1000 ? string.Create(CultureInfo.CurrentCulture, $"{bytes} B") : bytes < 1_000_000 ? string.Create(CultureInfo.CurrentCulture, $"{bytes / 1e3:0} KB") : Size(bytes);
+
+    public static string CardError(Exception e) => e switch
+    {
+        Core.Card.CardToolException { Code: Core.Card.CardToolException.NoSpace, Needed: { } needed, Free: { } free } => SpaceShort(Math.Max(0, needed - free)),
+        Core.Card.CardToolException { Code: Core.Card.CardToolException.Write, Gizlet: { } error } => Error(error),
+        Core.Card.CardToolException c => c.Code switch
+        {
+            Core.Card.CardToolException.NoSpace => T("there is not enough space", "空间不够", "容量が足りません", "空間不夠"),
+            Core.Card.CardToolException.FsErrors => FsErrors,
+            Core.Card.CardToolException.Interrupted => T("it was stopped", "已停止", "停止しました", "已停止"),
+            Core.Card.CardToolException.Exists => T("something with that name is there already", "已有同名的文件", "同じ名前のものがすでにあります", "已有同名的檔案"),
+            Core.Card.CardToolException.NotFound => T("it is not on the card any more", "卡上已经没有它了", "カードにはもうありません", "卡上已經沒有它了"),
+            Core.Card.CardToolException.Forbidden => T("that place on the card is not open to the desktop app", "桌面版不能改动卡上的这个位置", "カードのその場所はデスクトップ版から変更できません", "桌面版不能改動卡上的這個位置"),
+            Core.Card.CardToolException.Checksum => T("a file changed while it was copied", "拷贝时文件发生了变化", "コピー中にファイルが変更されました", "拷貝時檔案發生了變化"),
+            Core.Card.CardToolException.DiskChanged => T("the card was taken out or changed; open it again", "卡被拔出或更换了，请重新打开", "カードが取り外されたか交換されました。もう一度開いてください", "卡被拔出或更換了，請重新開啟"),
+            Core.Card.CardToolException.Closed => T("the connection to the card ended; open it again", "与卡的连接断开了，请重新打开", "カードとの接続が切れました。もう一度開いてください", "與卡的連線斷開了，請重新開啟"),
+            Core.Card.CardToolException.Unsupported => T("this card's data partition uses features the card tool does not support", "这张卡的数据分区用了读写工具不支持的功能", "このカードのデータパーティションはツールが対応していない機能を使っています", "這張卡的資料分割區用了讀寫工具不支援的功能"),
+            _ => c.Message,
+        },
+        OperationCanceledException { Message: { Length: > 0 } message } when message != new OperationCanceledException().Message => message,
+        _ => Error(e),
+    };
+
     public static string Size(long bytes) =>
         bytes >= 1_000_000_000 ? string.Create(CultureInfo.CurrentCulture, $"{bytes / 1e9:0.#} GB") : string.Create(CultureInfo.CurrentCulture, $"{bytes / 1e6:0} MB");
 
@@ -356,6 +588,10 @@ static class S
             "卡片与镜像须使用相同的质子 OS 分区及本地用户资料布局。没有写入任何内容。",
             "カードとイメージのGizlet OSパーティションおよびローカルプロフィールの構成が一致している必要があります。書き込みは行われませんでした。",
             "卡片與映像檔須使用相同的質子 OS 分割區及本機使用者資料配置。沒有寫入任何內容。"),
+        GizletError.HandheldWrongTarget => T("the package is not for this handheld", "这个包不适用于这台掌机", "このパッケージはこの携帯ゲーム機向けではありません", "這個包不適用於這台掌機"),
+        GizletError.HandheldNeedsFull => T("the package needs a full-tier handheld", "这个包需要 full 档的掌机", "このパッケージにはfullティアの携帯ゲーム機が必要です", "這個包需要 full 檔的掌機"),
+        GizletError.HandheldBadId => T("the package's ID is not valid", "包 ID 无效", "パッケージのIDが無効です", "包 ID 無效"),
+        GizletError.CardToolMissing => T("this Launcher was built without the card tool (gizlet-card)", "这个启动器没有附带读写卡的工具（gizlet-card）", "このランチャーにはカードツール（gizlet-card）が付属していません", "這個啟動器沒有附帶讀寫卡的工具（gizlet-card）"),
         GizletError.CardUpdateBootFiles => T("Use the Gizlet OS update script to keep setup.ini and authorized_keys on the boot partition. Nothing was written.",
             "请使用质子 OS 更新脚本保留启动分区上的 setup.ini 和 authorized_keys。没有写入任何内容。",
             "起動パーティションのsetup.iniとauthorized_keysを保持するには、Gizlet OS更新スクリプトを使ってください。書き込みは行われませんでした。",

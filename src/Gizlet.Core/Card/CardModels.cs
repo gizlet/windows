@@ -89,6 +89,8 @@ public sealed record CardPackage
     public required string Version { get; init; }
     public string? Category { get; init; }
     public string? Color { get; init; }
+    public string? Target { get; init; }
+    public string? Tier { get; init; }
 
     public bool IsService => Kind == "service";
     public string NameIn(string language) => Names.TryGetValue(language, out var name) ? name : Name;
@@ -245,6 +247,8 @@ public sealed record CardInfo
             Version = Nodes.Text(manifest?["version"]) ?? "?",
             Category = Nodes.Text(manifest?["category"]),
             Color = Nodes.Text(manifest?["color"]),
+            Target = Nodes.Text(manifest?["target"]),
+            Tier = Nodes.Text(manifest?["tier"]),
         };
     }
 

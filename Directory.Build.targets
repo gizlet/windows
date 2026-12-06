@@ -20,6 +20,9 @@
   </PropertyGroup>
   <ItemGroup Condition="'$(GizletCard)' != ''">
     <Content Include="$(GizletCard)" Link="gizlet-card.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- GPL-2.0: its licence and where its source is, beside it. -->
+    <Content Include="$(MSBuildThisFileDirectory)licenses\gizlet-card-LICENSE.txt" Link="gizlet-card-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="$(MSBuildThisFileDirectory)licenses\gizlet-card-NOTICE.txt" Link="gizlet-card-NOTICE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <Target Name="FetchGizletCard" BeforeTargets="PrepareForBuild" Condition="'$(GizletCard)' != ''">
     <MakeDir Directories="$(GizletCardDir)" />

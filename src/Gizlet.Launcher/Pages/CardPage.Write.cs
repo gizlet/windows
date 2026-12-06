@@ -1,0 +1,264 @@
+using Gizlet.Core;
+using Gizlet.Core.Card;
+using Gizlet.Core.Flash;
+using Gizlet.Launcher.Services;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.Windows.Storage.Pickers;
+
+namespace Gizlet.Launcher.Pages;
+
+/// <summary>Writing: the steps shown while changes or an image go onto a card, and the result.</summary>
+sealed partial class CardPage
+{
+    readonly StackPanel writingPanel = new() { Spacing = 16 };
+    readonly StackPanel stepList = new() { Spacing = 10 };
+    readonly ProgressBar stepBar = new() { Maximum = 100 };
+    readonly TextBlock stepDetail = Ui.Secondary("");
+    readonly TextBlock writingTitle = Ui.Strong("");
+    List<string> steps = [];
+    int stepAt;
+    string doneTitle = "";
+    string doneText = "";
+
+    static string From => $"Gizlet Launcher for Windows {Services.Launcher.Version}";
+
+    void BeginSteps(string title, List<string> names)
+    {
+        steps = names;
+        stepAt = 0;
+        writingTitle.Text = title;
+        stepDetail.Text = "";
+        stepBar.IsIndeterminate = true;
+        var stop = Ui.Button(S.Stop, () =>
+        {
+            running?.Cancel();
+            if (card is not null) _ = card.Client.AbortAsync();
+        });
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(stop, "CardStop");
+        writingPanel.Children.Clear();
+        writingPanel.Children.Add(Ui.Card(Ui.Stack(12, writingTitle, stepList, stepBar, stepDetail)));
+        writingPanel.Children.Add(Ui.Row(12, stop, Ui.Secondary(S.WritingHint, "BodyTextBlockStyle")));
+        PaintSteps();
+        status.IsOpen = false;
+        view = View.Writing;
+        Build();
+    }
+
+    void StepTo(int index)
+    {
+        stepAt = Math.Min(index, steps.Count);
+        stepBar.IsIndeterminate = true;
+        stepDetail.Text = "";
+        PaintSteps();
+    }
+
+    void PaintSteps()
+    {
+        stepList.Children.Clear();
+        for (var i = 0; i < steps.Count; i++)
+        {
+            FrameworkElement mark = i < stepAt
+                ? Ui.Glyph("\uE73E", 16)
+                : i == stepAt ? new ProgressRing { IsActive = true, Width = 16, Height = 16 } : Ui.Glyph("\uECCA", 16);
+            var text = i == stepAt ? Ui.Strong(steps[i]) : i < stepAt ? Ui.Text(steps[i]) : Ui.Secondary(steps[i], "BodyTextBlockStyle");
+            stepList.Children.Add(Ui.Row(10, mark, text));
+        }
+    }
+
+    Progress<CardProgress> StepProgress(Action<CardProgress>? also = null) => new Progress<CardProgress>(p =>
+    {
+        also?.Invoke(p);
+        if (p.Total > 0)
+        {
+            stepBar.IsIndeterminate = false;
+            stepBar.Value = Math.Clamp((double)p.Done / p.Total * 100, 0, 100);
+            stepDetail.Text = p.Name is { Length: > 0 } name && !name.Contains('/', StringComparison.Ordinal)
+                ? $"{name} · {S.Size(p.Done)} / {S.Size(p.Total)}"
+                : $"{S.Size(p.Done)} / {S.Size(p.Total)}";
+        }
+    });
+
+    StackPanel BuildDone()
+    {
+        var finish = Ui.Button(S.Finish, () =>
+        {
+            view = View.Pick;
+            Build();
+            _ = ListAsync(force: true);
+        }, accent: true);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(finish, "CardFinish");
+        var icon = Ui.Glyph("\uE930", 40);
+        icon.HorizontalAlignment = HorizontalAlignment.Center;
+        var title = Ui.Text(doneTitle, "SubtitleTextBlockStyle");
+        title.HorizontalAlignment = HorizontalAlignment.Center;
+        title.TextAlignment = TextAlignment.Center;
+        var text = Ui.Secondary(doneText, "BodyTextBlockStyle");
+        text.HorizontalAlignment = HorizontalAlignment.Center;
+        text.TextAlignment = TextAlignment.Center;
+        var panel = Ui.Stack(12, icon, title, text);
+        panel.Padding = new Thickness(0, 24, 0, 24);
+        return Ui.Stack(16, Ui.Card(panel), Ui.Row(8, finish));
+    }
+
+    /// <summary>
+    /// Writes the changes: a system update first (the existing card update over the boot and system
+    /// areas), then a full check of the data partition, the packages and the plan into the inbox, a
+    /// check again with the filesystem marked valid, and the card ejected. A failed check writes nothing.
+    /// </summary>
+    async Task WriteAsync()
+    {
+        if (card is not { } open || editor is not { } edit || running is not null || !Manageable || !edit.Space().Fits) return;
+        var (uninstall, install, update, system) = edit.Counts;
+        var image = system ? Launcher.Flash.ImageFor(info?.Device?.Model ?? open.Disk.Boot.Model)?.Image : null;
+        if (system && image is null) return;
+        var names = new List<string>();
+        if (system) names.Add(S.StepSystem);
+        names.AddRange([S.StepCheck, S.StepPackages(install + update), S.StepPlan, S.StepCheckAgain, S.StepEject]);
+        running = new CancellationTokenSource();
+        var token = running.Token;
+        Launcher.Flash.CardWriting = true;
+        BeginSteps(S.WritingCard(open.Disk.Name), names);
+        App.Log($"Card: writing changes (uninstall {uninstall}, install {install}, update {update}, system {system}).");
+        var at = 0;
+        try
+        {
+            if (system)
+            {
+                await open.Client.UpdateSystemAsync(image!, StepProgress(), token);
+                StepTo(++at);
+            }
+            token.ThrowIfCancellationRequested();
+            var check = await open.Client.CheckAsync(token);
+            if (!check.Ok) throw new CardToolException(CardToolException.FsErrors, string.Join("; ", check.Problems));
+            StepTo(++at);
+            var plan = edit.Plan(From, DateTimeOffset.UtcNow);
+            var planStep = at + 1;
+            await open.Client.StageAsync(edit.Stage(plan), StepProgress(p =>
+            {
+                if (p.Name == "plan.json" && stepAt < planStep) StepTo(planStep);
+            }), token);
+            at += 2;
+            StepTo(at);
+            var closed = await open.Client.CloseAsync();
+            if (!closed.Ok)
+            {
+                App.Log($"Card: the data partition did not check clean after writing: {string.Join("; ", closed.Problems)}");
+                throw new CardToolException(CardToolException.FsErrors, string.Join("; ", closed.Problems));
+            }
+            StepTo(++at);
+            await open.Client.EjectAsync();
+            App.Log($"Card: changes written ({plan?.Id ?? "no plan"}), checked and ejected.");
+            card = null;
+            CloseOpen(open);
+            doneTitle = S.ChangesWritten(open.Disk.Name);
+            doneText = S.ChangesWill(uninstall, install + update, system);
+            view = View.Done;
+        }
+        catch (Exception e)
+        {
+            App.Log(new InvalidOperationException("Writing the card's changes failed.", e));
+            view = View.Manage;
+            Show(e is OperationCanceledException or CardToolException { Code: CardToolException.Interrupted } ? InfoBarSeverity.Warning : InfoBarSeverity.Error, S.ChangesNotWritten(S.CardError(e)));
+            if (open.Client.IsClosed) card = null;
+            if (card is null) CloseOpen(open);
+        }
+        finally
+        {
+            Launcher.Flash.CardWriting = false;
+            running.Dispose();
+            running = null;
+            if (view == View.Manage && card is not null) await ReloadAsync();
+            if (card is null && view == View.Manage) view = View.Pick;
+            Build();
+        }
+    }
+
+    /// <summary>
+    /// An older system: updates it at once and puts the same release's Runtime and Launcher in the
+    /// inbox, after which, its image having card-inbox, the card's apps can be changed in this same
+    /// opening.
+    /// </summary>
+    async Task UpdateOldCardAsync()
+    {
+        if (card is not { } open || running is not null || !Writable) return;
+        if (Launcher.Flash.ImageFor(info?.Device?.Model ?? open.Disk.Boot.Model) is not { } found) return;
+        if (!await Ui.ConfirmAsync(XamlRoot, S.UpdateCard, S.UpdateCardBody, S.Update)) return;
+        var systemDir = Launcher.Flash.Images.CachedSystem(found.Board, found.Image.Tag!);
+        running = new CancellationTokenSource();
+        var token = running.Token;
+        Launcher.Flash.CardWriting = true;
+        BeginSteps(S.WritingCard(open.Disk.Name), [S.StepSystem, S.StepCheck, S.StepPlan, S.StepCheckAgain]);
+        try
+        {
+            await open.Client.UpdateSystemAsync(found.Image, StepProgress(), token);
+            var features = await Task.Run(() =>
+            {
+                using var image = File.OpenRead(found.Image.Path);
+                return BootInfo.ImageFeatures(image);
+            }, CancellationToken.None);
+            open.Disk = open.Disk with { Boot = open.Disk.Boot with { Features = features } };
+            StepTo(1);
+            if (open.Disk.Boot.Manageable && systemDir is not null)
+            {
+                var check = await open.Client.CheckAsync(CancellationToken.None);
+                if (!check.Ok) throw new CardToolException(CardToolException.FsErrors, string.Join("; ", check.Problems));
+                StepTo(2);
+                var fresh = new CardEditor(await open.Client.InfoAsync(CancellationToken.None));
+                fresh.SetSystem(new SystemSource(found.Image.Tag!, systemDir, OsImages.FolderBytes(systemDir)));
+                await open.Client.StageAsync(fresh.Stage(fresh.Plan(From, DateTimeOffset.UtcNow)), StepProgress(), CancellationToken.None);
+                StepTo(3);
+                var closed = await open.Client.CloseAsync(CancellationToken.None);
+                if (!closed.Ok) throw new CardToolException(CardToolException.FsErrors, string.Join("; ", closed.Problems));
+            }
+            App.Log($"Card: system updated to {found.Image.Tag}.");
+            await LoadAsync(open);
+            Show(InfoBarSeverity.Success, S.CardUpdated);
+        }
+        catch (Exception e)
+        {
+            App.Log(new InvalidOperationException("Updating the card's system failed.", e));
+            Show(InfoBarSeverity.Error, S.CardUpdateFailed(S.CardError(e)));
+            if (open.Client.IsClosed)
+            {
+                card = null;
+                CloseOpen(open);
+            }
+        }
+        finally
+        {
+            Launcher.Flash.CardWriting = false;
+            running.Dispose();
+            running = null;
+            view = card is null ? View.Pick : View.Manage;
+            Build();
+        }
+    }
+
+    /// <summary>"Update system…" on a card not opened yet: opened (one UAC), then updated with its inbox.</summary>
+    async Task UpdateFromPickAsync(CardDisk disk)
+    {
+        if (!CardTool.Pinned && source is ReaderCards)
+        {
+            // No card tool in this build: the boot and system areas alone, as before.
+            if (Launcher.Flash.ImageFor(disk.Boot.Model) is { } found) await FlashAsync(disk, found.Image, keepData: true, confirmed: false);
+            return;
+        }
+        await OpenAsync(disk, then: async () =>
+        {
+            if (card is null) return;
+            if (!card.Disk.Boot.Manageable)
+            {
+                await UpdateOldCardAsync();
+                return;
+            }
+            if (!Manageable || editor is null || Launcher.Flash.ImageFor(info?.Device?.Model ?? card.Disk.Boot.Model) is not { } found) return;
+            var current = info?.Device?.Base;
+            if (current is not null && GizletVersion.Compare(found.Image.Tag!, current) <= 0) return;
+            if (Launcher.Flash.Images.CachedSystem(found.Board, found.Image.Tag!) is not { } dir) return;
+            if (!await Ui.ConfirmAsync(XamlRoot, S.UpdateCard, S.UpdateCardBody, S.Update)) return;
+            editor.SetSystem(new SystemSource(found.Image.Tag!, dir, OsImages.FolderBytes(dir)));
+            await WriteAsync();
+        });
+    }
+}

@@ -61,6 +61,60 @@ public class WindowsTests
     }
 
     [Fact]
+    public void CopiesTheUsersFilesAsTheUser()
+    {
+        OnlyOnWindows();
+        var root = Path.Combine(Path.GetTempPath(), "gizlet-userfiles-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root, "in", "Album"));
+        try
+        {
+            File.WriteAllBytes(Path.Combine(root, "in", "Album", "a.mp3"), new byte[1000]);
+            File.WriteAllBytes(Path.Combine(root, "in", "b.txt"), [1, 2, 3]);
+            using var user = UserFiles.ForProcess((uint)Environment.ProcessId);
+            var copied = user.CopyIn(Path.Combine(root, "in"), Path.Combine(root, "staged"));
+            Assert.Equal(2, copied.Files);
+            Assert.Equal(1003, copied.Bytes);
+            Assert.Empty(copied.Skipped);
+            var back = user.CopyOut(Path.Combine(root, "staged"), Path.Combine(root, "out"));
+            Assert.Equal(2, back.Files);
+            Assert.True(File.Exists(Path.Combine(root, "out", "Album", "a.mp3")));
+            // The destination must be new: an export never overwrites.
+            Assert.Throws<IOException>(() => user.CopyOut(Path.Combine(root, "staged"), Path.Combine(root, "out")));
+
+            var sha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(new byte[] { 1, 2, 3 }));
+            user.CopyInChecked(Path.Combine(root, "in", "b.txt"), Path.Combine(root, "b-checked"), 3, sha);
+            Assert.Throws<InvalidDataException>(() => user.CopyInChecked(Path.Combine(root, "in", "b.txt"), Path.Combine(root, "b-wrong"), 3, new string('0', 64)));
+            Assert.Throws<InvalidDataException>(() => user.CopyInChecked(Path.Combine(root, "in", "b.txt"), Path.Combine(root, "b-size"), 4, sha));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void TheCardFolderIsForAdministratorsOnly()
+    {
+        OnlyOnWindows();
+        using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+        Assert.SkipUnless(new System.Security.Principal.WindowsPrincipal(identity).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator), "needs administrator rights");
+        string path;
+        using (var folder = AdminFolder.Create())
+        {
+            path = folder.Path;
+            Assert.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.Windows), path, StringComparison.OrdinalIgnoreCase);
+            var rules = new DirectoryInfo(path).GetAccessControl().GetAccessRules(true, true, typeof(System.Security.Principal.SecurityIdentifier))
+                .OfType<System.Security.AccessControl.FileSystemAccessRule>().ToList();
+            var allowed = new[] { System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid, System.Security.Principal.WellKnownSidType.LocalSystemSid }
+                .Select(type => new System.Security.Principal.SecurityIdentifier(type, null)).ToList();
+            Assert.NotEmpty(rules);
+            Assert.All(rules, rule => Assert.Contains((System.Security.Principal.SecurityIdentifier)rule.IdentityReference, allowed));
+            Assert.All(rules, rule => Assert.False(rule.IsInherited));
+        }
+        Assert.False(Directory.Exists(path));
+    }
+
+    [Fact]
     public void TrustsMicrosoftSignedFilesOnly()
     {
         OnlyOnWindows();

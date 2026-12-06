@@ -201,21 +201,21 @@ sealed class SettingsPage : LauncherPage
     void ShowDownloads()
     {
         var downloads = Launcher.StoreDownloads.ToArray();
-        foreach (var repo in downloadRows.Keys.Where(repo => !downloads.Any(download => download.Repo == repo)).ToArray())
+        foreach (var key in downloadRows.Keys.Where(key => !downloads.Any(download => download.Key == key)).ToArray())
         {
-            downloadList.Children.Remove(downloadRows[repo].Container);
-            downloadRows.Remove(repo);
+            downloadList.Children.Remove(downloadRows[key].Container);
+            downloadRows.Remove(key);
         }
         foreach (var download in downloads)
         {
-            if (!downloadRows.TryGetValue(download.Repo, out var row))
+            if (!downloadRows.TryGetValue(download.Key, out var row))
             {
                 var status = Ui.Secondary(S.Downloading);
                 var progress = new ProgressBar { Maximum = 100, Width = 180, HorizontalAlignment = HorizontalAlignment.Left };
-                var cancel = Ui.Button(S.CancelDownload, () => Launcher.CancelStoreDownload(download.Repo));
+                var cancel = Ui.Button(S.CancelDownload, () => Launcher.CancelStoreDownload(download.Key));
                 var container = Ui.Stack(4, Ui.Strong(download.Name), status, progress, cancel);
                 row = new DownloadRow(container, status, progress, cancel);
-                downloadRows.Add(download.Repo, row);
+                downloadRows.Add(download.Key, row);
                 downloadList.Children.Add(container);
             }
             row.Status.Text = download.Cancelling ? S.DownloadCancelling : download.Installing ? S.Installing : S.Downloading;

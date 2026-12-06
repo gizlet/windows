@@ -11,10 +11,12 @@ using Microsoft.UI.Xaml.Media.Imaging;
 namespace Gizlet.Launcher.Pages;
 
 /// <summary>
-/// The Gizlet Store, showing only apps with a package this PC runs: featured shelves, search,
-/// and a page per app with its screenshots, controls, update channel and an Install, Update or
-/// Open button. Lists include gizlets with only development releases, labelled Dev; installed
-/// apps that follow the dev channel are marked DEV.
+/// The Gizlet Store, every gizlet of it: featured shelves, search, and a page per gizlet with its
+/// screenshots, controls, update channel and an Install, Update or Open button, or Handheld for one
+/// without a package this PC runs. Every gizlet can be starred (★) for the current profile, the same
+/// favorites as the Apps page; a starred gizlet's handheld package is downloaded for TF cards. Lists
+/// include gizlets with only development releases, labelled Dev; installed apps that follow the dev
+/// channel are marked DEV.
 /// </summary>
 sealed class StorePage : LauncherPage
 {
@@ -56,8 +58,14 @@ sealed class StorePage : LauncherPage
         Content = Ui.Page(Ui.Stack(16, header, status, content));
         launcher.AppsChanged += OnAppsChanged;
         launcher.SiteChanged += OnSiteChanged;
+        launcher.Handhelds.Changed += OnHandheldsChanged;
         _ = LoadFeaturedAsync();
     }
+
+    void OnHandheldsChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (detail is not null && handheld is not null) handheld.Text = HandheldText(detail);
+    });
 
     void OnAppsChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(Rebuild);
 
@@ -85,6 +93,7 @@ sealed class StorePage : LauncherPage
 
     public override void Hidden()
     {
+        Launcher.Handhelds.Changed -= OnHandheldsChanged;
         Launcher.AppsChanged -= OnAppsChanged;
         Launcher.StoreDownloadsChanged -= OnDownloadsChanged;
         Launcher.SiteChanged -= OnSiteChanged;
@@ -92,6 +101,8 @@ sealed class StorePage : LauncherPage
 
     public override void Shown()
     {
+        Launcher.Handhelds.Changed -= OnHandheldsChanged;
+        Launcher.Handhelds.Changed += OnHandheldsChanged;
         Launcher.AppsChanged -= OnAppsChanged;
         Launcher.AppsChanged += OnAppsChanged;
         Launcher.StoreDownloadsChanged -= OnDownloadsChanged;
@@ -225,8 +236,7 @@ sealed class StorePage : LauncherPage
         {
             await Launcher.Ready.WaitAsync(token);
             source = Launcher.Store;
-            // The Store filters by platform here, not on the server: a page may hold nothing for this
-            // PC while later ones do, so keep going until something is found or the catalogue ends.
+            // A page may come back empty while later ones do not: keep going until something is found or the catalogue ends.
             var added = 0;
             for (var pages = 0; pages < 10; pages++)
             {
@@ -268,7 +278,7 @@ sealed class StorePage : LauncherPage
         var name = gizlet.NameIn(S.Language);
         var grid = new Grid { ColumnSpacing = 24 };
         var heading = gizlet.IsDevOnly() ? Ui.Row(12, Ui.Title(name), Ui.Badge(S.ChannelDev)) : (UIElement)Ui.Title(name);
-        var text = Ui.Stack(8, heading, Ui.Text(gizlet.DescriptionIn(S.Language) ?? ""), Ui.Row(8, StateButton(gizlet)));
+        var text = Ui.Stack(8, heading, Ui.Text(gizlet.DescriptionIn(S.Language) ?? ""), Ui.Row(8, StateButton(gizlet), Marked(gizlet, g => Star(g))));
         text.VerticalAlignment = VerticalAlignment.Center;
         if (gizlet.CoverUrl is { } cover)
         {
@@ -303,10 +313,19 @@ sealed class StorePage : LauncherPage
         foreach (var gizlet in gizlets)
         {
             var name = gizlet.NameIn(S.Language);
+            var foot = new Grid();
+            foot.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            foot.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var kind = Ui.Secondary(string.Join(" · ", new[] { Category(gizlet), gizlet.IsDevOnly() ? S.ChannelDev : null, source.Runs(gizlet) ? null : S.Handheld }.OfType<string>()), wrap: false);
+            kind.VerticalAlignment = VerticalAlignment.Center;
+            foot.Children.Add(kind);
+            var star = Marked(gizlet, g => Star(g, small: true));
+            Grid.SetColumn(star, 1);
+            foot.Children.Add(star);
             var card = Ui.Card(Ui.Stack(8,
                 Marked(gizlet, g => Icon(g, 96)),
                 Ui.Strong(name, wrap: false),
-                Ui.Secondary(gizlet.IsDevOnly() ? $"{Category(gizlet)} · {S.ChannelDev}" : Category(gizlet), wrap: false)), 12);
+                foot), 12);
             card.Width = 132;
             row.Children.Add(Clickable(card, gizlet));
         }
@@ -340,7 +359,8 @@ sealed class StorePage : LauncherPage
         text.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(text, 1);
         grid.Children.Add(text);
-        var button = StateButton(gizlet);
+        var button = Ui.Row(8, StateButton(gizlet), Marked(gizlet, g => Star(g, small: true)));
+        button.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(button, 2);
         grid.Children.Add(button);
         return Clickable(Ui.Card(grid, 12), gizlet);
@@ -376,7 +396,44 @@ sealed class StorePage : LauncherPage
         return false;
     }
 
-    static string Category(StoreGizlet gizlet) => gizlet.Category == "game" ? S.Game : S.App;
+    static string Category(StoreGizlet gizlet) => gizlet.Kind == "service" ? S.Service : gizlet.Category == "game" ? S.Game : S.App;
+
+    /// <summary>★: stars or unstars the gizlet for the current profile, installed on this PC or not.</summary>
+    ToggleButton Star(StoreGizlet gizlet, bool small = false)
+    {
+        var on = Launcher.IsFavorite(gizlet.Id);
+        var glyph = Ui.Glyph(on ? "\uE735" : "\uE734", 14);
+        var star = new ToggleButton
+        {
+            IsChecked = on,
+            Content = small ? glyph : Ui.Row(8, glyph, new TextBlock { Text = on ? S.Starred : S.AddFavorite }),
+            VerticalAlignment = VerticalAlignment.Center,
+            IsEnabled = Core.Packages.PackageManifest.IsValidId(gizlet.Id),
+        };
+        if (small) star.Padding = new Thickness(8, 5, 8, 5);
+        var label = on ? S.RemoveFavorite : S.AddFavorite;
+        Ui.AutomationName(star, label);
+        ToolTipService.SetToolTip(star, label);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(star, $"StoreStar:{gizlet.Id}");
+        star.Click += (_, _) => Launcher.ToggleFavorite(gizlet);
+        return star;
+    }
+
+    /// <summary>On a gizlet's page: its handheld package, once starred, or how to get it on a handheld.</summary>
+    string HandheldText(StoreGizlet gizlet)
+    {
+        if (!Core.Card.HandheldTarget.ForHandhelds(gizlet.Targets)) return "";
+        if (!Launcher.IsFavorite(gizlet.Id)) return S.StarToCard;
+        var (state, error, package) = Launcher.Handhelds.For(gizlet.Id);
+        return state switch
+        {
+            Services.Handhelds.Status.Downloading => S.HandheldDownloading,
+            Services.Handhelds.Status.Ready when package is not null => S.HandheldReady(package.Version, package.Size),
+            Services.Handhelds.Status.NoPackage => S.NoHandheldVersion,
+            Services.Handhelds.Status.Failed => S.HandheldFailed(error ?? ""),
+            _ => S.HandheldWaiting,
+        };
+    }
 
     /// <summary>Installed, Update available or Stable available, and Dev for a gizlet with only development releases.</summary>
     StackPanel Badges(StoreGizlet gizlet)
@@ -465,6 +522,15 @@ sealed class StorePage : LauncherPage
                     }
                 }
             }, "\uE768");
+        }
+        if (!source.Runs(gizlet))
+        {
+            // No package for this PC: it runs on Gizlet OS handhelds.
+            var badge = Ui.Badge(S.Handheld);
+            badge.Padding = new Thickness(10, 4, 10, 4);
+            ToolTipService.SetToolTip(badge, S.HandheldTip);
+            Ui.AutomationName(badge, S.HandheldTip);
+            return Ui.Row(6, Ui.Glyph("\uE7FC", 14), badge);
         }
         var install = ChannelFor(gizlet);
         return Ui.Button(install == ReleaseChannel.Dev ? S.InstallDev : S.Get, () => _ = InstallAsync(gizlet, install), "\uE896", accent: true);
@@ -609,6 +675,7 @@ sealed class StorePage : LauncherPage
 
     TextBlock? about;
     string? aboutText;
+    TextBlock? handheld;
 
     void ShowDetail(StoreGizlet gizlet)
     {
@@ -628,10 +695,12 @@ sealed class StorePage : LauncherPage
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         head.Children.Add(Icon(gizlet, 112));
         var installed = InstalledVersion(gizlet);
-        var facts = $"{Category(gizlet)} · {S.Version(gizlet.Version ?? "?")}" + (gizlet.IsDevOnly() ? $" · {S.DevOnly}" : "") + (installed is not null ? $" · {S.InstalledBadge} {installed}" : "");
+        var facts = $"{Category(gizlet)} · {S.Version(gizlet.Version ?? "?")}" + (gizlet.IsDevOnly() ? $" · {S.DevOnly}" : "") + (source.Runs(gizlet) ? "" : $" · {S.Handheld}") + (installed is not null ? $" · {S.InstalledBadge} {installed}" : "");
         var title = Ui.Stack(6, Ui.Title(name), Ui.Secondary(facts, "BodyTextBlockStyle"), Ui.Text(gizlet.DescriptionIn(S.Language) ?? ""));
         if (ChannelRow(gizlet) is { } channelRow) title.Children.Add(channelRow);
-        title.Children.Add(Ui.Row(8, StateButton(gizlet)));
+        title.Children.Add(Ui.Row(8, StateButton(gizlet), Marked(gizlet, g => Star(g))));
+        handheld = Ui.Secondary(HandheldText(gizlet), "BodyTextBlockStyle");
+        if (handheld.Text.Length > 0) title.Children.Add(handheld);
         Grid.SetColumn(title, 1);
         head.Children.Add(title);
 

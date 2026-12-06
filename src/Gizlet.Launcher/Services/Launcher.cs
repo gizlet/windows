@@ -5,6 +5,7 @@ using Gizlet.Core.Flash;
 using Gizlet.Core.Input;
 using Gizlet.Core.Library;
 using Gizlet.Core.Packages;
+using Gizlet.Core.Card;
 using Gizlet.Core.Profiles;
 using Gizlet.Core.Sites;
 using Gizlet.Core.Store;
@@ -51,6 +52,7 @@ sealed class Launcher : IDisposable
         _ = Task.Run(Runner.Rediscover);
         AppUpdates = new AppUpdates(this);
         Flash = new FlashSession(this);
+        Handhelds = new Handhelds(this);
         Updates = new LauncherUpdates(this);
         Sites.SiteChanged += (_, _) => OnUiThread(OnSiteChanged);
         Sites.StateChanged += (_, _) => OnUiThread(OnSiteStateChanged);
@@ -85,6 +87,9 @@ sealed class Launcher : IDisposable
     {
         public string Repo { get; } = repo;
         public string Name { get; } = name;
+        /// <summary>Its key: the repository for an install, <c>handheld:&lt;id&gt;</c> for a handheld package.</summary>
+        public string Key { get; init; } = repo;
+        public bool Handheld { get; init; }
         public double? Fraction { get; set; }
         public bool Installing { get; set; }
         public CancellationTokenSource Cancellation { get; } = new();
@@ -93,6 +98,8 @@ sealed class Launcher : IDisposable
     public AppRunner Runner { get; }
     public AppUpdates AppUpdates { get; }
     public FlashSession Flash { get; }
+    /// <summary>Favorites' handheld packages, kept on this PC for TF cards.</summary>
+    public Handhelds Handhelds { get; }
     public LauncherUpdates Updates { get; }
 
     public Profile Profile { get; private set; }
@@ -146,10 +153,77 @@ sealed class Launcher : IDisposable
 
     public bool IsFavorite(string id) => Settings.Favorites.Contains(id);
 
-    public void ToggleFavorite(string id) => ChangeSettings(s => s with
+    /// <summary>Stars or unstars an installed app; a Store install's handheld package follows.</summary>
+    public void ToggleFavorite(string id)
     {
-        Favorites = s.Favorites.Contains(id) ? s.Favorites.Where(f => f != id).ToList() : [.. s.Favorites, id],
-    }, rebuild: false);
+        var on = !IsFavorite(id);
+        ChangeSettings(s => s with
+        {
+            Favorites = on ? [.. s.Favorites, id] : s.Favorites.Where(f => f != id).ToList(),
+            StoreFavorites = on ? s.StoreFavorites : s.StoreFavorites.Where(pair => pair.Key != id).ToDictionary(StringComparer.Ordinal),
+        }, rebuild: false);
+        if (on && Library.Find(id)?.Origin is { } origin) _ = Handhelds.FetchAsync(id, origin.Repo, Library.Find(id)!.Manifest.Name);
+        else if (!on) Handhelds.Forget(id);
+    }
+
+    /// <summary>
+    /// Stars or unstars a gizlet from the Store, installed on this PC or not: it is kept with its
+    /// repository, name and icon, and its handheld package is downloaded for TF cards.
+    /// </summary>
+    public void ToggleFavorite(StoreGizlet gizlet)
+    {
+        var id = gizlet.Id;
+        if (!Core.Packages.PackageManifest.IsValidId(id)) return;
+        var on = !IsFavorite(id);
+        var favorite = new FavoriteGizlet
+        {
+            Repo = gizlet.Repo,
+            Name = gizlet.Name,
+            Names = new Dictionary<string, string>(gizlet.Names),
+            Kind = gizlet.Kind == "service" ? "service" : "app",
+            Category = gizlet.Category,
+            Color = gizlet.Color,
+            IconUrl = gizlet.IconUrl,
+            Handheld = Core.Card.HandheldTarget.ForHandhelds(gizlet.Targets),
+            FullOnly = gizlet.Tiers.Count > 0 && gizlet.Tiers.All(t => t == "full"),
+            Channel = gizlet.IsDevOnly() ? "dev" : "stable",
+        };
+        ChangeSettings(s => s with
+        {
+            Favorites = on ? [.. s.Favorites.Where(f => f != id), id] : s.Favorites.Where(f => f != id).ToList(),
+            StoreFavorites = on
+                ? new Dictionary<string, FavoriteGizlet>(s.StoreFavorites, StringComparer.Ordinal) { [id] = favorite }
+                : s.StoreFavorites.Where(pair => pair.Key != id).ToDictionary(StringComparer.Ordinal),
+        }, rebuild: false);
+        if (on && favorite.Handheld) _ = Handhelds.FetchAsync(id, gizlet.Repo, gizlet.NameIn(S.Language));
+        else if (!on) Handhelds.Forget(id);
+    }
+
+    /// <summary>
+    /// Every profile's favorites that may have a handheld package, by app ID: Store favorites, and
+    /// favorites installed on this PC from the Store.
+    /// </summary>
+    public IReadOnlyDictionary<string, (string Repo, string Name)> CardFavorites()
+    {
+        var found = new Dictionary<string, (string, string)>(StringComparer.Ordinal);
+        foreach (var profile in Profiles.List())
+        {
+            var settings = Profiles.Settings(profile.Id);
+            foreach (var id in settings.Favorites)
+            {
+                if (found.ContainsKey(id)) continue;
+                if (settings.StoreFavorites.TryGetValue(id, out var favorite))
+                {
+                    if (favorite.Handheld) found[id] = (favorite.Repo, favorite.NameIn(S.Language));
+                }
+                else if (Library.Find(id) is { Origin: { } origin } app)
+                {
+                    found[id] = (origin.Repo, app.Manifest.NameIn(S.Language));
+                }
+            }
+        }
+        return found;
+    }
 
     /// <summary>Installs a package file from the Store or from disk, then tells the pages.</summary>
     public async Task<InstalledApp> InstallAsync(string packagePath, AppOrigin? origin, CancellationToken cancellationToken = default)
@@ -178,6 +252,7 @@ sealed class Launcher : IDisposable
         }
         Updates.Start();
         _ = CheckAppUpdatesAsync();
+        _ = Handhelds.RefreshAsync();
     }
 
     public void SetSiteRegion(string? region) => Sites.SetRegion(region);
@@ -257,11 +332,17 @@ sealed class Launcher : IDisposable
         else dispatcher.TryEnqueue(() => action());
     }
 
-    public void Dispose() => Sites.Dispose();
-
-    public void CancelStoreDownload(string repo)
+    public void Dispose()
     {
-        if (!downloads.TryGetValue(repo, out var task) || task.Installing || task.Cancelling) return;
+        // An open card: the helper sees the pipe close and gizlet-card marks the filesystem valid again.
+        Flash.Card?.Dispose();
+        Flash.Card = null;
+        Sites.Dispose();
+    }
+
+    public void CancelStoreDownload(string key)
+    {
+        if (!downloads.TryGetValue(key, out var task) || task.Installing || task.Cancelling) return;
         task.Cancellation.Cancel();
         StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -376,6 +457,28 @@ sealed class Launcher : IDisposable
         await Task.Run(() => Library.Uninstall(id, Runner.IsRunning));
         AppUpdates.Forget(id);
         RaiseAppsChanged();
+    }
+
+    /// <summary>Adds a download to Settings → Store; false when one with its key is running.</summary>
+    internal bool TrackDownload(StoreDownload download)
+    {
+        if (!downloads.TryAdd(download.Key, download)) return false;
+        StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
+        return true;
+    }
+
+    internal void DownloadProgress(StoreDownload download, double fraction)
+    {
+        fraction = Math.Floor(fraction * 100) / 100;
+        if (download.Fraction == fraction) return;
+        download.Fraction = fraction;
+        StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    internal void UntrackDownload(StoreDownload download)
+    {
+        if (downloads.TryGetValue(download.Key, out var current) && current == download) downloads.Remove(download.Key);
+        StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public static void OpenInExplorer(string path) =>
