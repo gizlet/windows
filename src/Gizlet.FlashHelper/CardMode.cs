@@ -133,7 +133,7 @@ sealed class CardHost : IDisposable
             folder = AdminFolder.Create();
             var tool = Path.Combine(folder.Path, CardTool.FileName);
             var shipped = Path.Combine(AppContext.BaseDirectory, CardTool.FileName);
-            if (!CardTool.Pinned || !File.Exists(shipped)) throw new GizletException(GizletError.CardToolMissing, "gizlet-card is not shipped with this build");
+            if (!File.Exists(shipped)) throw new GizletException(GizletError.CardToolMissing, "gizlet-card is not shipped with this build");
             File.Copy(shipped, tool);
             // The copy, which nobody but administrators can change, is what is checked and run.
             using (var check = new FileStream(tool, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -275,7 +275,8 @@ sealed class CardHost : IDisposable
                 }
                 case "stage":
                 {
-                    foreach (var file in body["files"]!.AsArray().OfType<JsonObject>())
+                    // Entries without src keep what the card's inbox has: nothing to copy.
+                    foreach (var file in body["files"]!.AsArray().OfType<JsonObject>().Where(f => f["src"] is not null))
                     {
                         var staged = folder.NewPath(Nodes.Text(file["name"])!);
                         copies.Add(Path.GetDirectoryName(staged)!);
@@ -290,7 +291,7 @@ sealed class CardHost : IDisposable
                         }
                         file["src"] = staged;
                     }
-                    foreach (var dir in body["dirs"]!.AsArray().OfType<JsonObject>())
+                    foreach (var dir in body["dirs"]!.AsArray().OfType<JsonObject>().Where(d => d["src"] is not null))
                     {
                         var staged = folder.NewPath(Nodes.Text(dir["name"])!);
                         copies.Add(Path.GetDirectoryName(staged)!);

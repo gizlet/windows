@@ -133,13 +133,15 @@ public sealed class CardClient : IDisposable
                     continue;
                 }
                 if (message is null) continue;
-                if (Nodes.Number(message["id"]) is not { } id)
+                var id = Nodes.Number(message["id"]);
+                if (id is null && !message.ContainsKey("ok"))
                 {
                     Event?.Invoke(message);
                     continue;
                 }
-                // A line the helper could not take: requests run one at a time, so it was the one waiting.
-                if (id == 0 && message["error"] is not null)
+                // A line the helper or gizlet-card could not take (id 0 or null): requests run one at a time,
+                // so it was the one waiting.
+                if (id is null or 0)
                 {
                     List<Pending> refused;
                     lock (gate)
@@ -151,14 +153,14 @@ public sealed class CardClient : IDisposable
                     continue;
                 }
                 Pending? waiting;
-                lock (gate) pending.TryGetValue(id, out waiting);
+                lock (gate) pending.TryGetValue(id.Value, out waiting);
                 if (waiting is null) continue;
                 if (message["progress"] is JsonObject progress)
                 {
                     waiting.Progress?.Report(new CardProgress(Nodes.Number(progress["done"]) ?? 0, Nodes.Number(progress["total"]) ?? 0, Nodes.Text(progress["name"])));
                     continue;
                 }
-                lock (gate) pending.Remove(id);
+                lock (gate) pending.Remove(id.Value);
                 if (message["ok"] is JsonValue ok && ok.TryGetValue<bool>(out var success) && success) waiting.Result.TrySetResult(message["result"]?.DeepClone());
                 else waiting.Result.TrySetException(CardToolException.From(message["error"]));
             }
@@ -274,19 +276,43 @@ public sealed class CardClient : IDisposable
     }
 }
 
-/// <summary>What <c>stage</c> writes into the inbox: new package files, system folders and the plan (null removes it).</summary>
+/// <summary>
+/// What <c>stage</c> writes into the inbox: every package file and system folder the plan names, and
+/// the plan (null removes it). An entry without a source keeps what the inbox already has under its
+/// name (a file of that size and SHA-256); every other inbox entry is deleted.
+/// </summary>
 public sealed record StageRequest(InboxPlan? Plan, IReadOnlyList<StageFile> Files, IReadOnlyList<StageDirectory> Directories)
 {
     public JsonObject ToJson() => new()
     {
         ["plan"] = Plan?.ToJson(),
-        ["files"] = new JsonArray(Files.Select(f => (JsonNode)new JsonObject { ["name"] = f.Name, ["src"] = f.Source, ["size"] = f.Size, ["sha256"] = f.Sha256 }).ToArray()),
-        ["dirs"] = new JsonArray(Directories.Select(d => (JsonNode)new JsonObject { ["name"] = d.Name, ["src"] = d.Source }).ToArray()),
+        ["files"] = new JsonArray(Files.Select(f => (JsonNode)f.ToJson()).ToArray()),
+        ["dirs"] = new JsonArray(Directories.Select(d => (JsonNode)d.ToJson()).ToArray()),
     };
 
-    public long Bytes => Files.Sum(f => f.Size) + Directories.Sum(d => d.Bytes);
+    /// <summary>The bytes copied onto the card: kept entries count nothing.</summary>
+    public long Bytes => Files.Where(f => !f.Kept).Sum(f => f.Size) + Directories.Where(d => !d.Kept).Sum(d => d.Bytes);
 }
 
-public sealed record StageFile(string Name, string Source, long Size, string Sha256);
+/// <summary>A package file for the inbox: copied from <see cref="Source"/>, or kept from the inbox when it is null.</summary>
+public sealed record StageFile(string Name, string? Source, long Size, string Sha256)
+{
+    public bool Kept => Source is null;
 
-public sealed record StageDirectory(string Name, string Source, long Bytes);
+    public JsonObject ToJson()
+    {
+        var json = new JsonObject { ["name"] = Name };
+        if (Source is not null) json["src"] = Source;
+        json["size"] = Size;
+        json["sha256"] = Sha256;
+        return json;
+    }
+}
+
+/// <summary>A system update folder for the inbox: copied from <see cref="Source"/>, or kept when it is null.</summary>
+public sealed record StageDirectory(string Name, string? Source, long Bytes)
+{
+    public bool Kept => Source is null;
+
+    public JsonObject ToJson() => Source is null ? new JsonObject { ["name"] = Name } : new JsonObject { ["name"] = Name, ["src"] = Source };
+}

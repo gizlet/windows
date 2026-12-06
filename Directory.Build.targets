@@ -12,9 +12,9 @@
     <VerifyFileHash File="$(GizletGameHost)" Algorithm="SHA256" Hash="0A3F808A59F7099A8FB6CE12EB5818A7145BFE6DC99D232735FE2A5D072EB9BF" />
   </Target>
 
-  <!-- gizlet-card.exe (pinned in Directory.Build.props) beside the Launcher; the elevated helper runs
-       it only when its SHA-256 is the pinned one. Skipped while the pin is the placeholder. -->
-  <PropertyGroup Condition="'$(OS)' == 'Windows_NT' And '$(MSBuildProjectName)' == 'Gizlet.Launcher' And '$(GizletCardSha256)' != '0000000000000000000000000000000000000000000000000000000000000000'">
+  <!-- gizlet-card.exe (pinned in Directory.Build.props) beside the Launcher, where the elevated helper
+       runs it only when its SHA-256 is the pinned one, and beside the Core tests, which drive it. -->
+  <PropertyGroup Condition="'$(OS)' == 'Windows_NT' And ('$(MSBuildProjectName)' == 'Gizlet.Launcher' Or '$(MSBuildProjectName)' == 'Gizlet.Core.Tests')">
     <GizletCardDir>$(MSBuildProjectDirectory)\$(BaseIntermediateOutputPath)card-tool-$(GizletCardVersion)</GizletCardDir>
     <GizletCard>$(GizletCardDir)\gizlet-card.exe</GizletCard>
   </PropertyGroup>

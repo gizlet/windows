@@ -10,9 +10,6 @@ public static partial class CardTool
 {
     public const string FileName = "gizlet-card.exe";
 
-    /// <summary>Whether this build ships a gizlet-card, false while the pin is a placeholder.</summary>
-    public static bool Pinned => Sha256.Length == 64 && Sha256.Any(c => c != '0') && Sha256.All(Uri.IsHexDigit);
-
     /// <summary>Whether <paramref name="sha256"/> is the pinned build of gizlet-card.</summary>
-    public static bool Allows(string sha256) => Pinned && string.Equals(sha256, Sha256, StringComparison.OrdinalIgnoreCase);
+    public static bool Allows(string sha256) => Sha256.Length == 64 && string.Equals(sha256, Sha256, StringComparison.OrdinalIgnoreCase);
 }

@@ -120,13 +120,12 @@ sealed partial class CardPage
         Grid.SetColumn(toggle, 1);
         head.Children.Add(toggle);
         list.Children.Add(Ui.Card(head, 12));
-        var canShip = CardTool.Pinned || source is DemoCards;
-        toggle.IsEnabled = canShip && running is null;
+        toggle.IsEnabled = running is null;
         long bytes = 0;
         var count = 0;
         foreach (var (id, name, package, why, color) in choices)
         {
-            var box = new CheckBox { IsChecked = package is not null && shipped.Contains(id), IsEnabled = package is not null && shipFavorites && canShip && running is null, MinWidth = 0 };
+            var box = new CheckBox { IsChecked = package is not null && shipped.Contains(id), IsEnabled = package is not null && shipFavorites && running is null, MinWidth = 0 };
             Ui.AutomationName(box, name);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(box, $"CardShip:{id}");
             if (package is not null && shipped.Contains(id) && shipFavorites)
@@ -168,7 +167,7 @@ sealed partial class CardPage
         var sum = new Grid();
         sum.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         sum.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        sum.Children.Add(Ui.Secondary(shipFavorites && canShip ? S.SelectedApps(count, bytes) : S.NoAppsWritten, "BodyTextBlockStyle"));
+        sum.Children.Add(Ui.Secondary(shipFavorites ? S.SelectedApps(count, bytes) : S.NoAppsWritten, "BodyTextBlockStyle"));
         Grid.SetColumn(more, 1);
         sum.Children.Add(more);
         list.Children.Add(sum);
@@ -209,9 +208,10 @@ sealed partial class CardPage
             Show(InfoBarSeverity.Error, S.FlashFailed(S.Error(e)));
             return;
         }
-        if (chosen.Count == 0 || (!CardTool.Pinned && source is ReaderCards))
+        if (chosen.Count == 0)
         {
-            await FlashAsync(disk, image, keepData: false, confirmed: false);
+            // No apps to put in: the helper's write mode, as before.
+            await FlashAsync(disk, image);
             return;
         }
         // The card as it is now, confirmed by typing its name.
@@ -298,12 +298,10 @@ sealed partial class CardPage
         }
     }
 
-    /// <summary>
-    /// The write without the card tool: the existing helper mode, which writes the image (or, with
-    /// <paramref name="keepData"/>, only the boot and system areas) and reads it back.
-    /// </summary>
-    async Task FlashAsync(CardDisk disk, CardImage image, bool keepData, bool confirmed)
+    /// <summary>A new card without apps: the helper's write mode, which writes the image and reads it back.</summary>
+    async Task FlashAsync(CardDisk disk, CardImage image)
     {
+        const bool keepData = false;
         if (running is not null) return;
         running = new CancellationTokenSource();
         var token = running.Token;
@@ -315,7 +313,7 @@ sealed partial class CardPage
             var now = (await FlashSession.CardsAsync()).FirstOrDefault(d => DiskIdentity.Of(d).SameAs(DiskIdentity.Of(disk.Disk)));
             if (now is null) throw new GizletException(GizletError.DiskChanged, "before confirmation");
             if (DiskRules.Refusal(now, image.Size) is not null) throw new GizletException(GizletError.ImageTooLarge, $"{image.Size} bytes");
-            if (!confirmed && !await ConfirmEraseAsync(disk with { Disk = now }, keepData)) throw new OperationCanceledException(S.NothingWritten);
+            if (!await ConfirmEraseAsync(disk with { Disk = now }, keepData)) throw new OperationCanceledException(S.NothingWritten);
             var identity = DiskIdentity.Of(now);
             var after = (await FlashSession.CardsAsync()).FirstOrDefault(d => d.Number == now.Number);
             if (after is null || !DiskIdentity.Of(after).SameAs(identity))

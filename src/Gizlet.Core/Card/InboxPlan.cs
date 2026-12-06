@@ -116,8 +116,8 @@ public sealed partial record PlanChange
         _ => false,
     };
 
-    /// <summary>A name of one inbox entry: no folders, nothing hidden.</summary>
-    public static bool IsPlainName(string name) => name.Length is > 0 and <= 255 && name[0] != '.'
+    /// <summary>A name of one inbox entry, as gizlet-card takes it: one component, nothing hidden, at most 240 bytes.</summary>
+    public static bool IsPlainName(string name) => name.Length > 0 && global::System.Text.Encoding.UTF8.GetByteCount(name) <= 240 && name[0] != '.'
         && !name.Contains('/', StringComparison.Ordinal) && !name.Contains('\\', StringComparison.Ordinal) && !name.Any(char.IsControl);
 
     /// <summary>The same change, ignoring how it was written down.</summary>

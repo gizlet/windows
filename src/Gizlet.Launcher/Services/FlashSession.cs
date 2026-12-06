@@ -310,7 +310,6 @@ sealed class FlashSession
     /// </summary>
     public static async Task<OpenCard> OpenCardAsync(CardDisk disk, Action asking, CancellationToken cancellationToken)
     {
-        if (!Core.Card.CardTool.Pinned) throw new GizletException(GizletError.CardToolMissing, "placeholder pin");
         var (helper, pinned) = await PinnedHelperAsync(cancellationToken);
         var pipeName = Core.Card.CardHelperRequest.PipePrefix + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12));
         var request = new Core.Card.CardHelperRequest { Disk = DiskIdentity.Of(disk.Disk), Pipe = pipeName, Language = S.Language };

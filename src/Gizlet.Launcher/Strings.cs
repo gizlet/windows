@@ -592,7 +592,7 @@ static class S
         GizletError.HandheldWrongTarget => T("the package is not for this handheld", "这个包不适用于这台掌机", "このパッケージはこの携帯ゲーム機向けではありません", "這個包不適用於這台掌機"),
         GizletError.HandheldNeedsFull => T("the package needs a full-tier handheld", "这个包需要 full 档的掌机", "このパッケージにはfullティアの携帯ゲーム機が必要です", "這個包需要 full 檔的掌機"),
         GizletError.HandheldBadId => T("the package's ID is not valid", "包 ID 无效", "パッケージのIDが無効です", "包 ID 無效"),
-        GizletError.CardToolMissing => T("this Launcher was built without the card tool (gizlet-card)", "这个启动器没有附带读写卡的工具（gizlet-card）", "このランチャーにはカードツール（gizlet-card）が付属していません", "這個啟動器沒有附帶讀寫卡的工具（gizlet-card）"),
+        GizletError.CardToolMissing => T("the card tool (gizlet-card) is missing or is not the one this Launcher was installed with; reinstall the Launcher", "读写卡的工具（gizlet-card）缺失，或不是随这个启动器安装的那一个，请重新安装启动器", "カードツール（gizlet-card）が見つからないか、ランチャーに付属のものと一致しません。ランチャーを再インストールしてください", "讀寫卡的工具（gizlet-card）缺失，或不是隨這個啟動器安裝的那一個，請重新安裝啟動器"),
         GizletError.CardUpdateBootFiles => T("Use the Gizlet OS update script to keep setup.ini and authorized_keys on the boot partition. Nothing was written.",
             "请使用质子 OS 更新脚本保留启动分区上的 setup.ini 和 authorized_keys。没有写入任何内容。",
             "起動パーティションのsetup.iniとauthorized_keysを保持するには、Gizlet OS更新スクリプトを使ってください。書き込みは行われませんでした。",

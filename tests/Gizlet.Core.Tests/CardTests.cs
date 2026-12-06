@@ -118,14 +118,51 @@ public class CardTests
         Assert.Equal(Pending.Install, again.PendingFor("io.gizlet.live"));
         Assert.Equal("v0.5.1", again.System?.Tag);
         Assert.False(again.Changed);
-        Assert.Empty(again.Stage(again.Plan("x", DateTimeOffset.UtcNow)).Files);
-        foreach (var id in new[] { "io.gizlet.hello", "io.gizlet.emulation-center", "io.gizlet.live" }) again.Undo(id);
+        // Re-staged as they are: kept from the inbox, nothing copied.
+        var restage = again.Stage(again.Plan("x", DateTimeOffset.UtcNow));
+        Assert.Equal(2, restage.Files.Count);
+        Assert.All(restage.Files, f => Assert.True(f.Kept));
+        Assert.True(restage.Directories.Single().Kept);
+        Assert.Equal(0, restage.Bytes);
+        var json = restage.ToJson();
+        Assert.All(json["files"]!.AsArray(), f => Assert.False(f!.AsObject().ContainsKey("src")));
+        Assert.Equal(["name"], json["dirs"]![0]!.AsObject().Select(p => p.Key));
+        // Another change on top: the pending ones are kept, the new one copied.
+        again.Install(new InstallSource(Install("io.gizlet.overeaten", "1.5.0"), temp.Combine("overeaten.gzl"), 3000, "Overeaten"));
+        var added = again.Stage(again.Plan("x", DateTimeOffset.UtcNow));
+        Assert.Equal([true, true, false], added.Files.Select(f => f.Kept));
+        await fake.Client.StageAsync(added, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Equal(4, fake.Card.Inbox.Count);
+        Assert.Equal(3, fake.Card.PlanRead!.Changes.Count(c => c.Op == PlanChange.Install));
+        again = new CardEditor(await fake.Client.InfoAsync(TestContext.Current.CancellationToken));
+        again.Undo("io.gizlet.overeaten");
+        foreach (var id in new[] { "io.gizlet.hello", "io.gizlet.emulation-center", "io.gizlet.live", "io.gizlet.overeaten" }) again.Undo(id);
         again.SetSystem(null);
         Assert.True(again.Changed);
         Assert.Null(again.Plan("x", DateTimeOffset.UtcNow));
         await fake.Client.StageAsync(again.Stage(null), cancellationToken: TestContext.Current.CancellationToken);
         Assert.Null(fake.Card.Plan);
         Assert.Empty(fake.Card.Inbox);
+    }
+
+    [Fact]
+    public async Task KeepingAnInboxFileNeedsItThereAsNamed()
+    {
+        using var fake = new FakeCard();
+        var change = Install("io.gizlet.live", "0.9.1");
+        var plan = new InboxPlan { Id = "20261207T093012Z-7f3a", Changes = [change] };
+        var keep = new StageFile(change.File!, null, change.Size, change.Sha256!);
+        var ct = TestContext.Current.CancellationToken;
+        Assert.Equal(CardToolException.NotFound, (await Assert.ThrowsAsync<CardToolException>(() => fake.Client.StageAsync(new StageRequest(plan, [keep], []), cancellationToken: ct))).Code);
+        fake.Card.Inbox[change.File!] = change.Size;
+        fake.Card.InboxSha[change.File!] = new string('b', 64);
+        Assert.Equal(CardToolException.Checksum, (await Assert.ThrowsAsync<CardToolException>(() => fake.Client.StageAsync(new StageRequest(plan, [keep], []), cancellationToken: ct))).Code);
+        fake.Card.InboxSha[change.File!] = change.Sha256!;
+        // A plan naming a package the request does not list is refused, as gizlet-card refuses it.
+        Assert.Equal(CardToolException.Invalid, (await Assert.ThrowsAsync<CardToolException>(() => fake.Client.StageAsync(new StageRequest(plan, [], []), cancellationToken: ct))).Code);
+        await fake.Client.StageAsync(new StageRequest(plan, [keep], []), cancellationToken: ct);
+        Assert.Equal(plan.Id, fake.Card.PlanRead!.Id);
+        Assert.Equal([change.File], fake.Card.Inbox.Keys);
     }
 
     [Fact]
@@ -153,7 +190,7 @@ public class CardTests
         {
             FreeBytes = 100_000_000,
             Packages = [new CardPackage { Kind = "app", Id = "io.gizlet.old", Name = "Old", Version = "1.0.0" }],
-            Inbox = [new InboxEntry("leftover.gzl", 20_000_000), new InboxEntry("results.json", 1000)],
+            Inbox = [new InboxEntry("leftover.gzl", 20_000_000), new InboxEntry("results.json", 1000), new InboxEntry("plan.json", 3000)],
         };
         var editor = new CardEditor(card);
         // 50 MB in the inbox fits; unpacked to 60 MB while it is still there, it does not.
@@ -313,6 +350,11 @@ public class CardTests
         var stage = CardRelay.Parse($$"""{"id":5,"op":"stage","plan":null,"files":[{"name":"a.gzl","src":"C:\\c\\a.gzl","size":3,"sha256":"{{new string('A', 64)}}","x":1}],"dirs":[{"name":"system-v0.5.1","src":"C:\\s"}]}""");
         Assert.Equal(new string('a', 64), Nodes.Text(stage.Body["files"]![0]!["sha256"]));
         Assert.False(stage.Body["files"]![0]!.AsObject().ContainsKey("x"));
+        // The keep form: no src, so nothing on this PC is read.
+        var keep = CardRelay.Parse($$"""{"id":6,"op":"stage","plan":null,"files":[{"name":"a.gzl","size":3,"sha256":"{{new string('a', 64)}}"},{"name":"b.gzl","src":null,"size":4,"sha256":"{{new string('b', 64)}}"}],"dirs":[{"name":"system-v0.5.1"}]}""");
+        Assert.Equal(["name", "size", "sha256"], keep.Body["files"]![0]!.AsObject().Select(p => p.Key));
+        Assert.False(keep.Body["files"]![1]!.AsObject().ContainsKey("src"));
+        Assert.Equal(["name"], keep.Body["dirs"]![0]!.AsObject().Select(p => p.Key));
         Assert.Equal("abort", CardRelay.Parse("""{"op":"abort"}""").Op);
         foreach (var bad in new[]
         {

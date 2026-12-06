@@ -253,12 +253,6 @@ sealed partial class CardPage
     /// <summary>"Update system…" on a card not opened yet: opened (one UAC), then updated with its inbox.</summary>
     async Task UpdateFromPickAsync(CardDisk disk)
     {
-        if (!CardTool.Pinned && source is ReaderCards)
-        {
-            // No card tool in this build: the boot and system areas alone, as before.
-            if (Launcher.Flash.ImageFor(disk.Boot.Model) is { } found) await FlashAsync(disk, found.Image, keepData: true, confirmed: false);
-            return;
-        }
         await OpenAsync(disk, then: async () =>
         {
             if (card is null) return;

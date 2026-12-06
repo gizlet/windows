@@ -135,11 +135,14 @@ public sealed class CardEditor
         }
         : null;
 
-    /// <summary>What <c>stage</c> copies: the packages and system folder not in the inbox yet, and the plan.</summary>
+    /// <summary>
+    /// What <c>stage</c> writes: every package and the system folder the plan names, copied from this
+    /// PC, or kept (no source) when they are in the inbox already as a change read from the card.
+    /// </summary>
     public StageRequest Stage(InboxPlan? plan) => new(
         plan,
-        installs.Where(i => !i.InInbox).Select(i => new StageFile(i.Change.File!, i.Path!, i.Change.Size, i.Change.Sha256!)).ToList(),
-        System is { Directory: { } directory } system ? [new StageDirectory(system.Change.Dir!, directory, system.Bytes)] : []);
+        installs.Select(i => new StageFile(i.Change.File!, i.Path, i.Change.Size, i.Change.Sha256!)).ToList(),
+        System is { } system ? [new StageDirectory(system.Change.Dir!, system.Directory, system.Bytes)] : []);
 
     /// <summary>The bytes the new packages and system update add to the inbox.</summary>
     public long Adding => installs.Where(i => !i.InInbox).Sum(i => i.Change.Size) + (System is { Directory: not null } s ? s.Bytes : 0);
@@ -153,7 +156,7 @@ public sealed class CardEditor
     public SpaceCheck Space()
     {
         var referenced = Changes.Select(c => c.File ?? c.Dir).OfType<string>().ToHashSet(StringComparer.Ordinal);
-        var freed = Card.Inbox.Where(e => !referenced.Contains(e.Name) && !e.Name.Equals("results.json", StringComparison.Ordinal)).Sum(e => e.Bytes);
+        var freed = Card.Staged.Where(e => !referenced.Contains(e.Name)).Sum(e => e.Bytes);
         var free = Card.FreeBytes + freed - Adding;
         var lowest = free;
         foreach (var install in installs)

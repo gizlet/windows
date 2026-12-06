@@ -37,6 +37,8 @@ public sealed class MemoryCard
     public JsonObject? Plan { get; set; }
     public JsonObject? Results { get; set; }
     public Dictionary<string, long> Inbox { get; } = new(StringComparer.Ordinal);
+    /// <summary>The SHA-256 of each inbox file staged, for checking kept entries.</summary>
+    public Dictionary<string, string> InboxSha { get; } = new(StringComparer.Ordinal);
     public List<CardProfile> Profiles { get; } = [];
     /// <summary>Every operation asked for, in order.</summary>
     public List<string> Operations { get; } = [];
@@ -133,7 +135,9 @@ public sealed class MemoryCard
                     ["info"] = Info?.DeepClone(),
                     ["plan"] = Plan?.DeepClone(),
                     ["results"] = Results?.DeepClone(),
-                    ["inbox"] = new JsonArray(Inbox.Select(e => (JsonNode)new JsonObject { ["name"] = e.Key, ["bytes"] = e.Value }).ToArray()),
+                    ["inbox"] = new JsonArray(Inbox.Select(e => (JsonNode)new JsonObject { ["name"] = e.Key, ["bytes"] = e.Value })
+                        .Concat(Plan is null ? [] : [new JsonObject { ["name"] = "plan.json", ["bytes"] = Plan.ToJsonString().Length }])
+                        .Concat(Results is null ? [] : [new JsonObject { ["name"] = "results.json", ["bytes"] = Results.ToJsonString().Length }]).ToArray()),
                     ["profiles"] = new JsonArray(Profiles.Select(p => (JsonNode)new JsonObject { ["id"] = p.Id, ["name"] = p.Name }).ToArray()),
                 };
             case "check" or "close":
@@ -188,32 +192,57 @@ public sealed class MemoryCard
         }
     }
 
+    /// <summary>
+    /// As gizlet-card stages: every install the plan names must be one of <c>files</c> (same size and
+    /// SHA-256) and the system change one of <c>dirs</c>; an entry without <c>src</c> keeps what the
+    /// inbox has (<c>not_found</c>, <c>checksum</c>); host files are checked; then whatever the request
+    /// does not name is deleted.
+    /// </summary>
     async Task<JsonNode> StageAsync(JsonObject body, Func<long, long, string, Task> progress)
     {
         var files = body["files"]!.AsArray().OfType<JsonObject>().ToList();
         var dirs = body["dirs"]!.AsArray().OfType<JsonObject>().ToList();
         var plan = body["plan"] as JsonObject;
-        var adding = files.Where(f => !Inbox.ContainsKey(Nodes.Text(f["name"])!)).Sum(f => Nodes.Number(f["size"]) ?? 0);
-        if (VerifyHostFiles)
+        foreach (var change in (plan?["changes"] as JsonArray ?? []).OfType<JsonObject>())
         {
-            foreach (var file in files)
-            {
-                var src = Nodes.Text(file["src"])!;
-                if (!File.Exists(src) || new FileInfo(src).Length != Nodes.Number(file["size"])) throw new CardToolException(CardToolException.Checksum, src);
-                await using var stream = File.OpenRead(src);
-                if (Convert.ToHexStringLower(await SHA256.HashDataAsync(stream).ConfigureAwait(false)) != Nodes.Text(file["sha256"])) throw new CardToolException(CardToolException.Checksum, src);
-            }
+            var op = Nodes.Text(change["op"]);
+            if (op == PlanChange.Install && !files.Any(f => Nodes.Text(f["name"]) == Nodes.Text(change["file"]) && Nodes.Number(f["size"]) == Nodes.Number(change["size"]) && Nodes.Text(f["sha256"]) == Nodes.Text(change["sha256"])))
+                throw new CardToolException(CardToolException.Invalid, $"the plan's {Nodes.Text(change["file"])} is not one of files");
+            if (op == PlanChange.System && !dirs.Any(d => Nodes.Text(d["name"]) == Nodes.Text(change["dir"])))
+                throw new CardToolException(CardToolException.Invalid, $"the plan's {Nodes.Text(change["dir"])} is not one of dirs");
         }
-        var dirBytes = dirs.ToDictionary(d => Nodes.Text(d["name"])!, d => Directory.Exists(Nodes.Text(d["src"])) ? OsBytes(Nodes.Text(d["src"])!) : 72_000_000);
-        adding += dirBytes.Where(d => !Inbox.ContainsKey(d.Key)).Sum(d => d.Value);
+        foreach (var file in files)
+        {
+            var name = Nodes.Text(file["name"])!;
+            if (file["src"] is null)
+            {
+                if (!Inbox.TryGetValue(name, out var bytes)) throw new CardToolException(CardToolException.NotFound, name);
+                if (bytes != Nodes.Number(file["size"]) || InboxSha.GetValueOrDefault(name) is { } sha && sha != Nodes.Text(file["sha256"])) throw new CardToolException(CardToolException.Checksum, name);
+                continue;
+            }
+            if (!VerifyHostFiles) continue;
+            var src = Nodes.Text(file["src"])!;
+            if (!File.Exists(src) || new FileInfo(src).Length != Nodes.Number(file["size"])) throw new CardToolException(CardToolException.Checksum, src);
+            await using var stream = File.OpenRead(src);
+            if (Convert.ToHexStringLower(await SHA256.HashDataAsync(stream).ConfigureAwait(false)) != Nodes.Text(file["sha256"])) throw new CardToolException(CardToolException.Checksum, src);
+        }
+        foreach (var dir in dirs.Where(d => d["src"] is null))
+        {
+            if (!Inbox.ContainsKey(Nodes.Text(dir["name"])!)) throw new CardToolException(CardToolException.NotFound, Nodes.Text(dir["name"])!);
+        }
+        var copied = files.Where(f => f["src"] is not null).ToList();
+        var dirBytes = dirs.Where(d => d["src"] is not null)
+            .ToDictionary(d => Nodes.Text(d["name"])!, d => Directory.Exists(Nodes.Text(d["src"])) ? OsBytes(Nodes.Text(d["src"])!) : 72_000_000);
+        var adding = copied.Sum(f => Nodes.Number(f["size"]) ?? 0) + dirBytes.Values.Sum();
         if (adding > FreeBytes) throw new CardToolException(CardToolException.NoSpace, "no space") { Needed = adding, Free = FreeBytes };
         long done = 0;
-        foreach (var file in files)
+        foreach (var file in copied)
         {
             var name = Nodes.Text(file["name"])!;
             var size = Nodes.Number(file["size"]) ?? 0;
             await progress(done, adding, name).ConfigureAwait(false);
             Inbox[name] = size;
+            InboxSha[name] = Nodes.Text(file["sha256"])!;
             done += size;
         }
         foreach (var (name, bytes) in dirBytes)
@@ -223,11 +252,14 @@ public sealed class MemoryCard
             done += bytes;
         }
         Plan = plan?.DeepClone() as JsonObject;
-        var referenced = (Plan?["changes"] as JsonArray ?? []).OfType<JsonObject>()
-            .Select(c => Nodes.Text(c["file"]) ?? Nodes.Text(c["dir"])).OfType<string>().ToHashSet(StringComparer.Ordinal);
-        foreach (var name in Inbox.Keys.Where(n => !referenced.Contains(n)).ToList()) Inbox.Remove(name);
+        var named = files.Concat(dirs).Select(e => Nodes.Text(e["name"])).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        foreach (var name in Inbox.Keys.Where(n => !named.Contains(n)).ToList())
+        {
+            Inbox.Remove(name);
+            InboxSha.Remove(name);
+        }
         await progress(adding, adding, "plan.json").ConfigureAwait(false);
-        return new JsonObject { ["written"] = files.Count + dirs.Count, ["verified"] = true };
+        return new JsonObject { ["written"] = adding, ["verified"] = true };
     }
 
     static long OsBytes(string folder) => Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Sum(f => new FileInfo(f).Length);

@@ -114,12 +114,17 @@ public static class CardRelay
                     var sha = Nodes.Text(file["sha256"]);
                     if (sha is not { Length: 64 } || !sha.All(Uri.IsHexDigit)) throw new FormatException("bad sha256");
                     if (Nodes.Number(file["size"]) is not { } size || size < 0) throw new FormatException("bad size");
-                    files.Add((JsonNode)new JsonObject { ["name"] = InboxName(file["name"]), ["src"] = Host(file["src"]), ["size"] = size, ["sha256"] = sha.ToLowerInvariant() });
+                    // Without src: keep the inbox's file of that name, size and SHA-256.
+                    var entry = new JsonObject { ["name"] = InboxName(file["name"]) };
+                    if (file["src"] is not null) entry["src"] = Host(file["src"]);
+                    entry["size"] = size;
+                    entry["sha256"] = sha.ToLowerInvariant();
+                    files.Add((JsonNode)entry);
                 }
                 var dirs = new JsonArray();
                 foreach (var dir in Array(input["dirs"]))
                 {
-                    dirs.Add((JsonNode)new JsonObject { ["name"] = InboxName(dir["name"]), ["src"] = Host(dir["src"]) });
+                    dirs.Add(dir["src"] is null ? (JsonNode)new JsonObject { ["name"] = InboxName(dir["name"]) } : new JsonObject { ["name"] = InboxName(dir["name"]), ["src"] = Host(dir["src"]) });
                 }
                 body["files"] = files;
                 body["dirs"] = dirs;

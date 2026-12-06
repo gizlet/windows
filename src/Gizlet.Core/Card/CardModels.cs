@@ -166,8 +166,12 @@ public sealed record CardInfo
     /// <summary>The pending <c>plan.json</c>, as read.</summary>
     public InboxPlan? Plan { get; init; }
     public CardResults? Results { get; init; }
+    /// <summary>Every entry of <c>device/inbox/</c>, <c>plan.json</c> and <c>results.json</c> included.</summary>
     public IReadOnlyList<InboxEntry> Inbox { get; init; } = [];
     public IReadOnlyList<CardProfile> Profiles { get; init; } = [];
+
+    /// <summary>The inbox's packages and system folders: everything but the plan and the results.</summary>
+    public IEnumerable<InboxEntry> Staged => Inbox.Where(e => e.Name is not ("plan.json" or "plan.json.new" or "results.json"));
 
     public static CardInfo Parse(JsonNode? node)
     {
