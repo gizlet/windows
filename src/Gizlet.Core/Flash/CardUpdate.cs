@@ -10,7 +10,8 @@ public static class CardUpdate
     const int DataEntry = 478;
     static ReadOnlySpan<byte> ProfilesUuid => [0xce, 0xf5, 0x8f, 0x4f, 0xa7, 0xa3, 0x40, 0xac, 0x9c, 0xb3, 0xbd, 0x8d, 0x89, 0xaa, 0xb6, 0x5f];
 
-    public static CardPlan Prepare(Stream image, IBlockDevice card)
+    /// <param name="machineModel">The model the card's kernel last reported (<c>gizlet.log</c>), checked against the image's update models.</param>
+    public static CardPlan Prepare(Stream image, IBlockDevice card, string? machineModel = null)
     {
         if (card.SectorSize != SectorSize) throw Incompatible("logical sector size is not 512 bytes");
         var imageMbr = new byte[SectorSize];
@@ -34,6 +35,17 @@ public static class CardUpdate
         card.Read(cardStart + 1024, superblock);
         CheckDataFilesystem(superblock);
         CheckBootFiles(card, Start(cardMbr, BootEntry), Sectors(cardMbr, BootEntry) * SectorSize);
+
+        // The boards the image's system supports must include this card's, unless the card has the same list.
+        var imageModels = new byte[UpdateModels.Bytes];
+        var cardModels = new byte[UpdateModels.Bytes];
+        image.Position = UpdateModels.Offset;
+        image.ReadExactly(imageModels);
+        card.Read(UpdateModels.Offset, cardModels);
+        if (!UpdateModels.Allows(imageModels, cardModels, machineModel))
+        {
+            throw new GizletException(GizletError.CardUpdateModel, $"the image's update models do not list {machineModel ?? "an unknown model"}");
+        }
 
         cardMbr.AsSpan(DataEntry, 16).CopyTo(imageMbr.AsSpan(DataEntry));
         return new CardPlan(cardStart, imageMbr, []) { PartitionTableLast = true };

@@ -183,12 +183,14 @@ public sealed class AdminFolder : IDisposable
     public static AdminFolder Create()
     {
         var parent = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Temp");
-        // Left by a helper that did not finish: nothing else uses these.
+        // Left by a helper that did not finish: nothing else makes these, and only administrators can.
         foreach (var stale in Directory.Exists(parent) ? Directory.GetDirectories(parent, "gizlet-card-*") : [])
         {
             try
             {
-                if (Directory.GetCreationTimeUtc(stale) < DateTime.UtcNow.AddDays(-1)) Directory.Delete(stale, recursive: true);
+                var info = new DirectoryInfo(stale);
+                if (!info.Attributes.HasFlag(FileAttributes.ReparsePoint) && info.Name.Length == "gizlet-card-".Length + 32
+                    && info.CreationTimeUtc < DateTime.UtcNow.AddDays(-1)) info.Delete(recursive: true);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
@@ -212,8 +214,61 @@ public sealed class AdminFolder : IDisposable
         return new AdminFolder(path);
     }
 
-    /// <summary>A new path inside, for one copy.</summary>
-    public string NewPath(string name) => System.IO.Path.Combine(Path, Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8)), name);
+    /// <summary>A new folder inside, made for one copy, and the path of <see cref="Name"/> in it.</summary>
+    public sealed record Slot(string Directory, string Name, string Path);
+
+    /// <summary>
+    /// A new folder inside for one copy, holding <paramref name="name"/>, a plain Windows file name
+    /// from the Launcher. Anything else (a drive, a separator, a stream, <c>..</c>, a device name) is
+    /// refused, and the combined path is checked to be in the new folder.
+    /// </summary>
+    public Slot NewSlot(string name)
+    {
+        var path = Child(System.IO.Path.Combine(Path, Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8))), name)
+            ?? throw new ArgumentException($"Not a plain file name: {name}", nameof(name));
+        var directory = System.IO.Path.GetDirectoryName(path)!;
+        if (System.IO.Directory.Exists(directory) || File.Exists(directory)) throw new IOException($"{directory} exists");
+        System.IO.Directory.CreateDirectory(directory);
+        var slot = new Slot(directory, name, path);
+        lock (made) made.Add(slot);
+        return slot;
+    }
+
+    /// <summary>
+    /// <paramref name="name"/> in <paramref name="folder"/>, when it is a plain Windows file name and the
+    /// full path lies directly in the folder; null otherwise.
+    /// </summary>
+    public static string? Child(string folder, string name)
+    {
+        if (!Core.Card.InboxNames.IsWindowsName(name)) return null;
+        var root = System.IO.Path.GetFullPath(folder);
+        var path = System.IO.Path.GetFullPath(System.IO.Path.Combine(root, name));
+        return string.Equals(System.IO.Path.GetDirectoryName(path), System.IO.Path.TrimEndingDirectorySeparator(root), StringComparison.OrdinalIgnoreCase)
+            && string.Equals(System.IO.Path.GetFileName(path), name, StringComparison.Ordinal)
+            ? path
+            : null;
+    }
+
+    readonly HashSet<Slot> made = [];
+
+    /// <summary>Deletes a slot this folder made (<see cref="NewSlot"/>), and nothing else.</summary>
+    public void Remove(Slot slot)
+    {
+        lock (made)
+        {
+            if (!made.Remove(slot)) return;
+        }
+        var directory = System.IO.Path.GetFullPath(slot.Directory);
+        if (!string.Equals(System.IO.Path.GetDirectoryName(directory), System.IO.Path.GetFullPath(Path), StringComparison.OrdinalIgnoreCase)) return;
+        try
+        {
+            if (System.IO.Directory.Exists(directory) && !new DirectoryInfo(directory).Attributes.HasFlag(FileAttributes.ReparsePoint))
+                System.IO.Directory.Delete(directory, recursive: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
 
     public void Dispose()
     {

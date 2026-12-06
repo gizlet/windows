@@ -115,6 +115,55 @@ public class WindowsTests
     }
 
     [Fact]
+    public void CardCopiesStayInTheirFolder()
+    {
+        OnlyOnWindows();
+        var folder = Path.Combine(Path.GetTempPath(), "gizlet-child-" + Guid.NewGuid().ToString("N"));
+        foreach (var bad in new[] { "C:payload.gzl", "C:", @"C:\Windows", "D:x", "con.gzl", "COM1.txt", "a.", "a ", "..", ".", @"a\b", "a/b", @"\\server\share", "a:stream", "a\u0001", "" })
+        {
+            Assert.Null(AdminFolder.Child(folder, bad));
+        }
+        Assert.Equal(Path.Combine(folder, "a.gzl"), AdminFolder.Child(folder, "a.gzl"));
+        Assert.Equal(Path.Combine(folder, ".config"), AdminFolder.Child(folder + Path.DirectorySeparatorChar, ".config"));
+    }
+
+    [Fact]
+    public void CardCleanupRemovesOnlyItsOwnSlots()
+    {
+        OnlyOnWindows();
+        using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+        Assert.SkipUnless(new System.Security.Principal.WindowsPrincipal(identity).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator), "needs administrator rights");
+        var outside = Path.Combine(Path.GetTempPath(), "gizlet-outside-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(outside);
+        File.WriteAllText(Path.Combine(outside, "keep.txt"), "keep");
+        try
+        {
+            using var folder = AdminFolder.Create();
+            Assert.Throws<ArgumentException>(() => folder.NewSlot("C:payload.gzl"));
+            Assert.Throws<ArgumentException>(() => folder.NewSlot("con"));
+            Assert.Throws<ArgumentException>(() => folder.NewSlot(".."));
+            var slot = folder.NewSlot("a.gzl");
+            Assert.Equal(folder.Path, Path.GetDirectoryName(slot.Directory));
+            Assert.Equal(Path.Combine(slot.Directory, "a.gzl"), slot.Path);
+            File.WriteAllText(slot.Path, "x");
+            // Slots it did not make, even inside its own folder, are left alone.
+            folder.Remove(new AdminFolder.Slot(outside, "keep.txt", Path.Combine(outside, "keep.txt")));
+            folder.Remove(new AdminFolder.Slot(folder.Path, "x", Path.Combine(folder.Path, "x")));
+            folder.Remove(slot with { Directory = outside });
+            Assert.True(File.Exists(Path.Combine(outside, "keep.txt")));
+            Assert.True(Directory.Exists(folder.Path));
+            Assert.True(File.Exists(slot.Path));
+            folder.Remove(slot);
+            Assert.False(Directory.Exists(slot.Directory));
+            Assert.True(Directory.Exists(folder.Path));
+        }
+        finally
+        {
+            Directory.Delete(outside, recursive: true);
+        }
+    }
+
+    [Fact]
     public void TrustsMicrosoftSignedFilesOnly()
     {
         OnlyOnWindows();

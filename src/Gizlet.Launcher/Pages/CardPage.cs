@@ -36,6 +36,14 @@ sealed partial class CardPage : LauncherPage
     CardDisk? selected;
     bool listing;
     CancellationTokenSource? running;
+    (CardDisk Card, string Board)? chosenBoard;
+
+    /// <summary>
+    /// The downloaded image that may update <paramref name="disk"/>: the one listing the model its kernel
+    /// reported, or else the board chosen for this card. Never another board's image.
+    /// </summary>
+    (string Board, CardImage Image)? ImageFor(CardDisk disk) =>
+        Launcher.Flash.ImageFor(disk.Boot.MachineModel, chosenBoard is { } chosen && chosen.Card.SameCard(disk) ? chosen.Board : null);
 
     public CardPage(Services.Launcher launcher) : base(launcher)
     {
@@ -48,6 +56,7 @@ sealed partial class CardPage : LauncherPage
         progressPanel.Children.Add(progressText);
         progressPanel.Children.Add(progress);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(page, "CardScroll");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(status, "CardStatus");
         Content = page;
         timer = DispatcherQueue.CreateTimer();
         timer.Interval = TimeSpan.FromSeconds(2);
@@ -258,9 +267,9 @@ sealed partial class CardPage : LauncherPage
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(open, "CardOpen");
         var update = Ui.Button(S.UpdateSystemEllipsis, () => _ = UpdateFromPickAsync(selected));
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(update, "CardUpdateSystem");
-        update.IsEnabled = Launcher.Flash.ImageFor(selected.Boot.Model) is not null;
         open.IsEnabled = update.IsEnabled = erase.IsEnabled = running is null && !Launcher.Flash.Busy;
-        update.IsEnabled &= Launcher.Flash.ImageFor(selected.Boot.Model) is not null;
+        // Without an identified board the card opens, and its board is chosen there.
+        update.IsEnabled &= ImageFor(selected) is not null || Launcher.Flash.BoardChoices(selected.Boot.MachineModel).Count > 0;
         panel.Children.Add(Ui.Stack(8, Ui.Subtitle(S.ThisCard), Ui.Card(facts)));
         panel.Children.Add(Ui.Row(8, open, update, erase));
         return panel;
@@ -285,11 +294,11 @@ sealed partial class CardPage : LauncherPage
         if (running is not null) return;
         running = new CancellationTokenSource();
         status.IsOpen = false;
-        Build();
-        Report(S.OpeningCard, null);
-        App.Log($"Card: opening disk {disk.Disk.Number}.");
         try
         {
+            Build();
+            Report(S.OpeningCard, null);
+            App.Log($"Card: opening disk {disk.Disk.Number}.");
             var open = await source.OpenAsync(disk, () => DispatcherQueue.TryEnqueue(() => Report(S.AskingCardPermission, null)), running.Token);
             card = open;
             Launcher.Flash.Card = open;
@@ -351,10 +360,10 @@ sealed partial class CardPage : LauncherPage
     {
         if (card is not { } open || running is not null) return;
         running = new CancellationTokenSource();
-        Build();
-        Report(S.StepCheckAgain, null);
         try
         {
+            Build();
+            Report(S.StepCheckAgain, null);
             var check = await open.Client.CloseAsync();
             Report(S.StepEject, null);
             await open.Client.EjectAsync();

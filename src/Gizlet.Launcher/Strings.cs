@@ -380,6 +380,11 @@ static class S
     public static string SystemKeeps => T("Downloaded · keeps apps, saves and settings", "已下载 · 保留应用、存档和设置", "ダウンロード済み・アプリ、セーブデータ、設定は保持", "已下載 · 保留應用、存檔和設定");
     public static string SystemDownloaded => T("Downloaded", "已下载", "ダウンロード済み", "已下載");
     public static string SystemCurrent => T("Up to date", "已是最新", "最新です", "已是最新");
+    public static string ChooseBoard => T("Choose the handheld", "选择掌机型号", "携帯ゲーム機を選択", "選擇掌機型號");
+    public static string ChooseBoardHint => T("This card has not told which handheld it is in yet. Choose its model to update it; the system is checked against the card again before anything is written.",
+        "这张卡还没有记录它装在哪台掌机上。选择掌机型号后才能更新；写入前还会再次核对系统与这张卡是否匹配。",
+        "このカードにはまだどの携帯ゲーム機で使われているかの記録がありません。更新するには機種を選んでください。書き込む前に、システムがこのカードに合うかもう一度確認します。",
+        "這張卡還沒有記錄它裝在哪台掌機上。選擇掌機型號後才能更新；寫入前還會再次核對系統與這張卡是否相符。");
     public static string SystemNoImage => T("Download a system image in Updates to update it.", "在「更新」中下载系统镜像后可以更新。", "「更新」でシステムイメージをダウンロードすると更新できます。", "在「更新」中下載系統映像檔後可以更新。");
     public static string OldCard => T("This card's system cannot have its apps changed from a PC yet. Update the system first (apps, saves and settings are kept); then you can change them here.",
         "这张卡的系统还不支持从电脑修改应用。先更新系统（应用、存档和设置都会保留），之后在这里就能修改。",
@@ -589,6 +594,10 @@ static class S
             "卡片与镜像须使用相同的质子 OS 分区及本地用户资料布局。没有写入任何内容。",
             "カードとイメージのGizlet OSパーティションおよびローカルプロフィールの構成が一致している必要があります。書き込みは行われませんでした。",
             "卡片與映像檔須使用相同的質子 OS 分割區及本機使用者資料配置。沒有寫入任何內容。"),
+        GizletError.CardUpdateModel => T("Cannot verify that this image supports this card's board and display. Keep this card and use a spare card for a fresh installation.",
+            "无法确认这个镜像支持这张卡的主板和屏幕。请保留这张卡，用另一张卡全新安装。",
+            "このイメージがこのカードのボードと画面に対応しているか確認できません。このカードはそのままにして、予備のカードに新しくインストールしてください。",
+            "無法確認這個映像檔支援這張卡的主機板和螢幕。請保留這張卡，用另一張卡全新安裝。"),
         GizletError.HandheldWrongTarget => T("the package is not for this handheld", "这个包不适用于这台掌机", "このパッケージはこの携帯ゲーム機向けではありません", "這個包不適用於這台掌機"),
         GizletError.HandheldNeedsFull => T("the package needs a full-tier handheld", "这个包需要 full 档的掌机", "このパッケージにはfullティアの携帯ゲーム機が必要です", "這個包需要 full 檔的掌機"),
         GizletError.HandheldBadId => T("the package's ID is not valid", "包 ID 无效", "パッケージのIDが無効です", "包 ID 無效"),

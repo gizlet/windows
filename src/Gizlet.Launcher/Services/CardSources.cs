@@ -92,9 +92,9 @@ sealed class DemoCards : ICardSource
         var withInbox = new HashSet<string> { BootInfo.CardInbox };
         disks =
         [
-            Disk(4, "SanDisk", "SD Card", 31_914_983_424, "GIZLETBOOT", new BootInfo("R36S V30", lastBoot, withInbox)),
-            Disk(5, "Kingston", "SD Card", 15_931_539_456, "GIZLETBOOT", new BootInfo("R36S V30", lastBoot.AddDays(-12), new HashSet<string>())),
-            Disk(6, "Lexar", "SD Card", 63_864_569_856, "GIZLETBOOT", new BootInfo("R36MAX2", lastBoot.AddDays(-2), withInbox)),
+            Disk(4, "SanDisk", "SD Card", 31_914_983_424, "GIZLETBOOT", new BootInfo("R36S V30", lastBoot, withInbox) { MachineModel = "Game Console R36S V30" }),
+            Disk(5, "Kingston", "SD Card", 15_931_539_456, "GIZLETBOOT", new BootInfo("R36S V30", lastBoot.AddDays(-12), new HashSet<string>()) { MachineModel = "Game Console R36S V30" }),
+            Disk(6, "Lexar", "SD Card", 63_864_569_856, "GIZLETBOOT", new BootInfo("R36MAX2", lastBoot.AddDays(-2), withInbox) { MachineModel = "R36MAX2 (1024x768)" }),
             Disk(7, "Generic", "SD Card", 63_864_569_856, "NO NAME", BootInfo.Unknown),
         ];
     }

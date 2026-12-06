@@ -26,11 +26,14 @@ static class ImageWrite
 
         // The checks again, as late as possible: the card may have been swapped while the image was hashed.
         disk = Identify(confirmed, [image.Name, AppContext.BaseDirectory], imageSize);
+        // The model the card's kernel last reported, read here from its own boot partition: an update
+        // must come from an image whose update models include it.
+        var machineModel = keepData ? BootModel(disk) : null;
         cancellationToken.ThrowIfCancellationRequested();
         using var locked = LockedVolumes.Lock(disk.Volumes, TimeSpan.FromSeconds(10));
         using var device = RawDisk.Open(confirmed.DevicePath);
         CheckOpenDisk(device, confirmed, disk);
-        var plan = erasePlan ?? CardUpdate.Prepare(image, device);
+        var plan = erasePlan ?? CardUpdate.Prepare(image, device, machineModel);
         cancellationToken.ThrowIfCancellationRequested();
         // From here a stop would leave a broken card: the write runs to its end.
         stage(FlashStage.Writing);
@@ -45,6 +48,12 @@ static class ImageWrite
         {
         }
     }
+
+    /// <summary>The kernel's model from the card's <c>gizlet.log</c>, or null when its boot partition has none.</summary>
+    static string? BootModel(DiskInfo disk) =>
+        disk.Volumes.FirstOrDefault(v => string.Equals(v.Label, "GIZLETBOOT", StringComparison.OrdinalIgnoreCase)) is { } boot
+            ? Core.Card.BootInfo.Read(boot.GuidPath).MachineModel
+            : null;
 
     /// <summary>The disk the user confirmed, read again here; anything different is refused.</summary>
     public static DiskInfo Identify(DiskIdentity confirmed, IEnumerable<string> protectedPaths, long imageBytes)

@@ -15,16 +15,19 @@ public sealed partial record BootInfo(string? Model, DateTimeOffset? LastBoot, I
 
     public static BootInfo Unknown { get; } = new(null, null, new HashSet<string>());
 
+    /// <summary>The kernel's <c>Machine model:</c> exactly, as an image's update models list it (<see cref="Flash.UpdateModels"/>).</summary>
+    public string? MachineModel { get; init; }
+
     /// <summary>Whether the desktop may change the card's apps and files.</summary>
     public bool Manageable => Features.Contains(CardInbox);
 
     [GeneratedRegex(@"^\[\s*[0-9.]+\] Machine model: (.+?)\s*$", RegexOptions.Multiline)]
-    private static partial Regex MachineModel();
+    private static partial Regex MachineModelLine();
 
     /// <summary>Reads the boot partition mounted at <paramref name="root"/> (a drive or <c>\\?\Volume{…}\</c>).</summary>
     public static BootInfo Read(string root)
     {
-        string? model = null;
+        string? model = null, machine = null;
         DateTimeOffset? lastBoot = null;
         var log = Path.Combine(root, "gizlet.log");
         try
@@ -32,7 +35,8 @@ public sealed partial record BootInfo(string? Model, DateTimeOffset? LastBoot, I
             var info = new FileInfo(log);
             if (info.Exists && info.Length < 8 << 20)
             {
-                model = ModelFrom(File.ReadAllText(log));
+                machine = ModelFrom(File.ReadAllText(log));
+                model = Display(machine);
                 // FAT keeps no time zone; Gizlet OS writes it in UTC, which Windows reads as local time.
                 lastBoot = new DateTimeOffset(DateTime.SpecifyKind(info.LastWriteTime, DateTimeKind.Utc));
             }
@@ -49,10 +53,15 @@ public sealed partial record BootInfo(string? Model, DateTimeOffset? LastBoot, I
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
         }
-        return new BootInfo(model, lastBoot, features);
+        return new BootInfo(model, lastBoot, features) { MachineModel = machine };
     }
 
-    public static string? ModelFrom(string log) => MachineModel().Match(log) is { Success: true } match ? match.Groups[1].Value : null;
+    /// <summary>The first <c>[ &lt;time&gt;] Machine model: &lt;model&gt;</c> line's model, as <c>flash.sh</c> reads it.</summary>
+    public static string? ModelFrom(string log) => MachineModelLine().Match(log) is { Success: true } match ? match.Groups[1].Value : null;
+
+    /// <summary>The model as a person reads it: without a leading "Game Console ".</summary>
+    public static string? Display(string? machineModel) =>
+        machineModel is null ? null : machineModel.StartsWith("Game Console ", StringComparison.Ordinal) ? machineModel["Game Console ".Length..] : machineModel;
 
     /// <summary>One feature name per line.</summary>
     public static HashSet<string> ParseFeatures(string text) =>

@@ -379,6 +379,65 @@ public class CardTests
         Assert.False(CardRelay.IsHostPath(@"\\?\C:\x"));
     }
 
+    static readonly string[] HostileNames =
+    [
+        "C:payload.gzl", "C:", "a:b", "con.gzl", "CON", "nul.txt", "Aux", "PRN.tar.gz", "COM1.txt", "com9", "LPT1", "COM¹.gzl", "CONIN$", "conout$.x", "con .txt",
+        "a.gzl.", "a.gzl ", "..", ".", ".hidden", "plan.json", "plan.json.new", "results.json",
+        "a\\b", "a/b", "\\x", "/x", "a\u0001b", "a\nb", "a\u007fb", "a*b", "a?b", "a|b", "a<b", "a>b", "a\"b", "",
+        new string('a', 241), new string('é', 121),
+    ];
+
+    [Fact]
+    public void RefusesHostileInboxNames()
+    {
+        foreach (var bad in HostileNames)
+        {
+            Assert.False(InboxNames.IsValid(bad), bad);
+            Assert.False(PlanChange.IsPlainName(bad), bad);
+            // A name from the pipe, for a file or a folder, staged or kept: refused before anything is copied.
+            var file = new JsonObject { ["name"] = bad, ["src"] = @"C:\c\a.gzl", ["size"] = 1, ["sha256"] = new string('a', 64) };
+            var kept = new JsonObject { ["name"] = bad, ["size"] = 1, ["sha256"] = new string('a', 64) };
+            var dir = new JsonObject { ["name"] = bad, ["src"] = @"C:\s" };
+            foreach (var (files, dirs) in new (JsonArray, JsonArray)[] { ([file], []), ([kept], []), ([], [dir]), ([], [new JsonObject { ["name"] = bad }]) })
+            {
+                var line = new JsonObject { ["id"] = 1, ["op"] = "stage", ["plan"] = null, ["files"] = files, ["dirs"] = dirs }.ToJsonString();
+                Assert.Throws<FormatException>(() => CardRelay.Parse(line));
+            }
+        }
+        foreach (var good in new[] { "a1b2c3-io.gizlet.demo-1.0.0.gzl", "system-v0.5.1", "console.gzl", "COM10.txt", "con-x", "a b.gzl", "录音.gzl", new string('a', 240), new string('é', 120) })
+        {
+            Assert.True(InboxNames.IsValid(good), good);
+        }
+        // A plain Windows name may start with a dot; an inbox name may not.
+        Assert.True(InboxNames.IsWindowsName(".hidden"));
+        Assert.False(InboxNames.IsWindowsName("C:payload.gzl"));
+    }
+
+    [Fact]
+    public void RefusesHostilePathsOnThisPc()
+    {
+        foreach (var bad in new[]
+        {
+            @"C:payload.gzl", @"C:", @"C:\", @"C:\x\", @"C:\x\\y", @"C:\x\C:y", @"C:\x\con", @"C:\x\COM1.txt", @"C:\x\a.", @"C:\x\a ",
+            @"C:\x\..\y", @"C:\x\.\y", "C:\\x\\a\u0001", @"C:/x", @"\\server\share\x", @"\\?\C:\x", @"\\.\PhysicalDrive0", @"1:\x", "C:\\x\\a\0b",
+        })
+        {
+            Assert.False(CardRelay.IsHostPath(bad), bad);
+            foreach (var line in new[]
+            {
+                new JsonObject { ["id"] = 1, ["op"] = "put", ["src"] = bad, ["path"] = "profiles/a1/home" },
+                new JsonObject { ["id"] = 1, ["op"] = "get", ["path"] = "profiles/a1/home/x", ["dest"] = bad },
+                new JsonObject { ["id"] = 1, ["op"] = "stage", ["plan"] = null, ["files"] = new JsonArray(new JsonObject { ["name"] = "a.gzl", ["src"] = bad, ["size"] = 1, ["sha256"] = new string('a', 64) }), ["dirs"] = new JsonArray() },
+                new JsonObject { ["id"] = 1, ["op"] = "stage", ["plan"] = null, ["files"] = new JsonArray(), ["dirs"] = new JsonArray(new JsonObject { ["name"] = "system-v0.5.1", ["src"] = bad }) },
+            })
+            {
+                Assert.Throws<FormatException>(() => CardRelay.Parse(line.ToJsonString()));
+            }
+        }
+        Assert.True(CardRelay.IsHostPath(@"D:\Music\12_30 录音.mp3"));
+        Assert.True(CardRelay.IsHostPath(@"C:\Users\me\.config"));
+    }
+
     [Fact]
     public void CardRequestsRoundTripAndAreChecked()
     {
@@ -419,6 +478,11 @@ public class CardTests
         File.WriteAllText(temp.Combine("features"), "card-inbox\n# comment\nother\n");
         var boot = BootInfo.Read(temp.Path);
         Assert.Equal("R36S V30", boot.Model);
+        Assert.Equal("R36S V30", boot.MachineModel);
+        File.WriteAllText(temp.Combine("gizlet.log"), "[    0.000000] Machine model: Game Console R36S V30\n[    0.000000] Machine model: other\n");
+        Assert.Equal("Game Console R36S V30", BootInfo.Read(temp.Path).MachineModel);
+        Assert.Equal("R36S V30", BootInfo.Read(temp.Path).Model);
+        Assert.Equal("R36MAX2 (1024x768)", BootInfo.Display("R36MAX2 (1024x768)"));
         Assert.True(boot.Manageable);
         Assert.NotNull(boot.LastBoot);
         File.Delete(temp.Combine("features"));

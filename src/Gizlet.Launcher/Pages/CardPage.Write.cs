@@ -125,7 +125,7 @@ sealed partial class CardPage
     {
         if (card is not { } open || editor is not { } edit || running is not null || !Manageable || !edit.Space().Fits) return;
         var (uninstall, install, update, system) = edit.Counts;
-        var image = system ? Launcher.Flash.ImageFor(info?.Device?.Model ?? open.Disk.Boot.Model)?.Image : null;
+        var image = system ? ImageFor(open.Disk)?.Image : null;
         if (system && image is null) return;
         var names = new List<string>();
         if (system) names.Add(S.StepSystem);
@@ -133,11 +133,11 @@ sealed partial class CardPage
         running = new CancellationTokenSource();
         var token = running.Token;
         Launcher.Flash.CardWriting = true;
-        BeginSteps(S.WritingCard(open.Disk.Name), names);
-        App.Log($"Card: writing changes (uninstall {uninstall}, install {install}, update {update}, system {system}).");
         var at = 0;
         try
         {
+            BeginSteps(S.WritingCard(open.Disk.Name), names);
+            App.Log($"Card: writing changes (uninstall {uninstall}, install {install}, update {update}, system {system}).");
             if (system)
             {
                 await open.Client.UpdateSystemAsync(image!, StepProgress(), token);
@@ -197,15 +197,15 @@ sealed partial class CardPage
     async Task UpdateOldCardAsync()
     {
         if (card is not { } open || running is not null || !Writable) return;
-        if (Launcher.Flash.ImageFor(info?.Device?.Model ?? open.Disk.Boot.Model) is not { } found) return;
+        if (ImageFor(open.Disk) is not { } found) return;
         if (!await Ui.ConfirmAsync(XamlRoot, S.UpdateCard, S.UpdateCardBody, S.Update)) return;
         var systemDir = Launcher.Flash.Images.CachedSystem(found.Board, found.Image.Tag!);
         running = new CancellationTokenSource();
         var token = running.Token;
         Launcher.Flash.CardWriting = true;
-        BeginSteps(S.WritingCard(open.Disk.Name), [S.StepSystem, S.StepCheck, S.StepPlan, S.StepCheckAgain]);
         try
         {
+            BeginSteps(S.WritingCard(open.Disk.Name), [S.StepSystem, S.StepCheck, S.StepPlan, S.StepCheckAgain]);
             await open.Client.UpdateSystemAsync(found.Image, StepProgress(), token);
             var features = await Task.Run(() =>
             {
@@ -261,7 +261,7 @@ sealed partial class CardPage
                 await UpdateOldCardAsync();
                 return;
             }
-            if (!Manageable || editor is null || Launcher.Flash.ImageFor(info?.Device?.Model ?? card.Disk.Boot.Model) is not { } found) return;
+            if (!Manageable || editor is null || ImageFor(card.Disk) is not { } found) return;
             var current = info?.Device?.Base;
             if (current is not null && GizletVersion.Compare(found.Image.Tag!, current) <= 0) return;
             if (Launcher.Flash.Images.CachedSystem(found.Board, found.Image.Tag!) is not { } dir) return;

@@ -244,8 +244,16 @@ sealed class CardHost : IDisposable
     void Relay(CardRelay.Request request)
     {
         var body = (JsonObject)request.Body.DeepClone();
-        var copies = new List<string>();
+        var copies = new List<AdminFolder.Slot>();
         string? exportFrom = null, exportTo = null;
+        // Every path built from the request is a slot of the administrators' folder: a plain name, checked to stay in it.
+        AdminFolder.Slot Slot(string name)
+        {
+            if (!InboxNames.IsWindowsName(name)) throw new CardToolException(CardToolException.Invalid, "not a plain file name");
+            var slot = folder.NewSlot(name);
+            copies.Add(slot);
+            return slot;
+        }
         IReadOnlyList<string> skipped = [];
         try
         {
@@ -254,9 +262,7 @@ sealed class CardHost : IDisposable
                 case "put":
                 {
                     var source = request.Text("src")!;
-                    var staged = folder.NewPath(Path.GetFileName(source.TrimEnd('\\')));
-                    copies.Add(Path.GetDirectoryName(staged)!);
-                    Directory.CreateDirectory(Path.GetDirectoryName(staged)!);
+                    var staged = Slot(Path.GetFileName(source)).Path;
                     var copied = user.CopyIn(source, staged, done => output.Send(CardRelay.Progress(request.Id, done, 0, "preparing")));
                     skipped = copied.Skipped;
                     body["src"] = staged;
@@ -267,9 +273,7 @@ sealed class CardHost : IDisposable
                     exportTo = request.Text("dest")!;
                     var target = exportTo;
                     if (user.AsUser(() => File.Exists(target) || Directory.Exists(target))) throw new CardToolException(CardToolException.Exists, $"{target} exists");
-                    exportFrom = folder.NewPath(Path.GetFileName(exportTo));
-                    copies.Add(Path.GetDirectoryName(exportFrom)!);
-                    Directory.CreateDirectory(Path.GetDirectoryName(exportFrom)!);
+                    exportFrom = Slot(Path.GetFileName(exportTo)).Path;
                     body["dest"] = exportFrom;
                     break;
                 }
@@ -278,9 +282,9 @@ sealed class CardHost : IDisposable
                     // Entries without src keep what the card's inbox has: nothing to copy.
                     foreach (var file in body["files"]!.AsArray().OfType<JsonObject>().Where(f => f["src"] is not null))
                     {
-                        var staged = folder.NewPath(Nodes.Text(file["name"])!);
-                        copies.Add(Path.GetDirectoryName(staged)!);
-                        Directory.CreateDirectory(Path.GetDirectoryName(staged)!);
+                        var name = Nodes.Text(file["name"])!;
+                        if (!InboxNames.IsValid(name)) throw new CardToolException(CardToolException.Invalid, "not an inbox name");
+                        var staged = Slot(name).Path;
                         try
                         {
                             user.CopyInChecked(Nodes.Text(file["src"])!, staged, Nodes.Number(file["size"])!.Value, Nodes.Text(file["sha256"])!);
@@ -293,9 +297,9 @@ sealed class CardHost : IDisposable
                     }
                     foreach (var dir in body["dirs"]!.AsArray().OfType<JsonObject>().Where(d => d["src"] is not null))
                     {
-                        var staged = folder.NewPath(Nodes.Text(dir["name"])!);
-                        copies.Add(Path.GetDirectoryName(staged)!);
-                        Directory.CreateDirectory(Path.GetDirectoryName(staged)!);
+                        var name = Nodes.Text(dir["name"])!;
+                        if (!InboxNames.IsValid(name)) throw new CardToolException(CardToolException.Invalid, "not an inbox name");
+                        var staged = Slot(name).Path;
                         user.CopyIn(Nodes.Text(dir["src"])!, staged);
                         dir["src"] = staged;
                     }
@@ -325,7 +329,7 @@ sealed class CardHost : IDisposable
         }
         finally
         {
-            foreach (var copy in copies) TryDelete(copy);
+            foreach (var copy in copies) folder.Remove(copy);
         }
     }
 
@@ -537,18 +541,6 @@ sealed class CardHost : IDisposable
             if (process is { HasExited: false } running) running.Kill();
         }
         catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
-        {
-        }
-    }
-
-    static void TryDelete(string path)
-    {
-        try
-        {
-            if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
-            else File.Delete(path);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
         }
     }

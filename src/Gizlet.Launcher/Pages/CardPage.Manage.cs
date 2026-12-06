@@ -230,7 +230,7 @@ sealed partial class CardPage
     StackPanel SystemSection(OpenCard open)
     {
         var current = info?.Device?.Base;
-        var image = Launcher.Flash.ImageFor(info?.Device?.Model ?? open.Disk.Boot.Model);
+        var image = ImageFor(open.Disk);
         var systemDir = image is { } i ? Launcher.Flash.Images.CachedSystem(i.Board, i.Image.Tag!) : null;
         var newer = image is { } found && (current is null || GizletVersion.Compare(found.Image.Tag!, current) > 0);
         string title, detail;
@@ -275,7 +275,32 @@ sealed partial class CardPage
             }
         }
         var row = Item(Ui.AppIcon(null, "#1D1D1F", "g", 40), title, detail, tag, action is null ? [] : [action]);
-        return Ui.Stack(8, Ui.Subtitle(S.SystemLabel), Ui.Card(row, 12));
+        var content = Ui.Stack(12, row);
+        if (BoardChoice(open) is { } choice) content.Children.Add(choice);
+        return Ui.Stack(8, Ui.Subtitle(S.SystemLabel), Ui.Card(content, 12));
+    }
+
+    /// <summary>
+    /// When the card's kernel model does not pick one downloaded image (a card never started, or images
+    /// without update models), the boards to choose from; nothing is updated until one is chosen.
+    /// </summary>
+    StackPanel? BoardChoice(OpenCard open)
+    {
+        var boards = Launcher.Flash.BoardChoices(open.Disk.Boot.MachineModel);
+        if (boards.Count == 0) return null;
+        var options = boards.Select(board => new CachedChoice(board, $"{S.BoardName(board)} {Launcher.Flash.Cached[board].Tag}")).ToList();
+        var combo = new ComboBox { ItemsSource = options, DisplayMemberPath = "Name", SelectedValuePath = "Board", PlaceholderText = S.ChooseBoard, MinWidth = 240 };
+        Ui.AutomationName(combo, S.ChooseBoard);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(combo, "CardBoard");
+        combo.SelectedItem = chosenBoard is { } chosen && chosen.Card.SameCard(open.Disk) ? options.FirstOrDefault(option => option.Board == chosen.Board) : null;
+        combo.IsEnabled = running is null && editor?.System is null;
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (combo.SelectedValue is not string board) return;
+            chosenBoard = (open.Disk, board);
+            DispatcherQueue.TryEnqueue(Build);
+        };
+        return Ui.Stack(4, Ui.Secondary(S.ChooseBoardHint), combo);
     }
 
     /// <summary>One row: an icon, a name and what it is, a pending-change tag and its buttons.</summary>

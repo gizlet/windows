@@ -163,16 +163,31 @@ sealed class FlashSession
         ReleaseChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    /// <summary>The newest downloaded image for a handheld <paramref name="model"/>, and its board.</summary>
-    public (string Board, CardImage Image)? ImageFor(string? model)
+    readonly Dictionary<string, IReadOnlyList<string>?> modelLists = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Each downloaded image's board and the models its system may replace, each image read once.</summary>
+    Dictionary<string, IReadOnlyList<string>?> BoardModels()
     {
-        var images = Cached;
-        if (images.Count == 0) return null;
-        var max2 = model?.Contains("MAX2", StringComparison.OrdinalIgnoreCase) == true;
-        var board = images.Keys.FirstOrDefault(b => max2 == b.EndsWith("max2", StringComparison.OrdinalIgnoreCase))
-            ?? (images.ContainsKey(OsImages.R36S) ? OsImages.R36S : images.Keys.Order(StringComparer.Ordinal).First());
-        return (board, images[board]);
+        lock (modelLists)
+        {
+            return Cached.ToDictionary(pair => pair.Key, pair =>
+            {
+                if (!modelLists.TryGetValue(pair.Value.Path, out var models)) modelLists[pair.Value.Path] = models = UpdateModels.Read(pair.Value.Path);
+                return models;
+            }, StringComparer.Ordinal);
+        }
     }
+
+    /// <summary>
+    /// The newest downloaded image that may update a card whose kernel reported <paramref name="machineModel"/>:
+    /// the one whose update models list it, or else only <paramref name="chosenBoard"/>, a board the person chose
+    /// among <see cref="BoardChoices"/>. The helper checks the models again before it writes.
+    /// </summary>
+    public (string Board, CardImage Image)? ImageFor(string? machineModel, string? chosenBoard) =>
+        UpdateModels.Pick(BoardModels(), machineModel, chosenBoard) is { } board && Cached.TryGetValue(board, out var image) ? (board, image) : null;
+
+    /// <summary>The boards to choose from for a card whose image <see cref="ImageFor"/> cannot tell by itself.</summary>
+    public IReadOnlyList<string> BoardChoices(string? machineModel) => UpdateModels.Choices(BoardModels(), machineModel);
 
     /// <summary>Card readers: USB, SD and MMC disks that hold no system volume, smallest first.</summary>
     public static Task<IReadOnlyList<DiskInfo>> CardsAsync() => Task.Run<IReadOnlyList<DiskInfo>>(() =>

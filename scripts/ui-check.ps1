@@ -6,7 +6,8 @@
 # runs on in-memory demo cards (GIZLET_DEMO_CARDS=1) and the profile has Store favorites, two of them
 # with cached handheld packages: it is walked through choosing a card, managing it, a service's
 # confirmation, the changes, writing, the result, an older card, an interrupted one, the Files tab and
-# erasing a new card, in both runs. Fails when the Launcher does not show a window or exits on its own.
+# erasing a new card, in both runs; the erase view is built again with favorites off and on, an image
+# file is chosen in the real file dialog, and a write that fails gives the page back. Fails when the Launcher does not show a window or exits on its own.
 # Uses its own GIZLET_PREFIX, so no user data is touched.
 #
 #   scripts/ui-check.ps1 -Launcher <Gizlet.Launcher.exe> -Output <folder for PNGs>
@@ -145,14 +146,49 @@ function Use-Element($process, [string]$id, [double]$wait = 2) {
     Start-Sleep -Milliseconds ([int]($wait * 1000))
 }
 
-# Scrolls the TF card page to its end, where the changes and their buttons are.
-function Scroll-CardPage($process) {
+# Scrolls the TF card page to its end, where the changes and their buttons are, or to its top.
+function Scroll-CardPage($process, [double]$percent = 100) {
     $scroll = Wait-Element $process 'CardScroll'
     $pattern = $null
     if ($scroll.TryGetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern, [ref]$pattern) -and $pattern.Current.VerticallyScrollable) {
-        $pattern.SetScrollPercent([Windows.Automation.ScrollPattern]::NoScroll, 100)
+        $pattern.SetScrollPercent([Windows.Automation.ScrollPattern]::NoScroll, $percent)
         Start-Sleep -Seconds 1
     }
+}
+
+# Fails unless the element with this automation ID is enabled (or disabled) within a few seconds.
+function Assert-Enabled($process, [string]$id, [bool]$enabled = $true, [int]$seconds = 10) {
+    for ($i = 0; $i -lt $seconds * 2; $i++) {
+        if ((Wait-Element $process $id).Current.IsEnabled -eq $enabled) { return }
+        Start-Sleep -Milliseconds 500
+    }
+    Snap-Screen "state-$($id -replace '[^A-Za-z0-9-]', '_')"
+    throw "$id is not $(if ($enabled) { 'enabled' } else { 'disabled' })"
+}
+
+# Chooses a file in the open file dialog by typing its full path into File name (control 1148).
+function Pick-File($process, [string]$path) {
+    $edit = New-Object Windows.Automation.AndCondition(
+        (New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::AutomationIdProperty, '1148')),
+        (New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)))
+    $dialogs = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ClassNameProperty, '#32770')
+    $box = $null
+    for ($i = 0; $i -lt 40 -and -not $box; $i++) {
+        Start-Sleep -Milliseconds 500
+        foreach ($dialog in [Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children, $dialogs)) {
+            if ($dialog.Current.ProcessId -ne $process.Id) { continue }
+            $box = $dialog.FindFirst([Windows.Automation.TreeScope]::Descendants, $edit)
+            if ($box) { break }
+        }
+    }
+    if (-not $box) { Snap-Screen 'missing-file-dialog'; throw 'The file dialog did not open' }
+    $value = $null
+    if (-not $box.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$value)) { throw 'The file dialog has no File name box' }
+    $value.SetValue($path)
+    $box.SetFocus()
+    Start-Sleep -Milliseconds 400
+    [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    Start-Sleep -Seconds 2
 }
 
 # The TF card page, state by state, on the demo cards: a Gizlet OS card (4), one with an older system
@@ -192,6 +228,43 @@ function Walk-Card($process, [string]$suffix) {
     Use-Element $process 'Card:7'
     Use-Element $process 'CardErase' 2
     Snap $process "3-card-new$suffix"
+    # The erase view built again, twice, with the same image controls: favorites off, then on.
+    Use-Element $process 'CardShipFavorites' 2
+    Snap $process "3-card-new-nofavorites$suffix"
+    Use-Element $process 'CardShipFavorites' 2
+    # No image downloaded: nothing to write until a file on this PC is chosen in the file dialog.
+    Assert-Enabled $process 'CardEraseWrite' $false
+    Scroll-CardPage $process 0
+    $image = Join-Path $prefix 'ui-check-card.img'
+    if (-not (Test-Path $image)) { [IO.File]::WriteAllBytes($image, [byte[]]::new(1MB)) }
+    # Pressed rather than invoked: the picker is modal, and an automation call would wait for it.
+    $browse = Wait-Element $process 'CardBrowse'
+    [void][Gizlet.Win]::SetForegroundWindow((Window $process))
+    $browse.SetFocus()
+    Start-Sleep -Milliseconds 400
+    [Windows.Forms.SendKeys]::SendWait(' ')
+    Pick-File $process $image
+    $chosen = (Wait-Element $process 'CardLocalImage').Current.Name
+    if ($chosen -ne 'ui-check-card.img') { Snap-Screen 'local-image'; throw "The chosen image shows as '$chosen'" }
+    Assert-Enabled $process 'CardEraseWrite'
+    Scroll-CardPage $process
+    Snap $process "3-card-new-local$suffix"
+    # Without favorites the helper's write mode runs, which finds no such reader on this PC: the write
+    # fails, says so, and the page is usable again.
+    Use-Element $process 'CardShipFavorites' 2
+    Use-Element $process 'CardEraseWrite' 1
+    $shown = $false
+    for ($i = 0; $i -lt 60 -and -not $shown; $i++) {
+        Start-Sleep -Milliseconds 500
+        $status = Find-Element $process 'CardStatus'
+        $shown = $status -and -not $status.Current.IsOffscreen -and $status.Current.BoundingRectangle.Height -gt 0
+    }
+    if (-not $shown) { Snap-Screen 'missing-card-status'; throw 'The failed write said nothing' }
+    Assert-Enabled $process 'CardEraseWrite' $true 30
+    Assert-Enabled $process 'CardShipFavorites'
+    Scroll-CardPage $process 0
+    Snap $process "3-card-new-failed$suffix"
+    Use-Element $process 'CardShipFavorites' 2
 }
 
 # Opens the seeded app's actions and their Update channel submenu, which reads the versions from the Store.

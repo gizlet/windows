@@ -166,10 +166,14 @@ public static class CardRelay
         return path!;
     }
 
+    /// <summary>
+    /// A full path on a local drive, <c>X:\</c> and then plain Windows file names
+    /// (<see cref="InboxNames.IsWindowsName"/>): no share, device, stream, relative part, empty part or
+    /// trailing separator.
+    /// </summary>
     public static bool IsHostPath(string? path) =>
         path is { Length: > 3 and <= 32_000 } && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] == '\\'
-        && !path.Contains('\0', StringComparison.Ordinal) && !path.Contains('/', StringComparison.Ordinal)
-        && path.IndexOf(':', 2) < 0 && path.Split('\\').All(part => part is not (".." or "."));
+        && path[3..].Split('\\').All(InboxNames.IsWindowsName);
 
     /// <summary>An answer line: <c>{"id":…,"ok":true,"result":…}</c>.</summary>
     public static string Ok(long id, JsonNode? result) => new JsonObject { ["id"] = id, ["ok"] = true, ["result"] = result }.ToJsonString();

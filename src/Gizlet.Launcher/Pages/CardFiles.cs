@@ -31,8 +31,18 @@ sealed class CardFiles : UserControl
     readonly Button delete;
     CardProfile? profile;
     readonly List<string> path = [];
-    List<CardEntry> shown = [];
+    Listing? listed;
+    int generation;
     bool busy;
+
+    /// <summary>
+    /// The entries shown and the profile and folder they were listed from: every action on them goes
+    /// there, whatever is chosen meanwhile.
+    /// </summary>
+    sealed record Listing(CardProfile Profile, IReadOnlyList<string> Path, IReadOnlyList<CardEntry> Entries)
+    {
+        public string At(params string[] more) => Profile.Home([.. Path, .. more]);
+    }
 
     public CardFiles(CardClient client, IReadOnlyList<CardProfile> profiles, long freeBytes, bool writable, Func<Task<bool>> checkBeforeWrite, Action<string> error)
     {
@@ -131,8 +141,6 @@ sealed class CardFiles : UserControl
         grid.Children.Add(cell);
     }
 
-    string Here(params string[] more) => profile!.Home([.. path, .. more]);
-
     void Go(List<string> next)
     {
         if (profile is null || busy) return;
@@ -141,22 +149,36 @@ sealed class CardFiles : UserControl
         _ = LoadAsync();
     }
 
+    /// <summary>
+    /// Lists the folder chosen now. The entries shown before go at once, so nothing is done to them while
+    /// another profile or folder loads, and a listing that comes back after a newer one started is dropped.
+    /// </summary>
     async Task LoadAsync()
     {
         if (profile is null) return;
-        crumb.Text = string.Join(" › ", new[] { profile.Name }.Concat(path));
+        var at = ++generation;
+        var from = profile;
+        var where = path.ToList();
+        listed = null;
+        entries.Items.Clear();
+        empty.Visibility = Visibility.Collapsed;
+        crumb.Text = string.Join(" › ", new[] { from.Name }.Concat(where));
+        Update();
+        List<CardEntry> found;
         try
         {
-            var found = await client.ListAsync(Here());
-            shown = found.OrderByDescending(e => e.IsDirectory).ThenBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+            found = (await client.ListAsync(from.Home([.. where]))).OrderByDescending(e => e.IsDirectory).ThenBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
         }
         catch (Exception e)
         {
-            shown = [];
+            if (at != generation) return;
+            found = [];
             error(S.CardError(e));
         }
-        entries.Items.Clear();
-        foreach (var entry in shown)
+        if (at != generation) return;
+        var listing = new Listing(from, where, found);
+        listed = listing;
+        foreach (var entry in found)
         {
             var row = new Grid { ColumnSpacing = 12 };
             Columns(row);
@@ -165,22 +187,28 @@ sealed class CardFiles : UserControl
             AddCell(row, Ui.Secondary(S.Day(entry.Modified)), 2);
             var item = new ListViewItem { Content = row, Tag = entry, HorizontalContentAlignment = HorizontalAlignment.Stretch };
             Ui.AutomationName(item, entry.Name);
-            if (entry.IsDirectory) item.DoubleTapped += (_, _) => Go([.. path, entry.Name]);
+            if (entry.IsDirectory) item.DoubleTapped += (_, _) =>
+            {
+                if (listed == listing && profile == listing.Profile) Go([.. listing.Path, entry.Name]);
+            };
             entries.Items.Add(item);
         }
-        empty.Visibility = shown.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        empty.Visibility = found.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         Update();
     }
 
-    List<CardEntry> Selected() => entries.SelectedItems.OfType<ListViewItem>().Select(i => (CardEntry)i.Tag).ToList();
+    /// <summary>The listing shown and the entries selected in it.</summary>
+    (Listing From, List<CardEntry> Entries)? Selected() =>
+        listed is { } listing && entries.SelectedItems.OfType<ListViewItem>().Select(i => (CardEntry)i.Tag).ToList() is { Count: > 0 } chosen ? (listing, chosen) : null;
 
     void Update()
     {
-        var any = entries.SelectedItems.Count > 0;
-        up.IsEnabled = !busy && path.Count > 0;
-        add.IsEnabled = !busy && writable;
-        export.IsEnabled = !busy && any;
-        delete.IsEnabled = !busy && any && writable;
+        var ready = !busy && listed is not null;
+        var any = ready && entries.SelectedItems.Count > 0;
+        up.IsEnabled = ready && path.Count > 0;
+        add.IsEnabled = ready && writable;
+        export.IsEnabled = any;
+        delete.IsEnabled = any && writable;
         profileList.IsEnabled = entries.IsEnabled = !busy;
     }
 
@@ -233,7 +261,7 @@ sealed class CardFiles : UserControl
     /// <summary>Copies files, or a folder, of this PC into the folder shown. A name taken gets " (2)".</summary>
     async Task AddAsync(bool folder)
     {
-        if (profile is null || !writable) return;
+        if (listed is not { } into || !writable) return;
         var window = App.Current!.Window!.AppWindow.Id;
         List<string> sources;
         if (folder)
@@ -255,7 +283,7 @@ sealed class CardFiles : UserControl
             int links = 0, other = 0;
             foreach (var source in sources)
             {
-                var copied = await client.PutAsync(source, Here(), Progress(Path.GetFileName(source)));
+                var copied = await client.PutAsync(source, into.At(), Progress(Path.GetFileName(source)));
                 files += copied.Files;
                 links += copied.Skipped.Count(s => s.Reason is "link" or "special");
                 other += copied.Skipped.Count(s => s.Reason is not ("link" or "special"));
@@ -267,8 +295,7 @@ sealed class CardFiles : UserControl
     /// <summary>Copies what is selected to a folder of this PC, renamed as Windows needs.</summary>
     async Task ExportAsync()
     {
-        var chosen = Selected();
-        if (profile is null || chosen.Count == 0) return;
+        if (Selected() is not ({ } from, { } chosen)) return;
         var picked = await new FolderPicker(App.Current!.Window!.AppWindow.Id).PickSingleFolderAsync();
         if (picked?.Path is not { Length: > 0 } folder) return;
         await RunAsync(async () =>
@@ -277,7 +304,7 @@ sealed class CardFiles : UserControl
             foreach (var entry in chosen)
             {
                 var destination = Core.Card.HostNames.Unique(folder, Core.Card.HostNames.ForWindows(entry.Name));
-                var copied = await client.GetAsync(Here(entry.Name), destination, Progress(entry.Name));
+                var copied = await client.GetAsync(from.At(entry.Name), destination, Progress(entry.Name));
                 files += copied.Files;
                 skipped += copied.Skipped.Count;
             }
@@ -287,14 +314,13 @@ sealed class CardFiles : UserControl
 
     async Task DeleteAsync()
     {
-        var chosen = Selected();
-        if (profile is null || chosen.Count == 0 || !writable) return;
+        if (Selected() is not ({ } from, { } chosen) || !writable) return;
         var title = chosen.Count == 1 ? S.DeleteFromCard(chosen[0].Name) : S.DeleteItems(chosen.Count);
         if (!await Ui.ConfirmAsync(XamlRoot, title, S.DeleteCannotUndo, S.Delete, destructive: true)) return;
         await RunAsync(async () =>
         {
             if (!await checkBeforeWrite()) return;
-            foreach (var entry in chosen) await client.RemoveAsync(Here(entry.Name));
+            foreach (var entry in chosen) await client.RemoveAsync(from.At(entry.Name));
         });
     }
 }

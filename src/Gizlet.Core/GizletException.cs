@@ -48,6 +48,8 @@ public enum GizletError
     HandheldBadId,
     /// <summary>gizlet-card is not shipped with this build, or is not the pinned one.</summary>
     CardToolMissing,
+    /// <summary>The image's update models do not include the card's board and display.</summary>
+    CardUpdateModel,
 }
 
 public sealed class GizletException(GizletError error, string detail, Exception? inner = null)

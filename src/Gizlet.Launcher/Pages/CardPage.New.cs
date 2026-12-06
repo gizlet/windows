@@ -27,6 +27,10 @@ sealed partial class CardPage
     sealed record CachedChoice(string Board, string Name);
 
     bool Official => imageChoice.SelectedIndex == 0;
+    Button? eraseWrite;
+
+    /// <summary>Whether an image is chosen: a downloaded one, or a file on this PC.</summary>
+    bool ImageReady => Official ? cachedChoice.SelectedItem is not null : localImage is not null;
 
     void InitNew()
     {
@@ -56,10 +60,29 @@ sealed partial class CardPage
         UpdateImage();
     }
 
+    /// <summary>The image controls and the write button as the choice is now: called from every selection and the file picker.</summary>
     void UpdateImage()
     {
         cachedChoice.Visibility = Official && cachedChoice.Items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         localName.Text = Official ? (cachedChoice.SelectedItem is null ? S.GetImageInUpdates : "") : localImage is null ? S.NoFileChosen : Path.GetFileName(localImage);
+        if (eraseWrite is not null) eraseWrite.IsEnabled = running is null && selected is not null && ImageReady;
+    }
+
+    /// <summary>Takes a control kept across builds out of the layout it was in: an element has one parent.</summary>
+    static void Detach(FrameworkElement element)
+    {
+        switch (element.Parent)
+        {
+            case Panel panel:
+                panel.Children.Remove(element);
+                break;
+            case Border border:
+                border.Child = null;
+                break;
+            case ContentControl holder:
+                holder.Content = null;
+                break;
+        }
     }
 
     async Task BrowseAsync()
@@ -95,6 +118,12 @@ sealed partial class CardPage
     StackPanel BuildNew()
     {
         var browse = Ui.Button(S.Browse, () => _ = BrowseAsync(), "\uE8E5");
+        browse.IsEnabled = running is null;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(browse, "CardBrowse");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(localName, "CardLocalImage");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(imageChoice, "CardImageChoice");
+        foreach (var kept in new FrameworkElement[] { imageChoice, cachedChoice, localName }) Detach(kept);
+        imageChoice.IsEnabled = cachedChoice.IsEnabled = running is null;
         var imageCard = Ui.Card(Ui.Stack(8, imageChoice, cachedChoice, Ui.Row(12, browse, localName)));
         var back = Ui.Button(S.Back, () =>
         {
@@ -175,21 +204,31 @@ sealed partial class CardPage
 
         var write = Ui.Button(S.WriteCard, () => _ = EraseAsync(), "\uE88E");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(write, "CardEraseWrite");
-        write.IsEnabled = running is null && selected is not null && (Official ? cachedChoice.SelectedItem is not null : localImage is not null);
+        eraseWrite = write;
         panel.Children.Add(WithHint(write, S.NewCardHint));
         UpdateImage();
         return panel;
     }
 
+    /// <summary>
+    /// Erases the chosen card and writes the image, then, with favorites chosen, puts them in its
+    /// inbox in the same helper session. <see cref="running"/> is set for the whole flow and always reset.
+    /// </summary>
     async Task EraseAsync()
     {
         if (selected is not { } disk || running is not null) return;
+        running = new CancellationTokenSource();
+        var token = running.Token;
         var useOfficial = Official;
         var localPath = localImage;
-        var chosen = shipFavorites ? ShipChoices().Where(c => c.Package is not null && shipped.Contains(c.Id)).Select(c => c.Package!).ToList() : [];
-        CardImage image;
+        OpenCard? open = null;
         try
         {
+            var chosen = shipFavorites ? ShipChoices().Where(c => c.Package is not null && shipped.Contains(c.Id)).Select(c => c.Package!).ToList() : [];
+            status.IsOpen = false;
+            timer.Stop();
+            Build();
+            CardImage image;
             if (useOfficial)
             {
                 if (cachedChoice.SelectedValue is not string board || !Launcher.Flash.Cached.TryGetValue(board, out var cached)) throw new InvalidOperationException(S.GetImageInUpdates);
@@ -198,50 +237,34 @@ sealed partial class CardPage
             else
             {
                 Report(S.PreparingImage, null);
-                image = await Launcher.Flash.Images.LocalAsync(localPath!, new Progress<(string Stage, double Fraction)>(p => Report(S.PreparingImage, p.Fraction)));
+                image = await Launcher.Flash.Images.LocalAsync(localPath!, new Progress<(string Stage, double Fraction)>(p => Report(S.PreparingImage, p.Fraction)), token);
                 EndReport();
             }
-        }
-        catch (Exception e)
-        {
-            EndReport();
-            Show(InfoBarSeverity.Error, S.FlashFailed(S.Error(e)));
-            return;
-        }
-        if (chosen.Count == 0)
-        {
-            // No apps to put in: the helper's write mode, as before.
-            await FlashAsync(disk, image);
-            return;
-        }
-        // The card as it is now, confirmed by typing its name.
-        var now = (await source.ListAsync()).FirstOrDefault(d => d.SameCard(disk));
-        if (now is null)
-        {
-            Show(InfoBarSeverity.Warning, S.CardChanged);
-            return;
-        }
-        if (DiskRules.Refusal(now.Disk, image.Size) is not null && source is ReaderCards)
-        {
-            Show(InfoBarSeverity.Error, S.FlashFailed(S.Error(GizletError.ImageTooLarge)));
-            return;
-        }
-        if (!await ConfirmEraseAsync(now, keepData: false)) return;
-        var after = (await source.ListAsync()).FirstOrDefault(d => d.Disk.Number == now.Disk.Number);
-        if (after is null || !after.SameCard(now))
-        {
-            Show(InfoBarSeverity.Warning, S.CardChanged);
-            return;
-        }
+            if (chosen.Count == 0)
+            {
+                // No apps to put in: the helper's write mode, as before.
+                await FlashWriteAsync(disk, image, token);
+                return;
+            }
+            // The card as it is now, confirmed by typing its name.
+            var now = (await source.ListAsync()).FirstOrDefault(d => d.SameCard(disk));
+            if (now is null)
+            {
+                Show(InfoBarSeverity.Warning, S.CardChanged);
+                return;
+            }
+            if (DiskRules.Refusal(now.Disk, image.Size) is not null && source is ReaderCards) throw new GizletException(GizletError.ImageTooLarge, $"{image.Size} bytes");
+            if (!await ConfirmEraseAsync(now, keepData: false)) throw new OperationCanceledException(S.NothingWritten);
+            var after = (await source.ListAsync()).FirstOrDefault(d => d.Disk.Number == now.Disk.Number);
+            if (after is null || !after.SameCard(now))
+            {
+                Show(InfoBarSeverity.Warning, S.CardChanged);
+                return;
+            }
 
-        running = new CancellationTokenSource();
-        var token = running.Token;
-        Launcher.Flash.CardWriting = true;
-        BeginSteps(S.WritingCard(now.Name), [S.StepImage, S.StepCheck, S.StepPackages(chosen.Count), S.StepPlan, S.StepCheckAgain, S.StepEject]);
-        Report(S.AskingCardPermission, null);
-        OpenCard? open = null;
-        try
-        {
+            Launcher.Flash.CardWriting = true;
+            BeginSteps(S.WritingCard(now.Name), [S.StepImage, S.StepCheck, S.StepPackages(chosen.Count), S.StepPlan, S.StepCheckAgain, S.StepEject]);
+            Report(S.AskingCardPermission, null);
             App.Log($"Card: erasing disk {now.Disk.Number} with {chosen.Count} favorite apps.");
             open = await source.OpenAsync(now, () => { }, token);
             card = open;
@@ -271,6 +294,7 @@ sealed partial class CardPage
             App.Log("Card: written, favorites staged, checked and ejected.");
             card = null;
             CloseOpen(open);
+            open = null;
             doneTitle = S.ChangesWritten(now.Name);
             doneText = S.ChangesWill(0, chosen.Count, false);
             view = View.Done;
@@ -278,76 +302,20 @@ sealed partial class CardPage
         catch (Exception e)
         {
             App.Log(new InvalidOperationException("Erasing and writing the card failed.", e));
-            EndReport();
             if (open is not null)
             {
                 card = null;
                 CloseOpen(open);
             }
             view = View.New;
-            Show(e is OperationCanceledException ? InfoBarSeverity.Warning : InfoBarSeverity.Error, e is OperationCanceledException ? S.NothingWritten : S.FlashFailed(S.CardError(e)));
-        }
-        finally
-        {
-            Launcher.Flash.CardWriting = false;
-            running.Dispose();
-            running = null;
-            Build();
-            disks = [];
-            _ = ListAsync(force: true);
-        }
-    }
-
-    /// <summary>A new card without apps: the helper's write mode, which writes the image and reads it back.</summary>
-    async Task FlashAsync(CardDisk disk, CardImage image)
-    {
-        const bool keepData = false;
-        if (running is not null) return;
-        running = new CancellationTokenSource();
-        var token = running.Token;
-        status.IsOpen = false;
-        timer.Stop();
-        Build();
-        try
-        {
-            var now = (await FlashSession.CardsAsync()).FirstOrDefault(d => DiskIdentity.Of(d).SameAs(DiskIdentity.Of(disk.Disk)));
-            if (now is null) throw new GizletException(GizletError.DiskChanged, "before confirmation");
-            if (DiskRules.Refusal(now, image.Size) is not null) throw new GizletException(GizletError.ImageTooLarge, $"{image.Size} bytes");
-            if (!await ConfirmEraseAsync(disk with { Disk = now }, keepData)) throw new OperationCanceledException(S.NothingWritten);
-            var identity = DiskIdentity.Of(now);
-            var after = (await FlashSession.CardsAsync()).FirstOrDefault(d => d.Number == now.Number);
-            if (after is null || !DiskIdentity.Of(after).SameAs(identity))
-            {
-                Show(InfoBarSeverity.Warning, S.CardChanged);
-                return;
-            }
-            App.Log($"Flash: confirmed disk {identity.Number}, image size {image.Size} bytes, keep data: {keepData}.");
-            await Launcher.Flash.WriteAsync(identity, image, keepData, flashEvent => DispatcherQueue.TryEnqueue(() =>
-            {
-                double? fraction = flashEvent.Total > 0 ? (double)flashEvent.Done / flashEvent.Total : null;
-                switch (flashEvent.Stage)
-                {
-                    case FlashStage.Checking: Report(S.StageChecking, fraction); break;
-                    case FlashStage.Writing: Report($"{S.StageWriting} {S.Size(flashEvent.Done)} / {S.Size(flashEvent.Total)}", fraction); break;
-                    case FlashStage.Verifying: Report($"{S.StageVerifying} {S.Size(flashEvent.Done)} / {S.Size(flashEvent.Total)}", fraction); break;
-                }
-            }), () => DispatcherQueue.TryEnqueue(() => Report(S.AskingPermission, null)), token);
-            App.Log("Flash: card written and verified.");
-            Show(InfoBarSeverity.Success, keepData ? S.CardUpdated : S.FlashDone);
-            view = View.Pick;
-        }
-        catch (OperationCanceledException e)
-        {
-            Show(InfoBarSeverity.Warning, string.IsNullOrEmpty(e.Message) || e.Message == new OperationCanceledException().Message ? S.NothingWritten : e.Message);
-        }
-        catch (Exception e)
-        {
-            App.Log(new InvalidOperationException("Flash failed.", e));
-            Show(InfoBarSeverity.Error, keepData ? S.CardUpdateFailed(S.Error(e)) : S.FlashFailed(S.Error(e)));
+            var cancelled = e is OperationCanceledException;
+            Show(cancelled ? InfoBarSeverity.Warning : InfoBarSeverity.Error,
+                cancelled ? (string.IsNullOrEmpty(e.Message) || e.Message == new OperationCanceledException().Message ? S.NothingWritten : e.Message) : S.FlashFailed(S.CardError(e)));
         }
         finally
         {
             EndReport();
+            Launcher.Flash.CardWriting = false;
             running.Dispose();
             running = null;
             disks = [];
@@ -355,6 +323,36 @@ sealed partial class CardPage
             Build();
             _ = ListAsync(force: true);
         }
+    }
+
+    /// <summary>A new card without apps: the helper's write mode, which writes the image and reads it back. Run inside <see cref="EraseAsync"/>.</summary>
+    async Task FlashWriteAsync(CardDisk disk, CardImage image, CancellationToken token)
+    {
+        var now = (await FlashSession.CardsAsync()).FirstOrDefault(d => DiskIdentity.Of(d).SameAs(DiskIdentity.Of(disk.Disk)))
+            ?? throw new GizletException(GizletError.DiskChanged, "before confirmation");
+        if (DiskRules.Refusal(now, image.Size) is not null) throw new GizletException(GizletError.ImageTooLarge, $"{image.Size} bytes");
+        if (!await ConfirmEraseAsync(disk with { Disk = now }, keepData: false)) throw new OperationCanceledException(S.NothingWritten);
+        var identity = DiskIdentity.Of(now);
+        var after = (await FlashSession.CardsAsync()).FirstOrDefault(d => d.Number == now.Number);
+        if (after is null || !DiskIdentity.Of(after).SameAs(identity))
+        {
+            Show(InfoBarSeverity.Warning, S.CardChanged);
+            return;
+        }
+        App.Log($"Flash: confirmed disk {identity.Number}, image size {image.Size} bytes.");
+        await Launcher.Flash.WriteAsync(identity, image, keepData: false, flashEvent => DispatcherQueue.TryEnqueue(() =>
+        {
+            double? fraction = flashEvent.Total > 0 ? (double)flashEvent.Done / flashEvent.Total : null;
+            switch (flashEvent.Stage)
+            {
+                case FlashStage.Checking: Report(S.StageChecking, fraction); break;
+                case FlashStage.Writing: Report($"{S.StageWriting} {S.Size(flashEvent.Done)} / {S.Size(flashEvent.Total)}", fraction); break;
+                case FlashStage.Verifying: Report($"{S.StageVerifying} {S.Size(flashEvent.Done)} / {S.Size(flashEvent.Total)}", fraction); break;
+            }
+        }), () => DispatcherQueue.TryEnqueue(() => Report(S.AskingPermission, null)), token);
+        App.Log("Flash: card written and verified.");
+        Show(InfoBarSeverity.Success, S.FlashDone);
+        view = View.Pick;
     }
 
     /// <summary>Names the card, warns about large and stock cards, and asks for its name typed out.</summary>
