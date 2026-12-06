@@ -17,6 +17,9 @@ sealed record CardDisk(DiskInfo Disk, BootInfo Boot)
     public string Title => $"{Name} · {S.Size(Disk.Size)}";
 
     public bool SameCard(CardDisk other) => DiskIdentity.Of(Disk).SameAs(DiskIdentity.Of(other.Disk));
+
+    /// <summary>The same reader and card, whatever Windows tells of its volumes now (<see cref="DiskIdentity.SameMedia"/>).</summary>
+    public bool SameMedia(CardDisk other) => DiskIdentity.Of(Disk).SameMedia(DiskIdentity.Of(other.Disk));
 }
 
 /// <summary>An open card: gizlet-card's protocol through the helper, until disposed.</summary>

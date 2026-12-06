@@ -248,6 +248,26 @@ public class CardTests
     }
 
     [Fact]
+    public void AnOpenCardIsFollowedByItsReaderAndMedia()
+    {
+        var disk = new DiskInfo
+        {
+            Number = 3, DevicePath = @"\\?\usbstor#disk&ven_sandisk#1", Size = 32_000_000_000, Bus = DiskBus.Usb, Vendor = "SanDisk", Product = "SD Card",
+            Serial = "1", MediaChangeCount = 4, ArrivedAt = 99,
+            Volumes = [new DiskVolume { GuidPath = @"\\?\Volume{a}\", Label = "GIZLETBOOT", FileSystem = "FAT", Serial = 0x1234 }],
+        };
+        var open = DiskIdentity.Of(disk);
+        // Its volumes locked by the helper, Windows tells no label or serial for them.
+        var locked = DiskIdentity.Of(disk with { Volumes = [new DiskVolume { GuidPath = @"\\?\Volume{a}\" }] });
+        Assert.False(open.SameAs(locked));
+        Assert.True(open.SameMedia(locked));
+        Assert.False(open.SameMedia(DiskIdentity.Of(disk with { MediaChangeCount = 5 })));
+        Assert.False(open.SameMedia(DiskIdentity.Of(disk with { ArrivedAt = 100 })));
+        Assert.False(open.SameMedia(DiskIdentity.Of(disk with { DevicePath = @"\\?\usbstor#disk&ven_sandisk#2" })));
+        Assert.False(open.SameMedia(DiskIdentity.Of(disk with { Number = 4 })));
+    }
+
+    [Fact]
     public void GivesGizletCardTheReadersOwnPath()
     {
         Assert.Equal(@"\\.\usbstor#disk&ven_generic&prod_sd_card&rev_1.00#000000000001&0#{53f56307-b6bf-11d0-94f2-00a0c91efb8b}",
@@ -278,6 +298,41 @@ public class CardTests
         fake.Card.EjectFails = false;
         await fake.Client.EjectAsync();
         Assert.True(fake.Card.Ejected);
+    }
+
+    [Fact]
+    public async Task WritesTheSameCardAgainKeepingWhatIsPending()
+    {
+        using var temp = new TempDirectory();
+        var card = FakeCard.Sample();
+        card.VerifyHostFiles = false;
+        var live = Install("io.gizlet.live", "0.9.1", 41_000_000, favorite: true);
+        var share = Install("io.gizlet.share", "1.0.3", 13_000_000, favorite: true, kind: "service");
+        using (var first = new FakeCard(card))
+        {
+            await first.Client.OpenAsync();
+            var editor = new CardEditor(await first.Client.InfoAsync());
+            editor.Install(new InstallSource(live, temp.Combine("live.gzl"), 50_000_000, "Live"));
+            editor.Uninstall("io.gizlet.hello");
+            editor.Install(new InstallSource(share, temp.Combine("share.gzl"), 20_000_000, "Share"));
+            Assert.True((await first.Client.CheckAsync()).Ok);
+            await first.Client.StageAsync(editor.Stage(editor.Plan("test", DateTimeOffset.UtcNow)));
+            Assert.True((await first.Client.CloseAsync()).Ok);
+            await first.Client.EjectAsync();
+        }
+        using var second = new FakeCard(card);
+        await second.Client.OpenAsync();
+        var again = new CardEditor(await second.Client.InfoAsync());
+        Assert.Equal(Pending.Uninstall, again.PendingFor("io.gizlet.hello"));
+        Assert.Equal(Pending.Install, again.PendingFor("io.gizlet.live"));
+        again.Undo("io.gizlet.hello");
+        Assert.True(again.Changed);
+        Assert.True(again.Space().Fits);
+        Assert.True((await second.Client.CheckAsync()).Ok);
+        await second.Client.StageAsync(again.Stage(again.Plan("test", DateTimeOffset.UtcNow)));
+        Assert.True((await second.Client.CloseAsync()).Ok);
+        await second.Client.EjectAsync();
+        Assert.Equal(2, InboxPlan.Parse(card.Plan!)!.Changes.Count);
     }
 
     [Fact]

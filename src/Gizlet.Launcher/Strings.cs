@@ -393,6 +393,10 @@ static class S
         "这张卡上有等待执行的更改，由更新版本的 Gizlet 应用写入，这个版本的启动器读不懂。请把卡插回掌机开机一次，让掌机完成这些更改，之后就能在这里修改应用。",
         "このカードには、新しいバージョンのGizletアプリが書き込んだ、このランチャーでは読めない変更が待機しています。カードを携帯ゲーム機に入れて一度起動し、変更を実行させてください。その後ここでアプリを変更できます。",
         "這張卡上有等待執行的更改，由更新版本的 Gizlet 應用寫入，這個版本的啟動器讀不懂。請把卡插回掌機開機一次，讓掌機完成這些更改，之後就能在這裡修改應用。");
+    public static string CardBusy => T("A card is being written. This page shows it again when the write has finished.",
+        "正在写卡。写完后这里会再显示它。",
+        "カードに書き込んでいます。書き込みが終わると、ここにもう一度表示されます。",
+        "正在寫卡。寫完後這裡會再顯示它。");
     public static string OnTheCard => T("On the card", "已在卡上", "カード上", "已在卡上");
     public static string NotEjectedAfterWrite => T("Windows could not eject the card: eject it in File Explorer before you take it out.",
         "Windows 无法推出这张卡：请先在文件资源管理器中推出，再拔出卡。",

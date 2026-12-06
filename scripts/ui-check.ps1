@@ -133,6 +133,9 @@ function Wait-Element($process, [string]$id, [int]$seconds = 10) {
         Start-Sleep -Milliseconds 500
     }
     Snap-Screen "missing-$($id -replace '[^A-Za-z0-9-]', '_')"
+    $status = Find-Element $process 'CardStatus'
+    if ($status) { Write-Host "TF card message: $($status.Current.Name) $($status.Current.HelpText)" }
+    Show-Log
     throw "The Launcher has no $id"
 }
 

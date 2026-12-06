@@ -157,10 +157,25 @@ sealed class Launcher : IDisposable
     public void ToggleFavorite(string id)
     {
         var on = !IsFavorite(id);
+        // A Store install starred here is kept with its repository and name, as one starred in the Store,
+        // so it stays a favorite with its handheld package once uninstalled from this PC.
+        var app = Library.Find(id);
+        FavoriteGizlet? stored = on && app?.Origin is { } installed ? new FavoriteGizlet
+        {
+            Repo = installed.Repo,
+            Name = app.Manifest.Name,
+            Names = new Dictionary<string, string>(app.Manifest.Names),
+            Kind = app.Manifest.Kind == "service" ? "service" : "app",
+            Color = app.Manifest.Color,
+            Handheld = true,
+            Channel = installed.UpdateChannel == Core.Store.ReleaseChannel.Dev ? "dev" : "stable",
+        } : null;
         ChangeSettings(s => s with
         {
             Favorites = on ? [.. s.Favorites, id] : s.Favorites.Where(f => f != id).ToList(),
-            StoreFavorites = on ? s.StoreFavorites : s.StoreFavorites.Where(pair => pair.Key != id).ToDictionary(StringComparer.Ordinal),
+            StoreFavorites = !on ? s.StoreFavorites.Where(pair => pair.Key != id).ToDictionary(StringComparer.Ordinal)
+                : stored is null || s.StoreFavorites.ContainsKey(id) ? s.StoreFavorites
+                : new Dictionary<string, FavoriteGizlet>(s.StoreFavorites, StringComparer.Ordinal) { [id] = stored },
         }, rebuild: false);
         if (on && Library.Find(id)?.Origin is { } origin) _ = Handhelds.FetchAsync(id, origin.Repo, Library.Find(id)!.Manifest.Name);
         else if (!on) Handhelds.Forget(id);

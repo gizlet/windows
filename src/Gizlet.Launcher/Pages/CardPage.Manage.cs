@@ -102,6 +102,8 @@ sealed partial class CardPage
         if (info is null || !info.Origins.TryGetValue(package.Id, out var origin)) return null;
         var cached = Launcher.Handhelds.Cache.Find(package.Id);
         if (cached is not null && !string.Equals(cached.Repo, origin.Repo, StringComparison.OrdinalIgnoreCase)) cached = null;
+        // An app on the stable channel never gets a development release, from the Store or from this PC.
+        if (cached is not null && origin.UpdateChannel == ReleaseChannel.Stable && GizletVersion.IsPrerelease(cached.Version)) cached = null;
         if (updates.TryGetValue(package.Id, out var update) && update.Version is { } version)
         {
             return (version, cached is not null && cached.Version == version ? cached : null, update);
@@ -550,10 +552,12 @@ sealed partial class CardPage
         if (offer.Update is not { Package: { } storePackage } update || !fetching.Add(package.Id)) return;
         Build();
         var target = Target;
+        string? file = null;
+        var kept = false;
         try
         {
             var folder = Path.Combine(Launcher.Layout.Downloads, "card");
-            var file = await Launcher.Store.DownloadAsync(storePackage, folder);
+            file = await Launcher.Store.DownloadAsync(storePackage, folder);
             var checkedPackage = await Task.Run(() => HandheldPackage.Read(file, target));
             if (checkedPackage.Id != package.Id) throw new GizletException(GizletError.HandheldBadId, checkedPackage.Id);
             if (card != open || editor is not { } edit) return;
@@ -572,6 +576,9 @@ sealed partial class CardPage
                 Channel = channel,
             };
             edit.Install(new InstallSource(change, file, Math.Max(checkedPackage.UnpackedBytes, checkedPackage.Size), package.NameIn(S.Language)));
+            // Removed once no pending change names it (undone, written, or the card closed).
+            downloads.Add(Path.GetFullPath(file));
+            kept = true;
         }
         catch (Exception e)
         {
@@ -579,6 +586,18 @@ sealed partial class CardPage
         }
         finally
         {
+            // Not used: refused, declined, or its card gone.
+            if (file is not null && !kept)
+            {
+                try
+                {
+                    File.Delete(file);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    App.Log(e);
+                }
+            }
             fetching.Remove(package.Id);
             Build();
         }

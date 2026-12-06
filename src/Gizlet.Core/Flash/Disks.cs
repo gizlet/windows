@@ -87,6 +87,21 @@ public sealed record DiskIdentity
         && MediaChangeCount == other.MediaChangeCount
         && ArrivedAt == other.ArrivedAt
         && Volumes.SequenceEqual(other.Volumes, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The same reader with the same card in it, its volumes aside: for a card the helper has open, whose
+    /// volumes it holds locked and Windows then cannot describe. Opening still needs <see cref="SameAs"/>.
+    /// </summary>
+    public bool SameMedia(DiskIdentity other) =>
+        Number == other.Number
+        && string.Equals(DevicePath, other.DevicePath, StringComparison.OrdinalIgnoreCase)
+        && Size == other.Size
+        && Bus == other.Bus
+        && Vendor == other.Vendor
+        && Product == other.Product
+        && Serial == other.Serial
+        && MediaChangeCount == other.MediaChangeCount
+        && ArrivedAt == other.ArrivedAt;
 }
 
 public static class DiskRules

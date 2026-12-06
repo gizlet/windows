@@ -106,8 +106,30 @@ public sealed class HandheldCache(DataLayout layout)
     }
 
     /// <summary>
+    /// Whether a package file (a full path) is still to be read by a pending card change or a write in
+    /// progress: such a file is kept when a newer one replaces it or its gizlet is unstarred, and removed
+    /// by a later refresh once it is not.
+    /// </summary>
+    public Func<string, bool>? InUse { get; set; }
+
+    bool Used(string file)
+    {
+        if (InUse is not { } check) return false;
+        var package = file.EndsWith(".gzl.json", StringComparison.Ordinal) ? file[..^".json".Length] : file;
+        try
+        {
+            return check(System.IO.Path.GetFullPath(package));
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Moves a downloaded and checked package into the cache as the gizlet's newest, removing the
-    /// one it replaces. The file is moved, not copied.
+    /// one it replaces unless a pending change still reads it (<see cref="InUse"/>). The file is moved,
+    /// not copied.
     /// </summary>
     public CachedPackage Add(string downloaded, CachedPackage package)
     {
@@ -122,7 +144,7 @@ public sealed class HandheldCache(DataLayout layout)
             foreach (var other in Directory.EnumerateFiles(folder))
             {
                 var name = System.IO.Path.GetFileName(other);
-                if (name != package.File && name != package.File + ".json") TryDelete(other);
+                if (name != package.File && name != package.File + ".json" && !Used(other)) TryDelete(other);
             }
             return package with { Path = file };
         }
@@ -135,7 +157,15 @@ public sealed class HandheldCache(DataLayout layout)
         {
             try
             {
-                if (Directory.Exists(Folder(id))) Directory.Delete(Folder(id), recursive: true);
+                var folder = Folder(id);
+                if (!Directory.Exists(folder)) return;
+                var files = Directory.GetFiles(folder);
+                if (!files.Any(Used))
+                {
+                    Directory.Delete(folder, recursive: true);
+                    return;
+                }
+                foreach (var file in files.Where(file => !Used(file))) TryDelete(file);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {

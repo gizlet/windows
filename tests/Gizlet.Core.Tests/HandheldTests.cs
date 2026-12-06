@@ -144,6 +144,34 @@ public class HandheldTests
         Assert.Empty(cache.List());
     }
 
+    [Fact]
+    public void KeepsPackagesAPendingChangeStillReads()
+    {
+        using var temp = new TempDirectory();
+        var cache = new HandheldCache(new DataLayout(temp.Path));
+        var first = cache.Download("io.gizlet.live");
+        File.WriteAllBytes(first, [1, 2, 3]);
+        var chosen = cache.Add(first, Cached("io.gizlet.live", "0.9.0"));
+        var pending = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Path.GetFullPath(chosen.Path) };
+        cache.InUse = pending.Contains;
+        // A newer one arrives while 0.9.0 waits to be written: both stay, the newer is found.
+        var second = cache.Download("io.gizlet.live");
+        File.WriteAllBytes(second, [4, 5, 6]);
+        cache.Add(second, Cached("io.gizlet.live", "0.9.1"));
+        Assert.True(File.Exists(chosen.Path));
+        Assert.True(File.Exists(chosen.Path + ".json"));
+        Assert.Equal("0.9.1", cache.Find("io.gizlet.live")!.Version);
+        // Unstarred meanwhile: only what is not in use goes.
+        cache.Remove("io.gizlet.live");
+        Assert.True(File.Exists(chosen.Path));
+        Assert.Equal(["0.9.0"], cache.List().Select(p => p.Version));
+        // Written: the next refresh removes it.
+        pending.Clear();
+        cache.Prune([]);
+        Assert.Empty(cache.List());
+        Assert.False(File.Exists(chosen.Path));
+    }
+
     sealed class Server(Func<Uri, HttpResponseMessage?> answer) : HttpMessageHandler
     {
         public List<Uri> Asked { get; } = [];

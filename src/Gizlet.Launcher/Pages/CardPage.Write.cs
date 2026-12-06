@@ -11,11 +11,12 @@ namespace Gizlet.Launcher.Pages;
 /// <summary>Writing: the steps shown while changes or an image go onto a card, and the result.</summary>
 sealed partial class CardPage
 {
-    readonly StackPanel writingPanel = new() { Spacing = 16 };
-    readonly StackPanel stepList = new() { Spacing = 10 };
-    readonly ProgressBar stepBar = new() { Maximum = 100 };
-    readonly TextBlock stepDetail = Ui.Secondary("");
-    readonly TextBlock writingTitle = Ui.Strong("");
+    // Made new by each write (BeginSteps): an element has one parent, and nothing is carried over.
+    StackPanel writingPanel = new() { Spacing = 16 };
+    StackPanel stepList = new() { Spacing = 10 };
+    ProgressBar stepBar = new() { Maximum = 100 };
+    TextBlock stepDetail = Ui.Secondary("");
+    TextBlock writingTitle = Ui.Strong("");
     List<string> steps = [];
     int stepAt;
     string doneTitle = "";
@@ -27,18 +28,17 @@ sealed partial class CardPage
     {
         steps = names;
         stepAt = 0;
-        writingTitle.Text = title;
-        stepDetail.Text = "";
-        stepBar.IsIndeterminate = true;
+        writingPanel = new StackPanel { Spacing = 16 };
+        stepList = new StackPanel { Spacing = 10 };
+        stepBar = new ProgressBar { Maximum = 100, IsIndeterminate = true };
+        stepDetail = Ui.Secondary("");
+        writingTitle = Ui.Strong(title);
         var stop = Ui.Button(S.Stop, () =>
         {
             running?.Cancel();
             if (card is not null) _ = card.Client.AbortAsync();
         });
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(stop, "CardStop");
-        writingPanel.Children.Clear();
-        // Kept across writes, so still in the last write's card: an element has one parent.
-        foreach (var kept in new FrameworkElement[] { writingTitle, stepList, stepBar, stepDetail }) Detach(kept);
         writingPanel.Children.Add(Ui.Card(Ui.Stack(12, writingTitle, stepList, stepBar, stepDetail)));
         writingPanel.Children.Add(WithHint(stop, S.WritingHint));
         PaintSteps();

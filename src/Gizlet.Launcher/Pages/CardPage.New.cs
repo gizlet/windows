@@ -225,6 +225,8 @@ sealed partial class CardPage
         try
         {
             var chosen = shipFavorites ? ShipChoices().Where(c => c.Package is not null && shipped.Contains(c.Id)).Select(c => c.Package!).ToList() : [];
+            // Kept in the handheld cache while this write reads them.
+            erasing = chosen.Select(p => p.Path).ToList();
             status.IsOpen = false;
             timer.Stop();
             Build();
@@ -316,6 +318,7 @@ sealed partial class CardPage
         {
             EndReport();
             Launcher.Flash.CardWriting = false;
+            erasing = [];
             running.Dispose();
             running = null;
             disks = [];

@@ -21,7 +21,7 @@ namespace Gizlet.Launcher.Pages;
 /// </summary>
 sealed partial class CardPage : LauncherPage
 {
-    enum View { Pick, Manage, Writing, Done, New }
+    enum View { Pick, Manage, Writing, Done, New, Busy }
 
     readonly ICardSource source;
     readonly ContentControl body = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
@@ -43,7 +43,13 @@ sealed partial class CardPage : LauncherPage
     /// reported, or else the board chosen for this card. Never another board's image.
     /// </summary>
     (string Board, CardImage Image)? ImageFor(CardDisk disk) =>
-        Launcher.Flash.ImageFor(disk.Boot.MachineModel, chosenBoard is { } chosen && chosen.Card.SameCard(disk) ? chosen.Board : null);
+        Launcher.Flash.ImageFor(disk.Boot.MachineModel, chosenBoard is { } chosen && chosen.Card.SameMedia(disk) ? chosen.Board : null);
+
+    /// <summary>Package files a pending change or a write still reads, for the handheld cache to keep; set in <see cref="Build"/>.</summary>
+    volatile HashSet<string> inUse = new(StringComparer.OrdinalIgnoreCase);
+    IReadOnlyList<string> erasing = [];
+    /// <summary>Updates downloaded for the open card: removed once no pending change names them.</summary>
+    readonly HashSet<string> downloads = new(StringComparer.OrdinalIgnoreCase);
 
     public CardPage(Services.Launcher launcher) : base(launcher)
     {
@@ -61,17 +67,81 @@ sealed partial class CardPage : LauncherPage
         timer = DispatcherQueue.CreateTimer();
         timer.Interval = TimeSpan.FromSeconds(2);
         timer.IsRepeating = true;
-        timer.Tick += (_, _) => _ = ListAsync();
-        InitNew();
-        // A card opened before the page was built again (another language or theme) stays open.
-        if (launcher.Flash.Card is { } open)
+        timer.Tick += (_, _) =>
         {
+            if (view == View.Busy)
+            {
+                if (!Launcher.Flash.Busy) Attach();
+                return;
+            }
+            _ = ListAsync();
+        };
+        InitNew();
+        launcher.Handhelds.Cache.InUse = path => inUse.Contains(path);
+        // Updates downloaded by an earlier page or run, which no change names any more.
+        if (!launcher.Flash.Busy) ClearDownloads();
+        // A write that the page before this one (another language, theme or profile) is still doing: this
+        // page waits for it, and does nothing to the card meanwhile.
+        if (launcher.Flash.Busy) view = View.Busy;
+        else if (launcher.Flash.Card is { } open)
+        {
+            // A card opened before the page was built again stays open.
             card = open;
             openState = open.State;
             view = View.Manage;
             Watch(open);
         }
         Build();
+    }
+
+    /// <summary>After the earlier page's write: its card, if it left one open, or the list.</summary>
+    void Attach()
+    {
+        if (Launcher.Flash.Card is { } open && !open.Client.IsClosed)
+        {
+            card = open;
+            openState = open.State;
+            view = View.Manage;
+            Watch(open);
+            _ = ReloadAsync();
+        }
+        else
+        {
+            view = View.Pick;
+            _ = ListAsync(force: true);
+        }
+        Build();
+    }
+
+    void ClearDownloads()
+    {
+        var folder = Path.Combine(Launcher.Layout.Downloads, "card");
+        try
+        {
+            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            App.Log(e);
+        }
+    }
+
+    /// <summary>Removes downloaded updates no pending change names.</summary>
+    void SweepDownloads()
+    {
+        if (running is not null) return;
+        foreach (var file in downloads.Where(file => !inUse.Contains(file)).ToList())
+        {
+            downloads.Remove(file);
+            try
+            {
+                File.Delete(file);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                App.Log(e);
+            }
+        }
     }
 
     OpenCard? Card => card;
@@ -132,12 +202,15 @@ sealed partial class CardPage : LauncherPage
 
     void Build()
     {
+        inUse = new HashSet<string>((editor?.Installs.Select(i => i.Path) ?? []).Concat(erasing).OfType<string>().Select(Path.GetFullPath), StringComparer.OrdinalIgnoreCase);
+        SweepDownloads();
         body.Content = view switch
         {
             View.Manage when card is not null => BuildManage(),
             View.Writing => writingPanel,
             View.Done => BuildDone(),
             View.New => BuildNew(),
+            View.Busy => Ui.Card(Ui.Row(12, new ProgressRing { IsActive = true, Width = 20, Height = 20 }, Ui.Text(S.CardBusy)), 20),
             _ => BuildPick(),
         };
     }
@@ -179,8 +252,10 @@ sealed partial class CardPage : LauncherPage
             var same = found.Count == disks.Count && found.Zip(disks).All(p => p.First.SameCard(p.Second) && p.First.Disk.VolumeNames == p.Second.Disk.VolumeNames);
             if (same && !force) return;
             disks = found;
-            selected = (selected is null ? null : disks.FirstOrDefault(d => d.SameCard(selected))) ?? (disks.Count > 0 ? disks[0] : null);
-            if (card is not null && !disks.Any(d => d.SameCard(card.Disk)) && running is null)
+            selected = (selected is null ? null : disks.FirstOrDefault(d => d.SameCard(selected)) ?? disks.FirstOrDefault(d => d.SameMedia(selected))) ?? (disks.Count > 0 ? disks[0] : null);
+            // The open card's volumes are locked by the helper, so Windows no longer describes them: it is
+            // followed by its reader and media, as the helper itself does.
+            if (card is not null && !disks.Any(d => d.SameMedia(card.Disk)) && running is null)
             {
                 CloseCard(S.CardError(new CardToolException(CardToolException.DiskChanged, "")));
                 return;
