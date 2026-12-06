@@ -24,6 +24,8 @@ sealed class OpenCard(CardDisk disk, CardClient client, Action close) : IDisposa
 {
     public CardDisk Disk { get; set; } = disk;
     public CardClient Client { get; } = client;
+    /// <summary>What <c>open</c> said about the data filesystem.</summary>
+    public CardOpenState? State { get; set; }
 
     /// <summary>The helper said the card was taken out, put back or swapped.</summary>
     public event EventHandler? DiskChanged;
@@ -49,13 +51,22 @@ interface ICardSource
 /// <summary>The card readers of this PC, opened through the elevated helper.</summary>
 sealed class ReaderCards : ICardSource
 {
+    /// <summary>Boot partitions read already, by volume, serial and media change count: the list is read every two seconds.</summary>
+    readonly Dictionary<string, BootInfo> boots = new(StringComparer.OrdinalIgnoreCase);
+
     public async Task<IReadOnlyList<CardDisk>> ListAsync()
     {
         var disks = await FlashSession.CardsAsync();
         return await Task.Run<IReadOnlyList<CardDisk>>(() => disks.Select(disk =>
         {
             var boot = disk.Volumes.FirstOrDefault(v => string.Equals(v.Label, "GIZLETBOOT", StringComparison.OrdinalIgnoreCase));
-            return new CardDisk(disk, boot is null ? BootInfo.Unknown : BootInfo.Read(boot.MountPoint ?? boot.GuidPath));
+            if (boot is null) return new CardDisk(disk, BootInfo.Unknown);
+            var key = $"{boot.GuidPath}|{boot.Serial}|{disk.MediaChangeCount}|{disk.ArrivedAt}";
+            lock (boots)
+            {
+                if (!boots.TryGetValue(key, out var info)) boots[key] = info = BootInfo.Read(boot.MountPoint ?? boot.GuidPath);
+                return new CardDisk(disk, info);
+            }
         }).ToList());
     }
 

@@ -321,7 +321,7 @@ sealed class FlashSession
             asking();
             try
             {
-                process = Process.Start(new ProcessStartInfo(helper) { UseShellExecute = true, Verb = "runas", ArgumentList = { Core.Card.CardHelperRequest.Argument, request.Encode() } })
+                process = Process.Start(new ProcessStartInfo(helper, $"{Core.Card.CardHelperRequest.Argument} {request.Encode()}") { UseShellExecute = true, Verb = "runas" })
                     ?? throw new GizletException(GizletError.DiskWriteFailed, "helper did not start");
             }
             catch (Win32Exception e) when (e.NativeErrorCode == ErrorCancelled)

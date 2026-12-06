@@ -51,10 +51,13 @@ sealed partial class CardPage : LauncherPage
         timer.IsRepeating = true;
         timer.Tick += (_, _) => _ = ListAsync();
         InitNew();
+        // A card opened before the page was built again (another language or theme) stays open.
         if (launcher.Flash.Card is { } open)
         {
             card = open;
+            openState = open.State;
             view = View.Manage;
+            Watch(open);
         }
         Build();
     }
@@ -285,15 +288,8 @@ sealed partial class CardPage : LauncherPage
             var open = await source.OpenAsync(disk, () => DispatcherQueue.TryEnqueue(() => Report(S.AskingCardPermission, null)), running.Token);
             card = open;
             Launcher.Flash.Card = open;
-            open.DiskChanged += (_, _) => DispatcherQueue.TryEnqueue(() =>
-            {
-                if (card == open && running is null) CloseCard(S.CardError(new CardToolException(CardToolException.DiskChanged, "")));
-            });
-            _ = open.Client.Ended.ContinueWith(_ => DispatcherQueue.TryEnqueue(() =>
-            {
-                if (card == open && running is null) CloseCard(S.CardError(new CardToolException(CardToolException.Closed, "")));
-            }), TaskScheduler.Default);
-            openState = await open.Client.OpenAsync(running.Token);
+            Watch(open);
+            openState = open.State = await open.Client.OpenAsync(running.Token);
             App.Log($"Card: data partition {openState.State}, {(openState.Writable ? "writable" : "read-only")}.");
             await LoadAsync(open);
             view = View.Manage;
@@ -313,6 +309,19 @@ sealed partial class CardPage : LauncherPage
             Build();
         }
         if (then is not null && card is not null) await then();
+    }
+
+    /// <summary>Back to the card list when the card is taken out or the helper goes.</summary>
+    void Watch(OpenCard open)
+    {
+        open.DiskChanged += (_, _) => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (card == open && running is null) CloseCard(S.CardError(new CardToolException(CardToolException.DiskChanged, "")));
+        });
+        _ = open.Client.Ended.ContinueWith(_ => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (card == open && running is null) CloseCard(S.CardError(new CardToolException(CardToolException.Closed, "")));
+        }), TaskScheduler.Default);
     }
 
     /// <summary>Ends the open card: the helper exits, and gizlet-card marks the filesystem valid again.</summary>

@@ -21,8 +21,8 @@ public sealed class UserFiles : IDisposable
     UserFiles(SafeAccessTokenHandle token) => this.token = token;
 
     /// <summary>
-    /// The token of the process that serves <paramref name="pipe"/>, the Launcher, which must run
-    /// as the same user as this process.
+    /// The token of the process that serves <paramref name="pipe"/>: the Launcher, unelevated, as the
+    /// signed-in user (who may not be the administrator who approved UAC).
     /// </summary>
     public static UserFiles ForPipeServer(SafeHandle pipe)
     {
@@ -41,15 +41,7 @@ public sealed class UserFiles : IDisposable
             {
                 if (!Native.DuplicateTokenEx(primary, Native.TokenImpersonate | Native.TokenQuery, 0, Native.SecurityImpersonation, Native.TokenTypeImpersonation, out var duplicate))
                     throw new Win32Exception(Marshal.GetLastPInvokeError());
-                var token = new SafeAccessTokenHandle(duplicate);
-                using var identity = new WindowsIdentity(token.DangerousGetHandle());
-                using var self = WindowsIdentity.GetCurrent();
-                if (identity.User is null || identity.User != self.User)
-                {
-                    token.Dispose();
-                    throw new UnauthorizedAccessException("the Launcher runs as another user");
-                }
-                return new UserFiles(token);
+                return new UserFiles(new SafeAccessTokenHandle(duplicate));
             }
             finally
             {

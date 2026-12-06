@@ -250,7 +250,7 @@ sealed partial class CardPage
             await open.Client.WriteImageAsync(image, StepProgress(), token);
             StepTo(1);
             open.Disk = open.Disk with { Boot = open.Disk.Boot with { Features = await Task.Run(() => { using var stream = File.OpenRead(image.Path); return BootInfo.ImageFeatures(stream); }, CancellationToken.None) } };
-            openState = await open.Client.OpenAsync(CancellationToken.None);
+            openState = open.State = await open.Client.OpenAsync(CancellationToken.None);
             var fresh = await open.Client.InfoAsync(CancellationToken.None);
             var check = await open.Client.CheckAsync(CancellationToken.None);
             if (!check.Ok) throw new CardToolException(CardToolException.FsErrors, string.Join("; ", check.Problems));

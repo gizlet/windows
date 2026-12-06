@@ -130,6 +130,11 @@ sealed class Handhelds(Launcher launcher)
         {
             states[id] = (Status.NoPackage, null);
         }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or GizletException { Error: GizletError.StoreUnavailable })
+        {
+            // Offline: not downloaded yet, and tried again at the next start or visit of the TF card page.
+            states.Remove(id);
+        }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             states.Remove(id);

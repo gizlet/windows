@@ -191,7 +191,7 @@ sealed partial class CardPage
             {
                 var name = failed.Op == PlanChange.System ? $"{S.BoardName("")} {failed.Tag}" : $"{NameOf(failed.Id)} {failed.Version}".TrimEnd();
                 var when = results.Finished ?? results.Started;
-                lines.Children.Add(Ui.Secondary($"{name}：{S.ResultCode(failed.Code)}" + (when is { } at ? $" · {S.RanAt(at)}" : "")));
+                lines.Children.Add(Ui.Secondary(S.Reason(name, S.ResultCode(failed.Code)) + (when is { } at ? $" · {S.RanAt(at)}" : "")));
             }
             var row = new Grid { ColumnSpacing = 12 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });

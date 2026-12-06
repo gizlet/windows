@@ -360,6 +360,7 @@ static class S
         return T("Last changes: ", "上次的更改：", "前回の変更：", "上次的更改：") + string.Join(T(", ", "，", "、", "，"), parts);
     }
     public static string ChangesWaiting => T("Last changes: waiting for the handheld to start", "上次的更改：等掌机开机后执行", "前回の変更：携帯ゲーム機の起動待ち", "上次的更改：等掌機開機後執行");
+    public static string Reason(string what, string why) => T($"{what}: {why}", $"{what}：{why}", $"{what}：{why}", $"{what}：{why}");
     public static string FailedCount(int n) => T($"{n} failed", $"{n} 个失败", $"{n}件失敗", $"{n} 個失敗");
     public static string RanAt(DateTimeOffset when) => T($"made when it started on {Day(when)}", $"{Day(when)}开机时执行", $"{Day(when)}の起動時に実行", $"{Day(when)}開機時執行");
     public static string ResultCode(string? code) => code switch
