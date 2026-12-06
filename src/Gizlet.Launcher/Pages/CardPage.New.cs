@@ -177,7 +177,7 @@ sealed partial class CardPage
         var write = Ui.Button(S.WriteCard, () => _ = EraseAsync(), "\uE88E");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(write, "CardEraseWrite");
         write.IsEnabled = running is null && selected is not null && (Official ? cachedChoice.SelectedItem is not null : localImage is not null);
-        panel.Children.Add(Ui.Row(12, write, Ui.Secondary(S.NewCardHint, "BodyTextBlockStyle")));
+        panel.Children.Add(WithHint(write, S.NewCardHint));
         UpdateImage();
         return panel;
     }

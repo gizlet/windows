@@ -38,11 +38,26 @@ sealed partial class CardPage
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(stop, "CardStop");
         writingPanel.Children.Clear();
         writingPanel.Children.Add(Ui.Card(Ui.Stack(12, writingTitle, stepList, stepBar, stepDetail)));
-        writingPanel.Children.Add(Ui.Row(12, stop, Ui.Secondary(S.WritingHint, "BodyTextBlockStyle")));
+        writingPanel.Children.Add(WithHint(stop, S.WritingHint));
         PaintSteps();
         status.IsOpen = false;
         view = View.Writing;
         Build();
+    }
+
+    /// <summary>A button with a note beside it that wraps.</summary>
+    internal static Grid WithHint(FrameworkElement button, string hint)
+    {
+        var grid = new Grid { ColumnSpacing = 12 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        button.VerticalAlignment = VerticalAlignment.Center;
+        grid.Children.Add(button);
+        var text = Ui.Secondary(hint, "BodyTextBlockStyle");
+        text.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(text, 1);
+        grid.Children.Add(text);
+        return grid;
     }
 
     void StepTo(int index)
