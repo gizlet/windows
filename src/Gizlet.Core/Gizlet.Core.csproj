@@ -12,4 +12,16 @@
   <ItemGroup>
     <PackageReference Include="BouncyCastle.Cryptography" />
   </ItemGroup>
+  <!-- The gizlet-card pin from Directory.Build.props, as constants the Launcher and the helper check. -->
+  <Target Name="GizletCardPin" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <GizletCardPinFile>$(IntermediateOutputPath)CardToolPin.g.cs</GizletCardPinFile>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(GizletCardPinFile)" Overwrite="true" WriteOnlyWhenDifferent="true"
+      Lines="// Generated from Directory.Build.props.;namespace Gizlet.Core.Card%3B;public static partial class CardTool;{;    /// &lt;summary&gt;The gizlet/card-tool release shipped.&lt;/summary&gt;;    public const string Version = &quot;$(GizletCardVersion)&quot;%3B;    /// &lt;summary&gt;The SHA-256 of gizlet-card-windows-x64.exe, shipped as gizlet-card.exe.&lt;/summary&gt;;    public const string Sha256 = &quot;$(GizletCardSha256)&quot;%3B;}" />
+    <ItemGroup>
+      <Compile Include="$(GizletCardPinFile)" />
+      <FileWrites Include="$(GizletCardPinFile)" />
+    </ItemGroup>
+  </Target>
 </Project>

@@ -1,0 +1,563 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Gizlet.Core;
+using Gizlet.Core.Card;
+using Gizlet.Core.Flash;
+using Gizlet.Windows;
+
+namespace Gizlet.FlashHelper;
+
+/// <summary>
+/// Card mode: one UAC prompt opens a Gizlet OS card for the TF card page until it is ejected. The
+/// helper identifies the disk again as for a write, copies gizlet-card.exe into a folder only
+/// administrators can write and runs it only when its SHA-256 is the one pinned at build time
+/// (<see cref="CardTool.Sha256"/>), as <c>gizlet-card serve --device \\.\PhysicalDriveN --offset
+/// &lt;partition 3&gt;</c>, the offset read from the card's own partition table. Requests from the
+/// Launcher are checked (<see cref="CardRelay"/>) and relayed over the same named pipe as writes;
+/// paths on this PC are read and written as the signed-in user, never as administrator. A card
+/// taken out, put back or swapped stops gizlet-card at once. The same helper writes a system
+/// update or a whole image (<c>system</c>, <c>write</c>) before the inbox is staged.
+/// </summary>
+static class CardMode
+{
+    static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
+
+    public static int Run(string encoded)
+    {
+        CardHelperRequest request;
+        try
+        {
+            request = CardHelperRequest.Decode(encoded);
+        }
+        catch (Exception e) when (e is FormatException or JsonException)
+        {
+            return 2;
+        }
+        using var pipe = FlashPipe.OpenClient(request.Pipe);
+        try
+        {
+            pipe.Connect(10_000);
+        }
+        catch (Exception e) when (e is TimeoutException or IOException or UnauthorizedAccessException)
+        {
+            return 3;
+        }
+        var output = new Lines(new StreamWriter(pipe, Utf8NoBom, 4096, leaveOpen: true) { AutoFlush = true, NewLine = "\n" });
+        CardHost host;
+        try
+        {
+            host = CardHost.Start(request, pipe, output);
+        }
+        catch (GizletException e)
+        {
+            output.Send(CardRelay.Event("failed", e.Detail, e.Error));
+            return 1;
+        }
+        catch (Exception e)
+        {
+            output.Send(CardRelay.Event("failed", e.Message, GizletError.DiskNotEligible));
+            return 1;
+        }
+        using (host)
+        {
+            output.Send(CardRelay.Event("ready"));
+            using var input = new StreamReader(pipe, Utf8NoBom, false, 4096, leaveOpen: true);
+            host.Serve(input);
+        }
+        return 0;
+    }
+}
+
+/// <summary>Lines to the Launcher, from any thread; a closed pipe only ends them.</summary>
+sealed class Lines(StreamWriter writer)
+{
+    readonly Lock gate = new();
+
+    public void Send(string line)
+    {
+        lock (gate)
+        {
+            try
+            {
+                writer.WriteLine(line);
+            }
+            catch (Exception e) when (e is IOException or ObjectDisposedException)
+            {
+            }
+        }
+    }
+}
+
+sealed class CardHost : IDisposable
+{
+    readonly Lines output;
+    readonly UserFiles user;
+    readonly AdminFolder folder;
+    readonly RawDisk disk;
+    readonly string tool;
+    readonly Lock gate = new();
+    readonly Timer watchdog;
+    readonly StringBuilder errors = new();
+    DiskIdentity confirmed;
+    Process? process;
+    CancellationTokenSource? imageWrite;
+    volatile bool diskChanged;
+
+    CardHost(DiskIdentity confirmed, Lines output, UserFiles user, AdminFolder folder, RawDisk disk, string tool)
+    {
+        this.confirmed = confirmed;
+        this.output = output;
+        this.user = user;
+        this.folder = folder;
+        this.disk = disk;
+        this.tool = tool;
+        watchdog = new Timer(_ => Watch(), null, 1000, 1000);
+    }
+
+    public static CardHost Start(CardHelperRequest request, NamedPipeClientStream pipe, Lines output)
+    {
+        var user = UserFiles.ForPipeServer(pipe.SafePipeHandle);
+        RawDisk? disk = null;
+        AdminFolder? folder = null;
+        try
+        {
+            // The same rules as a write: the confirmed card, a USB, SD or MMC reader's, holding no system volume.
+            var info = ImageWrite.Identify(request.Disk, [AppContext.BaseDirectory], 0);
+            disk = RawDisk.Open(request.Disk.DevicePath);
+            ImageWrite.CheckOpenDisk(disk, request.Disk, info);
+            folder = AdminFolder.Create();
+            var tool = Path.Combine(folder.Path, CardTool.FileName);
+            var shipped = Path.Combine(AppContext.BaseDirectory, CardTool.FileName);
+            if (!CardTool.Pinned || !File.Exists(shipped)) throw new GizletException(GizletError.CardToolMissing, "gizlet-card is not shipped with this build");
+            File.Copy(shipped, tool);
+            // The copy, which nobody but administrators can change, is what is checked and run.
+            using (var check = new FileStream(tool, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                if (!CardTool.Allows(Convert.ToHexStringLower(SHA256.HashData(check)))) throw new GizletException(GizletError.CardToolMissing, "gizlet-card is not the pinned build");
+            }
+            return new CardHost(request.Disk, output, user, folder, disk, tool);
+        }
+        catch
+        {
+            disk?.Dispose();
+            folder?.Dispose();
+            user.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Answers the Launcher's requests, one at a time, until the pipe closes.</summary>
+    public void Serve(StreamReader input)
+    {
+        using var queue = new BlockingCollection<string>();
+        var reader = new Thread(() =>
+        {
+            try
+            {
+                while (input.ReadLine() is { } line)
+                {
+                    // Stopping cannot wait for the request it stops.
+                    if (line.Contains("\"abort\"", StringComparison.Ordinal) && IsAbort(line)) Abort();
+                    else queue.Add(line);
+                }
+            }
+            catch (Exception e) when (e is IOException or ObjectDisposedException)
+            {
+            }
+            finally
+            {
+                queue.CompleteAdding();
+            }
+        }) { IsBackground = true };
+        reader.Start();
+        foreach (var line in queue.GetConsumingEnumerable()) Handle(line);
+        StopTool();
+    }
+
+    static bool IsAbort(string line)
+    {
+        try
+        {
+            return CardRelay.Parse(line).Op == "abort";
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
+
+    void Abort()
+    {
+        lock (gate)
+        {
+            imageWrite?.Cancel();
+            Kill();
+        }
+    }
+
+    void Handle(string line)
+    {
+        CardRelay.Request request;
+        try
+        {
+            request = CardRelay.Parse(line);
+        }
+        catch (FormatException e)
+        {
+            output.Send(CardRelay.Error(0, CardToolException.Invalid, e.Message));
+            return;
+        }
+        if (diskChanged)
+        {
+            output.Send(CardRelay.Error(request.Id, CardToolException.DiskChanged, "the card was taken out or changed"));
+            return;
+        }
+        try
+        {
+            if (request.ForTool) Relay(request);
+            else Helper(request);
+        }
+        catch (CardToolException e)
+        {
+            output.Send(CardRelay.Error(request.Id, e.Code, e.Message));
+        }
+        catch (GizletException e)
+        {
+            output.Send(CardRelay.Error(request.Id, CardToolException.Write, e.Detail, e.Error));
+        }
+        catch (OperationCanceledException)
+        {
+            output.Send(CardRelay.Error(request.Id, CardToolException.Interrupted, "stopped"));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception or ArgumentException)
+        {
+            output.Send(CardRelay.Error(request.Id, diskChanged ? CardToolException.DiskChanged : CardToolException.Io, e.Message));
+        }
+    }
+
+    /// <summary>A gizlet-card request, with every path on this PC swapped for a copy made as the user.</summary>
+    void Relay(CardRelay.Request request)
+    {
+        var body = (JsonObject)request.Body.DeepClone();
+        var copies = new List<string>();
+        string? exportFrom = null, exportTo = null;
+        IReadOnlyList<string> skipped = [];
+        try
+        {
+            switch (request.Op)
+            {
+                case "put":
+                {
+                    var source = request.Text("src")!;
+                    var staged = folder.NewPath(Path.GetFileName(source.TrimEnd('\\')));
+                    copies.Add(Path.GetDirectoryName(staged)!);
+                    Directory.CreateDirectory(Path.GetDirectoryName(staged)!);
+                    var copied = user.CopyIn(source, staged, done => output.Send(CardRelay.Progress(request.Id, done, 0, "preparing")));
+                    skipped = copied.Skipped;
+                    body["src"] = staged;
+                    break;
+                }
+                case "get":
+                {
+                    exportTo = request.Text("dest")!;
+                    var target = exportTo;
+                    if (user.AsUser(() => File.Exists(target) || Directory.Exists(target))) throw new CardToolException(CardToolException.Exists, $"{target} exists");
+                    exportFrom = folder.NewPath(Path.GetFileName(exportTo));
+                    copies.Add(Path.GetDirectoryName(exportFrom)!);
+                    Directory.CreateDirectory(Path.GetDirectoryName(exportFrom)!);
+                    body["dest"] = exportFrom;
+                    break;
+                }
+                case "stage":
+                {
+                    foreach (var file in body["files"]!.AsArray().OfType<JsonObject>())
+                    {
+                        var staged = folder.NewPath(Nodes.Text(file["name"])!);
+                        copies.Add(Path.GetDirectoryName(staged)!);
+                        Directory.CreateDirectory(Path.GetDirectoryName(staged)!);
+                        try
+                        {
+                            user.CopyInChecked(Nodes.Text(file["src"])!, staged, Nodes.Number(file["size"])!.Value, Nodes.Text(file["sha256"])!);
+                        }
+                        catch (InvalidDataException e)
+                        {
+                            throw new CardToolException(CardToolException.Checksum, e.Message);
+                        }
+                        file["src"] = staged;
+                    }
+                    foreach (var dir in body["dirs"]!.AsArray().OfType<JsonObject>())
+                    {
+                        var staged = folder.NewPath(Nodes.Text(dir["name"])!);
+                        copies.Add(Path.GetDirectoryName(staged)!);
+                        Directory.CreateDirectory(Path.GetDirectoryName(staged)!);
+                        user.CopyIn(Nodes.Text(dir["src"])!, staged);
+                        dir["src"] = staged;
+                    }
+                    break;
+                }
+            }
+            var answer = Exchange(request.Id, body);
+            if (answer["ok"] is JsonValue ok && ok.TryGetValue<bool>(out var success) && success)
+            {
+                if (exportFrom is not null && exportTo is not null && (File.Exists(exportFrom) || Directory.Exists(exportFrom)))
+                {
+                    user.CopyOut(exportFrom, exportTo, done => output.Send(CardRelay.Progress(request.Id, done, 0, "copying")));
+                }
+                // Links the copy as the user left out are skipped as gizlet-card skips them.
+                if (skipped.Count > 0 && answer["result"] is JsonObject result)
+                {
+                    if (result["skipped"] is not JsonArray list)
+                    {
+                        list = [];
+                        result["skipped"] = list;
+                    }
+                    foreach (var path in skipped) list.Add((JsonNode)new JsonObject { ["path"] = path, ["reason"] = "link" });
+                }
+            }
+            output.Send(answer.ToJsonString());
+            if (request.Op == "close") StopTool();
+        }
+        finally
+        {
+            foreach (var copy in copies) TryDelete(copy);
+        }
+    }
+
+    /// <summary>Sends one request to gizlet-card and relays its progress; returns its result line.</summary>
+    JsonObject Exchange(long id, JsonObject body)
+    {
+        var running = EnsureTool();
+        running.StandardInput.WriteLine(body.ToJsonString());
+        running.StandardInput.Flush();
+        while (running.StandardOutput.ReadLine() is { } line)
+        {
+            JsonObject? message;
+            try
+            {
+                message = JsonNode.Parse(line) as JsonObject;
+            }
+            catch (JsonException)
+            {
+                continue;
+            }
+            if (message is null || Nodes.Number(message["id"]) != id) continue;
+            if (message["progress"] is JsonObject) output.Send(message.ToJsonString());
+            else if (message["ok"] is not null) return message;
+        }
+        Kill();
+        string detail;
+        lock (errors) detail = errors.ToString().Trim();
+        throw new CardToolException(diskChanged ? CardToolException.DiskChanged : CardToolException.Io, $"gizlet-card stopped {detail}".Trim());
+    }
+
+    /// <summary>gizlet-card, started on the card's data partition when it is not running.</summary>
+    Process EnsureTool()
+    {
+        lock (gate)
+        {
+            if (process is { HasExited: false }) return process;
+            process?.Dispose();
+            process = null;
+            CheckCard();
+            var mbr = new byte[disk.SectorSize];
+            disk.Read(0, mbr);
+            var offset = CardUpdate.DataOffset(mbr, disk.Length);
+            var start = new ProcessStartInfo(tool)
+            {
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+                StandardInputEncoding = new UTF8Encoding(false),
+                StandardOutputEncoding = new UTF8Encoding(false),
+                StandardErrorEncoding = new UTF8Encoding(false),
+                WorkingDirectory = folder.Path,
+            };
+            start.ArgumentList.Add("--device");
+            start.ArgumentList.Add($@"\\.\PhysicalDrive{confirmed.Number}");
+            start.ArgumentList.Add("--offset");
+            start.ArgumentList.Add(offset.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            start.ArgumentList.Add("serve");
+            var started = Process.Start(start) ?? throw new CardToolException(CardToolException.Io, "gizlet-card did not start");
+            started.StandardInput.NewLine = "\n";
+            started.StandardInput.AutoFlush = true;
+            started.ErrorDataReceived += (_, e) =>
+            {
+                if (e.Data is null) return;
+                lock (errors)
+                {
+                    errors.AppendLine(e.Data);
+                    if (errors.Length > 4096) errors.Remove(0, errors.Length - 4096);
+                }
+            };
+            started.BeginErrorReadLine();
+            process = started;
+            return started;
+        }
+    }
+
+    /// <summary>The card is the one confirmed, still in the reader.</summary>
+    void CheckCard()
+    {
+        if (diskChanged || disk.MediaChangeCount() != confirmed.MediaChangeCount || DiskEnumerator.ArrivalOf(confirmed.DevicePath) != confirmed.ArrivedAt)
+        {
+            diskChanged = true;
+            throw new CardToolException(CardToolException.DiskChanged, "the card was taken out or changed");
+        }
+    }
+
+    void Watch()
+    {
+        if (diskChanged) return;
+        try
+        {
+            if (disk.MediaChangeCount() == confirmed.MediaChangeCount && DiskEnumerator.ArrivalOf(confirmed.DevicePath) == confirmed.ArrivedAt) return;
+        }
+        catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or ObjectDisposedException)
+        {
+        }
+        // Another card in the same reader must never get this one's writes.
+        diskChanged = true;
+        lock (gate)
+        {
+            imageWrite?.Cancel();
+            Kill();
+        }
+        output.Send(CardRelay.Event("disk_changed"));
+    }
+
+    /// <summary>The helper's own operations.</summary>
+    void Helper(CardRelay.Request request)
+    {
+        switch (request.Op)
+        {
+            case "system" or "write":
+                StopTool();
+                using (var cancel = new CancellationTokenSource())
+                {
+                    lock (gate) imageWrite = cancel;
+                    try
+                    {
+                        var path = request.Text("image_path")!;
+                        var size = request.Number("image_size")!.Value;
+                        using var image = user.AsUser(() => Images.Open(path, size));
+                        ImageWrite.Run(confirmed, image, size, request.Text("image_sha256")!, keepData: request.Op == "system",
+                            _ => { },
+                            stage => new Progress(output, request.Id, stage.ToString().ToLowerInvariant()),
+                            cancel.Token);
+                    }
+                    finally
+                    {
+                        lock (gate) imageWrite = null;
+                    }
+                }
+                Rebaseline();
+                output.Send(CardRelay.Ok(request.Id, new JsonObject()));
+                break;
+            case "eject":
+                StopTool();
+                var ejected = false;
+                try
+                {
+                    using var locked = LockedVolumes.Lock(DiskEnumerator.VolumesOf(confirmed.Number), TimeSpan.FromSeconds(5));
+                    ejected = disk.Eject();
+                }
+                catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception)
+                {
+                }
+                output.Send(CardRelay.Ok(request.Id, new JsonObject { ["ejected"] = ejected }));
+                break;
+        }
+    }
+
+    /// <summary>After an image write, the card's volumes are new: the same disk and card, read again.</summary>
+    void Rebaseline()
+    {
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            var now = DiskEnumerator.List([AppContext.BaseDirectory]).FirstOrDefault(d => d.Number == confirmed.Number);
+            if (now is not null && now.MediaChangeCount == confirmed.MediaChangeCount && now.ArrivedAt == confirmed.ArrivedAt
+                && now.Serial == confirmed.Serial && now.Size == confirmed.Size && string.Equals(now.DevicePath, confirmed.DevicePath, StringComparison.OrdinalIgnoreCase))
+            {
+                confirmed = DiskIdentity.Of(now);
+                if (now.Volumes.Count > 0) return;
+            }
+            Thread.Sleep(250);
+        }
+    }
+
+    sealed class Progress(Lines output, long id, string name) : IProgress<(long Done, long Total)>
+    {
+        long last;
+
+        public void Report((long Done, long Total) value)
+        {
+            var now = Environment.TickCount64;
+            if (value.Done < value.Total && now - last < 200) return;
+            last = now;
+            output.Send(CardRelay.Progress(id, value.Done, value.Total, name));
+        }
+    }
+
+    /// <summary>Ends gizlet-card: end of input makes it close the filesystem, which sets the valid flag again.</summary>
+    void StopTool()
+    {
+        Process? running;
+        lock (gate) running = process;
+        if (running is null) return;
+        try
+        {
+            if (!running.HasExited)
+            {
+                running.StandardInput.Close();
+                if (!running.WaitForExit(TimeSpan.FromMinutes(5))) running.Kill();
+            }
+        }
+        catch (Exception e) when (e is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+        }
+        lock (gate)
+        {
+            if (process == running) process = null;
+        }
+        running.Dispose();
+    }
+
+    void Kill()
+    {
+        try
+        {
+            if (process is { HasExited: false } running) running.Kill();
+        }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+        }
+    }
+
+    static void TryDelete(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
+            else File.Delete(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    public void Dispose()
+    {
+        watchdog.Dispose();
+        StopTool();
+        disk.Dispose();
+        folder.Dispose();
+        user.Dispose();
+    }
+}

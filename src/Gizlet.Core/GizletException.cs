@@ -40,6 +40,14 @@ public enum GizletError
     DiskVerifyFailed,
     CardUpdateIncompatible,
     CardUpdateBootFiles,
+    /// <summary>A package's target is not one the card's handheld runs.</summary>
+    HandheldWrongTarget,
+    /// <summary>A full-tier package for a lite handheld.</summary>
+    HandheldNeedsFull,
+    /// <summary>A package's ID is not a valid one, or not the one expected.</summary>
+    HandheldBadId,
+    /// <summary>gizlet-card is not shipped with this build, or is not the pinned one.</summary>
+    CardToolMissing,
 }
 
 public sealed class GizletException(GizletError error, string detail, Exception? inner = null)

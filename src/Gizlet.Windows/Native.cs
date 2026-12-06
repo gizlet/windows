@@ -25,6 +25,34 @@ static unsafe partial class Native
     public const uint FsctlLockVolume = 0x00090018;
     public const uint FsctlUnlockVolume = 0x0009001C;
     public const uint FsctlDismountVolume = 0x00090020;
+    public const uint IoctlStorageMediaRemoval = 0x002D4804;
+    public const uint IoctlStorageEjectMedia = 0x002D4808;
+
+    public const uint ProcessQueryLimitedInformation = 0x1000;
+    public const uint TokenDuplicate = 0x0002;
+    public const uint TokenImpersonate = 0x0004;
+    public const uint TokenQuery = 0x0008;
+    public const int SecurityImpersonation = 2;
+    public const int TokenTypeImpersonation = 2;
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool GetNamedPipeServerProcessId(SafeHandle pipe, out uint processId);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    public static partial nint OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint processId);
+
+    [LibraryImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool OpenProcessToken(nint process, uint access, out nint token);
+
+    [LibraryImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool DuplicateTokenEx(nint token, uint access, nint attributes, int impersonationLevel, int tokenType, out nint duplicate);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool CloseHandle(nint handle);
 
     public const uint DigcfPresent = 0x2;
     public const uint DigcfDeviceInterface = 0x10;

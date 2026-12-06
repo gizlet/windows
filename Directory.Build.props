@@ -12,4 +12,15 @@
     <Version Condition="'$(Version)' == ''">0.0.0</Version>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
   </PropertyGroup>
+  <!-- gizlet/card-tool's gizlet-card, which reads and writes a card's ext4 data partition for the
+       TF card page. Downloaded from this release, checked against this SHA-256, shipped beside the
+       Launcher, and compiled into Gizlet.Core (Card/CardTool.cs) so the elevated helper runs no other.
+       PLACEHOLDER: v0.1.0 is not published yet. While the hash is all zeros the build does not
+       download or ship it and opening a card reports that it is missing; set the real SHA-256 of
+       gizlet-card-windows-x64.exe here to ship it. -->
+  <PropertyGroup>
+    <GizletCardVersion>v0.1.0</GizletCardVersion>
+    <GizletCardSha256>0000000000000000000000000000000000000000000000000000000000000000</GizletCardSha256>
+    <GizletCardUrl>https://github.com/gizlet/card-tool/releases/download/$(GizletCardVersion)/gizlet-card-windows-x64.exe</GizletCardUrl>
+  </PropertyGroup>
 </Project>

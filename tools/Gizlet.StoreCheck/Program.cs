@@ -46,7 +46,7 @@ var b = profiles.Create("B");
 
 // Search -> install.
 var found = await store.SearchAsync(query);
-var gizlet = found.Gizlets.FirstOrDefault(g => g.Id == id);
+var gizlet = found.Gizlets.FirstOrDefault(g => g.Id == id && store.Runs(g));
 Check(gizlet is not null, $"search \"{query}\" finds {id} for {target.Preferred}");
 var install = await store.InstallAsync(gizlet!);
 var file = await store.DownloadAsync(install.Package!, layout.Downloads);

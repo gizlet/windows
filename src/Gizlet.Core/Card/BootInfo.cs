@@ -1,0 +1,129 @@
+using System.Buffers.Binary;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace Gizlet.Core.Card;
+
+/// <summary>
+/// What a Gizlet OS card's FAT boot partition (<c>GIZLETBOOT</c>) tells without administrator
+/// rights: the model and time of the last boot from <c>gizlet.log</c>, and the image's
+/// <c>features</c>. A card whose features lack <c>card-inbox</c> can be viewed but not changed.
+/// </summary>
+public sealed partial record BootInfo(string? Model, DateTimeOffset? LastBoot, IReadOnlySet<string> Features)
+{
+    public const string CardInbox = "card-inbox";
+
+    public static BootInfo Unknown { get; } = new(null, null, new HashSet<string>());
+
+    /// <summary>Whether the desktop may change the card's apps and files.</summary>
+    public bool Manageable => Features.Contains(CardInbox);
+
+    [GeneratedRegex(@"^\[\s*[0-9.]+\] Machine model: (.+?)\s*$", RegexOptions.Multiline)]
+    private static partial Regex MachineModel();
+
+    /// <summary>Reads the boot partition mounted at <paramref name="root"/> (a drive or <c>\\?\Volume{…}\</c>).</summary>
+    public static BootInfo Read(string root)
+    {
+        string? model = null;
+        DateTimeOffset? lastBoot = null;
+        var log = Path.Combine(root, "gizlet.log");
+        try
+        {
+            var info = new FileInfo(log);
+            if (info.Exists && info.Length < 8 << 20)
+            {
+                model = ModelFrom(File.ReadAllText(log));
+                // FAT keeps no time zone; Gizlet OS writes it in UTC, which Windows reads as local time.
+                lastBoot = new DateTimeOffset(DateTime.SpecifyKind(info.LastWriteTime, DateTimeKind.Utc));
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+        var features = new HashSet<string>(StringComparer.Ordinal);
+        try
+        {
+            var path = Path.Combine(root, "features");
+            if (File.Exists(path) && new FileInfo(path).Length < 64 << 10) features = ParseFeatures(File.ReadAllText(path));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+        return new BootInfo(model, lastBoot, features);
+    }
+
+    public static string? ModelFrom(string log) => MachineModel().Match(log) is { Success: true } match ? match.Groups[1].Value : null;
+
+    /// <summary>One feature name per line.</summary>
+    public static HashSet<string> ParseFeatures(string text) =>
+        text.Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0 && !line.StartsWith('#')).ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The <c>features</c> of a card image, read from the FAT16 boot partition (partition 1) inside
+    /// it; empty when the image has none, as images before Gizlet OS v0.5.0.
+    /// </summary>
+    public static HashSet<string> ImageFeatures(Stream image)
+    {
+        try
+        {
+            return ReadImageFile(image, "FEATURES   ") is { } bytes ? ParseFeatures(Encoding.UTF8.GetString(bytes)) : [];
+        }
+        catch (Exception e) when (e is IOException or EndOfStreamException or ArgumentException)
+        {
+            return [];
+        }
+    }
+
+    /// <summary>A small file in the root folder of the image's FAT16 boot partition, by its 8.3 name.</summary>
+    static byte[]? ReadImageFile(Stream image, string shortName)
+    {
+        Span<byte> mbr = stackalloc byte[512];
+        image.Position = 0;
+        image.ReadExactly(mbr);
+        if (mbr[510] != 0x55 || mbr[511] != 0xAA) return null;
+        long start = BinaryPrimitives.ReadUInt32LittleEndian(mbr[(446 + 8)..]) * 512L;
+        if (start <= 0 || start >= image.Length) return null;
+        var boot = new byte[512];
+        image.Position = start;
+        image.ReadExactly(boot);
+        int sectorSize = BinaryPrimitives.ReadUInt16LittleEndian(boot.AsSpan(11));
+        int perCluster = boot[13];
+        int reserved = BinaryPrimitives.ReadUInt16LittleEndian(boot.AsSpan(14));
+        int fats = boot[16];
+        int rootEntries = BinaryPrimitives.ReadUInt16LittleEndian(boot.AsSpan(17));
+        int fatSectors = BinaryPrimitives.ReadUInt16LittleEndian(boot.AsSpan(22));
+        if (sectorSize is not (512 or 1024 or 2048 or 4096) || perCluster == 0 || reserved == 0 || fats == 0 || rootEntries == 0 || fatSectors == 0) return null;
+        var fat = start + (long)reserved * sectorSize;
+        var root = fat + (long)fats * fatSectors * sectorSize;
+        var data = root + ((rootEntries * 32L) + sectorSize - 1) / sectorSize * sectorSize;
+        var directory = new byte[rootEntries * 32];
+        image.Position = root;
+        image.ReadExactly(directory);
+        for (var at = 0; at < directory.Length; at += 32)
+        {
+            var entry = directory.AsSpan(at, 32);
+            if (entry[0] == 0) break;
+            if (entry[0] == 0xE5 || entry[11] == 0x0F || (entry[11] & 0x18) != 0) continue;
+            if (!entry[..11].SequenceEqual(Encoding.ASCII.GetBytes(shortName))) continue;
+            var size = BinaryPrimitives.ReadUInt32LittleEndian(entry[28..]);
+            if (size > 64 << 10) return null;
+            int cluster = BinaryPrimitives.ReadUInt16LittleEndian(entry[26..]);
+            var bytes = new byte[size];
+            var clusterBytes = perCluster * sectorSize;
+            var table = new byte[2];
+            for (var done = 0; done < size;)
+            {
+                if (cluster < 2 || cluster >= 0xFFF0) return null;
+                image.Position = data + (long)(cluster - 2) * clusterBytes;
+                var length = (int)Math.Min(clusterBytes, size - done);
+                image.ReadExactly(bytes, done, length);
+                done += length;
+                image.Position = fat + cluster * 2L;
+                image.ReadExactly(table);
+                cluster = BinaryPrimitives.ReadUInt16LittleEndian(table);
+            }
+            return bytes;
+        }
+        return null;
+    }
+}

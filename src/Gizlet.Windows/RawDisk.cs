@@ -77,6 +77,13 @@ public sealed unsafe class RawDisk : IBlockDevice, IDisposable
     /// <summary>Asks Windows to read the new partition table.</summary>
     public void UpdateProperties() => Native.IoctlOrThrow(handle, Native.IoctlDiskUpdateProperties);
 
+    /// <summary>Lets the card go and ejects it, as Explorer's Eject does; false when the reader cannot.</summary>
+    public bool Eject()
+    {
+        Native.Ioctl(handle, Native.IoctlStorageMediaRemoval, [0], [], out _);
+        return Native.Ioctl(handle, Native.IoctlStorageEjectMedia, [], [], out _) >= 0;
+    }
+
     /// <summary>The reader's media change count, as <see cref="DiskInfo.MediaChangeCount"/> reads it.</summary>
     public uint? MediaChangeCount()
     {

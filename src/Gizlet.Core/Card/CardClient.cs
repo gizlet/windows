@@ -1,0 +1,292 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Gizlet.Core.Card;
+
+/// <summary>
+/// Talks to <c>gizlet-card serve</c>, through the elevated helper that runs it: one JSON request
+/// per line (<c>{"id":1,"op":"info",...}</c>), answered by progress lines and one result line with
+/// the same id. Requests run one at a time. Lines without an id are the helper's own events.
+/// </summary>
+public sealed class CardClient : IDisposable
+{
+    static readonly JsonSerializerOptions Line = new() { WriteIndented = false };
+    readonly TextReader reader;
+    readonly TextWriter writer;
+    readonly SemaphoreSlim turn = new(1, 1);
+    readonly SemaphoreSlim writing = new(1, 1);
+    readonly Lock gate = new();
+    readonly Dictionary<long, Pending> pending = [];
+    readonly TaskCompletionSource ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    CardToolException? closed;
+    long nextId;
+
+    public CardClient(TextReader reader, TextWriter writer)
+    {
+        this.reader = reader;
+        this.writer = writer;
+        _ = Task.Run(ReadAsync);
+    }
+
+    /// <summary>A line without an id: <c>{"event":"ready"}</c> and the like, from the helper.</summary>
+    public event Action<JsonObject>? Event;
+
+    /// <summary>Completes when the other side has gone.</summary>
+    public Task Ended => ended.Task;
+
+    public bool IsClosed
+    {
+        get
+        {
+            lock (gate) return closed is not null;
+        }
+    }
+
+    sealed class Pending(IProgress<CardProgress>? progress)
+    {
+        public TaskCompletionSource<JsonNode?> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public IProgress<CardProgress>? Progress { get; } = progress;
+    }
+
+    /// <summary>
+    /// Sends one request and waits for its result, throwing <see cref="CardToolException"/> for an
+    /// error. Once sent, a request runs to its end: <paramref name="cancellationToken"/> only stops
+    /// one that has not started. <see cref="AbortAsync"/> stops a running one.
+    /// </summary>
+    public async Task<JsonNode?> RequestAsync(string op, JsonObject? arguments = null, IProgress<CardProgress>? progress = null, CancellationToken cancellationToken = default)
+    {
+        await turn.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var request = new JsonObject { ["id"] = 0, ["op"] = op };
+            if (arguments is not null)
+            {
+                foreach (var (name, value) in arguments)
+                {
+                    if (name is not ("id" or "op")) request[name] = value?.DeepClone();
+                }
+            }
+            var waiting = new Pending(progress);
+            long id;
+            lock (gate)
+            {
+                if (closed is not null) throw closed;
+                id = ++nextId;
+                pending[id] = waiting;
+            }
+            request["id"] = id;
+            try
+            {
+                await SendAsync(request.ToJsonString(Line)).ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is IOException or ObjectDisposedException)
+            {
+                Close(new CardToolException(CardToolException.Closed, e.Message, e));
+            }
+            return await waiting.Result.Task.ConfigureAwait(false);
+        }
+        finally
+        {
+            turn.Release();
+        }
+    }
+
+    /// <summary>Asks the helper to stop the running request: gizlet-card is stopped, or a card write that has not begun.</summary>
+    public async Task AbortAsync()
+    {
+        try
+        {
+            await SendAsync("""{"op":"abort"}""").ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is IOException or ObjectDisposedException)
+        {
+        }
+    }
+
+    async Task SendAsync(string line)
+    {
+        await writing.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await writer.WriteLineAsync(line).ConfigureAwait(false);
+            await writer.FlushAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            writing.Release();
+        }
+    }
+
+    async Task ReadAsync()
+    {
+        try
+        {
+            while (await reader.ReadLineAsync().ConfigureAwait(false) is { } line)
+            {
+                JsonObject? message;
+                try
+                {
+                    message = JsonNode.Parse(line) as JsonObject;
+                }
+                catch (JsonException)
+                {
+                    continue;
+                }
+                if (message is null) continue;
+                if (Nodes.Number(message["id"]) is not { } id)
+                {
+                    Event?.Invoke(message);
+                    continue;
+                }
+                // A line the helper could not take: requests run one at a time, so it was the one waiting.
+                if (id == 0 && message["error"] is not null)
+                {
+                    List<Pending> refused;
+                    lock (gate)
+                    {
+                        refused = [.. pending.Values];
+                        pending.Clear();
+                    }
+                    foreach (var one in refused) one.Result.TrySetException(CardToolException.From(message["error"]));
+                    continue;
+                }
+                Pending? waiting;
+                lock (gate) pending.TryGetValue(id, out waiting);
+                if (waiting is null) continue;
+                if (message["progress"] is JsonObject progress)
+                {
+                    waiting.Progress?.Report(new CardProgress(Nodes.Number(progress["done"]) ?? 0, Nodes.Number(progress["total"]) ?? 0, Nodes.Text(progress["name"])));
+                    continue;
+                }
+                lock (gate) pending.Remove(id);
+                if (message["ok"] is JsonValue ok && ok.TryGetValue<bool>(out var success) && success) waiting.Result.TrySetResult(message["result"]?.DeepClone());
+                else waiting.Result.TrySetException(CardToolException.From(message["error"]));
+            }
+            Close(new CardToolException(CardToolException.Closed, "the card helper stopped"));
+        }
+        catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException)
+        {
+            Close(new CardToolException(CardToolException.Closed, e.Message, e));
+        }
+    }
+
+    void Close(CardToolException error)
+    {
+        List<Pending> left;
+        lock (gate)
+        {
+            closed ??= error;
+            left = [.. pending.Values];
+            pending.Clear();
+        }
+        foreach (var waiting in left) waiting.Result.TrySetException(closed);
+        ended.TrySetResult();
+    }
+
+    public void Dispose()
+    {
+        Close(new CardToolException(CardToolException.Closed, "closed"));
+        turn.Dispose();
+        writing.Dispose();
+    }
+
+    // The operations, typed.
+
+    public async Task<CardOpenState> OpenAsync(CancellationToken cancellationToken = default) =>
+        CardOpenState.Parse(await RequestAsync("open", cancellationToken: cancellationToken).ConfigureAwait(false));
+
+    public async Task<CardInfo> InfoAsync(CancellationToken cancellationToken = default) =>
+        CardInfo.Parse(await RequestAsync("info", cancellationToken: cancellationToken).ConfigureAwait(false));
+
+    public async Task<CardCheck> CheckAsync(CancellationToken cancellationToken = default) =>
+        CardCheck.Parse(await RequestAsync("check", cancellationToken: cancellationToken).ConfigureAwait(false));
+
+    /// <summary>Writes the inbox: new files, then the plan, then removes what the plan does not name, then reads it all back.</summary>
+    public Task<JsonNode?> StageAsync(StageRequest stage, IProgress<CardProgress>? progress = null, CancellationToken cancellationToken = default) =>
+        RequestAsync("stage", stage.ToJson(), progress, cancellationToken);
+
+    public async Task<IReadOnlyList<CardEntry>> ListAsync(string path, CancellationToken cancellationToken = default)
+    {
+        var result = await RequestAsync("ls", new JsonObject { ["path"] = path }, cancellationToken: cancellationToken).ConfigureAwait(false);
+        var entries = new List<CardEntry>();
+        if (result?["entries"] is JsonArray list)
+        {
+            foreach (var item in list.OfType<JsonObject>())
+            {
+                if (Nodes.Text(item["name"]) is not { Length: > 0 } name) continue;
+                var mtime = Nodes.Number(item["mtime"]) ?? 0;
+                entries.Add(new CardEntry(name, Nodes.Text(item["type"]) == "dir", Nodes.Number(item["bytes"]) ?? 0,
+                    DateTimeOffset.FromUnixTimeSeconds(Math.Clamp(mtime, 0, 253402300799))));
+            }
+        }
+        return entries;
+    }
+
+    /// <summary>Copies a file or folder out of a home folder to <paramref name="destination"/>, which must not exist.</summary>
+    public async Task<CardCopy> GetAsync(string path, string destination, IProgress<CardProgress>? progress = null, CancellationToken cancellationToken = default) =>
+        Copy(await RequestAsync("get", new JsonObject { ["path"] = path, ["dest"] = destination, ["names"] = "windows" }, progress, cancellationToken).ConfigureAwait(false));
+
+    /// <summary>Copies a file or folder of this PC into a home folder.</summary>
+    public async Task<CardCopy> PutAsync(string source, string path, IProgress<CardProgress>? progress = null, CancellationToken cancellationToken = default) =>
+        Copy(await RequestAsync("put", new JsonObject { ["src"] = source, ["path"] = path }, progress, cancellationToken).ConfigureAwait(false));
+
+    public Task RemoveAsync(string path, CancellationToken cancellationToken = default) =>
+        RequestAsync("rm", new JsonObject { ["path"] = path }, cancellationToken: cancellationToken);
+
+    /// <summary>Marks the filesystem valid again, checks it and closes it; gizlet-card then exits.</summary>
+    public async Task<CardCheck> CloseAsync(CancellationToken cancellationToken = default)
+    {
+        var result = await RequestAsync("close", cancellationToken: cancellationToken).ConfigureAwait(false);
+        return result?["check"] is JsonObject check ? CardCheck.Parse(check) : new CardCheck(true, []);
+    }
+
+    /// <summary>The helper's: replaces the boot and system areas with <paramref name="image"/>, keeping the data partition.</summary>
+    public Task UpdateSystemAsync(Flash.CardImage image, IProgress<CardProgress>? progress = null, CancellationToken cancellationToken = default) =>
+        RequestAsync("system", ImageArguments(image), progress, cancellationToken);
+
+    /// <summary>The helper's: erases the card and writes <paramref name="image"/>, its data partition grown to the card.</summary>
+    public Task WriteImageAsync(Flash.CardImage image, IProgress<CardProgress>? progress = null, CancellationToken cancellationToken = default) =>
+        RequestAsync("write", ImageArguments(image), progress, cancellationToken);
+
+    /// <summary>The helper's: takes the card's volumes offline and ejects it.</summary>
+    public Task EjectAsync(CancellationToken cancellationToken = default) => RequestAsync("eject", cancellationToken: cancellationToken);
+
+    static JsonObject ImageArguments(Flash.CardImage image) => new()
+    {
+        ["image_path"] = image.Path,
+        ["image_size"] = image.Size,
+        ["image_sha256"] = image.Sha256,
+    };
+
+    static CardCopy Copy(JsonNode? result)
+    {
+        var skipped = new List<CardSkip>();
+        switch (result?["skipped"])
+        {
+            case JsonArray list:
+                foreach (var item in list.OfType<JsonObject>()) skipped.Add(new CardSkip(Nodes.Text(item["path"]) ?? "", Nodes.Text(item["reason"]) ?? ""));
+                break;
+            case JsonValue count when count.TryGetValue<long>(out var n):
+                for (var i = 0; i < Math.Min(n, 100_000); i++) skipped.Add(new CardSkip("", "link"));
+                break;
+        }
+        return new CardCopy(Nodes.Number(result?["files"]) ?? 0, Nodes.Number(result?["bytes"]) ?? 0, skipped);
+    }
+}
+
+/// <summary>What <c>stage</c> writes into the inbox: new package files, system folders and the plan (null removes it).</summary>
+public sealed record StageRequest(InboxPlan? Plan, IReadOnlyList<StageFile> Files, IReadOnlyList<StageDirectory> Directories)
+{
+    public JsonObject ToJson() => new()
+    {
+        ["plan"] = Plan?.ToJson(),
+        ["files"] = new JsonArray(Files.Select(f => (JsonNode)new JsonObject { ["name"] = f.Name, ["src"] = f.Source, ["size"] = f.Size, ["sha256"] = f.Sha256 }).ToArray()),
+        ["dirs"] = new JsonArray(Directories.Select(d => (JsonNode)new JsonObject { ["name"] = d.Name, ["src"] = d.Source }).ToArray()),
+    };
+
+    public long Bytes => Files.Sum(f => f.Size) + Directories.Sum(d => d.Bytes);
+}
+
+public sealed record StageFile(string Name, string Source, long Size, string Sha256);
+
+public sealed record StageDirectory(string Name, string Source, long Bytes);

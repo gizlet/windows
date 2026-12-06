@@ -1,0 +1,427 @@
+using System.Buffers.Binary;
+using System.IO.Pipelines;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Nodes;
+using Gizlet.Core.Card;
+using Gizlet.Core.Flash;
+
+namespace Gizlet.Core.Tests;
+
+/// <summary>A <see cref="CardClient"/> talking to a <see cref="MemoryCard"/> over in-memory pipes.</summary>
+sealed class FakeCard : IDisposable
+{
+    readonly CancellationTokenSource stop = new();
+
+    public FakeCard(MemoryCard? card = null)
+    {
+        Card = card ?? Sample();
+        var toCard = new Pipe();
+        var fromCard = new Pipe();
+        _ = Task.Run(() => Card.ServeAsync(new StreamReader(toCard.Reader.AsStream()), new StreamWriter(fromCard.Writer.AsStream()) { AutoFlush = true }, stop.Token));
+        Client = new CardClient(new StreamReader(fromCard.Reader.AsStream()), new StreamWriter(toCard.Writer.AsStream()) { AutoFlush = true });
+    }
+
+    public MemoryCard Card { get; }
+    public CardClient Client { get; }
+
+    public static MemoryCard Sample()
+    {
+        var card = new MemoryCard { Capacity = 4_000_000_000, Baseline = 1_000_000_000 };
+        card.AddPackage("app", "io.gizlet.overeaten", "Overeaten", "1.4.2", "game", "github.com/gizlet/overeaten", 11);
+        card.AddPackage("app", "io.gizlet.emulation-center", "Emulation Center", "0.3.1", "app", "github.com/gizlet/emulation-center", 12);
+        card.AddPackage("service", "io.gizlet.tailscale", "Tailscale", "0.2.0-dev.14", null, "github.com/gizlet/tailscale", 13, "dev");
+        card.AddPackage("app", "io.gizlet.hello", "hello", "0.1.0");
+        card.Info = MemoryCard.Json("""{"schema":1,"model":"R36S V30","targets":["aarch64-unknown-linux-gnu","aarch64-unknown-linux-musl"],"tier":"lite","base":"v0.5.0","launcher":"v0.5.0","runtime":"v0.5.0","inbox":1}""");
+        card.AddProfile("a1b2c3", "Ming");
+        card.AddProfile("d4e5f6", "Hong");
+        card.AddFile("a1b2c3", "Music/Sunny Day.mp3", new byte[5000], DateTimeOffset.FromUnixTimeSeconds(1764500000));
+        card.AddFile("a1b2c3", "Music/Jay", null);
+        return card;
+    }
+
+    public void Dispose()
+    {
+        stop.Cancel();
+        Client.Dispose();
+    }
+}
+
+public class CardTests
+{
+    static PlanChange Install(string id, string version, long size = 1000, bool favorite = false, string? repo = "github.com/gizlet/x", string kind = "app") => new()
+    {
+        Op = PlanChange.Install,
+        File = PlanChange.PackageFile(id, version, HandheldTarget.Gnu, "lite"),
+        Id = id,
+        Version = version,
+        Kind = kind,
+        Size = size,
+        Sha256 = new string('a', 64),
+        Repo = repo,
+        RepositoryId = repo is null ? null : 7,
+        Channel = repo is null ? null : "stable",
+        Favorite = favorite,
+    };
+
+    [Fact]
+    public async Task ReadsWhatTheCardHolds()
+    {
+        using var fake = new FakeCard();
+        var opened = await fake.Client.OpenAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(CardOpenState.Clean, opened.State);
+        Assert.True(opened.Writable);
+        var info = await fake.Client.InfoAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(4, info.Packages.Count);
+        Assert.True(info.Packages.Single(p => p.Id == "io.gizlet.tailscale").IsService);
+        Assert.Equal("dev", info.Origins["io.gizlet.tailscale"].Channel);
+        Assert.False(info.Origins.ContainsKey("io.gizlet.hello"));
+        Assert.Equal("R36S V30", info.Device?.Model);
+        Assert.Equal(["Ming", "Hong"], info.Profiles.Select(p => p.Name));
+        Assert.Equal(fake.Card.FreeBytes, info.FreeBytes);
+        Assert.Equal(HandheldTarget.R36.Targets, HandheldTarget.Of(info.Device).Targets);
+        Assert.Equal("lite", HandheldTarget.Of(info.Device).Tier);
+    }
+
+    [Fact]
+    public async Task StagesThePlanAndDropsWhatItNoLongerNames()
+    {
+        using var temp = new TempDirectory();
+        using var fake = new FakeCard();
+        fake.Card.VerifyHostFiles = false;
+        fake.Card.Inbox["stale.gzl"] = 500;
+        fake.Card.Inbox[".io.gizlet.x-1.gzl.part"] = 10;
+        var info = await fake.Client.InfoAsync(TestContext.Current.CancellationToken);
+        var editor = new CardEditor(info);
+        editor.Uninstall("io.gizlet.hello");
+        editor.Install(new InstallSource(Install("io.gizlet.live", "0.9.1", favorite: true), temp.Combine("live.gzl"), 3000, "Gizlet Live"));
+        editor.Install(new InstallSource(Install("io.gizlet.emulation-center", "0.3.2"), temp.Combine("ec.gzl"), 3000, "Emulation Center"));
+        editor.SetSystem(new SystemSource("v0.5.1", temp.Combine("system"), 72_000_000));
+        var plan = editor.Plan("Gizlet Launcher for Windows 0.2.0", new DateTimeOffset(2026, 12, 7, 9, 30, 12, TimeSpan.Zero))!;
+        Assert.Matches(@"^20261207T093012Z-[0-9a-f]{4}$", plan.Id);
+        Assert.Equal([PlanChange.Uninstall, PlanChange.Install, PlanChange.Install, PlanChange.System], plan.Changes.Select(c => c.Op));
+        var progress = new List<CardProgress>();
+        await fake.Client.StageAsync(editor.Stage(plan), new SyncProgress<CardProgress>(progress.Add), TestContext.Current.CancellationToken);
+        var written = fake.Card.PlanRead!;
+        Assert.Equal(plan.Id, written.Id);
+        Assert.Equal("2026-12-07T09:30:12Z", written.Created);
+        Assert.True(written.Changes[1].Favorite);
+        Assert.Equal("system-v0.5.1", written.Changes[3].Dir);
+        Assert.Equal(new HashSet<string> { "io.gizlet.live-0.9.1-aarch64-unknown-linux-gnu-lite.gzl", "io.gizlet.emulation-center-0.3.2-aarch64-unknown-linux-gnu-lite.gzl", "system-v0.5.1" },
+            fake.Card.Inbox.Keys.ToHashSet());
+        Assert.NotEmpty(progress);
+
+        // Read back: what is pending shows, and undoing everything removes the plan.
+        var again = new CardEditor(await fake.Client.InfoAsync(TestContext.Current.CancellationToken));
+        Assert.Equal(Pending.Uninstall, again.PendingFor("io.gizlet.hello"));
+        Assert.Equal(Pending.Update, again.PendingFor("io.gizlet.emulation-center"));
+        Assert.Equal(Pending.Install, again.PendingFor("io.gizlet.live"));
+        Assert.Equal("v0.5.1", again.System?.Tag);
+        Assert.False(again.Changed);
+        Assert.Empty(again.Stage(again.Plan("x", DateTimeOffset.UtcNow)).Files);
+        foreach (var id in new[] { "io.gizlet.hello", "io.gizlet.emulation-center", "io.gizlet.live" }) again.Undo(id);
+        again.SetSystem(null);
+        Assert.True(again.Changed);
+        Assert.Null(again.Plan("x", DateTimeOffset.UtcNow));
+        await fake.Client.StageAsync(again.Stage(null), cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Null(fake.Card.Plan);
+        Assert.Empty(fake.Card.Inbox);
+    }
+
+    [Fact]
+    public async Task KeepsWhatAnotherDesktopWroteThatItDoesNotKnow()
+    {
+        using var fake = new FakeCard();
+        fake.Card.Plan = MemoryCard.Json("""
+            {"schema":1,"id":"20261207T093012Z-7f3a","from":"Gizlet for macOS 0.2.0","created":"2026-12-07T09:30:12Z","changes":[
+              {"op":"install","file":"io.gizlet.live-0.9.1-aarch64-unknown-linux-gnu-lite.gzl","id":"io.gizlet.live","version":"0.9.1","kind":"app",
+               "size":43201856,"sha256":"5c1e00000000000000000000000000000000000000000000000000000000b07a","repo":"github.com/gizlet/live","repository_id":901234567,"channel":"stable","favorite":true,"note":"kept"}]}
+            """);
+        fake.Card.Inbox["io.gizlet.live-0.9.1-aarch64-unknown-linux-gnu-lite.gzl"] = 43201856;
+        var editor = new CardEditor(await fake.Client.InfoAsync(TestContext.Current.CancellationToken));
+        Assert.Equal(Pending.Install, editor.PendingFor("io.gizlet.live"));
+        editor.Uninstall("io.gizlet.hello");
+        var plan = editor.Plan("Gizlet Launcher for Windows 0.2.0", DateTimeOffset.UtcNow)!;
+        Assert.Equal("kept", plan.ToJson()["changes"]![1]!["note"]!.GetValue<string>());
+        Assert.NotEqual("20261207T093012Z-7f3a", plan.Id);
+    }
+
+    [Fact]
+    public void CountsSpaceAsTheHandheldUsesIt()
+    {
+        var card = new CardInfo
+        {
+            FreeBytes = 100_000_000,
+            Packages = [new CardPackage { Kind = "app", Id = "io.gizlet.old", Name = "Old", Version = "1.0.0" }],
+            Inbox = [new InboxEntry("leftover.gzl", 20_000_000), new InboxEntry("results.json", 1000)],
+        };
+        var editor = new CardEditor(card);
+        // 50 MB in the inbox fits; unpacked to 60 MB while it is still there, it does not.
+        editor.Install(new InstallSource(Install("io.gizlet.a", "1.0.0", 50_000_000), @"C:\a.gzl", 60_000_000, "A"));
+        var space = editor.Space();
+        Assert.Equal(50_000_000, space.Adding);
+        // 100 + 20 (leftover deleted) - 50 - 60 = 10 MB left, under the 16 MiB margin.
+        Assert.False(space.Fits);
+        Assert.Equal(CardEditor.Margin - 10_000_000, space.Missing);
+        editor.Undo("io.gizlet.a");
+        editor.Install(new InstallSource(Install("io.gizlet.a", "1.0.0", 30_000_000), @"C:\a.gzl", 40_000_000, "A"));
+        editor.Install(new InstallSource(Install("io.gizlet.b", "1.0.0", 20_000_000), @"C:\b.gzl", 35_000_000, "B"));
+        // 120 - 50 = 70; A: 70 - 40 = 30, +30 = 60; B: 60 - 35 = 25.
+        Assert.True(editor.Space().Fits);
+        editor.SetSystem(new SystemSource("v0.5.1", @"C:\sys", 20_000_000));
+        // 120 - 70 = 50; A: 50 - 40 = 10, under the margin.
+        Assert.False(editor.Space().Fits);
+    }
+
+    [Fact]
+    public void AChangeIsPendingForOneIdAtATime()
+    {
+        var card = new CardInfo { Packages = [new CardPackage { Kind = "service", Id = "io.gizlet.s", Name = "S", Version = "1.0.0" }] };
+        var editor = new CardEditor(card);
+        editor.Uninstall("io.gizlet.s");
+        Assert.Equal(Pending.Uninstall, editor.PendingFor("io.gizlet.s"));
+        Assert.Equal("service", editor.Uninstalls[0].Kind);
+        editor.Install(new InstallSource(Install("io.gizlet.s", "1.1.0", kind: "service"), @"C:\s.gzl", 1000, "S"));
+        Assert.Equal(Pending.Update, editor.PendingFor("io.gizlet.s"));
+        Assert.Empty(editor.Uninstalls);
+        Assert.Equal((0, 0, 1, false), editor.Counts);
+        Assert.Throws<GizletException>(() => editor.Uninstall("io.gizlet.missing"));
+    }
+
+    [Fact]
+    public void PlanChangesAreCheckedAsTheHandheldChecksThem()
+    {
+        Assert.True(Install("io.gizlet.a", "1.0.0").Valid);
+        Assert.True(Install("io.gizlet.a", "1.0.0", repo: null).Valid);
+        Assert.False((Install("io.gizlet.a", "1.0.0") with { Channel = null }).Valid);
+        Assert.False((Install("io.gizlet.a", "1.0.0") with { File = "../x.gzl" }).Valid);
+        Assert.False((Install("io.gizlet.a", "1.0.0") with { Sha256 = "x" }).Valid);
+        Assert.False((Install("Bad", "1.0.0")).Valid);
+        Assert.True(new SystemSource("v0.5.1", null, 0).Change.Valid);
+        Assert.False((new SystemSource("v0.5.1", null, 0).Change with { Dir = "system-v0.5.2" }).Valid);
+        var json = Install("io.gizlet.a", "1.0.0", repo: null).ToJson();
+        Assert.False(json.ContainsKey("repo"));
+        Assert.False(json.ContainsKey("favorite"));
+    }
+
+    [Fact]
+    public async Task BrowsesAndCopiesHomeFolders()
+    {
+        using var temp = new TempDirectory();
+        using var fake = new FakeCard();
+        var ct = TestContext.Current.CancellationToken;
+        var home = CardPaths.Home("a1b2c3", ["Music"]);
+        var entries = await fake.Client.ListAsync(home, ct);
+        Assert.Equal(["Sunny Day.mp3", "Jay"], entries.Select(e => e.Name));
+        Assert.True(entries[1].IsDirectory);
+        Assert.Equal(5000, entries[0].Bytes);
+
+        var song = temp.Combine("Song.mp3");
+        File.WriteAllBytes(song, new byte[1234]);
+        var put = await fake.Client.PutAsync(song, home, cancellationToken: ct);
+        Assert.Equal(1, put.Files);
+        await fake.Client.PutAsync(song, home, cancellationToken: ct);
+        Assert.Contains("Song (2).mp3", (await fake.Client.ListAsync(home, ct)).Select(e => e.Name));
+
+        var export = temp.Combine("out");
+        Directory.CreateDirectory(export);
+        var copy = await fake.Client.GetAsync(CardPaths.Home("a1b2c3", ["Music"]), Path.Combine(export, "Music"), cancellationToken: ct);
+        Assert.Equal(3, copy.Files);
+        Assert.True(File.Exists(Path.Combine(export, "Music", "Song (2).mp3")));
+        var exists = await Assert.ThrowsAsync<CardToolException>(() => fake.Client.GetAsync(home, Path.Combine(export, "Music"), cancellationToken: ct));
+        Assert.Equal(CardToolException.Exists, exists.Code);
+
+        await fake.Client.RemoveAsync(CardPaths.Home("a1b2c3", ["Music", "Song.mp3"]), ct);
+        Assert.DoesNotContain("Song.mp3", (await fake.Client.ListAsync(home, ct)).Select(e => e.Name));
+        var forbidden = await Assert.ThrowsAsync<CardToolException>(() => fake.Client.RemoveAsync("profiles/a1b2c3/home", ct));
+        Assert.Equal(CardToolException.Forbidden, forbidden.Code);
+        var check = await fake.Client.CloseAsync(ct);
+        Assert.True(check.Ok);
+    }
+
+    [Fact]
+    public async Task ReportsWhatIsMissingWhenThereIsNoSpace()
+    {
+        using var temp = new TempDirectory();
+        using var fake = new FakeCard();
+        fake.Card.Capacity = fake.Card.Baseline + 1000;
+        var big = temp.Combine("big.bin");
+        File.WriteAllBytes(big, new byte[5000]);
+        var error = await Assert.ThrowsAsync<CardToolException>(() => fake.Client.PutAsync(big, CardPaths.Home("a1b2c3", []), cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Equal(CardToolException.NoSpace, error.Code);
+        Assert.Equal(5000, error.Needed);
+        Assert.True(error.Free < 1000);
+    }
+
+    [Fact]
+    public async Task ProgressAndEventsReachTheirListeners()
+    {
+        var toClient = new Pipe();
+        var fromClient = new Pipe();
+        using var client = new CardClient(new StreamReader(toClient.Reader.AsStream()), new StreamWriter(fromClient.Writer.AsStream()) { AutoFlush = true });
+        var events = new List<string>();
+        client.Event += e => events.Add(Nodes.Text(e["event"]) ?? "");
+        var server = new StreamWriter(toClient.Writer.AsStream()) { AutoFlush = true };
+        var requests = new StreamReader(fromClient.Reader.AsStream());
+        var progress = new List<CardProgress>();
+        var pending = client.RequestAsync("check", progress: new SyncProgress<CardProgress>(progress.Add), cancellationToken: TestContext.Current.CancellationToken);
+        var line = JsonNode.Parse((await requests.ReadLineAsync(TestContext.Current.CancellationToken))!)!;
+        Assert.Equal("check", line["op"]!.GetValue<string>());
+        var id = line["id"]!.GetValue<long>();
+        await server.WriteLineAsync("""{"event":"ready"}""");
+        await server.WriteLineAsync($$$"""{"id":{{{id}}},"progress":{"done":1,"total":2,"name":"x"}}""");
+        await server.WriteLineAsync($$$"""{"id":{{{id}}},"ok":false,"error":{"code":"fs_errors","message":"bad bitmap"}}""");
+        var error = await Assert.ThrowsAsync<CardToolException>(() => pending);
+        Assert.Equal(CardToolException.FsErrors, error.Code);
+        Assert.Equal([new CardProgress(1, 2, "x")], progress);
+        Assert.Equal(["ready"], events);
+        server.Close();
+        await client.Ended.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.Equal(CardToolException.Closed, (await Assert.ThrowsAsync<CardToolException>(() => client.CheckAsync(TestContext.Current.CancellationToken))).Code);
+    }
+
+    sealed class SyncProgress<T>(Action<T> report) : IProgress<T>
+    {
+        public void Report(T value) => report(value);
+    }
+
+    [Fact]
+    public void ReadsTheHandheldsResults()
+    {
+        var results = CardResults.Parse(JsonNode.Parse("""
+            {"schema":1,"plan":"20261207T093012Z-7f3a","from":"Gizlet for macOS 0.2.0","started":"2026-12-07T09:41:02Z","finished":"2026-12-07T09:42:31Z",
+             "results":[{"op":"uninstall","id":"io.gizlet.hello","status":"done"},{"op":"install","id":"io.gizlet.live","version":"0.9.1","status":"done"},
+                        {"op":"install","id":"io.gizlet.pixel","version":"0.2.0","status":"rejected","code":"tier"},
+                        {"op":"system","tag":"v0.5.1","status":"deferred","code":"running"}]}
+            """))!;
+        Assert.Equal(2, results.DoneCount);
+        Assert.Equal(1, results.RejectedCount);
+        Assert.Equal(1, results.DeferredCount);
+        Assert.Equal(new DateTimeOffset(2026, 12, 7, 9, 42, 31, TimeSpan.Zero), results.Finished);
+        Assert.Equal("tier", results.Results[2].Code);
+        Assert.Equal("v0.5.1", results.Results[3].Tag);
+        Assert.Null(CardResults.Parse(null));
+    }
+
+    [Fact]
+    public void RelaysOnlyWhatEachOperationTakes()
+    {
+        var put = CardRelay.Parse("""{"id":3,"op":"put","src":"C:\\Users\\me\\Music","path":"profiles/a1/home","extra":"x","dest":"C:\\Windows"}""");
+        Assert.Equal(["id", "op", "src", "path"], put.Body.Select(p => p.Key));
+        var get = CardRelay.Parse("""{"id":4,"op":"get","path":"profiles/a1/home/x","dest":"D:\\out\\x","names":"macos"}""");
+        Assert.Equal("windows", get.Text("names"));
+        var stage = CardRelay.Parse($$"""{"id":5,"op":"stage","plan":null,"files":[{"name":"a.gzl","src":"C:\\c\\a.gzl","size":3,"sha256":"{{new string('A', 64)}}","x":1}],"dirs":[{"name":"system-v0.5.1","src":"C:\\s"}]}""");
+        Assert.Equal(new string('a', 64), Nodes.Text(stage.Body["files"]![0]!["sha256"]));
+        Assert.False(stage.Body["files"]![0]!.AsObject().ContainsKey("x"));
+        Assert.Equal("abort", CardRelay.Parse("""{"op":"abort"}""").Op);
+        foreach (var bad in new[]
+        {
+            """{"id":1,"op":"grow"}""",
+            """{"id":1,"op":"shell"}""",
+            """{"op":"info"}""",
+            """{"id":-1,"op":"info"}""",
+            """{"id":1,"op":"put","src":"\\\\server\\share\\x","path":"profiles/a/home"}""",
+            """{"id":1,"op":"put","src":"C:\\x\\..\\Windows","path":"profiles/a/home"}""",
+            """{"id":1,"op":"put","src":"relative","path":"profiles/a/home"}""",
+            """{"id":1,"op":"get","path":"device/settings","dest":"C:\\x"}""",
+            """{"id":1,"op":"stage","files":[{"name":"../plan.json","src":"C:\\a","size":1,"sha256":"00"}]}""",
+            """{"id":1,"op":"stage","plan":"text"}""",
+            """{"id":1,"op":"system","image_path":"C:\\a.img","image_size":0,"image_sha256":"x"}""",
+            "not json",
+        })
+        {
+            Assert.Throws<FormatException>(() => CardRelay.Parse(bad));
+        }
+        Assert.True(CardRelay.IsHostPath(@"C:\Users\me\file.txt"));
+        Assert.False(CardRelay.IsHostPath(@"C:\Users\me\file.txt:stream"));
+        Assert.False(CardRelay.IsHostPath(@"\\?\C:\x"));
+    }
+
+    [Fact]
+    public void CardRequestsRoundTripAndAreChecked()
+    {
+        var request = new CardHelperRequest { Disk = new DiskIdentity { Number = 3, DevicePath = @"\\?\usbstor#disk", Size = 32_000_000_000 }, Pipe = "gizlet-card-0123456789abcdef", Language = "zh-CN" };
+        var decoded = CardHelperRequest.Decode(request.Encode());
+        Assert.True(decoded.Disk.SameAs(request.Disk));
+        Assert.Equal("zh-CN", decoded.Language);
+        Assert.Throws<FormatException>(() => CardHelperRequest.Decode((request with { Pipe = "gizlet-flash-0123" }).Encode()));
+        Assert.Throws<FormatException>(() => CardHelperRequest.Decode((request with { Schema = 2 }).Encode()));
+    }
+
+    [Fact]
+    public void NamesFilesForWindows()
+    {
+        Assert.Equal("12_30 录音.mp3", HostNames.ForWindows("12:30 录音.mp3"));
+        Assert.Equal("a_b_c_d_e_f_g_h_", HostNames.ForWindows("a\\b*c?d\"e<f>g|h\u0001"));
+        Assert.Equal("name_", HostNames.ForWindows("name."));
+        Assert.Equal("_CON.txt", HostNames.ForWindows("CON.txt"));
+        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Path.Combine("out", "a.txt"), Path.Combine("out", "a (2).txt") };
+        Assert.Equal(Path.Combine("out", "A (3).txt"), HostNames.Unique("out", "A.txt", taken.Contains));
+        Assert.Equal(Path.Combine("out", "b"), HostNames.Unique("out", "b", taken.Contains));
+    }
+
+    [Fact]
+    public void HomePathsStayInAHome()
+    {
+        Assert.Equal("profiles/a1b2c3/home/Music/x.mp3", CardPaths.Home("a1b2c3", ["Music", "x.mp3"]));
+        Assert.Throws<ArgumentException>(() => CardPaths.Home("a1b2c3", [".."]));
+        Assert.Throws<ArgumentException>(() => CardPaths.Home("a1b2c3", ["a/b"]));
+        Assert.Throws<ArgumentException>(() => CardPaths.Home("../x", []));
+    }
+
+    [Fact]
+    public void ReadsTheBootPartition()
+    {
+        using var temp = new TempDirectory();
+        File.WriteAllText(temp.Combine("gizlet.log"), "== Gizlet OS boot log\n[    0.000000] Booting Linux\n[    0.000000] Machine model: R36S V30\n");
+        File.WriteAllText(temp.Combine("features"), "card-inbox\n# comment\nother\n");
+        var boot = BootInfo.Read(temp.Path);
+        Assert.Equal("R36S V30", boot.Model);
+        Assert.True(boot.Manageable);
+        Assert.NotNull(boot.LastBoot);
+        File.Delete(temp.Combine("features"));
+        Assert.False(BootInfo.Read(temp.Path).Manageable);
+        Assert.Null(BootInfo.Read(temp.Combine("missing")).Model);
+    }
+
+    /// <summary>An image whose FAT16 boot partition holds <c>features</c>, two clusters long.</summary>
+    static byte[] ImageWithFeatures(string? features)
+    {
+        const int start = 64, reserved = 1, fatSectors = 1, rootEntries = 16, perCluster = 1;
+        var image = new byte[1 << 20];
+        image[510] = 0x55;
+        image[511] = 0xAA;
+        BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(446 + 8), start);
+        var boot = image.AsSpan(start * 512);
+        BinaryPrimitives.WriteUInt16LittleEndian(boot[11..], 512);
+        boot[13] = perCluster;
+        BinaryPrimitives.WriteUInt16LittleEndian(boot[14..], reserved);
+        boot[16] = 2;
+        BinaryPrimitives.WriteUInt16LittleEndian(boot[17..], rootEntries);
+        BinaryPrimitives.WriteUInt16LittleEndian(boot[22..], fatSectors);
+        if (features is null) return image;
+        var fat = (start + reserved) * 512;
+        var root = fat + 2 * fatSectors * 512;
+        var data = root + rootEntries * 32;
+        var bytes = Encoding.UTF8.GetBytes(features);
+        var entry = image.AsSpan(root + 32);
+        "GIZLET  LOG"u8.CopyTo(image.AsSpan(root));
+        "FEATURES   "u8.CopyTo(entry);
+        BinaryPrimitives.WriteUInt16LittleEndian(entry[26..], 5);
+        BinaryPrimitives.WriteUInt32LittleEndian(entry[28..], (uint)bytes.Length);
+        BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(fat + 5 * 2), 9);
+        BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(fat + 9 * 2), 0xFFFF);
+        bytes.AsSpan(0, Math.Min(512, bytes.Length)).CopyTo(image.AsSpan(data + 3 * 512));
+        if (bytes.Length > 512) bytes.AsSpan(512).CopyTo(image.AsSpan(data + 7 * 512));
+        return image;
+    }
+
+    [Fact]
+    public void ReadsAnImagesFeatures()
+    {
+        var long_ = "card-inbox\n" + new string('#', 600) + "\nsecond\n";
+        Assert.Equal(new HashSet<string> { "card-inbox", "second" }, BootInfo.ImageFeatures(new MemoryStream(ImageWithFeatures(long_))));
+        Assert.Empty(BootInfo.ImageFeatures(new MemoryStream(ImageWithFeatures(null))));
+        Assert.Empty(BootInfo.ImageFeatures(new MemoryStream(new byte[4096])));
+    }
+}

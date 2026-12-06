@@ -16,7 +16,15 @@ public sealed record CardImage(string Path, long Size, string Sha256, bool Offic
 /// The R36S image of a Gizlet OS release. Releases from gizlet/os#58 on sign the image's own
 /// SHA-256 and size; earlier ones only name its <c>SHA256SUMS</c>.
 /// </summary>
-public sealed record OsRelease(string Tag, Uri Image, Uri Checksums, string? ImageSha256 = null, long? ImageBytes = null, string Board = OsImages.R36S);
+public sealed record OsRelease(string Tag, Uri Image, Uri Checksums, string? ImageSha256 = null, long? ImageBytes = null, string Board = OsImages.R36S)
+{
+    /// <summary>The release's <c>manifest.json</c> as signed, and its signature: what a card's system update carries.</summary>
+    public byte[]? Manifest { get; init; }
+    public string? Signature { get; init; }
+}
+
+/// <summary>A file of a release's over-the-air update (<c>ota.runtime</c>, <c>ota.launcher</c>), as its signed manifest names it.</summary>
+public sealed record OtaFile(string Path, string Sha256, long Bytes);
 
 /// <summary>
 /// Gizlet OS releases, found with <c>GET /api/v1/os/releases/latest</c> and served from
@@ -184,7 +192,7 @@ public sealed partial class OsImages
         {
             var board = $"{vendor.Name}/{model.Name}";
             if (BoardId().IsMatch(board) && model.Value.TryGetProperty("image", out var image))
-                releases.Add(board, ParseImage(tag, at, image, board));
+                releases.Add(board, ParseImage(tag, at, image, board) with { Manifest = manifest, Signature = signature });
         }
         return releases;
     }
@@ -269,7 +277,11 @@ public sealed partial class OsImages
         var raw = Path.Combine(folder, "card.img");
         var rawSum = raw + ".sha256";
         var packed = Path.Combine(folder, file);
-        if (ReadCached(raw, release.Tag, expected) is { } cached) return cached;
+        if (ReadCached(raw, release.Tag, expected) is { } cached)
+        {
+            await DownloadSystemAsync(release, progress, cancellationToken).ConfigureAwait(false);
+            return cached;
+        }
         await DownloadFileAsync(release.Image, packed, release.Tag, p => progress?.Report(("download", p)), cancellationToken).ConfigureAwait(false);
         string actual;
         await using (var check = File.OpenRead(packed))
@@ -285,7 +297,116 @@ public sealed partial class OsImages
         File.WriteAllText(rawSum + ".tmp", $"{image.Sha256} {image.Size} {expected}");
         File.Move(rawSum + ".tmp", rawSum, overwrite: true);
         File.Delete(packed);
+        // The same release's runtime and Launcher, for updating a card's system offline.
+        await DownloadSystemAsync(release, progress, cancellationToken).ConfigureAwait(false);
         return image with { Official = true, Tag = release.Tag };
+    }
+
+    /// <summary>
+    /// The runtime and Launcher files of a release's over-the-air update, from its signed manifest;
+    /// none for a release without one.
+    /// </summary>
+    public static IReadOnlyList<OtaFile> OtaFiles(byte[] manifest)
+    {
+        using var document = JsonDocument.Parse(manifest);
+        if (!document.RootElement.TryGetProperty("ota", out var ota) || ota.ValueKind != JsonValueKind.Object) return [];
+        var files = new List<OtaFile>();
+        foreach (var part in new[] { "runtime", "launcher" })
+        {
+            if (!ota.TryGetProperty(part, out var file) || file.ValueKind != JsonValueKind.Object) return [];
+            var path = file.TryGetProperty("path", out var p) ? p.GetString() ?? "" : "";
+            var sha = file.TryGetProperty("sha256", out var s) ? s.GetString() ?? "" : "";
+            if (!RelativePath().IsMatch(path) || path.Contains("..", StringComparison.Ordinal) || sha.Length != 64 || !sha.All(Uri.IsHexDigit)
+                || !file.TryGetProperty("bytes", out var b) || !b.TryGetInt64(out var bytes) || bytes <= 0)
+            {
+                throw new GizletException(GizletError.ImageBadLayout, $"ota.{part}");
+            }
+            files.Add(new OtaFile(path, sha.ToLowerInvariant(), bytes));
+        }
+        return files;
+    }
+
+    /// <summary>
+    /// The folder holding a release's system update for a card, laid out as
+    /// <c>&lt;site&gt;/assets/releases/&lt;tag&gt;/</c> (<c>manifest.json</c>, <c>manifest.json.sig</c>
+    /// and the files of <see cref="OtaFiles"/>), when it was downloaded whole; null otherwise.
+    /// </summary>
+    public string? CachedSystem(string board, string tag)
+    {
+        if (!Tag().IsMatch(tag)) return null;
+        var folder = Path.Combine(BoardFolder(board), tag, "system");
+        try
+        {
+            var manifest = Path.Combine(folder, "manifest.json");
+            if (!File.Exists(Path.Combine(folder, ".complete")) || !File.Exists(manifest) || !File.Exists(manifest + ".sig")) return null;
+            var bytes = File.ReadAllBytes(manifest);
+            if (!SshSignature.Verify(bytes, File.ReadAllText(manifest + ".sig"), trusted, Namespace)) return null;
+            var files = OtaFiles(bytes);
+            if (files.Count == 0) return null;
+            foreach (var file in files)
+            {
+                var path = Path.Combine(folder, file.Path.Replace('/', Path.DirectorySeparatorChar));
+                if (!File.Exists(path) || new FileInfo(path).Length != file.Bytes) return null;
+            }
+            return folder;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or GizletException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The bytes of a downloaded system update folder.</summary>
+    public static long FolderBytes(string folder) =>
+        Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Where(f => !Path.GetFileName(f).StartsWith('.')).Sum(f => new FileInfo(f).Length);
+
+    /// <summary>
+    /// Downloads a release's system update for cards: its signed manifest and signature, and the
+    /// runtime and Launcher files it names, each checked against the manifest's size and SHA-256.
+    /// Null for a release without one.
+    /// </summary>
+    public async Task<string?> DownloadSystemAsync(OsRelease release, IProgress<(string Stage, double Fraction)>? progress = null, CancellationToken cancellationToken = default)
+    {
+        if (release.Manifest is not { } manifest || release.Signature is not { } signature) return null;
+        if (!SshSignature.Verify(manifest, signature, trusted, Namespace)) throw new GizletException(GizletError.SignatureInvalid, release.Tag);
+        var files = OtaFiles(manifest);
+        if (files.Count == 0) return null;
+        if (CachedSystem(release.Board, release.Tag) is { } cached) return cached;
+        var folder = Path.Combine(BoardFolder(release.Board), release.Tag, "system");
+        Directory.CreateDirectory(folder);
+        File.Delete(Path.Combine(folder, ".complete"));
+        await File.WriteAllBytesAsync(Path.Combine(folder, "manifest.json"), manifest, cancellationToken).ConfigureAwait(false);
+        await File.WriteAllTextAsync(Path.Combine(folder, "manifest.json.sig"), signature, cancellationToken).ConfigureAwait(false);
+        var total = files.Sum(f => f.Bytes);
+        long done = 0;
+        foreach (var file in files)
+        {
+            var url = new Uri($"{site.OriginText}/assets/releases/{release.Tag}/{file.Path}");
+            if (!Pinned(url, release.Tag)) throw new GizletException(GizletError.SignatureInvalid, url.ToString());
+            var path = Path.Combine(folder, file.Path.Replace('/', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            if (File.Exists(path) && new FileInfo(path).Length == file.Bytes && await Sha256Async(path, cancellationToken).ConfigureAwait(false) == file.Sha256)
+            {
+                done += file.Bytes;
+                continue;
+            }
+            var before = done;
+            await DownloadFileAsync(url, path, release.Tag, p => progress?.Report(("system", (before + p * file.Bytes) / total)), cancellationToken).ConfigureAwait(false);
+            if (new FileInfo(path).Length != file.Bytes || await Sha256Async(path, cancellationToken).ConfigureAwait(false) != file.Sha256)
+            {
+                File.Delete(path);
+                throw new GizletException(GizletError.ImageBadChecksum, file.Path);
+            }
+            done += file.Bytes;
+        }
+        await File.WriteAllTextAsync(Path.Combine(folder, ".complete"), release.Tag, cancellationToken).ConfigureAwait(false);
+        return folder;
+    }
+
+    static async Task<string> Sha256Async(string path, CancellationToken cancellationToken)
+    {
+        await using var stream = File.OpenRead(path);
+        return Convert.ToHexStringLower(await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
     }
 
     /// <summary>A local <c>.img</c>, hashed where it is, or an <c>.img.gz</c>, unpacked into the cache.</summary>

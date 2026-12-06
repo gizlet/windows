@@ -39,6 +39,12 @@ public static class CardUpdate
         return new CardPlan(cardStart, imageMbr, []) { PartitionTableLast = true };
     }
 
+    /// <summary>
+    /// The byte offset of a Gizlet OS card's data partition (partition 3), from its MBR, after
+    /// checking the card is laid out as Gizlet OS lays it out.
+    /// </summary>
+    public static long DataOffset(ReadOnlySpan<byte> mbr, long diskBytes) => CheckLayout(mbr, diskBytes);
+
     static long CheckLayout(ReadOnlySpan<byte> mbr, long length)
     {
         if (mbr[510] != 0x55 || mbr[511] != 0xaa || U32(mbr, 440) != 0x36335030

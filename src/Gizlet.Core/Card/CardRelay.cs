@@ -1,0 +1,196 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using Gizlet.Core.Flash;
+
+namespace Gizlet.Core.Card;
+
+/// <summary>
+/// What the Launcher asks the elevated helper to open in card mode, passed on its command line
+/// after <c>--card</c>. As with <see cref="FlashRequest"/>, the helper trusts none of it.
+/// </summary>
+public sealed record CardHelperRequest
+{
+    public int Schema { get; init; } = 1;
+    public DiskIdentity Disk { get; init; } = new();
+    /// <summary>The named pipe the Launcher listens on.</summary>
+    public string Pipe { get; init; } = "";
+    public string Language { get; init; } = "en";
+
+    public const string Argument = "--card";
+    public const string PipePrefix = "gizlet-card-";
+
+    public string Encode() => Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(this, CardJson.Default.CardHelperRequest))
+        .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    public static CardHelperRequest Decode(string text)
+    {
+        if (text.Length > 16_000) throw new FormatException("Request too long");
+        var base64 = text.Replace('-', '+').Replace('_', '/');
+        base64 += new string('=', (4 - base64.Length % 4) % 4);
+        var request = JsonSerializer.Deserialize(Convert.FromBase64String(base64), CardJson.Default.CardHelperRequest)
+            ?? throw new FormatException("Empty request");
+        if (request.Schema != 1) throw new FormatException($"Request schema {request.Schema}");
+        if (!request.Pipe.StartsWith(PipePrefix, StringComparison.Ordinal) || request.Pipe.Length > 64 || !request.Pipe.All(c => char.IsAsciiLetterOrDigit(c) || c == '-'))
+        {
+            throw new FormatException("Bad pipe name");
+        }
+        return request;
+    }
+}
+
+/// <summary>
+/// The helper's side of card mode: every line the Launcher sends is checked here before anything
+/// acts on it. Requests for gizlet-card are rebuilt from the fields each operation takes, so nothing
+/// else reaches it; paths on this PC must be full local paths, and the helper reads and writes them
+/// as the signed-in user, never as administrator. The helper's own operations write card images.
+/// </summary>
+public static class CardRelay
+{
+    public const int MaxLine = 1 << 20;
+
+    /// <summary>gizlet-card's operations the Launcher may ask for (never <c>grow</c>, which writes the partition table).</summary>
+    public static IReadOnlySet<string> ToolOps { get; } = new HashSet<string>(StringComparer.Ordinal) { "open", "info", "check", "stage", "ls", "get", "put", "rm", "close" };
+
+    /// <summary>The helper's own: <c>system</c> and <c>write</c> write an image, <c>eject</c> ejects the card, <c>abort</c> stops what runs.</summary>
+    public static IReadOnlySet<string> HelperOps { get; } = new HashSet<string>(StringComparer.Ordinal) { "system", "write", "eject", "abort" };
+
+    /// <summary>One request, checked: its id, operation and only the fields that operation takes.</summary>
+    public sealed record Request(long Id, string Op, JsonObject Body)
+    {
+        public bool ForTool => ToolOps.Contains(Op);
+        public string? Text(string field) => Nodes.Text(Body[field]);
+        public long? Number(string field) => Nodes.Number(Body[field]);
+    }
+
+    /// <summary>Parses and checks a line from the Launcher; <see cref="FormatException"/> when it is not a request the helper takes.</summary>
+    public static Request Parse(string line) => Parse(line, windowsPaths: true);
+
+    /// <param name="windowsPaths">False only for <see cref="MemoryCard"/> on other systems, whose paths are not Windows paths.</param>
+    public static Request Parse(string line, bool windowsPaths)
+    {
+        if (line.Length > MaxLine) throw new FormatException("line too long");
+        JsonObject input;
+        try
+        {
+            input = JsonNode.Parse(line, documentOptions: new JsonDocumentOptions { MaxDepth = 32 }) as JsonObject ?? throw new FormatException("not an object");
+        }
+        catch (JsonException e)
+        {
+            throw new FormatException(e.Message, e);
+        }
+        var op = Nodes.Text(input["op"]) ?? throw new FormatException("no op");
+        if (!ToolOps.Contains(op) && !HelperOps.Contains(op)) throw new FormatException($"op {op} is not allowed");
+        long id = 0;
+        if (op != "abort")
+        {
+            if (input["id"] is not JsonValue idValue || !idValue.TryGetValue<long>(out id) || id <= 0 || id > (1L << 53)) throw new FormatException("bad id");
+        }
+        var body = new JsonObject { ["id"] = id, ["op"] = op };
+        switch (op)
+        {
+            case "ls" or "rm":
+                body["path"] = CardPath(input["path"]);
+                break;
+            case "get":
+                body["path"] = CardPath(input["path"]);
+                body["dest"] = Host(input["dest"]);
+                body["names"] = "windows";
+                break;
+            case "put":
+                body["src"] = Host(input["src"]);
+                body["path"] = CardPath(input["path"]);
+                break;
+            case "stage":
+                body["plan"] = input["plan"] switch
+                {
+                    null => null,
+                    JsonObject plan => plan.DeepClone(),
+                    _ => throw new FormatException("plan must be an object or null"),
+                };
+                var files = new JsonArray();
+                foreach (var file in Array(input["files"]))
+                {
+                    var sha = Nodes.Text(file["sha256"]);
+                    if (sha is not { Length: 64 } || !sha.All(Uri.IsHexDigit)) throw new FormatException("bad sha256");
+                    if (Nodes.Number(file["size"]) is not { } size || size < 0) throw new FormatException("bad size");
+                    files.Add((JsonNode)new JsonObject { ["name"] = InboxName(file["name"]), ["src"] = Host(file["src"]), ["size"] = size, ["sha256"] = sha.ToLowerInvariant() });
+                }
+                var dirs = new JsonArray();
+                foreach (var dir in Array(input["dirs"]))
+                {
+                    dirs.Add((JsonNode)new JsonObject { ["name"] = InboxName(dir["name"]), ["src"] = Host(dir["src"]) });
+                }
+                body["files"] = files;
+                body["dirs"] = dirs;
+                break;
+            case "system" or "write":
+                body["image_path"] = Host(input["image_path"]);
+                body["image_size"] = Nodes.Number(input["image_size"]) is { } bytes && bytes > 0 ? bytes : throw new FormatException("bad image size");
+                var image = Nodes.Text(input["image_sha256"]);
+                body["image_sha256"] = image is { Length: 64 } && image.All(Uri.IsHexDigit) ? image.ToLowerInvariant() : throw new FormatException("bad image hash");
+                break;
+        }
+        return new Request(id, op, body);
+
+        string Host(JsonNode? node) => windowsPaths ? HostPath(node)
+            : Nodes.Text(node) is { } path && Path.IsPathFullyQualified(path) && !path.Contains("..", StringComparison.Ordinal) ? path : throw new FormatException("bad path");
+    }
+
+    static IEnumerable<JsonObject> Array(JsonNode? node) => node switch
+    {
+        null => [],
+        JsonArray list when list.Count <= 10_000 => list.Select(item => item as JsonObject ?? throw new FormatException("not an object")),
+        _ => throw new FormatException("not a list"),
+    };
+
+    /// <summary>A path on the card: gizlet-card itself refuses anything outside a home folder.</summary>
+    static string CardPath(JsonNode? node) =>
+        Nodes.Text(node) is { Length: > 0 and <= 4096 } path && !path.Contains('\0', StringComparison.Ordinal) && path.StartsWith("profiles/", StringComparison.Ordinal)
+            ? path
+            : throw new FormatException("bad card path");
+
+    static string InboxName(JsonNode? node) =>
+        Nodes.Text(node) is { } name && PlanChange.IsPlainName(name) ? name : throw new FormatException("bad inbox name");
+
+    /// <summary>A full path on a local drive: never a share, a device or a relative path.</summary>
+    public static string HostPath(JsonNode? node)
+    {
+        var path = Nodes.Text(node);
+        if (!IsHostPath(path)) throw new FormatException("bad path");
+        return path!;
+    }
+
+    public static bool IsHostPath(string? path) =>
+        path is { Length: > 3 and <= 32_000 } && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] == '\\'
+        && !path.Contains('\0', StringComparison.Ordinal) && !path.Contains('/', StringComparison.Ordinal)
+        && path.IndexOf(':', 2) < 0 && path.Split('\\').All(part => part is not (".." or "."));
+
+    /// <summary>An answer line: <c>{"id":…,"ok":true,"result":…}</c>.</summary>
+    public static string Ok(long id, JsonNode? result) => new JsonObject { ["id"] = id, ["ok"] = true, ["result"] = result }.ToJsonString();
+
+    /// <summary>An error line, as gizlet-card writes them.</summary>
+    public static string Error(long id, string code, string message, GizletError? gizlet = null)
+    {
+        var error = new JsonObject { ["code"] = code, ["message"] = message };
+        if (gizlet is { } g) error["gizlet"] = g.ToString();
+        return new JsonObject { ["id"] = id, ["ok"] = false, ["error"] = error }.ToJsonString();
+    }
+
+    public static string Progress(long id, long done, long total, string name) =>
+        new JsonObject { ["id"] = id, ["progress"] = new JsonObject { ["done"] = done, ["total"] = total, ["name"] = name } }.ToJsonString();
+
+    /// <summary>An event line, without an id.</summary>
+    public static string Event(string name, string? detail = null, GizletError? error = null)
+    {
+        var line = new JsonObject { ["event"] = name };
+        if (detail is not null) line["detail"] = detail;
+        if (error is { } e) line["error"] = e.ToString();
+        return line.ToJsonString();
+    }
+}
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower, UseStringEnumConverter = true,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+[JsonSerializable(typeof(CardHelperRequest))]
+internal sealed partial class CardJson : JsonSerializerContext;
