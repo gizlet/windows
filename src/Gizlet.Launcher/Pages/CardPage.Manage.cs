@@ -136,6 +136,8 @@ sealed partial class CardPage
         if (filesTab)
         {
             files ??= new CardFiles(open.Client, info?.Profiles ?? [], info?.FreeBytes ?? 0, Writable && open.Disk.Boot.Manageable, CheckBeforeWriteAsync, message => Show(InfoBarSeverity.Error, message));
+            // The same browser, where it was, when the page is built again: an element has one parent.
+            if (files.Parent is Panel previous) previous.Children.Remove(files);
             var foot = Ui.Row(12, eject, Ui.Secondary(S.EjectHint, "BodyTextBlockStyle"));
             return Ui.Stack(16, tabs, files, foot);
         }

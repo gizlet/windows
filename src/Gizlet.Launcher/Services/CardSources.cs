@@ -133,7 +133,7 @@ sealed class DemoCards : ICardSource
 
     static MemoryCard Fill(int number)
     {
-        var card = new MemoryCard { Capacity = 31_000_000_000, Baseline = 12_800_000_000, Step = TimeSpan.FromMilliseconds(900), VerifyHostFiles = false };
+        var card = new MemoryCard { Capacity = 31_000_000_000, Baseline = 12_800_000_000, Step = TimeSpan.FromMilliseconds(1500), VerifyHostFiles = false };
         var info = """{"schema":1,"model":"R36S V30","targets":["aarch64-unknown-linux-gnu","aarch64-unknown-linux-musl"],"tier":"lite","base":"v0.5.0","launcher":"v0.5.0","runtime":"v0.5.0","inbox":1}""";
         switch (number)
         {

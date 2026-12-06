@@ -28,6 +28,7 @@ sealed partial class CardPage : LauncherPage
     readonly InfoBar status = new() { IsClosable = true };
     readonly ProgressBar progress = new() { Visibility = Visibility.Collapsed };
     readonly TextBlock progressText = Ui.Text("");
+    readonly StackPanel progressPanel = new() { Spacing = 8, Visibility = Visibility.Collapsed };
     readonly DispatcherQueueTimer timer;
 
     View view = View.Pick;
@@ -42,8 +43,10 @@ sealed partial class CardPage : LauncherPage
         var page = Ui.Page(Ui.Stack(16,
             Ui.Stack(4, Ui.Title(S.Flash), Ui.Secondary(S.FlashIntro, "BodyTextBlockStyle")),
             status,
-            Ui.Stack(8, progressText, progress),
+            progressPanel,
             body));
+        progressPanel.Children.Add(progressText);
+        progressPanel.Children.Add(progress);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(page, "CardScroll");
         Content = page;
         timer = DispatcherQueue.CreateTimer();
@@ -140,6 +143,7 @@ sealed partial class CardPage : LauncherPage
 
     void Report(string text, double? fraction)
     {
+        progressPanel.Visibility = Visibility.Visible;
         progressText.Text = text;
         progress.Visibility = Visibility.Visible;
         progress.IsIndeterminate = fraction is null;
@@ -148,6 +152,7 @@ sealed partial class CardPage : LauncherPage
 
     void EndReport()
     {
+        progressPanel.Visibility = Visibility.Collapsed;
         progressText.Text = "";
         progress.Visibility = Visibility.Collapsed;
     }

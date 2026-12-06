@@ -170,7 +170,7 @@ function Walk-Card($process, [string]$suffix) {
     Use-Element $process 'PrimaryButton' 2
     Scroll-CardPage $process
     Snap $process "3-card-changes$suffix"
-    Use-Element $process 'CardWrite' 2.5
+    Use-Element $process 'CardWrite' 0.8
     Snap $process "3-card-writing$suffix"
     $null = Wait-Element $process 'CardFinish' 40
     Start-Sleep -Seconds 1
