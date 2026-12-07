@@ -433,7 +433,7 @@ sealed partial class CardPage
             }, CancellationToken.None);
             open.Disk = open.Disk with { Boot = open.Disk.Boot with { Features = features } };
             StepTo(1);
-            var fresh = open.Disk.Boot.Manageable && systemDir is not null ? new CardEditor(await open.Client.InfoAsync(CancellationToken.None)) : null;
+            var fresh = open.Disk.Boot.Manageable && systemDir is not null ? CardEditor.For(await open.Client.InfoAsync(CancellationToken.None), open.Disk.Boot.Features) : null;
             // A plan this version cannot read whole is left for the handheld.
             if (fresh is { Blocked: false })
             {

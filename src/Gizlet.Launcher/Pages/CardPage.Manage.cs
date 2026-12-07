@@ -38,7 +38,7 @@ sealed partial class CardPage
     async Task LoadAsync(OpenCard open)
     {
         info = await open.Client.InfoAsync();
-        open.Session.Editor = new CardEditor(info);
+        open.Session.Editor = CardEditor.For(info, open.Disk.Boot.Features);
         filesChecked = false;
         files = null;
         updates = new(StringComparer.Ordinal);
@@ -54,7 +54,10 @@ sealed partial class CardPage
             info = await open.Client.InfoAsync();
             // Changes not written yet stay; the card's own pending ones come from it again otherwise.
             var keep = open.Session.Editor;
-            open.Session.Editor = resume is not null ? CardEditor.Resume(info, resume) : keep is not null && keep.Changed ? Rebase(keep, info) : new CardEditor(info);
+            var features = open.Disk.Boot.Features;
+            open.Session.Editor = resume is not null ? CardEditor.Resume(info, features, resume)
+                : keep is not null && keep.Changed ? CardEditor.Rebase(keep, info, features)
+                : CardEditor.For(info, features);
             _ = CheckUpdatesAsync(open, info);
             // The Files tab shows none of it, once its browser is there: the Apps tab is built from it when chosen.
             if (view == View.Manage && (!filesTab || files is null)) Build();
@@ -63,17 +66,6 @@ sealed partial class CardPage
         {
             App.Log(e);
         }
-    }
-
-    static CardEditor Rebase(CardEditor old, CardInfo card)
-    {
-        var rebased = new CardEditor(card);
-        // Everything the card's plan has pending goes first, new installs included, so what was undone stays undone.
-        foreach (var id in card.Packages.Select(p => p.Id).Concat(old.Installs.Select(i => i.Id)).Concat(rebased.Installs.Select(i => i.Id)).Distinct().ToList()) rebased.Undo(id);
-        foreach (var uninstall in old.Uninstalls.Where(u => card.Packages.Any(p => p.Id == u.Id))) rebased.Uninstall(uninstall.Id!);
-        foreach (var install in old.Installs) rebased.Install(install);
-        rebased.SetSystem(old.System);
-        return rebased;
     }
 
     /// <summary>

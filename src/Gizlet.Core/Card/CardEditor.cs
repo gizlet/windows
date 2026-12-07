@@ -84,13 +84,31 @@ public sealed class CardEditor
     }
 
     /// <summary>
+    /// The editor for <paramref name="card"/>, whose boot partition has <paramref name="features"/> (or, for a
+    /// card just written, its image's). Its apps are installed on it by this PC, a favourite starred in the
+    /// profile the handheld starts next, unless the card has no profile yet (<see cref="CardInfo.BootProfile"/>
+    /// null) and its system cannot take the stars of apps installed before its first start (no
+    /// <see cref="BootInfo.CardInstall"/>, Gizlet OS before v0.5.2): then they go through its inbox with the
+    /// services, to be installed and starred at that start (<see cref="AppsThroughInbox"/>). A card with a
+    /// profile takes direct installs on any card-inbox system, as its stars go to that profile's own
+    /// <c>inbox-stars</c>, which v0.5.0 reads.
+    /// </summary>
+    public static CardEditor For(CardInfo card, IReadOnlySet<string> features)
+    {
+        ArgumentNullException.ThrowIfNull(card);
+        ArgumentNullException.ThrowIfNull(features);
+        return new CardEditor(card) { AppsThroughInbox = card.BootProfile is null && !features.Contains(BootInfo.CardInstall) };
+    }
+
+    /// <summary>
     /// After a write that stopped at an app: the card as it is now (its inbox written, the apps before
     /// that one made), with <paramref name="left"/>, the app changes not made, pending again, so writing
-    /// again makes them.
+    /// again makes them. Routed as <see cref="For"/> routes them.
     /// </summary>
-    public static CardEditor Resume(CardInfo card, IEnumerable<AppChange> left)
+    public static CardEditor Resume(CardInfo card, IReadOnlySet<string> features, IEnumerable<AppChange> left)
     {
-        var editor = new CardEditor(card);
+        ArgumentNullException.ThrowIfNull(left);
+        var editor = For(card, features);
         foreach (var change in left)
         {
             if (change.Install is { } install) editor.Install(install);
@@ -100,14 +118,19 @@ public sealed class CardEditor
     }
 
     /// <summary>
-    /// The editor for a card just written with an image of <paramref name="imageFeatures"/>: its apps are
-    /// installed on it by this PC when its system takes their stars (<see cref="BootInfo.CardInstall"/>), and
-    /// otherwise go through its inbox with the services, to be installed and starred at its first start.
+    /// The changes of <paramref name="old"/> not written yet, on <paramref name="card"/> read again: what the
+    /// card's plan has pending comes first, new installs included, so what was undone stays undone; then the
+    /// changes made here. Routed as <see cref="For"/> routes them.
     /// </summary>
-    public static CardEditor ForNewCard(CardInfo card, IReadOnlySet<string> imageFeatures)
+    public static CardEditor Rebase(CardEditor old, CardInfo card, IReadOnlySet<string> features)
     {
-        ArgumentNullException.ThrowIfNull(imageFeatures);
-        return new CardEditor(card) { AppsThroughInbox = !imageFeatures.Contains(BootInfo.CardInstall) };
+        ArgumentNullException.ThrowIfNull(old);
+        var rebased = For(card, features);
+        foreach (var id in card.Packages.Select(p => p.Id).Concat(old.Installs.Select(i => i.Id)).Concat(rebased.Installs.Select(i => i.Id)).Distinct().ToList()) rebased.Undo(id);
+        foreach (var uninstall in old.Uninstalls.Where(u => card.Packages.Any(p => p.Id == u.Id))) rebased.Uninstall(uninstall.Id!);
+        foreach (var install in old.Installs) rebased.Install(install);
+        rebased.SetSystem(old.System);
+        return rebased;
     }
 
     public CardInfo Card { get; }
@@ -138,9 +161,9 @@ public sealed class CardEditor
 
     /// <summary>
     /// App changes go through the inbox, as services do, for the handheld to make at its next start, instead
-    /// of being made on the card by this PC: for a card written with an image whose system cannot take the
-    /// stars of apps installed before its first start (no <see cref="BootInfo.CardInstall"/>), as every app
-    /// change went before.
+    /// of being made on the card by this PC: for a card without a profile whose system cannot take the stars
+    /// of apps installed before its first start (<see cref="For"/>), as every app change went before. They
+    /// show as on the card, like services, and are never offered to be installed now.
     /// </summary>
     public bool AppsThroughInbox { get; init; }
 
@@ -153,22 +176,24 @@ public sealed class CardEditor
         ? install.InInbox
         : uninstalls.Any(c => c.Id == id) && (Existing?.Changes.Any(c => c.Op == PlanChange.Uninstall && c.Id == id) ?? false);
 
-    bool ServiceChange(string id) => installs.FirstOrDefault(i => i.Id == id) is { } install
-        ? install.IsService
-        : uninstalls.FirstOrDefault(c => c.Id == id) is { } uninstall && IsService(uninstall);
+    /// <summary>The change pending for <paramref name="id"/> goes through the inbox: a service's, or any with <see cref="AppsThroughInbox"/>.</summary>
+    bool InboxChange(string id) => installs.FirstOrDefault(i => i.Id == id) is { } install
+        ? ThroughInbox(install)
+        : uninstalls.FirstOrDefault(c => c.Id == id) is { } uninstall && ThroughInbox(uninstall);
 
     /// <summary>
-    /// Whether the change pending for <paramref name="id"/> is a service change the card's plan already holds:
-    /// written to the card, waiting for the handheld's next start, not made on this PC. A change replaced here
-    /// is not, nor is an app change, which this PC makes itself (<see cref="Waiting"/>).
+    /// Whether the change pending for <paramref name="id"/> is one the card's plan already holds for the
+    /// handheld (a service's, or any app's with <see cref="AppsThroughInbox"/>): written to the card, waiting
+    /// for its next start, not made on this PC. A change replaced here is not, nor is an app change this PC
+    /// makes itself (<see cref="Waiting"/>).
     /// </summary>
-    public bool OnCard(string id) => FromCard(id) && ServiceChange(id);
+    public bool OnCard(string id) => FromCard(id) && InboxChange(id);
 
     /// <summary>
     /// Whether the change pending for <paramref name="id"/> is an app change the card's plan holds from an
-    /// earlier write: the next write makes it on the card, from the package in the inbox.
+    /// earlier write that this PC makes itself: the next write makes it on the card, from the package in the inbox.
     /// </summary>
-    public bool Waiting(string id) => FromCard(id) && !ServiceChange(id);
+    public bool Waiting(string id) => FromCard(id) && !InboxChange(id);
 
     /// <summary>The system update pending is the one the card's plan holds, its files kept in the inbox.</summary>
     public bool SystemOnCard => System is { Directory: null };
@@ -315,6 +340,21 @@ public sealed class CardEditor
             ? new List<StageDirectory> { new(system.Change.Dir!, system.Directory, system.Bytes) }
             : [];
         return new StageRequest(plan, files, dirs);
+    }
+
+    /// <summary>
+    /// What a <c>stage</c> after the write's first one writes with <paramref name="plan"/>: the same entries,
+    /// every one kept from the inbox, where the first <c>stage</c> put it or where it already was, so no file of
+    /// this PC is read again (one moved meanwhile cannot fail it).
+    /// </summary>
+    public StageRequest StageKept(InboxPlan? plan)
+    {
+        var stage = Stage(plan);
+        return stage with
+        {
+            Files = stage.Files.Select(f => f with { Source = null }).ToList(),
+            Directories = stage.Directories.Select(d => d with { Source = null }).ToList(),
+        };
     }
 
     /// <summary>The inbox entries a plan of <paramref name="changes"/> names: what <c>stage</c> with it keeps.</summary>

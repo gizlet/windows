@@ -475,7 +475,7 @@ public sealed class CardToolTests : IDisposable
         Assert.Equal([bud.File], info.Staged.Select(e => e.Name));
 
         // The next write makes Bud Office from the inbox; then the plan keeps the service only, and no package is left.
-        var again = CardEditor.Resume(info, stopped.NotMade);
+        var again = CardEditor.Resume(info, new HashSet<string> { BootInfo.CardInbox }, stopped.NotMade);
         Assert.Equal(new ChangeSummary(0, 0, 0, false, 1, 0, 1), again.Summary);
         Assert.Equal("1.2.0", Assert.Single(await CardWrite.RunAsync(client, again, "Gizlet Launcher for Windows 0.2.4", cancellationToken: ct)).Version);
         info = await client.InfoAsync(ct);

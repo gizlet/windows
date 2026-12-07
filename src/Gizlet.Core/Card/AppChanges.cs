@@ -88,6 +88,8 @@ public enum CardWriteStep
 /// then <c>stage</c> again without those older app changes (<see cref="CardEditor.Plan"/>), when there were
 /// any. An older app change thus stays in <c>plan.json</c> until it is made: a write stopped before the last
 /// <c>stage</c> leaves it for the handheld, which installs the same version again from the inbox at worst.
+/// Every <c>stage</c> after the first keeps what is in the inbox (<see cref="CardEditor.StageKept"/>): nothing
+/// of this PC is copied twice.
 /// </summary>
 public static class CardWrite
 {
@@ -114,7 +116,7 @@ public static class CardWrite
             // The older desktop's changes made leave the plan; those not made stay, for the handheld or the next write.
             try
             {
-                await client.StageAsync(edit.Stage(edit.PlanKeeping(stopped.NotMade.Select(c => c.Id), from, DateTimeOffset.UtcNow)), cancellationToken: CancellationToken.None).ConfigureAwait(true);
+                await client.StageAsync(edit.StageKept(edit.PlanKeeping(stopped.NotMade.Select(c => c.Id), from, DateTimeOffset.UtcNow)), cancellationToken: CancellationToken.None).ConfigureAwait(true);
             }
             catch (CardToolException)
             {
@@ -125,7 +127,7 @@ public static class CardWrite
         if (edit.DropsWaiting)
         {
             starting?.Invoke(CardWriteStep.Plan, 0);
-            await client.StageAsync(edit.Stage(edit.Plan(from, DateTimeOffset.UtcNow)), progress, CancellationToken.None).ConfigureAwait(true);
+            await client.StageAsync(edit.StageKept(edit.Plan(from, DateTimeOffset.UtcNow)), progress, CancellationToken.None).ConfigureAwait(true);
         }
         return made;
     }

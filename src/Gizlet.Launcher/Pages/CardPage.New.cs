@@ -345,7 +345,7 @@ sealed partial class CardPage
             // installed now; an older one (v0.5.0, v0.5.1) gets them in its inbox, starred at its first start.
             CardEditor Changes(CardInfo info)
             {
-                var edit = CardEditor.ForNewCard(info, imageFeatures);
+                var edit = CardEditor.For(info, imageFeatures);
                 foreach (var source in sources) edit.Install(source);
                 return edit;
             }

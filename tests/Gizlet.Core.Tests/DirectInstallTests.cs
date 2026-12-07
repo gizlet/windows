@@ -13,6 +13,10 @@ public class DirectInstallTests
 {
     static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    /// <summary>A card's boot features: Gizlet OS v0.5.0 and v0.5.1, and v0.5.2 and newer.</summary>
+    static readonly IReadOnlySet<string> OlderSystem = new HashSet<string> { BootInfo.CardInbox };
+    static readonly IReadOnlySet<string> NewerSystem = new HashSet<string> { BootInfo.CardInbox, BootInfo.CardInstall };
+
     /// <summary>A handheld package on this PC and the install change for it, as the Launcher builds it from its cache.</summary>
     static InstallSource Package(TempDirectory temp, string id, string version, string kind = "app", string? repo = "github.com/gizlet/x", long repositoryId = 7,
         bool favorite = false, string target = HandheldTarget.Gnu)
@@ -267,7 +271,7 @@ public class DirectInstallTests
         Assert.DoesNotContain(info.Packages, p => p.Id is "io.gizlet.hello" or "io.gizlet.bud-office");
 
         // Opened again: Bud Office still waits, and the next write makes it from the inbox.
-        var again = CardEditor.Resume(info, stopped.NotMade);
+        var again = CardEditor.Resume(info, OlderSystem, stopped.NotMade);
         Assert.True(again.Waiting("io.gizlet.bud-office"));
         Assert.Equal(new ChangeSummary(0, 0, 0, false, 1, 0, 1), again.Summary);
         Assert.Equal(["io.gizlet.bud-office"], again.Apps.Select(a => a.Id));
@@ -331,7 +335,7 @@ public class DirectInstallTests
         Assert.DoesNotContain(info.Packages, p => p.Id is "io.gizlet.b" or "io.gizlet.c" or "io.gizlet.hello");
 
         // Opened as it is now, what was not made is pending again; what was made is not.
-        var resumed = CardEditor.Resume(info, stopped.NotMade);
+        var resumed = CardEditor.Resume(info, OlderSystem, stopped.NotMade);
         Assert.Equal(Pending.None, resumed.PendingFor("io.gizlet.a"));
         Assert.Equal(Pending.None, resumed.PendingFor("io.gizlet.hello"));
         Assert.Equal(Pending.Install, resumed.PendingFor("io.gizlet.b"));
@@ -433,7 +437,7 @@ public class DirectInstallTests
         using var fake = new FakeCard(card);
         var info = await fake.Client.InfoAsync(Ct);
         Assert.Null(info.BootProfile);
-        var editor = CardEditor.ForNewCard(info, new HashSet<string> { BootInfo.CardInbox, BootInfo.CardInstall });
+        var editor = CardEditor.For(info, NewerSystem);
         Assert.False(editor.AppsThroughInbox);
         editor.Install(Package(temp, "io.gizlet.live", "0.9.1", favorite: true));
         editor.Install(Package(temp, "io.gizlet.share", "1.0.3", "service", favorite: true));
@@ -456,7 +460,7 @@ public class DirectInstallTests
         using var temp = new TempDirectory();
         var card = NewCard();
         using var fake = new FakeCard(card);
-        var editor = CardEditor.ForNewCard(await fake.Client.InfoAsync(Ct), new HashSet<string> { BootInfo.CardInbox });
+        var editor = CardEditor.For(await fake.Client.InfoAsync(Ct), OlderSystem);
         Assert.True(editor.AppsThroughInbox);
         var live = Package(temp, "io.gizlet.live", "0.9.1", favorite: true);
         editor.Install(live);
@@ -474,6 +478,138 @@ public class DirectInstallTests
         Assert.DoesNotContain("install", Ops(card));
         Assert.Empty(card.Stars);
         Assert.DoesNotContain(card.Packages, p => Nodes.Text(p.Manifest["id"]) == "io.gizlet.live");
+    }
+
+    /// <summary>
+    /// A card written with an older image and favourite apps, not started yet: no profile, Live (starred) to
+    /// install from the inbox at its first start.
+    /// </summary>
+    static MemoryCard WrittenWithAnOlderImage()
+    {
+        var card = NewCard();
+        var live = OlderInstall(card, "io.gizlet.live", "Gizlet Live", "0.9.1", 41_000_000);
+        card.Plan = new InboxPlan { Id = "20261207T093012Z-7f3a", From = "Gizlet Launcher for Windows 0.2.4", Changes = [live with { Favorite = true }] }.ToJson();
+        return card;
+    }
+
+    [Fact]
+    public async Task ACardWithoutAProfileOnAnOlderSystemKeepsItsAppsInTheInbox()
+    {
+        using var temp = new TempDirectory();
+        var card = WrittenWithAnOlderImage();
+        using var fake = new FakeCard(card);
+        var info = await fake.Client.InfoAsync(Ct);
+        Assert.Null(info.BootProfile);
+        // Opened: Live is on the card for the handheld, as a service would be; nothing to install now.
+        var editor = CardEditor.For(info, OlderSystem);
+        Assert.True(editor.AppsThroughInbox);
+        Assert.True(editor.OnCard("io.gizlet.live"));
+        Assert.False(editor.Waiting("io.gizlet.live"));
+        Assert.Empty(editor.Apps);
+        Assert.False(editor.Changed);
+        Assert.Equal(new ChangeSummary(0, 0, 0, false, 1, 0, 0), editor.Summary);
+        Assert.False(editor.Summary.OnlyWaiting);
+
+        // A favourite added here, kept when the card is read again (rebase) or after a write that stopped (resume): through the inbox too.
+        editor.Install(Package(temp, "io.gizlet.bud-office", "1.2.0", favorite: true));
+        var rebased = CardEditor.Rebase(editor, info, OlderSystem);
+        var resumed = CardEditor.Resume(info, OlderSystem, [new AppChange(Pending.Install, "io.gizlet.bud-office", "Bud Office", editor.InstallOf("io.gizlet.bud-office"))]);
+        foreach (var again in new[] { editor, rebased, resumed })
+        {
+            Assert.True(again.AppsThroughInbox);
+            Assert.True(again.OnCard("io.gizlet.live"));
+            Assert.Equal(Pending.Install, again.PendingFor("io.gizlet.bud-office"));
+            Assert.False(again.OnCard("io.gizlet.bud-office"));
+            Assert.Empty(again.Apps);
+            Assert.Equal(new ChangeSummary(0, 1, 0, false, 1, 0, 0), again.Summary);
+        }
+
+        // Written: both stay in the plan with their favourite flag, for the handheld to install and star; nothing is installed now.
+        Assert.Empty(await CardWrite.RunAsync(fake.Client, rebased, "test", cancellationToken: Ct));
+        Assert.Equal(["io.gizlet.live", "io.gizlet.bud-office"], card.PlanRead!.Changes.Select(c => c.Id));
+        Assert.All(card.PlanRead!.Changes, c => Assert.True(c.Favorite));
+        Assert.DoesNotContain("install", Ops(card));
+        Assert.Empty(card.Stars);
+        Assert.False(CardEditor.For(await fake.Client.InfoAsync(Ct), OlderSystem).Changed);
+
+        // The same card on a system that takes the stars: its apps are installed by this PC, as from an older desktop.
+        var newer = CardEditor.For(info, NewerSystem);
+        Assert.False(newer.AppsThroughInbox);
+        Assert.True(newer.Waiting("io.gizlet.live"));
+        Assert.True(newer.Summary.OnlyWaiting);
+    }
+
+    [Fact]
+    public async Task ACardWithAProfileTakesDirectInstallsOnAnOlderSystem()
+    {
+        // Its stars go to its profile's own inbox-stars, which Gizlet OS v0.5.0 reads.
+        using var temp = new TempDirectory();
+        var card = OlderPlan();
+        using var fake = new FakeCard(card);
+        var info = await fake.Client.InfoAsync(Ct);
+        Assert.Equal("a1b2c3", info.BootProfile);
+        var editor = CardEditor.For(info, OlderSystem);
+        editor.Install(Package(temp, "io.gizlet.bud-office", "1.2.0", favorite: true));
+        var rebased = CardEditor.Rebase(editor, info, OlderSystem);
+        var resumed = CardEditor.Resume(info, OlderSystem, [new AppChange(Pending.Install, "io.gizlet.bud-office", "Bud Office", editor.InstallOf("io.gizlet.bud-office"))]);
+        foreach (var again in new[] { editor, rebased, resumed })
+        {
+            Assert.False(again.AppsThroughInbox);
+            Assert.True(again.Waiting("io.gizlet.live"));
+            Assert.False(again.OnCard("io.gizlet.live"));
+            Assert.True(again.OnCard("io.gizlet.share"));
+            Assert.Equal([(Pending.Uninstall, "io.gizlet.hello"), (Pending.Install, "io.gizlet.live"), (Pending.Install, "io.gizlet.bud-office")], again.Apps.Select(a => (a.Op, a.Id)));
+        }
+        Assert.True(CardEditor.For(info, OlderSystem).Summary.OnlyWaiting);
+        Assert.Equal(3, (await CardWrite.RunAsync(fake.Client, rebased, "test", cancellationToken: Ct)).Count);
+        Assert.Equal(["io.gizlet.live", "io.gizlet.bud-office"], card.Stars["a1b2c3"]);
+        Assert.Equal(["io.gizlet.share"], card.PlanRead!.Changes.Select(c => c.Id));
+    }
+
+    [Fact]
+    public async Task TheLastStageKeepsWhatTheFirstPutInTheInbox()
+    {
+        // An older desktop's apps wait in the inbox and a new service goes in from this PC: the first stage copies
+        // the service, and the last, once the apps are made, keeps it there without reading its file again.
+        using var temp = new TempDirectory();
+        var card = OlderPlan();
+        Assert.True(card.VerifyHostFiles);
+        using var fake = new FakeCard(card);
+        var editor = new CardEditor(await fake.Client.InfoAsync(Ct));
+        var vpn = Package(temp, "io.gizlet.vpn", "1.0.0", "service");
+        editor.Install(vpn);
+        Assert.True(editor.InboxChanged);
+        Assert.True(editor.DropsWaiting);
+        Assert.All(editor.StageKept(editor.Plan("test", DateTimeOffset.UtcNow)).Files, f => Assert.True(f.Kept));
+        // The source is gone once the first stage has copied it.
+        await CardWrite.RunAsync(fake.Client, editor, "test", (step, _) =>
+        {
+            if (step == CardWriteStep.App) File.Delete(vpn.Path!);
+        }, cancellationToken: Ct);
+        Assert.False(File.Exists(vpn.Path));
+        Assert.Equal(["io.gizlet.share", "io.gizlet.vpn"], card.PlanRead!.Changes.Select(c => c.Id));
+        Assert.Equal(new HashSet<string> { ShareFile, vpn.Change.File! }, card.Inbox.Keys.ToHashSet());
+    }
+
+    [Fact]
+    public async Task TheStageAfterAStopKeepsWhatTheFirstPutInTheInbox()
+    {
+        using var temp = new TempDirectory();
+        var card = OlderPlan(bud: true);
+        using var fake = new FakeCard(card);
+        var editor = new CardEditor(await fake.Client.InfoAsync(Ct));
+        var vpn = Package(temp, "io.gizlet.vpn", "1.0.0", "service");
+        editor.Install(vpn);
+        using var stop = new CancellationTokenSource();
+        await Assert.ThrowsAsync<AppsStoppedException>(() => CardWrite.RunAsync(fake.Client, editor, "test", (step, i) =>
+        {
+            if (step != CardWriteStep.App) return;
+            if (i == 0) File.Delete(vpn.Path!);
+            if (i == 2) stop.Cancel();
+        }, cancellationToken: stop.Token));
+        // Written again keeping only Bud Office of the older changes, with the service kept as staged.
+        Assert.Equal(["io.gizlet.bud-office", "io.gizlet.share", "io.gizlet.vpn"], card.PlanRead!.Changes.Select(c => c.Id));
+        Assert.Equal(new HashSet<string> { BudFile, ShareFile, vpn.Change.File! }, card.Inbox.Keys.ToHashSet());
     }
 
     [Fact]
