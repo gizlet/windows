@@ -363,13 +363,14 @@ sealed partial class CardPage
             var closed = await open.Session.CloseAsync();
             if (!closed.Ok) throw new CardToolException(CardToolException.FsErrors, string.Join("; ", closed.Problems));
             StepTo(5);
-            var ejected = await EjectAfterWriteAsync(open);
-            App.Log($"Card: written, favorites staged, checked{(ejected ? " and ejected" : "")}.");
+            // Written and checked: whatever the eject does now, the write ends as written.
             card = null;
-            CloseOpen(open);
+            var written = open;
             open = null;
+            var ejected = await EjectAfterWriteAsync(written);
+            App.Log($"Card: written, favorites staged, checked{(ejected ? " and ejected" : ", not ejected")}.");
             doneTitle = S.ChangesWritten(now.Name);
-            doneText = S.ChangesWill(0, chosen.Count, false) + (ejected ? "" : " " + S.NotEjectedAfterWrite);
+            doneText = S.ChangesWill(0, chosen.Count, false);
             view = View.Done;
         }
         catch (Exception e)

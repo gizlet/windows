@@ -405,11 +405,49 @@ static class S
         "这张卡正在使用中。完成后这里会再显示它。",
         "カードを使用中です。終わると、ここにもう一度表示されます。",
         "這張卡正在使用中。完成後這裡會再顯示它。");
-    public static string OnTheCard => T("On the card", "已在卡上", "カード上", "已在卡上");
-    public static string NotEjectedAfterWrite => T("Windows could not eject the card: eject it in File Explorer before you take it out.",
-        "Windows 无法推出这张卡：请先在文件资源管理器中推出，再拔出卡。",
-        "Windowsがカードを取り出せませんでした。抜く前にエクスプローラーで取り出してください。",
-        "Windows 無法退出這張卡：請先在檔案總管中退出，再拔出卡。");
+    public static string OnCardInstall => T("On the card · installs at next start", "已写入卡 · 下次开机安装", "カードに書き込み済み・次回起動時にインストール", "已寫入卡 · 下次開機安裝");
+    public static string OnCardUpdate(string version) => T($"On the card · updates to {version} at next start", $"已写入卡 · 下次开机更新到 {version}", $"カードに書き込み済み・次回起動時に {version} に更新", $"已寫入卡 · 下次開機更新到 {version}");
+    public static string OnCardUninstall => T("On the card · uninstalls at next start", "已写入卡 · 下次开机卸载", "カードに書き込み済み・次回起動時にアンインストール", "已寫入卡 · 下次開機解除安裝");
+    public static string OnCardSystem => T("On the card · updates the system at next start", "已写入卡 · 下次开机更新系统", "カードに書き込み済み・次回起動時にシステムを更新", "已寫入卡 · 下次開機更新系統");
+    public static string UndoOnCardTip => T("Takes this change off the card when you write changes.", "写入更改时，会从卡上撤下这项更改。", "「変更を書き込む」を実行すると、この変更をカードから取り消します。", "寫入更改時，會從卡上撤下這項更改。");
+    public static string KeepsData => T("Keeps apps, saves and settings", "保留应用、存档和设置", "アプリ、セーブデータ、設定は保持", "保留應用、存檔和設定");
+    public static string OnCardWaiting(int count) => count == 1
+        ? T("1 change is on the card. Eject it and start the handheld to apply it.", "卡上有 1 项更改等待执行。推出后插回掌机开机即可完成。",
+            "カードに 1 件の変更が書き込まれています。取り出して携帯ゲーム機を起動すると反映されます。", "卡上有 1 項更改等待執行。退出後插回掌機開機即可完成。")
+        : T($"{count} changes are on the card. Eject it and start the handheld to apply them.", $"卡上有 {count} 项更改等待执行。推出后插回掌机开机即可完成。",
+            $"カードに {count} 件の変更が書き込まれています。取り出して携帯ゲーム機を起動すると反映されます。", $"卡上有 {count} 項更改等待執行。退出後插回掌機開機即可完成。");
+    /// <summary>The changes bar: what writing does, the changes made here apart from those already on the card.</summary>
+    public static string ChangesBar(Core.Card.ChangeSummary summary, bool changed)
+    {
+        if (!changed) return summary.OnCard > 0 ? OnCardWaiting(summary.OnCard) : NoChanges;
+        var parts = new List<string>();
+        if (summary.Uninstall > 0) parts.Add(T($"uninstall {summary.Uninstall}", $"卸载 {summary.Uninstall}", $"アンインストール {summary.Uninstall}", $"解除安裝 {summary.Uninstall}"));
+        if (summary.Install > 0) parts.Add(T($"install {summary.Install}", $"安装 {summary.Install}", $"インストール {summary.Install}", $"安裝 {summary.Install}"));
+        if (summary.Update > 0) parts.Add(T($"update {summary.Update}", $"更新 {summary.Update}", $"更新 {summary.Update}", $"更新 {summary.Update}"));
+        if (summary.System) parts.Add(T("update the system", "更新系统", "システムを更新", "更新系統"));
+        if (summary.TakenOff > 0) parts.Add(T($"take {summary.TakenOff} off the card", $"从卡上撤下 {summary.TakenOff} 项", $"カードから {summary.TakenOff} 件を取り消し", $"從卡上撤下 {summary.TakenOff} 項"));
+        if (summary.OnCard > 0) parts.Add(T($"{summary.OnCard} already on the card", $"{summary.OnCard} 项已在卡上", $"{summary.OnCard} 件はカードに書き込み済み", $"{summary.OnCard} 項已在卡上"));
+        return T("Changes: ", "更改：", "変更：", "更改：") + string.Join(" · ", parts);
+    }
+    public static string TakenOutAfterWrite => T("The card was taken out or swapped before it was ejected, so it was not ejected. The changes had been written and checked first.",
+        "这张卡在推出之前被拔出或换掉了，所以没有推出。更改在那之前已经写入并检查过。",
+        "カードは取り出す前に抜かれたか差し替えられたため、取り出していません。変更はその前に書き込んで確認済みです。",
+        "這張卡在退出之前被拔出或換掉了，所以沒有退出。更改在那之前已經寫入並檢查過。");
+    public static string EjectAgain => T("Eject again", "再次推出", "もう一度取り出す", "再次退出");
+    /// <summary>After a write that was written and checked: the card was not ejected, with why when it was not only busy.</summary>
+    public static string WrittenNotEjected(string? reason, bool canRetry)
+    {
+        var why = reason is null ? "" : T($" ({reason})", $"（{reason}）", $"（{reason}）", $"（{reason}）");
+        return canRetry
+            ? T($"The changes were written and checked, but Windows did not eject the card{why}. Close any window that shows it and choose Eject again, or eject it in File Explorer before you take it out.",
+                $"更改已写入并检查过，但 Windows 没能推出这张卡{why}。请关闭正在显示它的窗口后点「再次推出」，或者先在文件资源管理器中推出再拔卡。",
+                $"変更は書き込んで確認しましたが、Windows はカードを取り出せませんでした{why}。カードを表示しているウィンドウを閉じて「もう一度取り出す」を選ぶか、抜く前にエクスプローラーで取り出してください。",
+                $"更改已寫入並檢查過，但 Windows 沒能退出這張卡{why}。請關閉正在顯示它的視窗後點「再次退出」，或者先在檔案總管中退出再拔卡。")
+            : T($"The changes were written and checked, but Windows did not eject the card{why}. Eject it in File Explorer before you take it out.",
+                $"更改已写入并检查过，但 Windows 没能推出这张卡{why}。请先在文件资源管理器中推出再拔卡。",
+                $"変更は書き込んで確認しましたが、Windows はカードを取り出せませんでした{why}。抜く前にエクスプローラーで取り出してください。",
+                $"更改已寫入並檢查過，但 Windows 沒能退出這張卡{why}。請先在檔案總管中退出再拔卡。");
+    }
     public static string SystemNoImage => T("No Gizlet OS image for this handheld is on this PC yet.", "这台电脑上还没有这台掌机的质子 OS 镜像。", "このPCにはまだこの携帯ゲーム機のGizlet OSイメージがありません。", "這台電腦上還沒有這台掌機的質子 OS 映像檔。");
     public static string ImageChecking => T("Checking for the newest Gizlet OS…", "正在查询最新的质子 OS…", "最新のGizlet OSを確認中…", "正在查詢最新的質子 OS…");
     public static string ImageDownloading(string tag, double? fraction, bool unpacking)
@@ -541,10 +579,10 @@ static class S
         "這張卡上次從電腦寫入時被打斷了。把卡插回掌機開一次機，之後就能在這裡修改。");
     public static string FsErrors => T("The data partition has errors; the desktop app does not change it.", "数据分区有错误，桌面版不修改它。", "データパーティションにエラーがあるため、デスクトップ版は変更しません。", "資料分割區有錯誤，桌面版不修改它。");
     public static string WriteProtected => T("The card cannot be written; check its write-protect switch.", "这张卡不能写入，请检查写保护开关。", "このカードには書き込めません。書き込み禁止スイッチを確認してください。", "這張卡不能寫入，請檢查防寫開關。");
-    public static string PendingOnCard => T("This card has changes the handheld has not made yet. They are marked below: change them or undo them.",
-        "卡上有还没被掌机执行的更改，已在下面标出，可以继续修改，也可以撤销。",
-        "このカードには携帯ゲーム機がまだ実行していない変更があります。下に表示しています。続けて変更することも、元に戻すこともできます。",
-        "卡上有還沒被掌機執行的更改，已在下面標出，可以繼續修改，也可以復原。");
+    public static string PendingOnCard => T("This card has changes written to it that the handheld has not made yet; they are marked “On the card” below. Undo one to take it off the card when you next write changes.",
+        "卡上有已经写入、但掌机还没执行的更改，已在下面标为「已写入卡」。撤销其中一项，下次写入更改时就会从卡上撤下。",
+        "このカードには、書き込み済みで携帯ゲーム機がまだ実行していない変更があります。下に「カードに書き込み済み」と表示しています。取り消すと、次に変更を書き込むときにカードから取り消されます。",
+        "卡上有已經寫入、但掌機還沒執行的更改，已在下面標為「已寫入卡」。復原其中一項，下次寫入更改時就會從卡上撤下。");
     public static string CardApps => T("Apps on the card", "卡上的应用", "カード上のアプリ", "卡上的應用");
     public static string NoCardApps => T("No apps on this card yet.", "卡上还没有应用。", "このカードにはまだアプリがありません。", "卡上還沒有應用。");
     public static string FromFile => T("installed from a file", "文件安装", "ファイルからインストール", "檔案安裝");
@@ -564,15 +602,6 @@ static class S
     public static string WillUpdate(string version) => T($"Will update to {version}", $"将更新到 {version}", $"{version} に更新予定", $"將更新到 {version}");
     public static string WillUpdateSystem => T("Will update the system", "将更新系统", "システム更新予定", "將更新系統");
     public static string NoChanges => T("No changes yet", "还没有更改", "変更はまだありません", "還沒有更改");
-    public static string ChangesSummary(int uninstall, int install, int update, bool system)
-    {
-        var parts = new List<string>();
-        if (uninstall > 0) parts.Add(T($"uninstall {uninstall}", $"卸载 {uninstall}", $"アンインストール {uninstall}", $"解除安裝 {uninstall}"));
-        if (install > 0) parts.Add(T($"install {install}", $"安装 {install}", $"インストール {install}", $"安裝 {install}"));
-        if (update > 0) parts.Add(T($"update {update}", $"更新 {update}", $"更新 {update}", $"更新 {update}"));
-        if (system) parts.Add(T("update the system", "更新系统", "システムを更新", "更新系統"));
-        return T("Changes: ", "更改：", "変更：", "更改：") + string.Join(" · ", parts);
-    }
     public static string SpaceNeeded(long needed, long free) => T($"Needs {Size(needed)} · {Size(free)} free", $"需要 {Size(needed)} · 剩余 {Size(free)}", $"必要 {Size(needed)}・空き {Size(free)}", $"需要 {Size(needed)} · 剩餘 {Size(free)}");
     public static string SpaceFree(long free) => T($"{Size(free)} free", $"剩余 {Size(free)}", $"空き {Size(free)}", $"剩餘 {Size(free)}");
     public static string SpaceShort(long missing) => T($"Not enough space: {Size(missing)} more is needed", $"空间不够，还差 {Size(missing)}", $"容量が {Size(missing)} 足りません", $"空間不夠，還差 {Size(missing)}");

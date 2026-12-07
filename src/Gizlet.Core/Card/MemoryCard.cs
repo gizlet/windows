@@ -47,6 +47,8 @@ public sealed class MemoryCard
     public bool Ejected { get; private set; }
     /// <summary>Eject fails as when Windows cannot lock a volume or the reader refuses.</summary>
     public bool EjectFails { get; set; }
+    /// <summary>Eject fails this many more times, as when a volume is busy for a moment, then works.</summary>
+    public int EjectFailures { get; set; }
 
     public long FreeBytes => Capacity - Baseline - Inbox.Values.Sum() - homes.Values.Sum(h => h.Bytes);
 
@@ -187,7 +189,7 @@ public sealed class MemoryCard
                 Plan = Results = Info = null;
                 return new JsonObject();
             case "eject":
-                if (EjectFails) throw new CardToolException(CardToolException.NotEjected, "Windows could not eject the card");
+                if (EjectFails || (EjectFailures > 0 && EjectFailures-- > 0)) throw new CardToolException(CardToolException.NotEjected, "Windows could not eject the card");
                 Ejected = true;
                 return new JsonObject { ["ejected"] = true };
             default:

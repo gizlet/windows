@@ -95,13 +95,42 @@ public sealed class CardSession(CardClient client)
         }
     }
 
-    /// <summary>Ejects the card; an eject already running is awaited, not sent again.</summary>
+    /// <summary>How long a card Windows cannot eject yet (a volume busy for a moment) is tried again before it is reported.</summary>
+    public TimeSpan EjectPatience { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>The wait between two tries of a busy eject.</summary>
+    public TimeSpan EjectInterval { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Ejects the card; an eject already running is awaited, not sent again. A card Windows cannot eject yet is
+    /// tried again for <see cref="EjectPatience"/> before that is reported; any other failure is reported at once.
+    /// </summary>
     public Task EjectAsync()
     {
         lock (gate)
         {
             if (ejecting is { IsCompleted: false } running) return running;
-            return ejecting = client.EjectAsync(CancellationToken.None);
+            return ejecting = EjectTryingAsync();
+        }
+    }
+
+    async Task EjectTryingAsync()
+    {
+        var started = Environment.TickCount64;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await client.EjectAsync(CancellationToken.None).ConfigureAwait(false);
+                if (attempt > 1) Log?.Invoke($"Card: ejected at try {attempt}.");
+                return;
+            }
+            catch (CardToolException e) when (e.Code == CardToolException.NotEjected && !client.IsClosed
+                && TimeSpan.FromMilliseconds(Environment.TickCount64 - started) + EjectInterval < EjectPatience)
+            {
+                Log?.Invoke($"Card: Windows could not eject the card yet (try {attempt}): {e.Message}; trying again.");
+            }
+            await Task.Delay(EjectInterval).ConfigureAwait(false);
         }
     }
 

@@ -598,19 +598,92 @@ sealed partial class CardPage : LauncherPage
         _ = ListAsync(force: true);
     }
 
-    /// <summary>Ejects once a write is done; false when Windows could not, which the done view then says.</summary>
-    static async Task<bool> EjectAfterWriteAsync(OpenCard open)
+    /// <summary>
+    /// Ends a write that was written and checked: the card ejected (a busy eject tried again for a few seconds)
+    /// and closed. When it cannot be ejected, for whatever reason, the write still ended as written: the done view
+    /// says so with a warning, and keeps the card open for Eject again while the helper can still eject it.
+    /// Never throws.
+    /// </summary>
+    async Task<bool> EjectAfterWriteAsync(OpenCard open)
     {
+        // The changes are on the card now: a page built again reads them from it, not from these edits.
+        open.Session.Editor = null;
         try
         {
             await open.Session.EjectAsync();
+            unejected = null;
+            doneWarning = null;
+            CloseOpen(open);
             return true;
         }
-        catch (CardToolException e) when (e.Code == CardToolException.NotEjected)
+        catch (Exception e)
         {
-            App.Log(new InvalidOperationException("Windows could not eject the card after writing.", e));
+            App.Log(new InvalidOperationException("The card was written and checked, but not ejected.", e));
+            NotEjected(open, e);
             return false;
         }
+    }
+
+    /// <summary>The written card could not be ejected: kept for Eject again while its helper can, else closed.</summary>
+    void NotEjected(OpenCard open, Exception e)
+    {
+        var takenOut = e is CardToolException { Code: CardToolException.DiskChanged };
+        var canRetry = !open.Client.IsClosed && !takenOut;
+        doneWarning = takenOut ? S.TakenOutAfterWrite
+            : S.WrittenNotEjected(e is CardToolException { Code: CardToolException.NotEjected } ? null : S.CardError(e), canRetry);
+        if (canRetry)
+        {
+            unejected = open;
+        }
+        else
+        {
+            unejected = null;
+            CloseOpen(open);
+        }
+    }
+
+    /// <summary>The done view's Eject again, for a card written and checked that Windows did not eject.</summary>
+    async Task EjectAgainAsync()
+    {
+        if (unejected is not { } open || running is not null) return;
+        running = new CancellationTokenSource();
+        try
+        {
+            Build();
+            Report(S.StepEject, null);
+            await open.Session.EjectAsync();
+            App.Log("Card: ejected after writing, on Eject again.");
+            unejected = null;
+            doneWarning = null;
+            CloseOpen(open);
+            Show(InfoBarSeverity.Success, S.CardEjected);
+        }
+        catch (Exception e)
+        {
+            App.Log(new InvalidOperationException("Ejecting the written card failed again.", e));
+            NotEjected(open, e);
+        }
+        finally
+        {
+            EndReport();
+            running.Dispose();
+            running = null;
+            Build();
+        }
+    }
+
+    /// <summary>Leaves the done view: a written card left un-ejected is closed, so Windows can eject it.</summary>
+    void FinishDone()
+    {
+        if (unejected is { } open)
+        {
+            unejected = null;
+            CloseOpen(open);
+        }
+        doneWarning = null;
+        view = View.Pick;
+        Build();
+        _ = ListAsync(force: true);
     }
 
     async Task EjectAsync()

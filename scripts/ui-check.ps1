@@ -6,7 +6,8 @@
 # runs on in-memory demo cards (GIZLET_DEMO_CARDS=1) and the profile has Store favorites, two of them
 # with cached handheld packages: it is walked through choosing a card, managing it, a service's
 # confirmation, the changes (kept while every page is built again for another theme and back), writing,
-# the result, the same card again with its pending changes and a second write, an older card (and its Files tab's notice), an interrupted one, the Files tab and
+# the result (its eject busy once and tried again), the same card again with what was written tagged On the
+# card and the bar saying how many changes wait on it, then a second write, an older card (and its Files tab's notice), an interrupted one, the Files tab and
 # erasing a new card, in both runs; a file is copied in on the Files tab, with Eject held until it is
 # done and the free space read again; the erase view is built again with favorites off and on, an image
 # file is chosen in the real file dialog, and a write that fails gives the page back. Fails when the
@@ -263,6 +264,14 @@ function Walk-Card($process, [string]$suffix, [string[]]$themes) {
     # builds the writing view again.
     Use-Element $process 'Card:4'
     Use-Element $process 'CardOpen' 4
+    # What was written waits on the card: tagged On the card, not as changes made here; nothing to write, and
+    # the bar says how many changes wait for the handheld.
+    foreach ($id in @('CardOnCard:io.gizlet.hello', 'CardOnCard:io.gizlet.live', 'CardOnCard:io.gizlet.share')) { $null = Wait-Element $process $id }
+    $waiting = (Wait-Element $process 'CardChangesSummary').Current.Name
+    if ($suffix -eq '' -and -not $waiting.StartsWith('3 changes are on the card', [StringComparison]::Ordinal)) { Snap-Screen 'waiting-plan'; throw "The bar says '$waiting' for a card with 3 changes on it" }
+    Assert-Enabled $process 'CardWrite' $false
+    Scroll-CardPage $process 40
+    Snap $process "3-card-on-card$suffix"
     Scroll-CardPage $process
     Snap $process "3-card-pending$suffix"
     Use-Element $process 'CardUndo:io.gizlet.hello' 1

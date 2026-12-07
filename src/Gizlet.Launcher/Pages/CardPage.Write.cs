@@ -21,6 +21,10 @@ sealed partial class CardPage
     int stepAt;
     string doneTitle = "";
     string doneText = "";
+    /// <summary>The card was written and checked but not ejected: why, shown in the done view.</summary>
+    string? doneWarning;
+    /// <summary>That card, kept open for Eject again while its helper can eject it.</summary>
+    OpenCard? unejected;
     /// <summary>Services are being confirmed before a write.</summary>
     bool confirming;
 
@@ -100,12 +104,8 @@ sealed partial class CardPage
 
     StackPanel BuildDone()
     {
-        var finish = Ui.Button(S.Finish, () =>
-        {
-            view = View.Pick;
-            Build();
-            _ = ListAsync(force: true);
-        }, accent: true);
+        var finish = Ui.Button(S.Finish, FinishDone, accent: true);
+        finish.IsEnabled = running is null;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(finish, "CardFinish");
         var icon = Ui.Glyph("\uE930", 40);
         icon.HorizontalAlignment = HorizontalAlignment.Center;
@@ -117,7 +117,23 @@ sealed partial class CardPage
         text.TextAlignment = TextAlignment.Center;
         var panel = Ui.Stack(12, icon, title, text);
         panel.Padding = new Thickness(0, 24, 0, 24);
-        return Ui.Stack(16, Ui.Card(panel), Ui.Row(8, finish));
+        var buttons = Ui.Row(8, finish);
+        var done = Ui.Stack(16, Ui.Card(panel), buttons);
+        // Written and checked, not ejected: said, with Eject again while the card is still open.
+        if (doneWarning is not null)
+        {
+            var warning = new InfoBar { Severity = InfoBarSeverity.Warning, Message = doneWarning, IsOpen = true, IsClosable = false };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(warning, "CardDoneWarning");
+            done.Children.Insert(1, warning);
+        }
+        if (unejected is not null)
+        {
+            var again = Ui.Button(S.EjectAgain, () => _ = EjectAgainAsync(), "\uF847");
+            again.IsEnabled = running is null;
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(again, "CardEjectAgain");
+            buttons.Children.Add(again);
+        }
+        return done;
     }
 
     /// <summary>
@@ -227,12 +243,12 @@ sealed partial class CardPage
                 throw new CardToolException(CardToolException.FsErrors, string.Join("; ", closed.Problems));
             }
             StepTo(++at);
-            var ejected = await EjectAfterWriteAsync(open);
-            App.Log($"Card: changes written ({plan?.Id ?? "no plan"}), checked{(ejected ? " and ejected" : "")}.");
+            // Written and checked: whatever the eject does now, the write ends as written.
             card = null;
-            CloseOpen(open);
+            var ejected = await EjectAfterWriteAsync(open);
+            App.Log($"Card: changes written ({plan?.Id ?? "no plan"}), checked{(ejected ? " and ejected" : ", not ejected")}.");
             doneTitle = S.ChangesWritten(open.Disk.Name);
-            doneText = S.ChangesWill(uninstall, install + update, system) + (ejected ? "" : " " + S.NotEjectedAfterWrite);
+            doneText = S.ChangesWill(uninstall, install + update, system);
             view = View.Done;
         }
         catch (Exception e)
