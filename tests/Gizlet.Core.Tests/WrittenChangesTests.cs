@@ -150,6 +150,71 @@ public class WrittenChangesTests
         Assert.Equal(0, Count(card, "eject"));
     }
 
+    /// <summary>A reader for <see cref="EjectAttempts"/>: refuses ejects while busy; the card in it can be swapped.</summary>
+    sealed class Reader
+    {
+        public bool Swapped { get; set; }
+        public int BusyFor { get; set; }
+        public List<string> Ejects { get; } = [];
+
+        public bool SameCard() => !Swapped;
+
+        public bool Eject()
+        {
+            Ejects.Add(Swapped ? "swapped card" : "confirmed card");
+            return BusyFor-- <= 0;
+        }
+    }
+
+    [Fact]
+    public void ACardSwappedDuringAPauseIsNeverEjected()
+    {
+        var reader = new Reader { BusyFor = 10 };
+        var pauses = 0;
+        // The card is swapped during the first pause: no eject is sent after it.
+        var outcome = EjectAttempts.Run(reader.SameCard, reader.Eject, () =>
+        {
+            pauses++;
+            reader.Swapped = true;
+        }, attempts: 5);
+        Assert.Equal(EjectOutcome.CardChanged, outcome);
+        Assert.Equal(["confirmed card"], reader.Ejects);
+        Assert.Equal(1, pauses);
+    }
+
+    [Fact]
+    public void TheCardIsCheckedBeforeTheFirstTryAndAfterARefusedOne()
+    {
+        // Swapped before the eject is asked for: nothing is sent at all.
+        var swapped = new Reader { Swapped = true };
+        Assert.Equal(EjectOutcome.CardChanged, EjectAttempts.Run(swapped.SameCard, swapped.Eject, () => { }, attempts: 5));
+        Assert.Empty(swapped.Ejects);
+        // Swapped while a refused try ran: no pause, no further try.
+        var during = new Reader { BusyFor = 10 };
+        var pauses = 0;
+        Assert.Equal(EjectOutcome.CardChanged, EjectAttempts.Run(during.SameCard, () =>
+        {
+            during.Swapped = true;
+            return during.Eject();
+        }, () => pauses++, attempts: 5));
+        Assert.Single(during.Ejects);
+        Assert.Equal(0, pauses);
+    }
+
+    [Fact]
+    public void ABusyReaderIsTriedAgainThenReported()
+    {
+        var reader = new Reader { BusyFor = 2 };
+        Assert.Equal(EjectOutcome.Ejected, EjectAttempts.Run(reader.SameCard, reader.Eject, () => { }, attempts: 5));
+        Assert.Equal(3, reader.Ejects.Count);
+        var busy = new Reader { BusyFor = 10 };
+        var pauses = 0;
+        Assert.Equal(EjectOutcome.Busy, EjectAttempts.Run(busy.SameCard, busy.Eject, () => pauses++, attempts: 5));
+        Assert.Equal(5, busy.Ejects.Count);
+        Assert.Equal(4, pauses);
+        Assert.All(busy.Ejects, e => Assert.Equal("confirmed card", e));
+    }
+
     [Fact]
     public async Task AWrittenCardKeepsItsChangesWhenTheEjectFails()
     {

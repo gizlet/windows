@@ -471,6 +471,24 @@ sealed class CardHost : IDisposable
         locks = null;
     }
 
+    /// <summary>
+    /// Whether the reader still holds the confirmed card (<see cref="CheckCard"/>), without throwing; false too
+    /// when the reader cannot be asked.
+    /// </summary>
+    bool SameCard()
+    {
+        try
+        {
+            CheckCard();
+            return true;
+        }
+        catch (Exception e) when (e is CardToolException or IOException or System.ComponentModel.Win32Exception or ObjectDisposedException)
+        {
+            diskChanged = true;
+            return false;
+        }
+    }
+
     /// <summary>The card is the one confirmed, still in the reader.</summary>
     void CheckCard()
     {
@@ -539,8 +557,9 @@ sealed class CardHost : IDisposable
                 try
                 {
                     lock (gate) HoldVolumes();
-                    // A reader busy for a moment refuses the eject: tried again for about two seconds.
-                    for (var attempt = 0; !(ejected = disk.Eject()) && attempt < 4 && !diskChanged; attempt++) Thread.Sleep(500);
+                    // A reader busy for a moment refuses the eject: tried again for about two seconds, the card
+                    // checked to be the confirmed one before every try, so a card swapped in is never ejected.
+                    ejected = EjectAttempts.Run(SameCard, disk.Eject, () => Thread.Sleep(500), attempts: 5) == EjectOutcome.Ejected;
                 }
                 catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or CardToolException)
                 {

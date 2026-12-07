@@ -429,10 +429,10 @@ static class S
         if (summary.OnCard > 0) parts.Add(T($"{summary.OnCard} already on the card", $"{summary.OnCard} 项已在卡上", $"{summary.OnCard} 件はカードに書き込み済み", $"{summary.OnCard} 項已在卡上"));
         return T("Changes: ", "更改：", "変更：", "更改：") + string.Join(" · ", parts);
     }
-    public static string TakenOutAfterWrite => T("The card was taken out before it was ejected. The changes had been written and checked first.",
-        "这张卡在推出之前被拔出了。更改在那之前已经写入并检查过。",
-        "カードは取り出す前に抜かれました。変更はその前に書き込んで確認済みです。",
-        "這張卡在退出之前被拔出了。更改在那之前已經寫入並檢查過。");
+    public static string TakenOutAfterWrite => T("The card was taken out or swapped before it was ejected, so it was not ejected. The changes had been written and checked first.",
+        "这张卡在推出之前被拔出或换掉了，所以没有推出。更改在那之前已经写入并检查过。",
+        "カードは取り出す前に抜かれたか差し替えられたため、取り出していません。変更はその前に書き込んで確認済みです。",
+        "這張卡在退出之前被拔出或換掉了，所以沒有退出。更改在那之前已經寫入並檢查過。");
     public static string EjectAgain => T("Eject again", "再次推出", "もう一度取り出す", "再次退出");
     /// <summary>After a write that was written and checked: the card was not ejected, with why when it was not only busy.</summary>
     public static string WrittenNotEjected(string? reason, bool canRetry)
