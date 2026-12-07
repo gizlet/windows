@@ -45,7 +45,8 @@ sealed partial class CardPage
         _ = CheckUpdatesAsync(open, info);
     }
 
-    async Task ReloadAsync()
+    /// <param name="resume">After a write that stopped at an app: the app changes not made, pending again on the card as it is now.</param>
+    async Task ReloadAsync(IReadOnlyList<AppChange>? resume = null)
     {
         if (card is not { } open) return;
         try
@@ -53,7 +54,7 @@ sealed partial class CardPage
             info = await open.Client.InfoAsync();
             // Changes not written yet stay; the card's own pending ones come from it again otherwise.
             var keep = open.Session.Editor;
-            open.Session.Editor = keep is not null && keep.Changed ? Rebase(keep, info) : new CardEditor(info);
+            open.Session.Editor = resume is not null ? CardEditor.Resume(info, resume) : keep is not null && keep.Changed ? Rebase(keep, info) : new CardEditor(info);
             _ = CheckUpdatesAsync(open, info);
             // The Files tab shows none of it, once its browser is there: the Apps tab is built from it when chosen.
             if (view == View.Manage && (!filesTab || files is null)) Build();
@@ -259,7 +260,8 @@ sealed partial class CardPage
         else if (openState?.State == CardOpenState.Errors) Add(InfoBarSeverity.Error, S.FsErrors);
         else if (openState is { Writable: false }) Add(InfoBarSeverity.Warning, S.WriteProtected);
         else if (!open.Disk.Boot.Manageable) Add(InfoBarSeverity.Informational, S.OldCard);
-        if (Manageable && Editor?.Existing is not null && info?.Results?.Plan != Editor.Existing.Id) Add(InfoBarSeverity.Informational, S.PendingOnCard);
+        // Services and the system wait on the card for the handheld; app changes an earlier write left there are offered in the changes bar.
+        if (Manageable && Editor is { Existing: not null, Summary.OnCard: > 0 } && info?.Results?.Plan != Editor.Existing.Id) Add(InfoBarSeverity.Informational, S.PendingOnCard);
         return panel;
     }
 
@@ -473,9 +475,10 @@ sealed partial class CardPage
     }
 
     /// <summary>
-    /// The tags of the change pending for <paramref name="id"/>: a change made on this PC is filled, in the
-    /// accent colour, beside the name; one already written to the card, waiting for the handheld, is outlined
-    /// under the row (<see cref="CardEditor.OnCard"/>).
+    /// The tags of the change pending for <paramref name="id"/>: a change the next write makes (made on this PC,
+    /// or an app change an earlier write left on the card) is filled, in the accent colour, beside the name; a
+    /// service change already written to the card, waiting for the handheld, is outlined under the row
+    /// (<see cref="CardEditor.OnCard"/>).
     /// </summary>
     (Border? Tag, Border? OnCard) PendingTags(string id, Pending pending)
     {
@@ -499,7 +502,7 @@ sealed partial class CardPage
     Button UndoAction(string id)
     {
         var undo = Action(S.Undo, $"CardUndo:{id}", () => Undo(id));
-        if (Editor?.OnCard(id) == true) ToolTipService.SetToolTip(undo, S.UndoOnCardTip);
+        if (Editor is { } edit && (edit.OnCard(id) || edit.Waiting(id))) ToolTipService.SetToolTip(undo, S.UndoOnCardTip);
         return undo;
     }
 
@@ -628,18 +631,30 @@ sealed partial class CardPage
 
     /// <summary>
     /// Reads each package again from its own file, as the handheld checks it: one that is a background
-    /// service and was not confirmed as one is confirmed now, or <paramref name="drop"/> leaves it out.
-    /// The handheld does not ask again for a service put in its inbox.
+    /// service and was not confirmed as one (nor is one on the card already, <paramref name="onCard"/>) is
+    /// confirmed now, or <paramref name="drop"/> leaves it out. The handheld does not ask again for a service
+    /// put in its inbox. Returns what was read of those kept: their kind decides where each goes.
     /// </summary>
-    async Task ConsentAsync<T>(IReadOnlyList<T> items, Func<T, string> path, HandheldTarget target, Action<T> drop, CancellationToken token)
+    async Task<IReadOnlyList<(T Item, HandheldPackageInfo Package)>> ConsentAsync<T>(IReadOnlyList<T> items, Func<T, string> path, HandheldTarget target, Action<T> drop,
+        CancellationToken token, Func<T, bool>? onCard = null)
     {
-        var unconfirmed = await Task.Run(() => Launcher.Flash.Consent.Unconfirmed(items, path, target, token), token);
-        foreach (var (item, package) in unconfirmed)
+        var read = await Task.Run(() => ServiceConsent.Read(items, path, target, token), token);
+        var kept = new List<(T, HandheldPackageInfo)>();
+        foreach (var (item, package) in read)
         {
-            App.Log($"Card: {package.Id} {package.Version} is a service that was not confirmed as one.");
-            if (await ConfirmServiceAsync(package.NameIn(S.Language))) Launcher.Flash.Consent.Confirm(package.Sha256);
-            else drop(item);
+            if (package.Kind == "service" && !Launcher.Flash.Consent.IsConfirmed(package.Sha256) && onCard?.Invoke(item) != true)
+            {
+                App.Log($"Card: {package.Id} {package.Version} is a service that was not confirmed as one.");
+                if (await ConfirmServiceAsync(package.NameIn(S.Language))) Launcher.Flash.Consent.Confirm(package.Sha256);
+                else
+                {
+                    drop(item);
+                    continue;
+                }
+            }
+            kept.Add((item, package));
         }
+        return kept;
     }
 
     async Task<bool> ConfirmServiceAsync(string name)
@@ -765,7 +780,8 @@ sealed partial class CardPage
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         string summary, space;
-        var write = Ui.Button(S.WriteChanges, () => _ = WriteAsync(), accent: true);
+        // Nothing changed here, only app changes an earlier write left on the card: writing installs them now.
+        var write = Ui.Button(Editor is { Changed: true, Summary.OnlyWaiting: true } && Manageable ? S.InstallNow : S.WriteChanges, () => _ = WriteAsync(), accent: true);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(write, "CardWrite");
         if (Editor is null || !Manageable)
         {

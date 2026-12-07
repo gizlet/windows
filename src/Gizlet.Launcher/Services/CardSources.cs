@@ -82,7 +82,8 @@ sealed class ReaderCards : ICardSource
 /// <summary>
 /// Cards that live in memory (<c>GIZLET_DEMO_CARDS=1</c>), for the UI check on a machine without a
 /// card reader: a Gizlet OS card with apps, pending results and two profiles' files, one whose
-/// system is older, one whose last desktop write was cut short, and another card.
+/// system is older, one whose last desktop write was cut short, another card, and one with app changes
+/// an older desktop left in its inbox.
 /// </summary>
 sealed class DemoCards : ICardSource
 {
@@ -109,6 +110,7 @@ sealed class DemoCards : ICardSource
             Disk(5, "Kingston", "SD Card", 15_931_539_456, "GIZLETBOOT", new BootInfo("R36S V30", lastBoot.AddDays(-12), new HashSet<string>()) { MachineModel = "Game Console R36S V30" }),
             Disk(6, "Lexar", "SD Card", 63_864_569_856, "GIZLETBOOT", new BootInfo("R36MAX2", lastBoot.AddDays(-2), withInbox) { MachineModel = "R36MAX2 (1024x768)" }),
             Disk(7, "Generic", "SD Card", 63_864_569_856, "NO NAME", BootInfo.Unknown),
+            Disk(8, "Transcend", "SD Card", 31_914_983_424, "GIZLETBOOT", new BootInfo("R36S V30", lastBoot.AddDays(-1), withInbox) { MachineModel = "Game Console R36S V30" }),
         ];
     }
 
@@ -153,12 +155,12 @@ sealed class DemoCards : ICardSource
             case 4:
                 // Busy once, as a reader can be for a moment: the first eject is tried again.
                 card.EjectFailures = 1;
-                card.AddPackage("app", "io.gizlet.overeaten", "Overeaten", "1.4.2", "game", "github.com/gizlet/overeaten", 11);
+                card.AddPackage("app", "io.gizlet.overeaten", "Overeaten", "1.4.2", "game", "github.com/gizlet/overeaten", 11, bytes: 182_000_000);
                 card.Packages[^1].Manifest["names"] = new System.Text.Json.Nodes.JsonObject { ["zh-CN"] = "吃吃吃", ["zh-TW"] = "吃吃吃" };
-                card.AddPackage("app", "io.gizlet.emulation-center", "Emulation Center", "0.3.1", "app", "github.com/gizlet/emulation-center", 12);
+                card.AddPackage("app", "io.gizlet.emulation-center", "Emulation Center", "0.3.1", "app", "github.com/gizlet/emulation-center", 12, bytes: 64_000_000);
                 card.Packages[^1].Manifest["names"] = new System.Text.Json.Nodes.JsonObject { ["zh-CN"] = "模拟器中心", ["zh-TW"] = "模擬器中心", ["ja"] = "エミュレーションセンター" };
-                card.AddPackage("service", "io.gizlet.tailscale", "Tailscale", "0.2.0-dev.14", null, "github.com/gizlet/tailscale", 13, "dev");
-                card.AddPackage("app", "io.gizlet.hello", "hello", "0.1.0");
+                card.AddPackage("service", "io.gizlet.tailscale", "Tailscale", "0.2.0-dev.14", null, "github.com/gizlet/tailscale", 13, "dev", bytes: 31_000_000);
+                card.AddPackage("app", "io.gizlet.hello", "hello", "0.1.0", bytes: 2_000_000);
                 card.Info = MemoryCard.Json(info);
                 card.Results = MemoryCard.Json("""
                     {"schema":1,"plan":"20261206T121000Z-1a2b","from":"Gizlet Launcher for Windows 0.2.0","started":"2026-12-06T13:14:02Z","finished":"2026-12-06T13:15:31Z",
@@ -181,6 +183,24 @@ sealed class DemoCards : ICardSource
                 card.AddPackage("app", "io.gizlet.overeaten", "Overeaten", "1.3.0", "game", "github.com/gizlet/overeaten", 11);
                 card.AddPackage("app", "io.gizlet.emulation-center", "Emulation Center", "0.2.9", "app", "github.com/gizlet/emulation-center", 12);
                 card.AddProfile("a1b2c3d4e5f6", "Ming");
+                break;
+            case 8:
+                // An older desktop's write: install Bud Office and uninstall hello at the next start, from the inbox.
+                card.AddPackage("app", "io.gizlet.overeaten", "Overeaten", "1.4.2", "game", "github.com/gizlet/overeaten", 11, bytes: 182_000_000);
+                card.AddPackage("app", "io.gizlet.hello", "hello", "0.1.0", bytes: 2_000_000);
+                card.Info = MemoryCard.Json(info);
+                card.AddProfile("a1b2c3d4e5f6", "Ming");
+                const string bud = "io.gizlet.bud-office-1.2.0-aarch64-unknown-linux-gnu-lite.gzl";
+                const string budSha = "5c1e7a0d9b3f4e2a8c6d1f0b7e9a3c5d2f4b6e8a0c1d3f5b7e9a2c4d6f8b0e1a";
+                card.Inbox[bud] = 38_500_000;
+                card.InboxSha[bud] = budSha;
+                card.InboxManifests[bud] = MemoryCard.Json("""{"schema":2,"kind":"app","id":"io.gizlet.bud-office","name":"Bud Office","names":{"zh-CN":"牛马办公室","zh-TW":"牛馬辦公室"},"version":"1.2.0","category":"game","color":"#C78B2C","target":"aarch64-unknown-linux-gnu","tier":"lite"}""");
+                card.Plan = MemoryCard.Json($$"""
+                    {"schema":1,"id":"20261205T081500Z-9c4e","from":"Gizlet Launcher for Windows 0.2.3","created":"2026-12-05T08:15:00Z","changes":[
+                      {"op":"uninstall","id":"io.gizlet.hello","kind":"app"},
+                      {"op":"install","file":"{{bud}}","id":"io.gizlet.bud-office","version":"1.2.0","kind":"app","size":38500000,"sha256":"{{budSha}}",
+                       "repo":"github.com/gizlet/ui-check-bud","repository_id":1,"channel":"stable","favorite":true}]}
+                    """);
                 break;
             case 6:
                 card.State = CardOpenState.Interrupted;

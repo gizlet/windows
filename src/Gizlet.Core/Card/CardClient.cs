@@ -224,6 +224,17 @@ public sealed class CardClient : IDisposable
     public Task<JsonNode?> StageAsync(StageRequest stage, IProgress<CardProgress>? progress = null, CancellationToken cancellationToken = default) =>
         RequestAsync("stage", stage.ToJson(), progress, cancellationToken);
 
+    /// <summary>
+    /// Installs or updates an app on the card as the handheld's own installer does (gizlet-card 0.2.0):
+    /// every check first, then the same intermediate names, so the handheld finishes anything cut short.
+    /// </summary>
+    public async Task<CardInstall> InstallAsync(InstallRequest install, IProgress<CardProgress>? progress = null, CancellationToken cancellationToken = default) =>
+        CardInstall.Parse(install.Id, await RequestAsync("install", install.ToJson(), progress, cancellationToken).ConfigureAwait(false));
+
+    /// <summary>Uninstalls an app from the card, keeping every profile's saves; false when it was not installed.</summary>
+    public async Task<bool> UninstallAsync(string id, CancellationToken cancellationToken = default) =>
+        Nodes.Bool((await RequestAsync("uninstall", new JsonObject { [InstallRequest.AppKey] = id }, cancellationToken: cancellationToken).ConfigureAwait(false))?["removed"]);
+
     public async Task<IReadOnlyList<CardEntry>> ListAsync(string path, CancellationToken cancellationToken = default)
     {
         var result = await RequestAsync("ls", new JsonObject { ["path"] = path }, cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -324,6 +335,52 @@ public sealed record StageFile(string Name, string? Source, long Size, string Sh
         json["sha256"] = Sha256;
         return json;
     }
+}
+
+/// <summary>Where an app installed from a Store release comes from, recorded in the card's <c>origins.json</c>.</summary>
+public sealed record InstallOrigin(string Repo, long RepositoryId, string Channel);
+
+/// <summary>
+/// What <c>install</c> takes: a package of this PC (<see cref="Source"/>) or one already in the card's
+/// inbox (<see cref="Inbox"/>), its size and SHA-256, the app's ID, its origin (null for a file of this PC),
+/// and whether it is starred in the profile the handheld starts next.
+/// </summary>
+public sealed record InstallRequest(string Id, string? Source, string? Inbox, long Size, string Sha256, InstallOrigin? Origin, bool Favorite)
+{
+    /// <summary>The field naming the app in <c>install</c> and <c>uninstall</c>: a request's own <c>id</c> is its number.</summary>
+    public const string AppKey = "app";
+
+    /// <summary>The request for an install change: its package of this PC, or the inbox's when it has none.</summary>
+    public static InstallRequest For(InstallSource install)
+    {
+        var change = install.Change;
+        var origin = change is { Repo: { } repo, RepositoryId: { } repositoryId } ? new InstallOrigin(repo, repositoryId, change.Channel ?? "stable") : null;
+        return new InstallRequest(install.Id, install.Path, install.Path is null ? change.File : null, change.Size, change.Sha256!, origin, change.Favorite);
+    }
+
+    public JsonObject ToJson()
+    {
+        var json = new JsonObject { [AppKey] = Id };
+        if (Source is not null) json["src"] = Source;
+        else json["inbox"] = Inbox;
+        json["size"] = Size;
+        json["sha256"] = Sha256;
+        json["origin"] = Origin is null ? null : new JsonObject { ["repo"] = Origin.Repo, ["repository_id"] = Origin.RepositoryId, ["channel"] = Origin.Channel };
+        json["favorite"] = Favorite;
+        return json;
+    }
+}
+
+/// <summary><c>install</c>'s result: the version installed, what it wrote, the version it replaced, and whether it was starred.</summary>
+public sealed record CardInstall(string Id, string Version, long Files, long Bytes, string? Replaced, bool Starred)
+{
+    internal static CardInstall Parse(string id, JsonNode? result) => new(
+        Nodes.Text(result?[InstallRequest.AppKey]) ?? Nodes.Text(result?["id"]) ?? id,
+        Nodes.Text(result?["version"]) ?? "?",
+        Nodes.Number(result?["files"]) ?? 0,
+        Nodes.Number(result?["bytes"]) ?? 0,
+        Nodes.Text(result?["replaced"]),
+        Nodes.Bool(result?["starred"]));
 }
 
 /// <summary>A system update folder for the inbox: copied from <see cref="Source"/>, or kept when it is null.</summary>

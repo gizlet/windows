@@ -50,7 +50,7 @@ public static class CardRelay
     public const int MaxLine = 1 << 20;
 
     /// <summary>gizlet-card's operations the Launcher may ask for (never <c>grow</c>, which writes the partition table).</summary>
-    public static IReadOnlySet<string> ToolOps { get; } = new HashSet<string>(StringComparer.Ordinal) { "open", "info", "check", "stage", "ls", "get", "put", "rm", "close" };
+    public static IReadOnlySet<string> ToolOps { get; } = new HashSet<string>(StringComparer.Ordinal) { "open", "info", "check", "stage", "install", "uninstall", "ls", "get", "put", "rm", "close" };
 
     /// <summary>The helper's own: <c>system</c> and <c>write</c> write an image, <c>eject</c> ejects the card, <c>abort</c> stops what runs.</summary>
     public static IReadOnlySet<string> HelperOps { get; } = new HashSet<string>(StringComparer.Ordinal) { "system", "write", "eject", "abort" };
@@ -129,6 +129,36 @@ public static class CardRelay
                 body["files"] = files;
                 body["dirs"] = dirs;
                 break;
+            case "install":
+                body[InstallRequest.AppKey] = AppId(input[InstallRequest.AppKey]);
+                // A package of this PC, or one already in the card's inbox: one or the other.
+                if (input["src"] is not null == input["inbox"] is not null) throw new FormatException("src or inbox, one of them");
+                if (input["src"] is not null) body["src"] = Host(input["src"]);
+                else body["inbox"] = InboxName(input["inbox"]);
+                body["size"] = Nodes.Number(input["size"]) is { } packageSize && packageSize > 0 ? packageSize : throw new FormatException("bad size");
+                var packageSha = Nodes.Text(input["sha256"]);
+                body["sha256"] = packageSha is { Length: 64 } && packageSha.All(Uri.IsHexDigit) ? packageSha.ToLowerInvariant() : throw new FormatException("bad sha256");
+                body["origin"] = input["origin"] switch
+                {
+                    null => null,
+                    JsonObject origin => new JsonObject
+                    {
+                        ["repo"] = Nodes.Text(origin["repo"]) is { Length: > 0 and <= 512 } repo && !repo.Any(char.IsControl) ? repo : throw new FormatException("bad repo"),
+                        ["repository_id"] = Nodes.Number(origin["repository_id"]) is { } repositoryId && repositoryId > 0 ? repositoryId : throw new FormatException("bad repository_id"),
+                        ["channel"] = Nodes.Text(origin["channel"]) is "stable" or "dev" ? Nodes.Text(origin["channel"]) : throw new FormatException("bad channel"),
+                    },
+                    _ => throw new FormatException("origin must be an object or null"),
+                };
+                body["favorite"] = input["favorite"] switch
+                {
+                    null => false,
+                    JsonValue flag when flag.TryGetValue<bool>(out var favorite) => favorite,
+                    _ => throw new FormatException("favorite must be true or false"),
+                };
+                break;
+            case "uninstall":
+                body[InstallRequest.AppKey] = AppId(input[InstallRequest.AppKey]);
+                break;
             case "system" or "write":
                 body["image_path"] = Host(input["image_path"]);
                 body["image_size"] = Nodes.Number(input["image_size"]) is { } bytes && bytes > 0 ? bytes : throw new FormatException("bad image size");
@@ -157,6 +187,10 @@ public static class CardRelay
 
     static string InboxName(JsonNode? node) =>
         Nodes.Text(node) is { } name && PlanChange.IsPlainName(name) ? name : throw new FormatException("bad inbox name");
+
+    /// <summary>An app's ID as the handheld takes it, so it names one folder of <c>device/packages/apps/</c> and nothing else.</summary>
+    static string AppId(JsonNode? node) =>
+        Nodes.Text(node) is { } id && Packages.PackageManifest.IsValidId(id) ? id : throw new FormatException("bad id");
 
     /// <summary>A full path on a local drive: never a share, a device or a relative path.</summary>
     public static string HostPath(JsonNode? node)

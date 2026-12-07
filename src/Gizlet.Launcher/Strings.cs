@@ -416,15 +416,28 @@ static class S
             "カードに 1 件の変更が書き込まれています。取り出して携帯ゲーム機を起動すると反映されます。", "卡上有 1 項更改等待執行。退出後插回掌機開機即可完成。")
         : T($"{count} changes are on the card. Eject it and start the handheld to apply them.", $"卡上有 {count} 项更改等待执行。推出后插回掌机开机即可完成。",
             $"カードに {count} 件の変更が書き込まれています。取り出して携帯ゲーム機を起動すると反映されます。", $"卡上有 {count} 項更改等待執行。退出後插回掌機開機即可完成。");
+    /// <summary>App changes an earlier write left in the card's inbox, which this PC now makes itself.</summary>
+    public static string AppsWaiting(int count) => count == 1
+        ? T("1 app change from an earlier write is waiting on the card. Install it now, so the card is ready when it goes back in the handheld.",
+            "卡上有 1 项之前写入、还没执行的应用更改。现在就装好，卡插回掌机就能直接用。",
+            "以前の書き込みで入れたアプリの変更が 1 件、カードで待機しています。今すぐインストールすれば、携帯ゲーム機に戻してすぐに使えます。",
+            "卡上有 1 項之前寫入、還沒執行的應用更改。現在就裝好，卡插回掌機就能直接用。")
+        : T($"{count} app changes from an earlier write are waiting on the card. Install them now, so the card is ready when it goes back in the handheld.",
+            $"卡上有 {count} 项之前写入、还没执行的应用更改。现在就装好，卡插回掌机就能直接用。",
+            $"以前の書き込みで入れたアプリの変更が {count} 件、カードで待機しています。今すぐインストールすれば、携帯ゲーム機に戻してすぐに使えます。",
+            $"卡上有 {count} 項之前寫入、還沒執行的應用更改。現在就裝好，卡插回掌機就能直接用。");
+    public static string InstallNow => T("Install now", "立即安装", "今すぐインストール", "立即安裝");
     /// <summary>The changes bar: what writing does, the changes made here apart from those already on the card.</summary>
     public static string ChangesBar(Core.Card.ChangeSummary summary, bool changed)
     {
         if (!changed) return summary.OnCard > 0 ? OnCardWaiting(summary.OnCard) : NoChanges;
+        if (summary.OnlyWaiting) return AppsWaiting(summary.Waiting);
         var parts = new List<string>();
         if (summary.Uninstall > 0) parts.Add(T($"uninstall {summary.Uninstall}", $"卸载 {summary.Uninstall}", $"アンインストール {summary.Uninstall}", $"解除安裝 {summary.Uninstall}"));
         if (summary.Install > 0) parts.Add(T($"install {summary.Install}", $"安装 {summary.Install}", $"インストール {summary.Install}", $"安裝 {summary.Install}"));
         if (summary.Update > 0) parts.Add(T($"update {summary.Update}", $"更新 {summary.Update}", $"更新 {summary.Update}", $"更新 {summary.Update}"));
         if (summary.System) parts.Add(T("update the system", "更新系统", "システムを更新", "更新系統"));
+        if (summary.Waiting > 0) parts.Add(T($"finish {summary.Waiting} waiting on the card", $"完成卡上等待的 {summary.Waiting} 项", $"カードで待機中の {summary.Waiting} 件も実行", $"完成卡上等待的 {summary.Waiting} 項"));
         if (summary.TakenOff > 0) parts.Add(T($"take {summary.TakenOff} off the card", $"从卡上撤下 {summary.TakenOff} 项", $"カードから {summary.TakenOff} 件を取り消し", $"從卡上撤下 {summary.TakenOff} 項"));
         if (summary.OnCard > 0) parts.Add(T($"{summary.OnCard} already on the card", $"{summary.OnCard} 项已在卡上", $"{summary.OnCard} 件はカードに書き込み済み", $"{summary.OnCard} 項已在卡上"));
         return T("Changes: ", "更改：", "変更：", "更改：") + string.Join(" · ", parts);
@@ -621,13 +634,34 @@ static class S
     public static string StepPackages(int n) => n == 0 ? T("No packages to put in", "没有要放入的包", "入れるパッケージはありません", "沒有要放入的包")
         : T(n == 1 ? "Put in 1 package" : $"Put in {n} packages", $"放入 {n} 个包", $"{n}個のパッケージを入れる", $"放入 {n} 個包");
     public static string StepPlan => T("Write the list of changes", "写入更改清单", "変更リストを書き込む", "寫入更改清單");
+    public static string StepInbox => T("Put in what the handheld does at its next start", "放入掌机下次开机要做的更改", "携帯ゲーム機が次回起動時に行う変更を入れる", "放入掌機下次開機要做的更改");
+    public static string StepInstallApp(string name, string version) => T($"Install {name} {version}", $"安装 {name} {version}", $"{name} {version} をインストール", $"安裝 {name} {version}");
+    public static string StepUpdateApp(string name, string version) => T($"Update {name} to {version}", $"把 {name} 更新到 {version}", $"{name} を {version} に更新", $"把 {name} 更新到 {version}");
+    public static string StepUninstallApp(string name) => T($"Uninstall {name}", $"卸载 {name}", $"{name} をアンインストール", $"解除安裝 {name}");
+    public static string AppInstalled(string name, string version) => T($"Installed {name} {version}", $"已安装 {name} {version}", $"{name} {version} をインストールしました", $"已安裝 {name} {version}");
+    public static string AppUpdated(string name, string version) => T($"Updated {name} to {version}", $"已将 {name} 更新到 {version}", $"{name} を {version} に更新しました", $"已將 {name} 更新到 {version}");
+    public static string AppUninstalled(string name) => T($"Uninstalled {name}", $"已卸载 {name}", $"{name} をアンインストールしました", $"已解除安裝 {name}");
+    public static string CardReady => T("The apps are on the card: put it back in the handheld and switch it on.", "应用已经装到卡上，插回掌机开机就能用。",
+        "アプリはカードに入りました。携帯ゲーム機に戻して電源を入れれば使えます。", "應用已經裝到卡上，插回掌機開機就能用。");
+    /// <summary>Writing stopped at an app: why, what was made before it, and that the rest is still to write.</summary>
+    /// <param name="listed">The card is still open, with what was not made pending on it again.</param>
+    public static string AppsStopped(string what, string why, IReadOnlyList<string> done, bool listed)
+    {
+        var made = done.Count == 0 ? ""
+            : T($" Made before it, and kept on the card: {string.Join(", ", done)}.", $"在它之前完成的已保留在卡上：{string.Join("，", done)}。",
+                $"それまでに完了したものはカードに残っています：{string.Join("、", done)}。", $"在它之前完成的已保留在卡上：{string.Join("，", done)}。");
+        var rest = listed
+            ? T(" What was not made is still listed; write changes to try again.", "没完成的更改仍列在下面，可以再次写入。", "完了していない変更は一覧に残っているので、もう一度書き込めます。", "沒完成的更改仍列在下面，可以再次寫入。")
+            : T(" Open the card again to write the rest.", "重新打开这张卡，再写入其余的更改。", "残りを書き込むには、カードをもう一度開いてください。", "重新開啟這張卡，再寫入其餘的更改。");
+        return T($"Writing stopped at “{what}”: {why}.", $"写到「{what}」时停止了：{why}。", $"「{what}」で書き込みが止まりました：{why}。", $"寫到「{what}」時停止了：{why}。") + made + rest;
+    }
     public static string StepCheckAgain => T("Check again", "再检查一遍", "もう一度確認", "再檢查一遍");
     public static string StepEject => T("Eject", "推出", "取り出す", "退出");
     public static string Stop => T("Stop", "停止", "停止", "停止");
-    public static string WritingHint => T("Nothing is written if the check fails; if writing stops or the card is pulled out, the handheld does not make these changes.",
-        "检查不通过时不写；写到一半停止或拔卡，掌机不会执行这次的更改。",
-        "確認に失敗した場合は書き込みません。途中で停止したりカードを抜いたりしても、携帯ゲーム機はこの変更を実行しません。",
-        "檢查不通過時不寫；寫到一半停止或拔卡，掌機不會執行這次的更改。");
+    public static string WritingHint => T("Nothing is written if the check fails. If writing stops or the card is pulled out, the apps already done stay installed, and the handheld puts right the one cut short when it starts.",
+        "检查不通过时不写。写到一半停止或拔卡，已装好的应用会保留，被打断的那个由掌机开机时恢复。",
+        "確認に失敗した場合は書き込みません。途中で停止したりカードを抜いたりしても、完了したアプリはそのまま残り、中断したものは携帯ゲーム機が起動時に元に戻します。",
+        "檢查不通過時不寫。寫到一半停止或拔卡，已裝好的應用會保留，被打斷的那個由掌機開機時恢復。");
     public static string ChangesWritten(string name) => T($"Changes written to “{name}” and checked", $"更改已写入「{name}」，并检查过", $"変更を「{name}」に書き込み、確認しました", $"更改已寫入「{name}」，並檢查過");
     public static string ChangesDone => T("Put it back in the handheld and switch it on: the changes are made automatically, offline.", "插回掌机开机，更改会自动完成，不用联网。", "携帯ゲーム機に戻して電源を入れると、変更が自動で行われます。ネット接続は不要です。", "插回掌機開機，更改會自動完成，不用連網。");
     public static string ChangesWill(int uninstall, int install, bool system)
@@ -647,7 +681,10 @@ static class S
     public static string ImageSource => T("Source", "来源", "ソース", "來源");
     public static string ShipApps => T("Apps written with the card", "随卡写入的应用", "カードと一緒に書き込むアプリ", "隨卡寫入的應用");
     public static string WriteFavorites => T("Also write favorite apps", "同时写入收藏的应用", "お気に入りのアプリも書き込む", "同時寫入收藏的應用");
-    public static string WriteFavoritesHint => T("Installed automatically at the handheld's first start and starred on its Home", "掌机第一次开机时自动安装，并在首页标 ★", "携帯ゲーム機の初回起動時に自動でインストールし、ホームで ★ を付けます", "掌機第一次開機時自動安裝，並在首頁標 ★");
+    public static string WriteFavoritesHint => T("Installed on the card as it is written and starred on the handheld's Home; services are installed at its first start",
+        "写卡时直接装好，并在掌机首页标 ★；服务在掌机第一次开机时安装",
+        "書き込むときにカードへインストールし、携帯ゲーム機のホームで ★ を付けます。サービスは初回起動時にインストールされます",
+        "寫卡時直接裝好，並在掌機首頁標 ★；服務在掌機第一次開機時安裝");
     public static string ConfirmWhenChecked => T("confirmed when checked", "勾选时确认", "チェック時に確認", "勾選時確認");
     public static string SelectedApps(int n, long bytes) => T($"{n} selected · {Size(bytes)}", $"已选 {n} 个 · {Size(bytes)}", $"{n}個選択・{Size(bytes)}", $"已選 {n} 個 · {Size(bytes)}");
     public static string NoAppsWritten => T("No apps written", "不写入应用", "アプリは書き込みません", "不寫入應用");
@@ -712,6 +749,8 @@ static class S
             Core.Card.CardToolException.NotFound => T("it is not on the card any more", "卡上已经没有它了", "カードにはもうありません", "卡上已經沒有它了"),
             Core.Card.CardToolException.Forbidden => T("that place on the card is not open to the desktop app", "桌面版不能改动卡上的这个位置", "カードのその場所はデスクトップ版から変更できません", "桌面版不能改動卡上的這個位置"),
             Core.Card.CardToolException.Checksum => T("a file changed while it was copied", "拷贝时文件发生了变化", "コピー中にファイルが変更されました", "拷貝時檔案發生了變化"),
+            Core.Card.CardToolException.Target or Core.Card.CardToolException.Tier or Core.Card.CardToolException.Origin => ResultCode(c.Code),
+            Core.Card.CardToolException.Invalid when c.Message.Length > 0 => T($"the card tool refused it ({c.Message})", $"读写工具拒绝了它（{c.Message}）", $"ツールが受け付けませんでした（{c.Message}）", $"讀寫工具拒絕了它（{c.Message}）"),
             Core.Card.CardToolException.NotEjected => T("Windows could not eject the card; close any window that shows it and choose Eject again",
                 "Windows 无法推出这张卡，请关闭正在显示它的窗口后再点「推出」",
                 "Windowsがカードを取り出せませんでした。カードを表示しているウィンドウを閉じて、もう一度「取り出す」を選んでください",

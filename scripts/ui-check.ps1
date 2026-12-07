@@ -233,8 +233,9 @@ function Choose-Theme($process, [string]$name) {
 }
 
 # The TF card page, state by state, on the demo cards: a Gizlet OS card (4), one with an older system
-# (5), one whose last desktop write was cut short (6) and another card (7). $themes are the names of
-# another appearance and of the run's own, chosen in turn while changes wait to be written.
+# (5), one whose last desktop write was cut short (6), another card (7) and one with app changes an
+# older desktop left in its inbox (8). $themes are the names of another appearance and of the run's own,
+# chosen in turn while changes wait to be written.
 function Walk-Card($process, [string]$suffix, [string[]]$themes) {
     $script:suffix = $suffix
     Press $process '^3' 5
@@ -256,30 +257,55 @@ function Walk-Card($process, [string]$suffix, [string[]]$themes) {
     Snap $process "3-card-changes$suffix"
     Use-Element $process 'CardWrite' 0.8
     Snap $process "3-card-writing$suffix"
-    $null = Wait-Element $process 'CardFinish' 40
+    $null = Wait-Element $process 'CardFinish' 60
+    # The apps were made on the card, one at a time, and the done view says what became of each.
+    foreach ($id in @('CardDoneApp:io.gizlet.live', 'CardDoneApp:io.gizlet.hello')) { $null = Wait-Element $process $id }
     Start-Sleep -Seconds 1
     Snap $process "3-card-done$suffix"
     Use-Element $process 'CardFinish' 2
-    # The same card again: what the handheld has not made yet is pending, and a second write in this window
-    # builds the writing view again.
+    # The same card again: the apps are installed and uninstalled already; the service waits on the card for
+    # the handheld, and a second write in this window builds the writing view again.
     Use-Element $process 'Card:4'
     Use-Element $process 'CardOpen' 4
-    # What was written waits on the card: tagged On the card, not as changes made here; nothing to write, and
-    # the bar says how many changes wait for the handheld.
-    foreach ($id in @('CardOnCard:io.gizlet.hello', 'CardOnCard:io.gizlet.live', 'CardOnCard:io.gizlet.share')) { $null = Wait-Element $process $id }
+    $null = Wait-Element $process 'CardUninstall:io.gizlet.live'
+    if (Find-Element $process 'CardUninstall:io.gizlet.hello') { Snap-Screen 'hello-left'; throw 'hello is still on the card after it was uninstalled' }
+    # Only the service is tagged On the card; nothing to write, and the bar says one change waits for the handheld.
+    $null = Wait-Element $process 'CardOnCard:io.gizlet.share'
+    if (Find-Element $process 'CardOnCard:io.gizlet.live') { Snap-Screen 'live-on-card'; throw 'An app installed on the card is tagged as waiting for the handheld' }
     $waiting = (Wait-Element $process 'CardChangesSummary').Current.Name
-    if ($suffix -eq '' -and -not $waiting.StartsWith('3 changes are on the card', [StringComparison]::Ordinal)) { Snap-Screen 'waiting-plan'; throw "The bar says '$waiting' for a card with 3 changes on it" }
+    if ($suffix -eq '' -and -not $waiting.StartsWith('1 change is on the card', [StringComparison]::Ordinal)) { Snap-Screen 'waiting-plan'; throw "The bar says '$waiting' for a card with 1 change on it" }
     Assert-Enabled $process 'CardWrite' $false
     Scroll-CardPage $process 40
     Snap $process "3-card-on-card$suffix"
     Scroll-CardPage $process
     Snap $process "3-card-pending$suffix"
-    Use-Element $process 'CardUndo:io.gizlet.hello' 1
+    Use-Element $process 'CardUndo:io.gizlet.share' 1
     Scroll-CardPage $process
     Use-Element $process 'CardWrite' 0.8
     Snap $process "3-card-writing-again$suffix"
     $null = Wait-Element $process 'CardFinish' 40
     Use-Element $process 'CardFinish' 2
+    # A card an older desktop wrote: an app to install and one to uninstall wait in its inbox. Nothing is
+    # changed here, so the bar offers to install them now; written, they are made on the card at once.
+    Use-Element $process 'Card:8'
+    Use-Element $process 'CardOpen' 4
+    foreach ($id in @('CardUndo:io.gizlet.bud-office', 'CardUndo:io.gizlet.hello')) { $null = Wait-Element $process $id }
+    $inbox = (Wait-Element $process 'CardChangesSummary').Current.Name
+    if ($suffix -eq '' -and -not $inbox.StartsWith('2 app changes from an earlier write', [StringComparison]::Ordinal)) { Snap-Screen 'inbox-apps'; throw "The bar says '$inbox' for a card with 2 app changes in its inbox" }
+    Assert-Enabled $process 'CardWrite'
+    Scroll-CardPage $process
+    Snap $process "3-card-inbox-apps$suffix"
+    Use-Element $process 'CardWrite' 0.8
+    $null = Wait-Element $process 'CardFinish' 60
+    foreach ($id in @('CardDoneApp:io.gizlet.bud-office', 'CardDoneApp:io.gizlet.hello')) { $null = Wait-Element $process $id }
+    Start-Sleep -Seconds 1
+    Snap $process "3-card-inbox-apps-done$suffix"
+    Use-Element $process 'CardFinish' 2
+    Use-Element $process 'Card:8'
+    Use-Element $process 'CardOpen' 4
+    $null = Wait-Element $process 'CardUninstall:io.gizlet.bud-office'
+    Assert-Enabled $process 'CardWrite' $false
+    Use-Element $process 'CardEject' 3
     Use-Element $process 'Card:5'
     Use-Element $process 'CardOpen' 4
     Snap $process "3-card-old$suffix"

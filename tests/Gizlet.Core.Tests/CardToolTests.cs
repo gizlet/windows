@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.IO.Pipelines;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Nodes;
 using Gizlet.Core.Card;
 
 namespace Gizlet.Core.Tests;
@@ -185,7 +186,7 @@ public sealed class CardToolTests : IDisposable
                 unpacked += bytes.Length;
             }
         }
-        var change = Install("io.gizlet.demo", "1.0.0", path);
+        var change = Install("io.gizlet.demo", "1.0.0", path, "service");
         Assert.True(change.Size < unpacked / 10);
         var editor = new CardEditor(await client.InfoAsync(ct));
         editor.Install(new InstallSource(change, path, unpacked, "Demo"));
@@ -221,7 +222,7 @@ public sealed class CardToolTests : IDisposable
         Assert.Empty(info.Staged);
         Assert.True((await client.CheckAsync(ct)).Ok);
 
-        // A plan: uninstall, install a local package, and a system update folder.
+        // A plan for the handheld: uninstall a service, install another from a local package, and a system update folder.
         var live = Package("live.gzl", 300_000);
         var system = temp.Combine("system-v0.5.1");
         Directory.CreateDirectory(Path.Combine(system, "runtime"));
@@ -231,8 +232,8 @@ public sealed class CardToolTests : IDisposable
         File.WriteAllBytes(Path.Combine(system, "runtime", "gizlet-runtime-1.sqfs"), RandomNumberGenerator.GetBytes(150_000));
         File.WriteAllBytes(Path.Combine(system, "launcher", "gizlet-launcher-0.5.1.gizlet"), RandomNumberGenerator.GetBytes(50_000));
         var editor = new CardEditor(info);
-        editor.Uninstall("io.gizlet.hello");
-        editor.Install(new InstallSource(Install("io.gizlet.live", "0.9.1", live), live, 600_000, "Gizlet Live"));
+        editor.Uninstall("io.gizlet.share");
+        editor.Install(new InstallSource(Install("io.gizlet.live", "0.9.1", live, "service"), live, 600_000, "Gizlet Live"));
         editor.SetSystem(new SystemSource("v0.5.1", system, 200_000 + 60));
         Assert.True(editor.Space().Fits);
         var plan = editor.Plan("Gizlet Launcher for Windows 0.2.0", DateTimeOffset.UtcNow)!;
@@ -249,7 +250,7 @@ public sealed class CardToolTests : IDisposable
         Assert.Contains(info.Inbox, e => e.Name == "plan.json");
         Assert.Equal(300_000, info.Inbox.Single(e => e.Name == plan.Changes[1].File).Bytes);
         var pending = new CardEditor(info);
-        Assert.Equal(Pending.Uninstall, pending.PendingFor("io.gizlet.hello"));
+        Assert.Equal(Pending.Uninstall, pending.PendingFor("io.gizlet.share"));
         Assert.Equal(Pending.Install, pending.PendingFor("io.gizlet.live"));
         Assert.True(pending.InstallOf("io.gizlet.live")!.InInbox);
         Assert.Equal("v0.5.1", pending.System?.Tag);
@@ -274,7 +275,7 @@ public sealed class CardToolTests : IDisposable
 
         // Everything undone: the plan and every package go.
         var undo = new CardEditor(await client.InfoAsync(ct));
-        foreach (var id in new[] { "io.gizlet.hello", "io.gizlet.live", "io.gizlet.share" }) undo.Undo(id);
+        foreach (var id in new[] { "io.gizlet.live", "io.gizlet.share" }) undo.Undo(id);
         undo.SetSystem(null);
         Assert.Null(undo.Plan("x", DateTimeOffset.UtcNow));
         await client.StageAsync(undo.Stage(null), cancellationToken: ct);
@@ -318,6 +319,131 @@ public sealed class CardToolTests : IDisposable
         Assert.Empty((await reopened.InfoAsync(ct)).Staged);
         Assert.Equal(["song.mp3"], (await reopened.ListAsync(CardPaths.Home(Profile, ["Music"]), ct)).Select(e => e.Name));
         Assert.True((await reopened.CloseAsync(ct)).Ok);
+    }
+
+    /// <summary>
+    /// gizlet-card 0.2.0 installs apps; an older one skips these tests, but the pinned build on Windows CI
+    /// must have them once it is 0.2.0 or newer.
+    /// </summary>
+    static async Task RequireDirectInstallsAsync(CardClient client, CancellationToken ct)
+    {
+        if (await client.RequestAsync("info", cancellationToken: ct) is JsonObject info && info.ContainsKey("boot_profile")) return;
+        var pinned = GizletVersion.Compare(CardTool.Version.TrimStart('v'), "0.2.0") >= 0;
+        Assert.False(pinned && OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("GIZLET_CARD") is not { Length: > 0 }, "the pinned gizlet-card does not install apps");
+        Assert.Skip("this gizlet-card predates install (0.2.0)");
+    }
+
+    /// <summary>A handheld package as the Store builds one: an R36 target, lite, its entry and CHECKSUMS.</summary>
+    (string Path, PlanChange Change) HandheldPackage(string id, string version, string? repo = null, bool favorite = false, string kind = "app")
+    {
+        var package = new TestPackage { Id = id, Version = version, Kind = kind, Target = HandheldTarget.Gnu, Tier = "lite", Entry = "bin/main" };
+        package.Files["bin/main"] = RandomNumberGenerator.GetBytes(40_000);
+        package.Files["data/level.bin"] = new byte[200_000];
+        package.UnixModes["bin/main"] = 0x81ED;
+        var path = package.WriteTo(temp.Combine("handheld"));
+        return (path, Install(id, version, path, kind, repo) with { Favorite = favorite });
+    }
+
+    [Fact]
+    public async Task InstallsUpdatesAndUninstallsAppsOnARealCard()
+    {
+        var tool = RequireTool();
+        var image = Image();
+        var ct = TestContext.Current.CancellationToken;
+        using var client = Serve(tool, image);
+        await client.OpenAsync(ct);
+        await RequireDirectInstallsAsync(client, ct);
+        var info = await client.InfoAsync(ct);
+        Assert.Equal(Profile, info.BootProfile);
+        Assert.All(info.Packages, p => Assert.True(p.Bytes > 0, p.Id));
+
+        // Written as the page writes it: hello uninstalled, Live installed and starred, nothing for the handheld.
+        var (v1, live) = HandheldPackage("io.gizlet.live", "1.0.0", "github.com/gizlet/live", favorite: true);
+        var editor = new CardEditor(info);
+        editor.Uninstall("io.gizlet.hello");
+        editor.Install(new InstallSource(live, v1, 500_000, "Gizlet Live"));
+        Assert.Empty(editor.InboxChanges);
+        Assert.False(editor.InboxChanged);
+        Assert.True(editor.Space().Fits);
+        Assert.True((await client.CheckAsync(ct)).Ok);
+        var progress = new List<CardProgress>();
+        var done = await AppChanges.MakeAsync(client, editor.Apps, progress: new SyncProgress(progress.Add), cancellationToken: ct);
+        Assert.Equal([null, "1.0.0"], done.Select(d => d.Version));
+        Assert.All(done, d => Assert.Null(d.Replaced));
+        Assert.NotEmpty(progress);
+        info = await client.InfoAsync(ct);
+        var installed = info.Packages.Single(p => p.Id == "io.gizlet.live");
+        Assert.Equal("1.0.0", installed.Version);
+        Assert.True(installed.Bytes >= 240_000);
+        Assert.Equal("github.com/gizlet/live", info.Origins["io.gizlet.live"].Repo);
+        Assert.Equal(42, info.Origins["io.gizlet.live"].RepositoryId);
+        Assert.DoesNotContain(info.Packages, p => p.Id == "io.gizlet.hello");
+        Assert.True(new CardEditor(info).Space().Fits);
+
+        // An update from the inbox: a package stage keeps without the plan naming it, installed from there.
+        var (v2, update) = HandheldPackage("io.gizlet.live", "1.1.0", "github.com/gizlet/live");
+        await client.StageAsync(new StageRequest(null, [new StageFile(update.File!, v2, update.Size, update.Sha256!)], []), cancellationToken: ct);
+        var updated = await client.InstallAsync(new InstallRequest("io.gizlet.live", null, update.File, update.Size, update.Sha256!, new InstallOrigin("github.com/gizlet/live", 42, "stable"), Favorite: true), cancellationToken: ct);
+        Assert.Equal(("1.1.0", "1.0.0"), (updated.Version, updated.Replaced));
+        Assert.Contains((await client.InfoAsync(ct)).Inbox, e => e.Name == update.File);
+
+        // Refused before anything is written: another repository, a damaged package, a service.
+        var (v3, other) = HandheldPackage("io.gizlet.live", "1.2.0", "github.com/other/live");
+        Assert.Equal(CardToolException.Origin, (await Assert.ThrowsAsync<CardToolException>(() => client.InstallAsync(InstallRequest.For(new InstallSource(other, v3, 1, "")), cancellationToken: ct))).Code);
+        Assert.Equal(CardToolException.Checksum, (await Assert.ThrowsAsync<CardToolException>(() =>
+            client.InstallAsync(InstallRequest.For(new InstallSource(other with { Sha256 = new string('0', 64), Repo = null, RepositoryId = null, Channel = null }, v3, 1, "")), cancellationToken: ct))).Code);
+        var (v4, service) = HandheldPackage("io.gizlet.vpn", "1.0.0", kind: "service");
+        Assert.Equal(CardToolException.Unsupported, (await Assert.ThrowsAsync<CardToolException>(() => client.InstallAsync(InstallRequest.For(new InstallSource(service, v4, 1, "")), cancellationToken: ct))).Code);
+        Assert.Equal(CardToolException.Unsupported, (await Assert.ThrowsAsync<CardToolException>(() => client.UninstallAsync("io.gizlet.share", ct))).Code);
+        Assert.Equal("1.1.0", (await client.InfoAsync(ct)).Packages.Single(p => p.Id == "io.gizlet.live").Version);
+
+        // Uninstalled, then not there.
+        Assert.True(await client.UninstallAsync("io.gizlet.live", ct));
+        Assert.False(await client.UninstallAsync("io.gizlet.live", ct));
+        info = await client.InfoAsync(ct);
+        Assert.DoesNotContain(info.Packages, p => p.Id == "io.gizlet.live");
+        Assert.False(info.Origins.ContainsKey("io.gizlet.live"));
+        Assert.True((await client.CloseAsync(ct)).Ok);
+        using var reopened = Serve(tool, image);
+        Assert.Equal(CardOpenState.Clean, (await reopened.OpenAsync(ct)).State);
+        Assert.True((await reopened.CloseAsync(ct)).Ok);
+    }
+
+    /// <summary>An older desktop's plan that installs an app at the next start: the next write installs it from the inbox and drops it from the plan.</summary>
+    [Fact]
+    public async Task MakesAnAppChangeAnOlderDesktopLeftInTheInbox()
+    {
+        var tool = RequireTool();
+        var image = Image();
+        var ct = TestContext.Current.CancellationToken;
+        using var client = Serve(tool, image);
+        await client.OpenAsync(ct);
+        await RequireDirectInstallsAsync(client, ct);
+        var (path, change) = HandheldPackage("io.gizlet.live", "1.0.0", "github.com/gizlet/live", favorite: true);
+        var older = new InboxPlan { Id = "20261205T081500Z-9c4e", From = "Gizlet Launcher for Windows 0.2.3", Changes = [change, new PlanChange { Op = PlanChange.Uninstall, Id = "io.gizlet.share", Kind = "service" }] };
+        await client.StageAsync(new StageRequest(older, [new StageFile(change.File!, path, change.Size, change.Sha256!)], []), cancellationToken: ct);
+
+        var editor = new CardEditor(await client.InfoAsync(ct));
+        Assert.True(editor.Waiting("io.gizlet.live"));
+        Assert.True(editor.OnCard("io.gizlet.share"));
+        Assert.Equal(new ChangeSummary(0, 0, 0, false, 1, 0, 1), editor.Summary);
+        Assert.True(editor.Summary.OnlyWaiting);
+        var plan = editor.Plan("Gizlet Launcher for Windows 0.2.4", DateTimeOffset.UtcNow);
+        await client.StageAsync(editor.Stage(plan), cancellationToken: ct);
+        var done = await AppChanges.MakeAsync(client, editor.Apps, cancellationToken: ct);
+        Assert.Equal("1.0.0", Assert.Single(done).Version);
+
+        var info = await client.InfoAsync(ct);
+        Assert.Equal("1.0.0", info.Packages.Single(p => p.Id == "io.gizlet.live").Version);
+        Assert.Equal(["io.gizlet.share"], info.Plan!.Changes.Select(c => c.Id));
+        var after = new CardEditor(info);
+        Assert.False(after.Changed);
+        Assert.Equal(new ChangeSummary(0, 0, 0, false, 1, 0, 0), after.Summary);
+        // The package, named by no plan now, goes with the next write of the inbox.
+        after.Undo("io.gizlet.share");
+        await client.StageAsync(after.Stage(after.Plan("x", DateTimeOffset.UtcNow)), cancellationToken: ct);
+        Assert.Empty((await client.InfoAsync(ct)).Staged);
+        Assert.True((await client.CloseAsync(ct)).Ok);
     }
 
     [Fact]

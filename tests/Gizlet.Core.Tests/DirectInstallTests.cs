@@ -1,0 +1,471 @@
+using System.Security.Cryptography;
+using System.Text.Json.Nodes;
+using Gizlet.Core.Card;
+
+namespace Gizlet.Core.Tests;
+
+/// <summary>
+/// Apps installed, updated and uninstalled on the card by this PC (gizlet-card's <c>install</c> and
+/// <c>uninstall</c>), services and system updates still through the inbox, and the app changes an older
+/// desktop left in the inbox made from there.
+/// </summary>
+public class DirectInstallTests
+{
+    static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    /// <summary>A handheld package on this PC and the install change for it, as the Launcher builds it from its cache.</summary>
+    static InstallSource Package(TempDirectory temp, string id, string version, string kind = "app", string? repo = "github.com/gizlet/x", long repositoryId = 7,
+        bool favorite = false, string target = HandheldTarget.Gnu)
+    {
+        var path = new TestPackage { Id = id, Version = version, Kind = kind, Target = target, Tier = "lite", Entry = "bin/main" }.WriteTo(temp.Combine("packages"));
+        var bytes = File.ReadAllBytes(path);
+        var change = new PlanChange
+        {
+            Op = PlanChange.Install,
+            File = PlanChange.PackageFile(id, version, HandheldTarget.Gnu, "lite"),
+            Id = id,
+            Version = version,
+            Kind = kind,
+            Size = bytes.Length,
+            Sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)),
+            Repo = repo,
+            RepositoryId = repo is null ? null : repositoryId,
+            Channel = repo is null ? null : "stable",
+            Favorite = favorite,
+        };
+        return new InstallSource(change, path, bytes.Length * 2, id);
+    }
+
+    static PlanChange InboxChange(string id, string version, long size, string kind = "app") => new()
+    {
+        Op = PlanChange.Install,
+        File = PlanChange.PackageFile(id, version, HandheldTarget.Gnu, "lite"),
+        Id = id,
+        Version = version,
+        Kind = kind,
+        Size = size,
+        Sha256 = new string('c', 64),
+        Repo = "github.com/gizlet/" + id.Split('.')[^1],
+        RepositoryId = 9,
+        Channel = "stable",
+    };
+
+    [Fact]
+    public async Task InstallsUpdatesAndUninstallsAnAppOnTheCard()
+    {
+        using var temp = new TempDirectory();
+        using var fake = new FakeCard();
+        var info = await fake.Client.InfoAsync(Ct);
+        // The profile the handheld starts next: the first, without device/boot-profile.
+        Assert.Equal("a1b2c3", info.BootProfile);
+        var live = Package(temp, "io.gizlet.live", "0.9.1", favorite: true);
+        var progress = new List<CardProgress>();
+        var installed = await fake.Client.InstallAsync(InstallRequest.For(live), new SyncProgress(progress.Add), Ct);
+        Assert.Equal(new CardInstall("io.gizlet.live", "0.9.1", 3, installed.Bytes, null, true), installed);
+        Assert.NotEmpty(progress);
+        Assert.Equal(["io.gizlet.live"], fake.Card.Stars["a1b2c3"]);
+        info = await fake.Client.InfoAsync(Ct);
+        var package = info.Packages.Single(p => p.Id == "io.gizlet.live");
+        Assert.Equal("0.9.1", package.Version);
+        Assert.Equal(installed.Bytes, package.Bytes);
+        Assert.Equal(installed.Bytes, info.InstalledBytes("io.gizlet.live"));
+        Assert.Equal("github.com/gizlet/x", info.Origins["io.gizlet.live"].Repo);
+
+        // An update replaces it, from the same repository.
+        var update = await fake.Client.InstallAsync(InstallRequest.For(Package(temp, "io.gizlet.live", "0.9.2")), cancellationToken: Ct);
+        Assert.Equal("0.9.1", update.Replaced);
+        Assert.False(update.Starred);
+        // From another repository, or over an app installed from a file, it is refused.
+        Assert.Equal(CardToolException.Origin, (await Assert.ThrowsAsync<CardToolException>(() =>
+            fake.Client.InstallAsync(InstallRequest.For(Package(temp, "io.gizlet.live", "0.9.3", repo: "github.com/other/live")), cancellationToken: Ct))).Code);
+        Assert.Equal(CardToolException.Origin, (await Assert.ThrowsAsync<CardToolException>(() =>
+            fake.Client.InstallAsync(InstallRequest.For(Package(temp, "io.gizlet.hello", "0.2.0")), cancellationToken: Ct))).Code);
+        // A local file over it is no such check: its origin goes.
+        await fake.Client.InstallAsync(InstallRequest.For(Package(temp, "io.gizlet.hello", "0.2.0", repo: null)), cancellationToken: Ct);
+        Assert.False((await fake.Client.InfoAsync(Ct)).Origins.ContainsKey("io.gizlet.hello"));
+
+        // Uninstalled: the app and its origin go; not there is not an error.
+        Assert.True(await fake.Client.UninstallAsync("io.gizlet.live", Ct));
+        info = await fake.Client.InfoAsync(Ct);
+        Assert.DoesNotContain(info.Packages, p => p.Id == "io.gizlet.live");
+        Assert.False(info.Origins.ContainsKey("io.gizlet.live"));
+        Assert.False(await fake.Client.UninstallAsync("io.gizlet.live", Ct));
+    }
+
+    [Fact]
+    public async Task RefusesWhatTheHandheldWouldRefuse()
+    {
+        using var temp = new TempDirectory();
+        using var fake = new FakeCard();
+        async Task<string> Refused(InstallRequest request) => (await Assert.ThrowsAsync<CardToolException>(() => fake.Client.InstallAsync(request, cancellationToken: Ct))).Code;
+        // A service goes through the inbox; an app over a service is not one.
+        Assert.Equal(CardToolException.Unsupported, await Refused(InstallRequest.For(Package(temp, "io.gizlet.share", "1.0.0", "service"))));
+        Assert.Equal(CardToolException.Invalid, await Refused(InstallRequest.For(Package(temp, "io.gizlet.tailscale", "0.3.0", repo: "github.com/gizlet/tailscale", repositoryId: 13))));
+        Assert.Equal(CardToolException.Target, await Refused(InstallRequest.For(Package(temp, "io.gizlet.pc", "1.0.0", target: "x86_64-pc-windows-msvc"))));
+        var changed = InstallRequest.For(Package(temp, "io.gizlet.live", "0.9.1"));
+        Assert.Equal(CardToolException.Checksum, await Refused(changed with { Sha256 = new string('0', 64) }));
+        Assert.Equal(CardToolException.Checksum, await Refused(changed with { Size = changed.Size + 1 }));
+        Assert.Equal(CardToolException.NotFound, await Refused(changed with { Source = null, Inbox = "io.gizlet.live-0.9.1-aarch64-unknown-linux-gnu-lite.gzl" }));
+        fake.Card.Capacity = fake.Card.Baseline + 100;
+        var space = await Assert.ThrowsAsync<CardToolException>(() => fake.Client.InstallAsync(changed, cancellationToken: Ct));
+        Assert.Equal(CardToolException.NoSpace, space.Code);
+        Assert.NotNull(space.Needed);
+        // A read-only card takes none of it.
+        fake.Card.Writable = false;
+        Assert.Equal(CardToolException.Forbidden, (await Assert.ThrowsAsync<CardToolException>(() => fake.Client.UninstallAsync("io.gizlet.hello", Ct))).Code);
+        Assert.Contains(fake.Card.Packages, p => Nodes.Text(p.Manifest["id"]) == "io.gizlet.hello");
+    }
+
+    [Fact]
+    public async Task AppsAreMadeOnTheCardAndServicesGoThroughTheInbox()
+    {
+        using var temp = new TempDirectory();
+        using var fake = new FakeCard();
+        var editor = new CardEditor(await fake.Client.InfoAsync(Ct));
+        editor.Install(Package(temp, "io.gizlet.live", "0.9.1", favorite: true));
+        editor.Uninstall("io.gizlet.hello");
+        editor.Install(Package(temp, "io.gizlet.overeaten", "1.5.0", repo: "github.com/gizlet/overeaten", repositoryId: 11));
+        editor.Install(Package(temp, "io.gizlet.share", "1.0.3", "service", favorite: true));
+        editor.Uninstall("io.gizlet.tailscale");
+        Assert.Equal(new ChangeSummary(2, 2, 1, false, 0, 0, 0), editor.Summary);
+        // The handheld's: the service uninstall, then its install.
+        var plan = editor.Plan("test", DateTimeOffset.UtcNow)!;
+        Assert.Equal(["io.gizlet.tailscale", "io.gizlet.share"], plan.Changes.Select(c => c.Id));
+        Assert.Equal(["io.gizlet.share-1.0.3-aarch64-unknown-linux-gnu-lite.gzl"], editor.Stage(plan).Files.Select(f => f.Name));
+        // This PC's: every uninstall, then the installs and updates, in the order they were added.
+        Assert.Equal([(Pending.Uninstall, "io.gizlet.hello"), (Pending.Install, "io.gizlet.live"), (Pending.Update, "io.gizlet.overeaten")], editor.Apps.Select(a => (a.Op, a.Id)));
+        Assert.True(editor.InboxChanged);
+        Assert.True(editor.Space().Fits);
+
+        await fake.Client.StageAsync(editor.Stage(plan), cancellationToken: Ct);
+        var starting = new List<string>();
+        var done = await AppChanges.MakeAsync(fake.Client, editor.Apps, (_, change) => starting.Add(change.Id), cancellationToken: Ct);
+        Assert.Equal(["io.gizlet.hello", "io.gizlet.live", "io.gizlet.overeaten"], starting);
+        Assert.Equal([null, null, "1.4.2"], done.Select(d => d.Replaced));
+        Assert.Equal([null, "0.9.1", "1.5.0"], done.Select(d => d.Version));
+        Assert.Equal(["io.gizlet.live"], fake.Card.Stars["a1b2c3"]);
+        Assert.Equal(["io.gizlet.share-1.0.3-aarch64-unknown-linux-gnu-lite.gzl"], fake.Card.Inbox.Keys);
+        Assert.Equal(2, fake.Card.PlanRead!.Changes.Count);
+        Assert.Equal(["info", "stage", "uninstall", "install", "install"], Ops(fake.Card));
+
+        // Read again: the apps are installed at once; only the service changes wait on the card.
+        var after = new CardEditor(await fake.Client.InfoAsync(Ct));
+        Assert.True(after.IsInstalled("io.gizlet.live"));
+        Assert.False(after.IsInstalled("io.gizlet.hello"));
+        Assert.Equal("1.5.0", after.Card.Packages.Single(p => p.Id == "io.gizlet.overeaten").Version);
+        Assert.False(after.Changed);
+        Assert.Equal(new ChangeSummary(0, 0, 0, false, 2, 0, 0), after.Summary);
+    }
+
+    static List<string> Ops(MemoryCard card)
+    {
+        lock (card.Operations) return [.. card.Operations];
+    }
+
+    /// <summary>A card an older desktop wrote: an app to install and one to uninstall, and a service to install, all in its inbox.</summary>
+    static MemoryCard OlderPlan()
+    {
+        var card = FakeCard.Sample();
+        var live = InboxChange("io.gizlet.live", "0.9.1", 41_000_000);
+        var share = InboxChange("io.gizlet.share", "1.0.3", 13_000_000, "service");
+        card.Inbox[live.File!] = live.Size;
+        card.InboxSha[live.File!] = live.Sha256!;
+        card.Inbox[share.File!] = share.Size;
+        card.InboxSha[share.File!] = share.Sha256!;
+        card.InboxManifests[live.File!] = MemoryCard.Json("""{"schema":2,"kind":"app","id":"io.gizlet.live","name":"Gizlet Live","version":"0.9.1"}""");
+        card.Plan = new InboxPlan
+        {
+            Id = "20261205T081500Z-9c4e",
+            From = "Gizlet Launcher for Windows 0.2.3",
+            Changes = [new PlanChange { Op = PlanChange.Uninstall, Id = "io.gizlet.hello", Kind = "app" }, live with { Favorite = true }, share],
+        }.ToJson();
+        return card;
+    }
+
+    [Fact]
+    public async Task AppChangesAnOlderDesktopLeftInTheInboxAreMadeFromThere()
+    {
+        using var fake = new FakeCard(OlderPlan());
+        var editor = new CardEditor(await fake.Client.InfoAsync(Ct));
+        // Not "on the card" any more: the app changes wait for this PC to make them, the service for the handheld.
+        Assert.True(editor.Waiting("io.gizlet.live"));
+        Assert.True(editor.Waiting("io.gizlet.hello"));
+        Assert.False(editor.OnCard("io.gizlet.live"));
+        Assert.True(editor.OnCard("io.gizlet.share"));
+        Assert.Equal(new ChangeSummary(0, 0, 0, false, 1, 0, 2), editor.Summary);
+        Assert.True(editor.Summary.OnlyWaiting);
+        // So writing is offered with nothing else changed: the plan keeps the service only.
+        Assert.True(editor.Changed);
+        Assert.True(editor.InboxChanged);
+        var plan = editor.Plan("test", DateTimeOffset.UtcNow)!;
+        Assert.Equal(["io.gizlet.share"], plan.Changes.Select(c => c.Id));
+        // Both packages are kept in the inbox, the app's for install to take it from there.
+        var stage = editor.Stage(plan);
+        Assert.All(stage.Files, f => Assert.True(f.Kept));
+        Assert.Equal(2, stage.Files.Count);
+        var request = InstallRequest.For(editor.Apps[1].Install!);
+        Assert.Null(request.Source);
+        Assert.Equal("io.gizlet.live-0.9.1-aarch64-unknown-linux-gnu-lite.gzl", request.Inbox);
+        Assert.True(request.Favorite);
+        Assert.Equal(new InstallOrigin("github.com/gizlet/live", 9, "stable"), request.Origin);
+        var json = request.ToJson();
+        Assert.False(json.ContainsKey("src"));
+        Assert.Equal(["app", "inbox", "size", "sha256", "origin", "favorite"], json.Select(p => p.Key));
+
+        await fake.Client.StageAsync(stage, cancellationToken: Ct);
+        var done = await AppChanges.MakeAsync(fake.Client, editor.Apps, cancellationToken: Ct);
+        Assert.Equal(2, done.Count);
+        // Installed from the inbox, starred; the package stays there until the inbox is next written.
+        var info = await fake.Client.InfoAsync(Ct);
+        Assert.Equal("Gizlet Live", info.Packages.Single(p => p.Id == "io.gizlet.live").Name);
+        Assert.Equal(["io.gizlet.live"], fake.Card.Stars["a1b2c3"]);
+        Assert.Equal(["io.gizlet.share"], info.Plan!.Changes.Select(c => c.Id));
+        var after = new CardEditor(info);
+        Assert.False(after.Changed);
+        Assert.Equal(new ChangeSummary(0, 0, 0, false, 1, 0, 0), after.Summary);
+        // Its package, named by nothing now, is counted as freed by the next write of the inbox.
+        Assert.Contains(info.Staged, e => e.Name == "io.gizlet.live-0.9.1-aarch64-unknown-linux-gnu-lite.gzl");
+        after.SetSystem(new SystemSource("v0.5.1", "/tmp/system", 1000));
+        Assert.DoesNotContain("io.gizlet.live-0.9.1-aarch64-unknown-linux-gnu-lite.gzl", after.Stage(after.Plan("x", DateTimeOffset.UtcNow)).Files.Select(f => f.Name));
+    }
+
+    [Fact]
+    public async Task UndoingAnAppChangeLeftInTheInboxTakesItOff()
+    {
+        using var fake = new FakeCard(OlderPlan());
+        var editor = new CardEditor(await fake.Client.InfoAsync(Ct));
+        editor.Undo("io.gizlet.live");
+        editor.Undo("io.gizlet.hello");
+        Assert.Equal(new ChangeSummary(0, 0, 0, false, 1, 2, 0), editor.Summary);
+        Assert.False(editor.Summary.OnlyWaiting);
+        Assert.True(editor.Changed);
+        Assert.Empty(editor.Apps);
+        await fake.Client.StageAsync(editor.Stage(editor.Plan("test", DateTimeOffset.UtcNow)), cancellationToken: Ct);
+        Assert.Equal(["io.gizlet.share-1.0.3-aarch64-unknown-linux-gnu-lite.gzl"], fake.Card.Inbox.Keys);
+        Assert.Contains(fake.Card.Packages, p => Nodes.Text(p.Manifest["id"]) == "io.gizlet.hello");
+    }
+
+    [Fact]
+    public async Task AFailedAppStopsTheRestAndWhatWasMadeStays()
+    {
+        using var temp = new TempDirectory();
+        using var fake = new FakeCard();
+        fake.Card.InstallFails["io.gizlet.b"] = CardToolException.Tier;
+        var editor = new CardEditor(await fake.Client.InfoAsync(Ct));
+        editor.Uninstall("io.gizlet.hello");
+        foreach (var id in new[] { "io.gizlet.a", "io.gizlet.b", "io.gizlet.c" }) editor.Install(Package(temp, id, "1.0.0"));
+        var stopped = await Assert.ThrowsAsync<AppsStoppedException>(() => AppChanges.MakeAsync(fake.Client, editor.Apps, cancellationToken: Ct));
+        Assert.Equal(["io.gizlet.hello", "io.gizlet.a"], stopped.Done.Select(d => d.Change.Id));
+        Assert.Equal("io.gizlet.b", stopped.Failed.Id);
+        Assert.Equal(["io.gizlet.c"], stopped.Left.Select(c => c.Id));
+        Assert.Equal(CardToolException.Tier, Assert.IsType<CardToolException>(stopped.InnerException).Code);
+        var info = await fake.Client.InfoAsync(Ct);
+        Assert.Contains(info.Packages, p => p.Id == "io.gizlet.a");
+        Assert.DoesNotContain(info.Packages, p => p.Id is "io.gizlet.b" or "io.gizlet.c" or "io.gizlet.hello");
+
+        // Opened as it is now, what was not made is pending again; what was made is not.
+        var resumed = CardEditor.Resume(info, stopped.NotMade);
+        Assert.Equal(Pending.None, resumed.PendingFor("io.gizlet.a"));
+        Assert.Equal(Pending.None, resumed.PendingFor("io.gizlet.hello"));
+        Assert.Equal(Pending.Install, resumed.PendingFor("io.gizlet.b"));
+        Assert.Equal(Pending.Install, resumed.PendingFor("io.gizlet.c"));
+        Assert.Equal(new ChangeSummary(0, 2, 0, false, 0, 0, 0), resumed.Summary);
+        // Written again without the one refused, the rest goes on.
+        resumed.Undo("io.gizlet.b");
+        await AppChanges.MakeAsync(fake.Client, resumed.Apps, cancellationToken: Ct);
+        Assert.Contains((await fake.Client.InfoAsync(Ct)).Packages, p => p.Id == "io.gizlet.c");
+    }
+
+    [Fact]
+    public async Task AStopBetweenAppsLeavesTheRestNotMade()
+    {
+        using var temp = new TempDirectory();
+        using var fake = new FakeCard();
+        var editor = new CardEditor(await fake.Client.InfoAsync(Ct));
+        editor.Install(Package(temp, "io.gizlet.a", "1.0.0"));
+        editor.Install(Package(temp, "io.gizlet.b", "1.0.0"));
+        using var stop = new CancellationTokenSource();
+        var stopped = await Assert.ThrowsAsync<AppsStoppedException>(() => AppChanges.MakeAsync(fake.Client, editor.Apps, (i, _) =>
+        {
+            if (i == 1) stop.Cancel();
+        }, cancellationToken: stop.Token));
+        Assert.Single(stopped.Done);
+        Assert.Equal("io.gizlet.b", stopped.Failed.Id);
+        Assert.IsAssignableFrom<OperationCanceledException>(stopped.InnerException);
+        Assert.DoesNotContain((await fake.Client.InfoAsync(Ct)).Packages, p => p.Id == "io.gizlet.b");
+    }
+
+    [Fact]
+    public async Task ANewCardsFavoritesAreStarredForItsFirstProfile()
+    {
+        using var temp = new TempDirectory();
+        // A card just written: no profile yet, so the star waits on the device for the first one.
+        var card = new MemoryCard { Capacity = 4_000_000_000, Baseline = 1_000_000_000 };
+        card.Info = MemoryCard.Json("""{"schema":1,"targets":["aarch64-unknown-linux-gnu","aarch64-unknown-linux-musl"],"tier":"lite","inbox":1}""");
+        using var fake = new FakeCard(card);
+        var info = await fake.Client.InfoAsync(Ct);
+        Assert.Null(info.BootProfile);
+        var editor = new CardEditor(info);
+        editor.Install(Package(temp, "io.gizlet.live", "0.9.1", favorite: true));
+        editor.Install(Package(temp, "io.gizlet.share", "1.0.3", "service", favorite: true));
+        await fake.Client.StageAsync(editor.Stage(editor.Plan("test", DateTimeOffset.UtcNow)), cancellationToken: Ct);
+        var done = await AppChanges.MakeAsync(fake.Client, editor.Apps, cancellationToken: Ct);
+        Assert.Equal("io.gizlet.live", Assert.Single(done).Change.Id);
+        Assert.Equal(["io.gizlet.live"], card.Stars["device"]);
+        // The service is starred by the handheld when it installs it.
+        Assert.True(Assert.Single(card.PlanRead!.Changes).Favorite);
+    }
+
+    [Fact]
+    public void CountsUnpackedAppsAndWhatTheyFree()
+    {
+        var card = new CardInfo
+        {
+            FreeBytes = 100_000_000,
+            Packages =
+            [
+                new CardPackage { Kind = "app", Id = "io.gizlet.big", Name = "Big", Version = "1.0.0", Bytes = 70_000_000 },
+                new CardPackage { Kind = "app", Id = "io.gizlet.old", Name = "Old", Version = "1.0.0", Bytes = 50_000_000 },
+                new CardPackage { Kind = "service", Id = "io.gizlet.svc", Name = "Svc", Version = "1.0.0", Bytes = 10_000_000 },
+            ],
+        };
+        static InstallSource Source(string id, long size, long unpacked, string kind = "app") =>
+            new(InboxChange(id, "2.0.0", size, kind), @"C:\p.gzl", unpacked, id);
+        var editor = new CardEditor(card);
+        // A new app takes its unpacked size, not its package's.
+        editor.Install(Source("io.gizlet.new", 30_000_000, 95_000_000));
+        Assert.Equal(95_000_000, editor.Adding);
+        Assert.Equal(CardEditor.Margin - 5_000_000, editor.Space().Missing);
+        // Uninstalling an app first frees its folder.
+        editor.Uninstall("io.gizlet.big");
+        Assert.True(editor.Space().Fits);
+        // An update needs room beside the version it replaces, which is freed after.
+        var update = new CardEditor(card);
+        update.Install(Source("io.gizlet.old", 30_000_000, 90_000_000));
+        Assert.False(update.Space().Fits);
+        update.Undo("io.gizlet.old");
+        update.Install(Source("io.gizlet.old", 30_000_000, 60_000_000));
+        update.Install(Source("io.gizlet.new", 10_000_000, 50_000_000));
+        // 100 - 60 + 50 = 90; then 90 - 50 = 40.
+        Assert.True(update.Space().Fits);
+        // A service is copied into the inbox first, then unpacked by the handheld after the apps.
+        var service = new CardEditor(card);
+        service.Install(Source("io.gizlet.svc", 40_000_000, 50_000_000, "service"));
+        // 100 - 40 = 60 to copy; unpacked beside its package and its old version: 60 - 50 = 10.
+        Assert.Equal(40_000_000, service.Adding);
+        Assert.Equal(CardEditor.Margin - 10_000_000, service.Space().Missing);
+        // Freed by this PC before the handheld unpacks it: 60 + 70 - 50 = 80.
+        service.Uninstall("io.gizlet.big");
+        Assert.True(service.Space().Fits);
+    }
+
+    [Fact]
+    public void ReadsWhatGizletCard020Adds()
+    {
+        var info = CardInfo.Parse(JsonNode.Parse("""
+            {"free_bytes":1,"boot_profile":"a1b2c3","profiles":[{"id":"a1b2c3","name":"Ming"}],
+             "packages":[{"kind":"app","id":"io.gizlet.a","bytes":12345,"manifest":{"id":"io.gizlet.a","version":"1.0.0"}},{"kind":"app","id":"io.gizlet.b","manifest":{"id":"io.gizlet.b"}}]}
+            """));
+        Assert.Equal("a1b2c3", info.BootProfile);
+        Assert.Equal(12345, info.Packages.Single(p => p.Id == "io.gizlet.a").Bytes);
+        Assert.Null(info.Packages.Single(p => p.Id == "io.gizlet.b").Bytes);
+        Assert.Equal(0, info.InstalledBytes("io.gizlet.b"));
+        Assert.Equal(0, info.InstalledBytes("io.gizlet.none"));
+        Assert.Null(CardInfo.Parse(JsonNode.Parse("""{"boot_profile":"../x"}""")).BootProfile);
+        Assert.Null(CardInfo.Parse(JsonNode.Parse("""{"boot_profile":null}""")).BootProfile);
+        var result = JsonNode.Parse("""{"id":"io.gizlet.a","version":"1.1.0","files":4,"bytes":9000,"replaced":"1.0.0","starred":true}""");
+        Assert.Equal(new CardInstall("io.gizlet.a", "1.1.0", 4, 9000, "1.0.0", true), CardInstall.Parse("io.gizlet.a", result));
+    }
+
+    [Fact]
+    public void AFileOfThisPcHasNoOrigin()
+    {
+        var local = new InstallSource(InboxChange("io.gizlet.a", "1.0.0", 10) with { Repo = null, RepositoryId = null, Channel = null }, @"C:\a.gzl", 10, "A");
+        var request = InstallRequest.For(local);
+        Assert.Equal(@"C:\a.gzl", request.Source);
+        Assert.Null(request.Inbox);
+        Assert.Null(request.Origin);
+        var json = request.ToJson();
+        Assert.Null(json["origin"]);
+        Assert.True(json.ContainsKey("origin"));
+        Assert.False(json["favorite"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public void RelaysInstallAndUninstallWithOnlyTheirFields()
+    {
+        var sha = new string('A', 64);
+        var install = CardRelay.Parse($$"""
+            {"id":7,"op":"install","app":"io.gizlet.a","src":"C:\\Users\\me\\a.gzl","size":3,"sha256":"{{sha}}","x":1,"dest":"C:\\Windows",
+             "origin":{"repo":"github.com/gizlet/a","repository_id":42,"channel":"dev","tag":"v1"},"favorite":true}
+            """);
+        Assert.Equal(7, install.Id);
+        Assert.Equal(["id", "op", "app", "src", "size", "sha256", "origin", "favorite"], install.Body.Select(p => p.Key));
+        Assert.Equal("io.gizlet.a", install.Text("app"));
+        Assert.Equal(new string('a', 64), install.Text("sha256"));
+        Assert.Equal(["repo", "repository_id", "channel"], install.Body["origin"]!.AsObject().Select(p => p.Key));
+        var fromInbox = CardRelay.Parse(new JsonObject
+        {
+            ["id"] = 8, ["op"] = "install", ["app"] = "io.gizlet.a", ["inbox"] = "io.gizlet.a-1.0.0-aarch64-unknown-linux-gnu-lite.gzl", ["size"] = 3, ["sha256"] = sha, ["origin"] = null,
+        }.ToJsonString());
+        Assert.False(fromInbox.Body.ContainsKey("src"));
+        Assert.Null(fromInbox.Body["origin"]);
+        Assert.False(fromInbox.Body["favorite"]!.GetValue<bool>());
+        var uninstall = CardRelay.Parse("""{"id":9,"op":"uninstall","app":"io.gizlet.a","path":"profiles/a/home"}""");
+        Assert.Equal(["id", "op", "app"], uninstall.Body.Select(p => p.Key));
+        // As the client sends them.
+        var request = InstallRequest.For(new InstallSource(InboxChange("io.gizlet.a", "1.0.0", 3), @"C:\a.gzl", 3, "A")).ToJson();
+        request["id"] = 10;
+        request["op"] = "install";
+        Assert.Equal("io.gizlet.a", CardRelay.Parse(request.ToJsonString()).Text("app"));
+        JsonObject Install(Action<JsonObject> change)
+        {
+            var line = new JsonObject { ["id"] = 1, ["op"] = "install", ["app"] = "io.gizlet.a", ["src"] = @"C:\a.gzl", ["size"] = 3, ["sha256"] = sha };
+            change(line);
+            return line;
+        }
+        foreach (var bad in new[]
+        {
+            // Both sources, or none.
+            Install(l => l["inbox"] = "a.gzl"),
+            Install(l => l.Remove("src")),
+            Install(l => l["size"] = 0),
+            Install(l => l["sha256"] = "x"),
+            Install(l => l["origin"] = "github.com/x"),
+            Install(l => l["origin"] = new JsonObject { ["repo"] = "r", ["repository_id"] = 0, ["channel"] = "stable" }),
+            Install(l => l["origin"] = new JsonObject { ["repo"] = "r", ["repository_id"] = 1, ["channel"] = "beta" }),
+            Install(l => l["origin"] = new JsonObject { ["repo"] = "", ["repository_id"] = 1, ["channel"] = "dev" }),
+            Install(l => l["favorite"] = "yes"),
+            Install(l => l.Remove("app")),
+        })
+        {
+            Assert.Throws<FormatException>(() => CardRelay.Parse(bad.ToJsonString()));
+        }
+    }
+
+    [Fact]
+    public void AnAppIdNamesOneFolderAndNothingElse()
+    {
+        foreach (var id in new[] { "../x", "io.gizlet.a/../../etc", "io", "IO.Gizlet.A", "", "io.gizlet.a\u0000", new string('a', 201) })
+        {
+            var install = new JsonObject { ["id"] = 1, ["op"] = "install", ["app"] = id, ["src"] = @"C:\a.gzl", ["size"] = 3, ["sha256"] = new string('a', 64) };
+            Assert.Throws<FormatException>(() => CardRelay.Parse(install.ToJsonString()));
+            Assert.Throws<FormatException>(() => CardRelay.Parse(new JsonObject { ["id"] = 1, ["op"] = "uninstall", ["app"] = id }.ToJsonString()));
+        }
+        foreach (var bad in new[] { "../plan.json", "con.gzl", ".hidden.gzl", "a\\b.gzl", "plan.json" })
+        {
+            var install = new JsonObject { ["id"] = 1, ["op"] = "install", ["app"] = "io.gizlet.a", ["inbox"] = bad, ["size"] = 3, ["sha256"] = new string('a', 64) };
+            Assert.Throws<FormatException>(() => CardRelay.Parse(install.ToJsonString()));
+        }
+        foreach (var bad in new[] { @"\\server\share\a.gzl", @"C:\x\..\a.gzl", "relative.gzl", @"\\?\C:\a.gzl", @"C:\x\con" })
+        {
+            var install = new JsonObject { ["id"] = 1, ["op"] = "install", ["app"] = "io.gizlet.a", ["src"] = bad, ["size"] = 3, ["sha256"] = new string('a', 64) };
+            Assert.Throws<FormatException>(() => CardRelay.Parse(install.ToJsonString()));
+        }
+    }
+
+    sealed class SyncProgress(Action<CardProgress> report) : IProgress<CardProgress>
+    {
+        public void Report(CardProgress value) => report(value);
+    }
+}
