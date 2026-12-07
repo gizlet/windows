@@ -55,8 +55,8 @@ sealed partial class CardPage
             var keep = open.Session.Editor;
             open.Session.Editor = keep is not null && keep.Changed ? Rebase(keep, info) : new CardEditor(info);
             _ = CheckUpdatesAsync(open, info);
-            // The Files tab shows none of it: the Apps tab is built from it when chosen.
-            if (view == View.Manage && !filesTab) Build();
+            // The Files tab shows none of it, once its browser is there: the Apps tab is built from it when chosen.
+            if (view == View.Manage && (!filesTab || files is null)) Build();
         }
         catch (Exception e)
         {
@@ -144,15 +144,27 @@ sealed partial class CardPage
         eject.IsEnabled = running is null && !open.Session.Busy;
         if (filesTab)
         {
-            files ??= new CardFiles(open.Session, info?.Profiles ?? [], info?.FreeBytes ?? 0, Writable && open.Disk.Boot.Manageable, CheckBeforeWriteAsync, FilesChangedAsync, message => Show(InfoBarSeverity.Error, message));
+            filesEject = eject;
+            var foot = WithHint(eject, S.EjectHint);
+            // The card's profiles are read again (a page built again before it): said, never an empty pane.
+            if (info is null) return Ui.Stack(16, tabs, Ui.Card(Ui.Row(12, new ProgressRing { IsActive = true, Width = 20, Height = 20 }, Ui.Secondary(S.Loading, "BodyTextBlockStyle")), 20), foot);
+            files ??= new CardFiles(open.Session, info.Profiles, info.FreeBytes, Writable && open.Disk.Boot.Manageable, FilesNotice(open), CheckBeforeWriteAsync, FilesChangedAsync);
             files.Locked = running is not null;
             // The same browser, where it was, when the page is built again: an element has one parent.
             if (files.Parent is Panel previous) previous.Children.Remove(files);
-            filesEject = eject;
-            var foot = WithHint(eject, S.EjectHint);
             return Ui.Stack(16, tabs, files, foot);
         }
         return Ui.Stack(16, tabs, Summary(open), Notices(open), SystemSection(open), AppsSection(), FavoritesSection() ?? new StackPanel(), ChangesBar(eject));
+    }
+
+    /// <summary>Why the card's files cannot be changed, at the top of the Files tab; for an older card, with Update system there.</summary>
+    CardFiles.Notice? FilesNotice(OpenCard open)
+    {
+        if (openState?.State == CardOpenState.Interrupted) return new(S.Interrupted);
+        if (openState?.State == CardOpenState.Errors) return new(S.FsErrors);
+        if (openState is { Writable: false }) return new(S.WriteProtected);
+        if (!open.Disk.Boot.Manageable) return new(S.FilesOldCard, S.UpdateSystemEllipsis, () => _ = UpdateOldCardAsync());
+        return null;
     }
 
     /// <summary>
@@ -254,9 +266,13 @@ sealed partial class CardPage
     StackPanel SystemSection(OpenCard open)
     {
         var current = info?.Device?.Base;
+        var board = BoardFor(open.Disk);
         var image = ImageFor(open.Disk);
         var systemDir = image is { } i ? Launcher.Flash.Images.CachedSystem(i.Board, i.Image.Tag!) : null;
         var newer = image is { } found && (current is null || GizletVersion.Compare(found.Image.Tag!, current) > 0);
+        // The newest release downloading for this card, offered already: Update system waits for it and says so.
+        var coming = Launcher.Flash.CardImages.Work(board) is { Kind: not CardImageWorkKind.Checking, Tag: { } comingTag }
+            && (current is null || GizletVersion.Compare(comingTag, current) > 0) ? comingTag : null;
         // A system update the card's plan holds, whether or not this PC has that release: shown, undone, and
         // put back as it is, kept in the inbox.
         var onCard = open.Disk.Boot.Manageable ? Editor?.CardSystem : null;
@@ -265,10 +281,10 @@ sealed partial class CardPage
         string title, detail;
         UIElement? action = null;
         Border? tag = null;
-        if (newer && !open.Disk.Boot.Manageable)
+        if ((newer || coming is not null) && !open.Disk.Boot.Manageable)
         {
-            title = S.SystemUpgrade(current ?? S.NotKnown, image!.Value.Image.Tag!);
-            detail = S.SystemKeeps;
+            title = S.SystemUpgrade(current ?? S.NotKnown, coming ?? image!.Value.Image.Tag!);
+            detail = coming is null ? S.SystemKeeps : S.Downloading;
             // An older system: updated at once, then its apps can be changed in this same opening.
             var update = Ui.Button(S.UpdateSystemEllipsis, () => _ = UpdateOldCardAsync(), accent: true);
             update.IsEnabled = running is null && Writable && !open.Session.Busy;
@@ -276,29 +292,25 @@ sealed partial class CardPage
             action = update;
         }
         // A pending update always shows, with Undo, even when the image it came from cannot be found now.
-        else if (open.Disk.Boot.Manageable && (newer || onCard is not null || Editor?.System is not null))
+        else if (open.Disk.Boot.Manageable && (newer || coming is not null || onCard is not null || Editor?.System is not null))
         {
             var pending = Editor?.System;
-            var to = pending?.Tag ?? (local || onCard is null ? image!.Value.Image.Tag! : onCard.Tag);
+            var to = pending?.Tag ?? coming ?? (local || onCard is null ? image!.Value.Image.Tag! : onCard.Tag);
             title = S.SystemUpgrade(current ?? S.NotKnown, to);
-            detail = (pending is not null ? pending.Directory is null : !local && onCard is not null) ? S.SystemOnCard : S.SystemKeeps;
+            detail = pending is not null ? (pending.Directory is null ? S.SystemOnCard : S.SystemKeeps)
+                : coming is not null ? S.Downloading
+                : !local && onCard is not null ? S.SystemOnCard : S.SystemKeeps;
             if (pending is not null) tag = Ui.Badge(S.WillUpdateSystem, accent: true);
-            var toggle = Ui.Button(pending is not null ? S.Undo : S.UpdateSystem, () =>
-            {
-                if (Editor is not { } edit) return;
-                if (edit.System is not null) edit.SetSystem(null);
-                else if (local) edit.SetSystem(new SystemSource(image!.Value.Image.Tag!, systemDir, OsImages.FolderBytes(systemDir!)));
-                else if (edit.CardSystem is { } kept) edit.SetSystem(kept);
-                Build();
-            });
-            toggle.IsEnabled = running is null && Manageable && (pending is not null || local || onCard is not null);
+            var toggle = Ui.Button(pending is not null ? S.Undo : S.UpdateSystem, () => _ = ToggleSystemAsync(open));
+            // Offered whenever there is a system to go to: asked when it cannot start, it says why.
+            toggle.IsEnabled = running is null && Manageable;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(toggle, "CardSystem");
             action = toggle;
         }
         else if (image is null)
         {
             title = $"{S.BoardName("")} {current ?? ""}".TrimEnd();
-            detail = S.SystemNoImage;
+            detail = board is null && Launcher.Flash.BoardChoices(open.Disk.Boot.MachineModel).Count > 0 ? S.ChooseBoard : S.SystemNoImage;
         }
         else
         {
@@ -307,8 +319,61 @@ sealed partial class CardPage
         }
         var row = Item(Ui.AppIcon(null, "#1D1D1F", "g", 40), title, detail, tag, action is null ? [] : [action]);
         var content = Ui.Stack(12, row);
+        // The newest being looked for or downloaded, with its progress, or why it could not be had, with Try again.
+        if (ImageStatusView(board, showCurrent: false) is { } imageStatus) content.Children.Add(imageStatus);
         if (BoardChoice(open) is { } choice) content.Children.Add(choice);
         return Ui.Stack(8, Ui.Subtitle(S.SystemLabel), Ui.Card(content, 12));
+    }
+
+    /// <summary>
+    /// The System row's Update system, or its Undo: the newest image here goes on the card with its release's
+    /// Runtime and Launcher (downloaded first when they are not here); a system update already on the card is
+    /// put back as it is. When neither can be, it says why.
+    /// </summary>
+    async Task ToggleSystemAsync(OpenCard open)
+    {
+        if (Editor is not { } edit || card != open) return;
+        if (edit.System is not null)
+        {
+            edit.SetSystem(null);
+            Build();
+            return;
+        }
+        App.Log($"Card: Update system requested for the open disk {open.Disk.Disk.Number}.");
+        if (Launcher.Flash.CardImages.Work(BoardFor(open.Disk)) is not null)
+        {
+            Refuse(SystemUpdateRefusal.ImageComing, open.Disk);
+            return;
+        }
+        var image = ImageFor(open.Disk);
+        var current = info?.Device?.Base;
+        var onCard = edit.CardSystem;
+        // This PC's release goes on the card only when it is newer than the card's and than one its plan holds.
+        if (image is { } found && (current is null || GizletVersion.Compare(found.Image.Tag!, current) > 0) && (onCard is null || GizletVersion.Compare(found.Image.Tag!, onCard.Tag) > 0))
+        {
+            var dir = Launcher.Flash.Images.CachedSystem(found.Board, found.Image.Tag!);
+            if (dir is null)
+            {
+                await Launcher.Flash.DownloadSystemAsync(found.Board);
+                dir = Launcher.Flash.Images.CachedSystem(found.Board, found.Image.Tag!);
+            }
+            if (card != open || Editor != edit) return;
+            if (dir is null)
+            {
+                Refuse(SystemUpdateRefusal.NoSystemFiles, open.Disk);
+                return;
+            }
+            edit.SetSystem(new SystemSource(found.Image.Tag!, dir, OsImages.FolderBytes(dir)));
+            Build();
+            return;
+        }
+        if (onCard is not null)
+        {
+            edit.SetSystem(onCard);
+            Build();
+            return;
+        }
+        Refuse(SystemRefusal(open.Disk, opened: true, needsSystemFiles: true) ?? SystemUpdateRefusal.UpToDate, open.Disk);
     }
 
     /// <summary>
@@ -319,7 +384,7 @@ sealed partial class CardPage
     {
         var boards = Launcher.Flash.BoardChoices(open.Disk.Boot.MachineModel);
         if (boards.Count == 0) return null;
-        var options = boards.Select(board => new CachedChoice(board, $"{S.BoardName(board)} {Launcher.Flash.Cached[board].Tag}")).ToList();
+        var options = boards.Select(board => new CachedChoice(board, $"{S.BoardName(board)} {Launcher.Flash.Cached.GetValueOrDefault(board)?.Tag ?? Launcher.Flash.Releases.GetValueOrDefault(board)?.Tag}".TrimEnd())).ToList();
         var combo = new ComboBox { ItemsSource = options, DisplayMemberPath = "Name", SelectedValuePath = "Board", PlaceholderText = S.ChooseBoard, MinWidth = 240 };
         Ui.AutomationName(combo, S.ChooseBoard);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(combo, "CardBoard");
@@ -329,6 +394,8 @@ sealed partial class CardPage
         {
             if (combo.SelectedValue is not string board) return;
             ChosenBoard = (open.Disk, board);
+            // The chosen handheld's newest image, downloaded when it is not here.
+            _ = RefreshImageAsync($"{board} chosen for disk {open.Disk.Disk.Number}");
             DispatcherQueue.TryEnqueue(Build);
         };
         return Ui.Stack(4, Ui.Secondary(S.ChooseBoardHint), combo);

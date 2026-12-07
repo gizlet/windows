@@ -175,7 +175,10 @@ static class S
         return T($"Gizlet OS ({model})", $"质子 OS（{model}）", $"Gizlet OS ({model})", $"質子 OS（{model}）");
     }
     public static string AvailableImage(string name, string tag) => T($"{name} {tag} is available", $"{name} {tag} 可下载", $"{name} {tag}をダウンロードできます", $"{name} {tag} 可下載");
-    public static string GetImageInUpdates => T("Download a system image in Updates.", "请在「更新」中下载系统镜像。", "「更新」でシステムイメージをダウンロードしてください。", "請在「更新」中下載系統映像檔。");
+    public static string NoImageYet => T("No Gizlet OS image is on this PC yet. This page downloads the newest one by itself while this PC is online.",
+        "这台电脑上还没有质子 OS 镜像。联网时，这个页面会自动下载最新的镜像。",
+        "このPCにはまだGizlet OSイメージがありません。オンラインのとき、このページが最新のイメージを自動でダウンロードします。",
+        "這台電腦上還沒有質子 OS 映像檔。連網時，這個頁面會自動下載最新的映像檔。");
     public static string Updates => T("Updates", "更新", "更新", "更新");
     public static string LatestOsRelease(string tag) => T($"Latest release: {tag}", $"最新发布版本：{tag}", $"最新リリース：{tag}", $"最新發佈版本：{tag}");
     public static string OsCheckFailed => T("Could not check for Gizlet OS updates.", "无法检查质子 OS 更新。", "Gizlet OSの更新を確認できませんでした。", "無法檢查質子 OS 更新。");
@@ -407,7 +410,127 @@ static class S
         "Windows 无法推出这张卡：请先在文件资源管理器中推出，再拔出卡。",
         "Windowsがカードを取り出せませんでした。抜く前にエクスプローラーで取り出してください。",
         "Windows 無法退出這張卡：請先在檔案總管中退出，再拔出卡。");
-    public static string SystemNoImage => T("Download a system image in Updates to update it.", "在「更新」中下载系统镜像后可以更新。", "「更新」でシステムイメージをダウンロードすると更新できます。", "在「更新」中下載系統映像檔後可以更新。");
+    public static string SystemNoImage => T("No Gizlet OS image for this handheld is on this PC yet.", "这台电脑上还没有这台掌机的质子 OS 镜像。", "このPCにはまだこの携帯ゲーム機のGizlet OSイメージがありません。", "這台電腦上還沒有這台掌機的質子 OS 映像檔。");
+    public static string ImageChecking => T("Checking for the newest Gizlet OS…", "正在查询最新的质子 OS…", "最新のGizlet OSを確認中…", "正在查詢最新的質子 OS…");
+    public static string ImageDownloading(string tag, double? fraction, bool unpacking)
+    {
+        var percent = fraction is { } f ? string.Create(CultureInfo.CurrentCulture, $" {f:P0}") : "";
+        return unpacking
+            ? T($"Unpacking Gizlet OS {tag}…{percent}", $"正在解压质子 OS {tag}…{percent}", $"Gizlet OS {tag}を展開中…{percent}", $"正在解壓質子 OS {tag}…{percent}")
+            : T($"Downloading Gizlet OS {tag}, the newest…{percent}", $"正在下载最新的质子 OS {tag}…{percent}", $"最新のGizlet OS {tag}をダウンロード中…{percent}", $"正在下載最新的質子 OS {tag}…{percent}");
+    }
+    public static string ImageDownloadingSystem(string tag, double? fraction)
+    {
+        var percent = fraction is { } f ? string.Create(CultureInfo.CurrentCulture, $" {f:P0}") : "";
+        return T($"Downloading the Runtime and Launcher of Gizlet OS {tag}…{percent}", $"正在下载质子 OS {tag} 的 Runtime 和 Launcher…{percent}",
+            $"Gizlet OS {tag}のRuntimeとLauncherをダウンロード中…{percent}", $"正在下載質子 OS {tag} 的 Runtime 和 Launcher…{percent}");
+    }
+    public static string ImageCurrent(string tag) => T($"Gizlet OS {tag}, the newest, is on this PC.", $"这台电脑上已有最新的质子 OS {tag}。", $"最新のGizlet OS {tag}がこのPCにあります。", $"這台電腦上已有最新的質子 OS {tag}。");
+    public static string ImageOffline(string? cached) => cached is null
+        ? T("No Gizlet OS image is on this PC, and the Gizlet site cannot be reached to download one. Connect to the internet, then try again.",
+            "这台电脑上没有质子 OS 镜像，也连不上 Gizlet 网站下载。请连上网络后再试。",
+            "このPCにGizlet OSイメージがなく、Gizletサイトに接続できないためダウンロードもできません。インターネットに接続してから、もう一度お試しください。",
+            "這台電腦上沒有質子 OS 映像檔，也連不上 Gizlet 網站下載。請連上網路後再試。")
+        : T($"Offline: Gizlet OS {cached}, downloaded earlier, is used. A newer one is looked for once the Gizlet site can be reached.",
+            $"离线：使用之前下载的质子 OS {cached}。能连上 Gizlet 网站时会再查询更新的版本。",
+            $"オフライン：以前ダウンロードしたGizlet OS {cached}を使います。Gizletサイトに接続できるようになると、新しいものを確認します。",
+            $"離線：使用之前下載的質子 OS {cached}。能連上 Gizlet 網站時會再查詢更新的版本。");
+    public static string ImageFailed(string? newest, string? cached)
+    {
+        var name = newest is null ? T("The newest Gizlet OS", "最新的质子 OS", "最新のGizlet OS", "最新的質子 OS") : T($"Gizlet OS {newest}", $"质子 OS {newest}", $"Gizlet OS {newest}", $"質子 OS {newest}");
+        return cached is null
+            ? T($"{name} could not be downloaded.", $"{name} 没能下载。", $"{name}をダウンロードできませんでした。", $"{name} 沒能下載。")
+            : T($"{name} could not be downloaded, so Gizlet OS {cached}, downloaded earlier, is used.", $"{name} 没能下载，所以使用之前下载的质子 OS {cached}。",
+                $"{name}をダウンロードできなかったため、以前ダウンロードしたGizlet OS {cached}を使います。", $"{name} 沒能下載，所以使用之前下載的質子 OS {cached}。");
+    }
+    public static string ImageSystemFailed(string tag) => T($"The Runtime and Launcher of Gizlet OS {tag}, which go on a card with a system update, could not be downloaded.",
+        $"没能下载质子 OS {tag} 的 Runtime 和 Launcher，更新系统时它们会一起写入卡里。",
+        $"システム更新と一緒にカードに入るGizlet OS {tag}のRuntimeとLauncherをダウンロードできませんでした。",
+        $"沒能下載質子 OS {tag} 的 Runtime 和 Launcher，更新系統時它們會一起寫入卡裡。");
+    public static string TryAgain => T("Try again", "重试", "再試行", "重試");
+    public static string UpdateWaits(Core.Flash.CardImageWork work) => work.Kind switch
+    {
+        Core.Flash.CardImageWorkKind.Checking => T("Checking the Gizlet site for the newest Gizlet OS. Update system can start once that is done; nothing was written.",
+            "正在向 Gizlet 网站查询最新的质子 OS，完成后才能更新系统。没有写入任何内容。",
+            "Gizletサイトで最新のGizlet OSを確認しています。終わるとシステムを更新できます。何も書き込んでいません。",
+            "正在向 Gizlet 網站查詢最新的質子 OS，完成後才能更新系統。沒有寫入任何內容。"),
+        Core.Flash.CardImageWorkKind.Image => T($"Gizlet OS {work.Tag}, the newest, is downloading; its progress is shown on this page. Update system can start once it is downloaded; nothing was written.",
+            $"最新的质子 OS {work.Tag} 正在下载，进度显示在这个页面上。下载完成后就能更新系统。没有写入任何内容。",
+            $"最新のGizlet OS {work.Tag}をダウンロード中です。進み具合はこのページに表示されます。ダウンロードが終わるとシステムを更新できます。何も書き込んでいません。",
+            $"最新的質子 OS {work.Tag} 正在下載，進度顯示在這個頁面上。下載完成後就能更新系統。沒有寫入任何內容。"),
+        _ => T($"The Runtime and Launcher of Gizlet OS {work.Tag} are downloading; they go on the card with the system. Update system can start once they are downloaded; nothing was written.",
+            $"质子 OS {work.Tag} 的 Runtime 和 Launcher 正在下载，它们会和系统一起写入卡里。下载完成后就能更新系统。没有写入任何内容。",
+            $"Gizlet OS {work.Tag}のRuntimeとLauncherをダウンロード中です。システムと一緒にカードに入ります。ダウンロードが終わるとシステムを更新できます。何も書き込んでいません。",
+            $"質子 OS {work.Tag} 的 Runtime 和 Launcher 正在下載，它們會和系統一起寫入卡裡。下載完成後就能更新系統。沒有寫入任何內容。"),
+    };
+    public static string EraseWaits(Core.Flash.CardImageWork work) => work.Kind == Core.Flash.CardImageWorkKind.System
+        ? T($"The Runtime and Launcher of Gizlet OS {work.Tag}, the newest, are downloading; the image is ready once they are. Erase and write can start then; nothing was written.",
+            $"最新的质子 OS {work.Tag} 的 Runtime 和 Launcher 正在下载，下载完成后镜像才算准备好，才能清空并写入。没有写入任何内容。",
+            $"最新のGizlet OS {work.Tag}のRuntimeとLauncherをダウンロード中です。終わるとイメージの準備ができ、消去して書き込めます。何も書き込んでいません。",
+            $"最新的質子 OS {work.Tag} 的 Runtime 和 Launcher 正在下載，下載完成後映像檔才算準備好，才能清空並寫入。沒有寫入任何內容。")
+        : work.Kind == Core.Flash.CardImageWorkKind.Checking
+        ? T("Checking the Gizlet site for the newest Gizlet OS. Erase and write can start once that is done; nothing was written.",
+            "正在向 Gizlet 网站查询最新的质子 OS，完成后才能清空并写入。没有写入任何内容。",
+            "Gizletサイトで最新のGizlet OSを確認しています。終わると消去して書き込めます。何も書き込んでいません。",
+            "正在向 Gizlet 網站查詢最新的質子 OS，完成後才能清空並寫入。沒有寫入任何內容。")
+        : T($"Gizlet OS {work.Tag}, the newest, is downloading. Erase and write can start once it is downloaded; nothing was written.",
+            $"最新的质子 OS {work.Tag} 正在下载，下载完成后才能清空并写入。没有写入任何内容。",
+            $"最新のGizlet OS {work.Tag}をダウンロード中です。ダウンロードが終わると消去して書き込めます。何も書き込んでいません。",
+            $"最新的質子 OS {work.Tag} 正在下載，下載完成後才能清空並寫入。沒有寫入任何內容。");
+    public static string EraseImageChanged(string? tag) => tag is null
+        ? T("The Gizlet OS image changed while you were confirming. Nothing was written; choose Erase and write again.",
+            "确认期间质子 OS 镜像发生了变化。没有写入任何内容；请重新选择「清空并写入」。",
+            "確認しているあいだにGizlet OSイメージが変わりました。何も書き込んでいません。もう一度「消去して書き込む」を選んでください。",
+            "確認期間質子 OS 映像檔發生了變化。沒有寫入任何內容；請重新選擇「清空並寫入」。")
+        : T($"Gizlet OS {tag}, the newest, is ready now: it finished downloading while you were confirming. Nothing was written; choose Erase and write again to write it.",
+            $"最新的质子 OS {tag} 已在确认期间下载完成。没有写入任何内容；请重新选择「清空并写入」来写入它。",
+            $"最新のGizlet OS {tag}が、確認しているあいだにダウンロードを終えました。何も書き込んでいません。書き込むにはもう一度「消去して書き込む」を選んでください。",
+            $"最新的質子 OS {tag} 已在確認期間下載完成。沒有寫入任何內容；請重新選擇「清空並寫入」來寫入它。");
+    public static string UpdateImageChanged(string? tag) => tag is null
+        ? T("The Gizlet OS image changed while you were confirming. Nothing was written; choose Update system again.",
+            "确认期间质子 OS 镜像发生了变化。没有写入任何内容；请重新选择「更新系统」。",
+            "確認しているあいだにGizlet OSイメージが変わりました。何も書き込んでいません。もう一度「システムを更新」を選んでください。",
+            "確認期間質子 OS 映像檔發生了變化。沒有寫入任何內容；請重新選擇「更新系統」。")
+        : T($"Gizlet OS {tag}, the newest, is ready now: it finished downloading while you were confirming. Nothing was written; choose Update system again to write it.",
+            $"最新的质子 OS {tag} 已在确认期间下载完成。没有写入任何内容；请重新选择「更新系统」来写入它。",
+            $"最新のGizlet OS {tag}が、確認しているあいだにダウンロードを終えました。何も書き込んでいません。書き込むにはもう一度「システムを更新」を選んでください。",
+            $"最新的質子 OS {tag} 已在確認期間下載完成。沒有寫入任何內容；請重新選擇「更新系統」來寫入它。");
+    public static string UpdateNoImage(string? reason) => reason is null
+        ? T("No Gizlet OS image for this handheld is on this PC yet. This page downloads the newest one by itself while this PC is online; try again then.",
+            "这台电脑上还没有这台掌机的质子 OS 镜像。联网时，这个页面会自动下载最新的镜像，之后再试。",
+            "このPCにはまだこの携帯ゲーム機のGizlet OSイメージがありません。オンラインのとき、このページが最新のイメージを自動でダウンロードします。その後もう一度お試しください。",
+            "這台電腦上還沒有這台掌機的質子 OS 映像檔。連網時，這個頁面會自動下載最新的映像檔，之後再試。")
+        : T($"No Gizlet OS image for this handheld is on this PC, and the newest could not be downloaded: {reason}. Connect to the internet, then try again.",
+            $"这台电脑上没有这台掌机的质子 OS 镜像，也没能下载最新的：{reason}。请连上网络后再试。",
+            $"このPCにこの携帯ゲーム機のGizlet OSイメージがなく、最新のものもダウンロードできませんでした：{reason}。インターネットに接続してから、もう一度お試しください。",
+            $"這台電腦上沒有這台掌機的質子 OS 映像檔，也沒能下載最新的：{reason}。請連上網路後再試。");
+    public static string EraseNoImage(string? reason) => reason is null
+        ? NoImageYet
+        : T($"No Gizlet OS image is on this PC, and the newest could not be downloaded: {reason}. Connect to the internet and try again, or choose an image file on this PC.",
+            $"这台电脑上没有质子 OS 镜像，也没能下载最新的：{reason}。请连上网络后再试，或者选择这台电脑上的镜像文件。",
+            $"このPCにGizlet OSイメージがなく、最新のものもダウンロードできませんでした：{reason}。インターネットに接続してもう一度お試しいただくか、このPC上のイメージファイルを選んでください。",
+            $"這台電腦上沒有質子 OS 映像檔，也沒能下載最新的：{reason}。請連上網路後再試，或者選擇這台電腦上的映像檔檔案。");
+    public static string UpdateUpToDate(string tag) => T($"This card already has Gizlet OS {tag} or newer, the newest on this PC. Nothing was written.",
+        $"这张卡上已经是质子 OS {tag} 或更新的版本，这是这台电脑上最新的。没有写入任何内容。",
+        $"このカードはすでにGizlet OS {tag}以降です。これがこのPCにある最新のものです。何も書き込んでいません。",
+        $"這張卡上已經是質子 OS {tag} 或更新的版本，這是這台電腦上最新的。沒有寫入任何內容。");
+    public static string ChooseBoardFirst => T("This card has not told which handheld it is in. Choose its model under System, then update.",
+        "这张卡还没有记录它装在哪台掌机上。请在「系统」下选择掌机型号，然后更新。",
+        "このカードにはどの携帯ゲーム機で使われているかの記録がありません。「システム」で機種を選んでから更新してください。",
+        "這張卡還沒有記錄它裝在哪台掌機上。請在「系統」下選擇掌機型號，然後更新。");
+    public static string SystemFilesMissing(string tag, string? reason) => T(
+        $"The Runtime and Launcher of Gizlet OS {tag}, which go on the card with the system, are not on this PC and could not be downloaded{(reason is null ? "" : $": {reason}")}. Nothing was written; try again when this PC is online.",
+        $"这台电脑上没有质子 OS {tag} 的 Runtime 和 Launcher（它们会和系统一起写入卡里），也没能下载{(reason is null ? "" : $"：{reason}")}。没有写入任何内容；请在联网后再试。",
+        $"システムと一緒にカードに入るGizlet OS {tag}のRuntimeとLauncherがこのPCになく、ダウンロードもできませんでした{(reason is null ? "" : $"：{reason}")}。何も書き込んでいません。オンラインのときにもう一度お試しください。",
+        $"這台電腦上沒有質子 OS {tag} 的 Runtime 和 Launcher（它們會和系統一起寫入卡裡），也沒能下載{(reason is null ? "" : $"：{reason}")}。沒有寫入任何內容；請在連網後再試。");
+    public static string CardInUse => T("Something is being written to or read from the card. Try again when it has finished.",
+        "正在读写这张卡，完成后再试。", "カードの読み書き中です。終わってからもう一度お試しください。", "正在讀寫這張卡，完成後再試。");
+    public static string FilesOldCard => T("Files can't be added to this card yet: its system is older than the one the desktop app needs to change files. Update the system (apps, saves and settings are kept), then add files here.",
+        "现在还不能往这张卡里添加文件：卡上的系统版本太旧，桌面版没法修改文件。先更新系统（应用、存档和设置都会保留），之后就能在这里添加文件。",
+        "このカードにはまだファイルを追加できません。システムが古く、デスクトップ版からファイルを変更できないためです。システムを更新すると（アプリ、セーブデータ、設定は保持されます）、ここでファイルを追加できます。",
+        "現在還不能往這張卡裡新增檔案：卡上的系統版本太舊，桌面版沒法修改檔案。先更新系統（應用、存檔和設定都會保留），之後就能在這裡新增檔案。");
+    public static string CardNoAnswer => T("the card did not answer in time", "卡没有及时响应", "カードが時間内に応答しませんでした", "卡沒有及時回應");
+    public static string FolderUnreadable(string reason) => T($"This folder could not be read: {reason}", $"读不出这个文件夹：{reason}", $"このフォルダーを読み込めませんでした：{reason}", $"讀不出這個資料夾：{reason}");
     public static string OldCard => T("This card's system cannot have its apps changed from a PC yet. Update the system first (apps, saves and settings are kept); then you can change them here.",
         "这张卡的系统还不支持从电脑修改应用。先更新系统（应用、存档和设置都会保留），之后在这里就能修改。",
         "このカードのシステムはまだPCからのアプリ変更に対応していません。先にシステムを更新すると（アプリ、セーブデータ、設定は保持されます）、ここで変更できるようになります。",
