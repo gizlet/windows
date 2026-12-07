@@ -275,7 +275,8 @@ sealed partial class CardPage
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(update, "CardSystem");
             action = update;
         }
-        else if (open.Disk.Boot.Manageable && (newer || onCard is not null))
+        // A pending update always shows, with Undo, even when the image it came from cannot be found now.
+        else if (open.Disk.Boot.Manageable && (newer || onCard is not null || Editor?.System is not null))
         {
             var pending = Editor?.System;
             var to = pending?.Tag ?? (local || onCard is null ? image!.Value.Image.Tag! : onCard.Tag);
@@ -322,12 +323,12 @@ sealed partial class CardPage
         var combo = new ComboBox { ItemsSource = options, DisplayMemberPath = "Name", SelectedValuePath = "Board", PlaceholderText = S.ChooseBoard, MinWidth = 240 };
         Ui.AutomationName(combo, S.ChooseBoard);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(combo, "CardBoard");
-        combo.SelectedItem = chosenBoard is { } chosen && chosen.Card.SameCard(open.Disk) ? options.FirstOrDefault(option => option.Board == chosen.Board) : null;
+        combo.SelectedItem = ChosenBoard is { } chosen && chosen.Card.SameCard(open.Disk) ? options.FirstOrDefault(option => option.Board == chosen.Board) : null;
         combo.IsEnabled = running is null && Editor?.System is null;
         combo.SelectionChanged += (_, _) =>
         {
             if (combo.SelectedValue is not string board) return;
-            chosenBoard = (open.Disk, board);
+            ChosenBoard = (open.Disk, board);
             DispatcherQueue.TryEnqueue(Build);
         };
         return Ui.Stack(4, Ui.Secondary(S.ChooseBoardHint), combo);

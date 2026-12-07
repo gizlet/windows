@@ -36,14 +36,19 @@ sealed partial class CardPage : LauncherPage
     CardDisk? selected;
     bool listing;
     CancellationTokenSource? running;
-    (CardDisk Card, string Board)? chosenBoard;
+    /// <summary>The board chosen for a card that does not say which handheld it is in; kept with the Launcher, like the card's changes.</summary>
+    (CardDisk Card, string Board)? ChosenBoard
+    {
+        get => Launcher.Flash.ChosenBoard;
+        set => Launcher.Flash.ChosenBoard = value;
+    }
 
     /// <summary>
     /// The downloaded image that may update <paramref name="disk"/>: the one listing the model its kernel
     /// reported, or else the board chosen for this card. Never another board's image.
     /// </summary>
     (string Board, CardImage Image)? ImageFor(CardDisk disk) =>
-        Launcher.Flash.ImageFor(disk.Boot.MachineModel, chosenBoard is { } chosen && chosen.Card.SameMedia(disk) ? chosen.Board : null);
+        Launcher.Flash.ImageFor(disk.Boot.MachineModel, ChosenBoard is { } chosen && chosen.Card.SameMedia(disk) ? chosen.Board : null);
 
     /// <summary>Package files a pending change or a write still reads, for the handheld cache to keep; set in <see cref="Build"/>.</summary>
     volatile HashSet<string> inUse = new(StringComparer.OrdinalIgnoreCase);

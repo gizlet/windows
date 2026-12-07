@@ -52,6 +52,12 @@ sealed class FlashSession
     /// </summary>
     public HashSet<string> CardDownloads { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// The board chosen on the TF card page for a card whose kernel has not said which handheld it is in,
+    /// kept with the card's changes when the page is built again; it applies to that card only.
+    /// </summary>
+    public (CardDisk Card, string Board)? ChosenBoard { get; set; }
+
     /// <summary>The services confirmed on the TF card page, each for its exact package, for as long as the Launcher runs.</summary>
     public Core.Card.ServiceConsent Consent { get; } = new();
 
