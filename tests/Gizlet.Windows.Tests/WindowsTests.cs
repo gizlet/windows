@@ -61,6 +61,144 @@ public class WindowsTests
     }
 
     [Fact]
+    public async Task TakesTheLaunchersIdentityOnItsOwnPipe()
+    {
+        OnlyOnWindows();
+        // The Launcher serves the main pipe; the helper is its client.
+        var mainName = "gizlet-test-" + Guid.NewGuid().ToString("N");
+        await using var server = FlashPipe.CreateServer(mainName);
+        await using var client = FlashPipe.OpenClient(mainName);
+        var accepting = server.WaitForConnectionAsync();
+        await client.ConnectAsync(10_000);
+        await accepting;
+        var self = (uint)Environment.ProcessId;
+        Task? handing = null;
+        using (var user = await Task.Run(() => UserFiles.FromLauncher(client.SafePipeHandle, name => handing = UserFiles.HandOverAsync(name, self, CancellationToken.None), TimeSpan.FromSeconds(30))))
+        {
+            await handing!;
+            using var me = System.Security.Principal.WindowsIdentity.GetCurrent();
+            var (sid, level) = user.AsUser(() =>
+            {
+                using var now = System.Security.Principal.WindowsIdentity.GetCurrent();
+                return (now.User, now.ImpersonationLevel);
+            });
+            Assert.Equal(me.User, sid);
+            Assert.Equal(System.Security.Principal.TokenImpersonationLevel.Impersonation, level);
+        }
+        // Nobody answers: no identity, and no wait without end.
+        Assert.Throws<TimeoutException>(() => UserFiles.FromLauncher(client.SafePipeHandle, _ => { }, TimeSpan.FromMilliseconds(300)));
+        // The Launcher hands its identity only to the helper it started.
+        Task? refused = null;
+        Assert.ThrowsAny<Exception>(() => UserFiles.FromLauncher(client.SafePipeHandle, name => refused = UserFiles.HandOverAsync(name, self + 1, CancellationToken.None), TimeSpan.FromSeconds(3)));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => refused!);
+        Assert.False(UserFiles.IsIdentityPipe(@"..\gizlet-user-0123456789abcdef01234567"));
+        Assert.True(UserFiles.IsIdentityPipe("gizlet-user-0123456789abcdef01234567"));
+    }
+
+    [Fact]
+    public void CopiesTheUsersFilesAsTheUser()
+    {
+        OnlyOnWindows();
+        var root = Path.Combine(Path.GetTempPath(), "gizlet-userfiles-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root, "in", "Album"));
+        try
+        {
+            File.WriteAllBytes(Path.Combine(root, "in", "Album", "a.mp3"), new byte[1000]);
+            File.WriteAllBytes(Path.Combine(root, "in", "b.txt"), [1, 2, 3]);
+            using var user = UserFiles.ForProcess((uint)Environment.ProcessId);
+            var copied = user.CopyIn(Path.Combine(root, "in"), Path.Combine(root, "staged"));
+            Assert.Equal(2, copied.Files);
+            Assert.Equal(1003, copied.Bytes);
+            Assert.Empty(copied.Skipped);
+            var back = user.CopyOut(Path.Combine(root, "staged"), Path.Combine(root, "out"));
+            Assert.Equal(2, back.Files);
+            Assert.True(File.Exists(Path.Combine(root, "out", "Album", "a.mp3")));
+            // The destination must be new: an export never overwrites.
+            Assert.Throws<IOException>(() => user.CopyOut(Path.Combine(root, "staged"), Path.Combine(root, "out")));
+
+            var sha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(new byte[] { 1, 2, 3 }));
+            user.CopyInChecked(Path.Combine(root, "in", "b.txt"), Path.Combine(root, "b-checked"), 3, sha);
+            Assert.Throws<InvalidDataException>(() => user.CopyInChecked(Path.Combine(root, "in", "b.txt"), Path.Combine(root, "b-wrong"), 3, new string('0', 64)));
+            Assert.Throws<InvalidDataException>(() => user.CopyInChecked(Path.Combine(root, "in", "b.txt"), Path.Combine(root, "b-size"), 4, sha));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void TheCardFolderIsForAdministratorsOnly()
+    {
+        OnlyOnWindows();
+        using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+        Assert.SkipUnless(new System.Security.Principal.WindowsPrincipal(identity).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator), "needs administrator rights");
+        string path;
+        using (var folder = AdminFolder.Create())
+        {
+            path = folder.Path;
+            Assert.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.Windows), path, StringComparison.OrdinalIgnoreCase);
+            var rules = new DirectoryInfo(path).GetAccessControl().GetAccessRules(true, true, typeof(System.Security.Principal.SecurityIdentifier))
+                .OfType<System.Security.AccessControl.FileSystemAccessRule>().ToList();
+            var allowed = new[] { System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid, System.Security.Principal.WellKnownSidType.LocalSystemSid }
+                .Select(type => new System.Security.Principal.SecurityIdentifier(type, null)).ToList();
+            Assert.NotEmpty(rules);
+            Assert.All(rules, rule => Assert.Contains((System.Security.Principal.SecurityIdentifier)rule.IdentityReference, allowed));
+            Assert.All(rules, rule => Assert.False(rule.IsInherited));
+        }
+        Assert.False(Directory.Exists(path));
+    }
+
+    [Fact]
+    public void CardCopiesStayInTheirFolder()
+    {
+        OnlyOnWindows();
+        var folder = Path.Combine(Path.GetTempPath(), "gizlet-child-" + Guid.NewGuid().ToString("N"));
+        foreach (var bad in new[] { "C:payload.gzl", "C:", @"C:\Windows", "D:x", "con.gzl", "COM1.txt", "a.", "a ", "..", ".", @"a\b", "a/b", @"\\server\share", "a:stream", "a\u0001", "" })
+        {
+            Assert.Null(AdminFolder.Child(folder, bad));
+        }
+        Assert.Equal(Path.Combine(folder, "a.gzl"), AdminFolder.Child(folder, "a.gzl"));
+        Assert.Equal(Path.Combine(folder, ".config"), AdminFolder.Child(folder + Path.DirectorySeparatorChar, ".config"));
+    }
+
+    [Fact]
+    public void CardCleanupRemovesOnlyItsOwnSlots()
+    {
+        OnlyOnWindows();
+        using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+        Assert.SkipUnless(new System.Security.Principal.WindowsPrincipal(identity).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator), "needs administrator rights");
+        var outside = Path.Combine(Path.GetTempPath(), "gizlet-outside-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(outside);
+        File.WriteAllText(Path.Combine(outside, "keep.txt"), "keep");
+        try
+        {
+            using var folder = AdminFolder.Create();
+            Assert.Throws<ArgumentException>(() => folder.NewSlot("C:payload.gzl"));
+            Assert.Throws<ArgumentException>(() => folder.NewSlot("con"));
+            Assert.Throws<ArgumentException>(() => folder.NewSlot(".."));
+            var slot = folder.NewSlot("a.gzl");
+            Assert.Equal(folder.Path, Path.GetDirectoryName(slot.Directory));
+            Assert.Equal(Path.Combine(slot.Directory, "a.gzl"), slot.Path);
+            File.WriteAllText(slot.Path, "x");
+            // Slots it did not make, even inside its own folder, are left alone.
+            folder.Remove(new AdminFolder.Slot(outside, "keep.txt", Path.Combine(outside, "keep.txt")));
+            folder.Remove(new AdminFolder.Slot(folder.Path, "x", Path.Combine(folder.Path, "x")));
+            folder.Remove(slot with { Directory = outside });
+            Assert.True(File.Exists(Path.Combine(outside, "keep.txt")));
+            Assert.True(Directory.Exists(folder.Path));
+            Assert.True(File.Exists(slot.Path));
+            folder.Remove(slot);
+            Assert.False(Directory.Exists(slot.Directory));
+            Assert.True(Directory.Exists(folder.Path));
+        }
+        finally
+        {
+            Directory.Delete(outside, recursive: true);
+        }
+    }
+
+    [Fact]
     public void TrustsMicrosoftSignedFilesOnly()
     {
         OnlyOnWindows();

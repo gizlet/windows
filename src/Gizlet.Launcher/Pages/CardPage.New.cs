@@ -1,0 +1,406 @@
+using Gizlet.Core;
+using Gizlet.Core.Card;
+using Gizlet.Core.Flash;
+using Gizlet.Launcher.Services;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.Windows.Storage.Pickers;
+
+namespace Gizlet.Launcher.Pages;
+
+/// <summary>
+/// "Erase and write…": the image (downloaded Gizlet OS or a file on this PC), the card, and the
+/// favorite apps written with it. The card is confirmed by typing its name; the helper checks it
+/// again, writes the image and reads it back, grows the data partition, then puts the apps in the
+/// inbox for the handheld's first start.
+/// </summary>
+sealed partial class CardPage
+{
+    // The image controls are made new by each build (BuildNew), so none is ever moved between layouts;
+    // the choice they show lives in these fields.
+    RadioButtons imageChoice = new();
+    ComboBox cachedChoice = new();
+    TextBlock localName = Ui.Secondary(S.NoFileChosen);
+    bool useOfficial = true;
+    string? cachedBoard;
+    string? localImage;
+    bool shipFavorites = true;
+    readonly HashSet<string> shipped = new(StringComparer.Ordinal);
+    readonly HashSet<string> declined = new(StringComparer.Ordinal);
+
+    sealed record CachedChoice(string Board, string Name);
+
+    bool Official => useOfficial;
+    Button? eraseWrite;
+
+    /// <summary>The downloaded image chosen, when it is still downloaded.</summary>
+    CardImage? CachedImage => cachedBoard is { } board && Launcher.Flash.Cached.TryGetValue(board, out var image) ? image : null;
+
+    /// <summary>Whether an image is chosen: a downloaded one, or a file on this PC.</summary>
+    bool ImageReady => useOfficial ? CachedImage is not null : localImage is not null;
+
+    void GoNew()
+    {
+        view = View.New;
+        status.IsOpen = false;
+        Build();
+    }
+
+    /// <summary>The image section as the choice is now, with new controls.</summary>
+    Border ImageSection()
+    {
+        var options = Launcher.Flash.Cached.OrderBy(pair => pair.Key)
+            .Select(pair => new CachedChoice(pair.Key, $"{S.BoardName(pair.Key)} {pair.Value.Tag}")).ToList();
+        // The board chosen before, while it is downloaded, else the first.
+        cachedBoard = options.FirstOrDefault(option => option.Board == cachedBoard)?.Board ?? options.FirstOrDefault()?.Board;
+        imageChoice = new RadioButtons { IsEnabled = running is null };
+        imageChoice.Items.Add(S.OfficialImage);
+        imageChoice.Items.Add(S.LocalImage);
+        imageChoice.SelectedIndex = useOfficial ? 0 : 1;
+        Ui.AutomationName(imageChoice, S.ChooseImage);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(imageChoice, "CardImageChoice");
+        cachedChoice = new ComboBox
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            DisplayMemberPath = "Name",
+            SelectedValuePath = "Board",
+            ItemsSource = options,
+            SelectedItem = options.FirstOrDefault(option => option.Board == cachedBoard),
+            IsEnabled = running is null,
+        };
+        localName = Ui.Secondary("");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(localName, "CardLocalImage");
+        var choice = imageChoice;
+        var board = cachedChoice;
+        choice.SelectionChanged += (_, _) =>
+        {
+            if (choice != imageChoice) return;
+            useOfficial = choice.SelectedIndex == 0;
+            UpdateImage();
+        };
+        board.SelectionChanged += (_, _) =>
+        {
+            if (board != cachedChoice) return;
+            cachedBoard = board.SelectedValue as string;
+            UpdateImage();
+        };
+        var browse = Ui.Button(S.Browse, () => _ = BrowseAsync(), "\uE8E5");
+        browse.IsEnabled = running is null;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(browse, "CardBrowse");
+        return Ui.Card(Ui.Stack(8, imageChoice, cachedChoice, Ui.Row(12, browse, localName)));
+    }
+
+    /// <summary>The image controls and the write button as the choice is now: called from every selection and the file picker.</summary>
+    void UpdateImage()
+    {
+        cachedChoice.Visibility = useOfficial && cachedChoice.Items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        localName.Text = useOfficial ? (CachedImage is null ? S.GetImageInUpdates : "") : localImage is null ? S.NoFileChosen : Path.GetFileName(localImage);
+        if (eraseWrite is not null) eraseWrite.IsEnabled = running is null && selected is not null && ImageReady;
+    }
+
+    async Task BrowseAsync()
+    {
+        var picker = new FileOpenPicker(Window.AppWindow.Id) { SuggestedStartLocation = PickerLocationId.Downloads };
+        picker.FileTypeFilter.Add(".img");
+        picker.FileTypeFilter.Add(".gz");
+        var file = await picker.PickSingleFileAsync();
+        if (file?.Path is not { Length: > 0 } path) return;
+        localImage = path;
+        useOfficial = false;
+        imageChoice.SelectedIndex = 1;
+        UpdateImage();
+    }
+
+    /// <summary>The favorites' packages that can go on a new card, and whether each is chosen.</summary>
+    List<(string Id, string Name, CachedPackage? Package, string? Why, string? Color)> ShipChoices()
+    {
+        var target = HandheldTarget.R36;
+        var choices = new List<(string, string, CachedPackage?, string?, string?)>();
+        foreach (var favorite in Favorites().Where(f => f.Handheld))
+        {
+            var (state, _, cached) = Launcher.Handhelds.For(favorite.Id);
+            string? why = cached is null
+                ? state == Handhelds.Status.Downloading ? S.HandheldDownloading : state == Handhelds.Status.NoPackage ? S.NoHandheldVersion : favorite.FullOnly ? S.NeedsFull : S.OfflineNotDownloaded
+                : !target.Runs(cached.Target) ? S.NotForThisHandheld : !target.RunsTier(cached.Tier) ? S.NeedsFull : null;
+            if (cached is not null && why is null && !cached.IsService && !declined.Contains(favorite.Id)) shipped.Add(favorite.Id);
+            if (why is not null) shipped.Remove(favorite.Id);
+            choices.Add((favorite.Id, cached?.NameIn(S.Language) ?? favorite.Name, why is null ? cached : null, why, cached?.Color ?? favorite.Color));
+        }
+        return choices;
+    }
+
+    StackPanel BuildNew()
+    {
+        var imageCard = ImageSection();
+        var back = Ui.Button(S.Back, () =>
+        {
+            view = View.Pick;
+            Build();
+        }, "\uE72B");
+        var panel = Ui.Stack(16, back, Ui.Stack(8, Ui.Subtitle(S.ImageSection), imageCard), Ui.Stack(8, Ui.Subtitle(S.Cards), CardList()));
+
+        var choices = ShipChoices();
+        var list = new StackPanel { Spacing = 4 };
+        var toggle = new ToggleSwitch { IsOn = shipFavorites, OnContent = "", OffContent = "", MinWidth = 0 };
+        Ui.AutomationName(toggle, S.WriteFavorites);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(toggle, "CardShipFavorites");
+        toggle.Toggled += (_, _) =>
+        {
+            shipFavorites = toggle.IsOn;
+            DispatcherQueue.TryEnqueue(Build);
+        };
+        var head = new Grid { ColumnSpacing = 12 };
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.Children.Add(Ui.Stack(2, Ui.Strong(S.WriteFavorites), Ui.Secondary(S.WriteFavoritesHint)));
+        Grid.SetColumn(toggle, 1);
+        head.Children.Add(toggle);
+        list.Children.Add(Ui.Card(head, 12));
+        toggle.IsEnabled = running is null;
+        long bytes = 0;
+        var count = 0;
+        foreach (var (id, name, package, why, color) in choices)
+        {
+            var box = new CheckBox { IsChecked = package is not null && shipped.Contains(id), IsEnabled = package is not null && shipFavorites && running is null, MinWidth = 0 };
+            Ui.AutomationName(box, name);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(box, $"CardShip:{id}");
+            if (package is not null && shipped.Contains(id) && shipFavorites)
+            {
+                bytes += package.Size;
+                count++;
+            }
+            box.Checked += async (_, _) =>
+            {
+                if (package is null || shipped.Contains(id)) return;
+                if (package.IsService && !await ConfirmServiceAsync(name))
+                {
+                    box.IsChecked = false;
+                    return;
+                }
+                if (package.IsService) consent.Confirm(package.Sha256);
+                shipped.Add(id);
+                declined.Remove(id);
+                DispatcherQueue.TryEnqueue(Build);
+            };
+            box.Unchecked += (_, _) =>
+            {
+                if (!shipped.Remove(id)) return;
+                declined.Add(id);
+                DispatcherQueue.TryEnqueue(Build);
+            };
+            var detail = why ?? string.Join(" · ", new[] { package!.IsService ? S.Service : null, package.Version, S.Size(package.Size), package.IsService ? S.ConfirmWhenChecked : null }.OfType<string>());
+            var tag = why is null ? Ui.Badge(S.SystemDownloaded) : why == S.NeedsFull || why == S.NotForThisHandheld ? Ui.Badge(S.CannotInstallHere) : null;
+            var row = new Grid { ColumnSpacing = 12, Opacity = package is null || !shipFavorites ? 0.55 : 1 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.Children.Add(box);
+            var item = Item(Ui.AppIcon(null, color, name, 32), name, detail, tag, []);
+            Grid.SetColumn(item, 1);
+            row.Children.Add(item);
+            list.Children.Add(Ui.Card(row, 8));
+        }
+        var more = new HyperlinkButton { Content = S.MoreInStore, Padding = new Thickness(0) };
+        more.Click += (_, _) => Window.Navigate("store");
+        var sum = new Grid();
+        sum.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        sum.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        sum.Children.Add(Ui.Secondary(shipFavorites ? S.SelectedApps(count, bytes) : S.NoAppsWritten, "BodyTextBlockStyle"));
+        Grid.SetColumn(more, 1);
+        sum.Children.Add(more);
+        list.Children.Add(sum);
+        panel.Children.Add(Ui.Stack(8, Ui.Subtitle(S.ShipApps), list));
+
+        var write = Ui.Button(S.WriteCard, () => _ = EraseAsync(), "\uE88E");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(write, "CardEraseWrite");
+        eraseWrite = write;
+        panel.Children.Add(WithHint(write, S.NewCardHint));
+        UpdateImage();
+        return panel;
+    }
+
+    /// <summary>
+    /// Erases the chosen card and writes the image, then, with favorites chosen, puts them in its
+    /// inbox in the same helper session. <see cref="running"/> is set for the whole flow and always reset.
+    /// </summary>
+    async Task EraseAsync()
+    {
+        if (selected is not { } disk || running is not null) return;
+        running = new CancellationTokenSource();
+        var token = running.Token;
+        var useOfficial = Official;
+        var localPath = localImage;
+        OpenCard? open = null;
+        try
+        {
+            var chosen = shipFavorites ? ShipChoices().Where(c => c.Package is not null && shipped.Contains(c.Id)).Select(c => c.Package!).ToList() : [];
+            // Kept in the handheld cache while this write reads them.
+            erasing = chosen.Select(p => p.Path).ToList();
+            status.IsOpen = false;
+            timer.Stop();
+            Build();
+            CardImage image;
+            if (useOfficial)
+            {
+                image = CachedImage ?? throw new InvalidOperationException(S.GetImageInUpdates);
+            }
+            else
+            {
+                Report(S.PreparingImage, null);
+                image = await Launcher.Flash.Images.LocalAsync(localPath!, new Progress<(string Stage, double Fraction)>(p => Report(S.PreparingImage, p.Fraction)), token);
+                EndReport();
+            }
+            // Read again from their own files right before anything is erased: a service not confirmed as
+            // one (a refresh turned a chosen app into a service) is confirmed now, or left out.
+            await ConsentAsync(chosen.ToList(), p => p.Path, HandheldTarget.R36, p =>
+            {
+                chosen.Remove(p);
+                shipped.Remove(p.Id);
+                declined.Add(p.Id);
+            }, token);
+            if (chosen.Count == 0)
+            {
+                // No apps to put in: the helper's write mode, as before.
+                await FlashWriteAsync(disk, image, token);
+                return;
+            }
+            // Apps go in the inbox only for a system that reads it: checked before anything is erased.
+            var imageFeatures = await Task.Run(() =>
+            {
+                using var stream = File.OpenRead(image.Path);
+                return BootInfo.ImageFeatures(stream);
+            }, token);
+            if (!imageFeatures.Contains(BootInfo.CardInbox)) throw new InvalidOperationException(S.ImageWithoutInbox);
+            // The card as it is now, confirmed by typing its name.
+            var now = (await source.ListAsync()).FirstOrDefault(d => d.SameCard(disk));
+            if (now is null)
+            {
+                Show(InfoBarSeverity.Warning, S.CardChanged);
+                return;
+            }
+            if (DiskRules.Refusal(now.Disk, image.Size) is not null && source is ReaderCards) throw new GizletException(GizletError.ImageTooLarge, $"{image.Size} bytes");
+            if (!await ConfirmEraseAsync(now, keepData: false)) throw new OperationCanceledException(S.NothingWritten);
+            var after = (await source.ListAsync()).FirstOrDefault(d => d.Disk.Number == now.Disk.Number);
+            if (after is null || !after.SameCard(now))
+            {
+                Show(InfoBarSeverity.Warning, S.CardChanged);
+                return;
+            }
+
+            Launcher.Flash.CardWriting = true;
+            BeginSteps(S.WritingCard(now.Name), [S.StepImage, S.StepCheck, S.StepPackages(chosen.Count), S.StepPlan, S.StepCheckAgain, S.StepEject]);
+            Report(S.AskingCardPermission, null);
+            App.Log($"Card: erasing disk {now.Disk.Number} with {chosen.Count} favorite apps.");
+            open = await source.OpenAsync(now, () => { }, token);
+            card = open;
+            Launcher.Flash.Card = open;
+            EndReport();
+            await open.Client.WriteImageAsync(image, StepProgress(), token);
+            StepTo(1);
+            open.Disk = open.Disk with { Boot = open.Disk.Boot with { Features = await Task.Run(() => { using var stream = File.OpenRead(image.Path); return BootInfo.ImageFeatures(stream); }, CancellationToken.None) } };
+            openState = open.State = await open.Client.OpenAsync(CancellationToken.None);
+            var fresh = await open.Client.InfoAsync(CancellationToken.None);
+            var check = await open.Client.CheckAsync(CancellationToken.None);
+            if (!check.Ok) throw new CardToolException(CardToolException.FsErrors, string.Join("; ", check.Problems));
+            StepTo(2);
+            var edit = new CardEditor(fresh);
+            foreach (var package in chosen) edit.Install(new InstallSource(package.Change(favorite: true), package.Path, Math.Max(package.UnpackedBytes, package.Size), package.NameIn(S.Language)));
+            var space = edit.Space();
+            if (!space.Fits) throw new CardToolException(CardToolException.NoSpace, "") { Needed = space.Missing + space.Free, Free = space.Free };
+            await open.Client.StageAsync(edit.Stage(edit.Plan(From, DateTimeOffset.UtcNow)), StepProgress(p =>
+            {
+                if (p.Name == "plan.json" && stepAt < 3) StepTo(3);
+            }), CancellationToken.None);
+            StepTo(4);
+            var closed = await open.Session.CloseAsync();
+            if (!closed.Ok) throw new CardToolException(CardToolException.FsErrors, string.Join("; ", closed.Problems));
+            StepTo(5);
+            var ejected = await EjectAfterWriteAsync(open);
+            App.Log($"Card: written, favorites staged, checked{(ejected ? " and ejected" : "")}.");
+            card = null;
+            CloseOpen(open);
+            open = null;
+            doneTitle = S.ChangesWritten(now.Name);
+            doneText = S.ChangesWill(0, chosen.Count, false) + (ejected ? "" : " " + S.NotEjectedAfterWrite);
+            view = View.Done;
+        }
+        catch (Exception e)
+        {
+            App.Log(new InvalidOperationException("Erasing and writing the card failed.", e));
+            if (open is not null)
+            {
+                card = null;
+                CloseOpen(open);
+            }
+            view = View.New;
+            var cancelled = e is OperationCanceledException;
+            Show(cancelled ? InfoBarSeverity.Warning : InfoBarSeverity.Error,
+                cancelled ? (string.IsNullOrEmpty(e.Message) || e.Message == new OperationCanceledException().Message ? S.NothingWritten : e.Message) : S.FlashFailed(S.CardError(e)));
+        }
+        finally
+        {
+            EndReport();
+            Launcher.Flash.CardWriting = false;
+            erasing = [];
+            running.Dispose();
+            running = null;
+            disks = [];
+            timer.Start();
+            Build();
+            _ = ListAsync(force: true);
+        }
+    }
+
+    /// <summary>A new card without apps: the helper's write mode, which writes the image and reads it back. Run inside <see cref="EraseAsync"/>.</summary>
+    async Task FlashWriteAsync(CardDisk disk, CardImage image, CancellationToken token)
+    {
+        var now = (await FlashSession.CardsAsync()).FirstOrDefault(d => DiskIdentity.Of(d).SameAs(DiskIdentity.Of(disk.Disk)))
+            ?? throw new GizletException(GizletError.DiskChanged, "before confirmation");
+        if (DiskRules.Refusal(now, image.Size) is not null) throw new GizletException(GizletError.ImageTooLarge, $"{image.Size} bytes");
+        if (!await ConfirmEraseAsync(disk with { Disk = now }, keepData: false)) throw new OperationCanceledException(S.NothingWritten);
+        var identity = DiskIdentity.Of(now);
+        var after = (await FlashSession.CardsAsync()).FirstOrDefault(d => d.Number == now.Number);
+        if (after is null || !DiskIdentity.Of(after).SameAs(identity))
+        {
+            Show(InfoBarSeverity.Warning, S.CardChanged);
+            return;
+        }
+        App.Log($"Flash: confirmed disk {identity.Number}, image size {image.Size} bytes.");
+        await Launcher.Flash.WriteAsync(identity, image, keepData: false, flashEvent => DispatcherQueue.TryEnqueue(() =>
+        {
+            double? fraction = flashEvent.Total > 0 ? (double)flashEvent.Done / flashEvent.Total : null;
+            switch (flashEvent.Stage)
+            {
+                case FlashStage.Checking: Report(S.StageChecking, fraction); break;
+                case FlashStage.Writing: Report($"{S.StageWriting} {S.Size(flashEvent.Done)} / {S.Size(flashEvent.Total)}", fraction); break;
+                case FlashStage.Verifying: Report($"{S.StageVerifying} {S.Size(flashEvent.Done)} / {S.Size(flashEvent.Total)}", fraction); break;
+            }
+        }), () => DispatcherQueue.TryEnqueue(() => Report(S.AskingPermission, null)), token);
+        App.Log("Flash: card written and verified.");
+        Show(InfoBarSeverity.Success, S.FlashDone);
+        view = View.Pick;
+    }
+
+    /// <summary>Names the card, warns about large and stock cards, and asks for its name typed out.</summary>
+    async Task<bool> ConfirmEraseAsync(CardDisk disk, bool keepData)
+    {
+        var name = S.Disk(disk.Disk.Number);
+        var body = Ui.Stack(12, Ui.Text(keepData ? S.UpdateCardBody : S.EraseBody), Ui.Card(Describe(disk), 12));
+        if (disk.Disk.Size > DiskRules.LargeCard) body.Children.Add(new InfoBar { Severity = InfoBarSeverity.Warning, Message = S.LargeDisk, IsOpen = true, IsClosable = false });
+        if (!keepData && disk.Disk.LooksLikeStockCard) body.Children.Add(new InfoBar { Severity = InfoBarSeverity.Warning, Message = S.StockCard, IsOpen = true, IsClosable = false });
+        var typed = new TextBox { Header = S.TypeToConfirm(name), PlaceholderText = name };
+        body.Children.Add(typed);
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = keepData ? S.UpdateCard : S.EraseTitle,
+            Content = body,
+            PrimaryButtonText = keepData ? S.Update : S.Erase,
+            CloseButtonText = S.Cancel,
+            DefaultButton = ContentDialogButton.Close,
+            IsPrimaryButtonEnabled = false,
+        };
+        typed.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = string.Equals(typed.Text.Trim(), name, StringComparison.OrdinalIgnoreCase);
+        return await dialog.ShowAsync() == ContentDialogResult.Primary
+            && string.Equals(typed.Text.Trim(), name, StringComparison.OrdinalIgnoreCase);
+    }
+}

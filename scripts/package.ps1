@@ -100,6 +100,17 @@ if ((Get-FileHash -Algorithm SHA256 -LiteralPath $gameHost).Hash -ne '0A3F808A59
 }
 Sign $gameHost
 
+# gizlet-card (gizlet/card-tool, GPL-2.0), pinned in Directory.Build.props. It is shipped as released
+# and never signed here: the helper runs it only when its SHA-256 is the pinned one.
+$cardPin = ([xml](Get-Content -Raw 'Directory.Build.props')).Project.PropertyGroup | ForEach-Object { $_.GizletCardSha256 } | Where-Object { $_ } | Select-Object -First 1
+$card = Join-Path $publish 'gizlet-card.exe'
+if (-not $cardPin) { throw 'Directory.Build.props pins no gizlet-card' }
+if (-not (Test-Path $card)) { throw 'gizlet-card.exe was not published' }
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $card).Hash -ne $cardPin.ToUpperInvariant()) { throw 'The gizlet-card checksum does not match its pin' }
+foreach ($notice in 'gizlet-card-LICENSE.txt', 'gizlet-card-NOTICE.txt') {
+    if (-not (Test-Path (Join-Path $publish $notice))) { throw "$notice was not published" }
+}
+
 # --- installer
 $iscc = @(
     "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe",

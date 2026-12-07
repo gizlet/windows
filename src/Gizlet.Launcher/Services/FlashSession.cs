@@ -34,7 +34,17 @@ sealed class FlashSession
 
     OsImages CreateImages() => new(launcher.Http, releaseKey, launcher.Layout.Images, launcher.Site);
 
-    public bool Busy { get; private set; }
+    bool writing;
+
+    /// <summary>A card is being written: Launcher updates wait, and closing the window only hides it.</summary>
+    /// <summary>A card is being written, or the open card's files are being copied or deleted.</summary>
+    public bool Busy => writing || CardWriting || Card is { Session.Busy: true };
+
+    /// <summary>The TF card page is writing an open card.</summary>
+    public bool CardWriting { get; set; }
+
+    /// <summary>The card open on the TF card page, closed with the Launcher.</summary>
+    public OpenCard? Card { get; set; }
 
     public OsImages Images { get; private set; }
 
@@ -133,6 +143,53 @@ sealed class FlashSession
         }
     }
 
+    /// <summary>
+    /// For every downloaded image of the newest release, that release's Runtime and Launcher update
+    /// for cards too (images downloaded by an earlier version lack it).
+    /// </summary>
+    public async Task EnsureSystemAsync()
+    {
+        foreach (var (board, image) in Cached)
+        {
+            if (!Releases.TryGetValue(board, out var release) || release.Tag != image.Tag || Images.CachedSystem(board, image.Tag) is not null) continue;
+            try
+            {
+                await Images.DownloadSystemAsync(release);
+            }
+            catch (Exception e)
+            {
+                App.Log(new InvalidOperationException($"Could not download the system update of {board} {image.Tag}.", e));
+            }
+        }
+        ReleaseChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    readonly Dictionary<string, IReadOnlyList<string>?> modelLists = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Each downloaded image's board and the models its system may replace, each image read once.</summary>
+    Dictionary<string, IReadOnlyList<string>?> BoardModels()
+    {
+        lock (modelLists)
+        {
+            return Cached.ToDictionary(pair => pair.Key, pair =>
+            {
+                if (!modelLists.TryGetValue(pair.Value.Path, out var models)) modelLists[pair.Value.Path] = models = UpdateModels.Read(pair.Value.Path);
+                return models;
+            }, StringComparer.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// The newest downloaded image that may update a card whose kernel reported <paramref name="machineModel"/>:
+    /// the one whose update models list it, or else only <paramref name="chosenBoard"/>, a board the person chose
+    /// among <see cref="BoardChoices"/>. The helper checks the models again before it writes.
+    /// </summary>
+    public (string Board, CardImage Image)? ImageFor(string? machineModel, string? chosenBoard) =>
+        UpdateModels.Pick(BoardModels(), machineModel, chosenBoard) is { } board && Cached.TryGetValue(board, out var image) ? (board, image) : null;
+
+    /// <summary>The boards to choose from for a card whose image <see cref="ImageFor"/> cannot tell by itself.</summary>
+    public IReadOnlyList<string> BoardChoices(string? machineModel) => UpdateModels.Choices(BoardModels(), machineModel);
+
     /// <summary>Card readers: USB, SD and MMC disks that hold no system volume, smallest first.</summary>
     public static Task<IReadOnlyList<DiskInfo>> CardsAsync() => Task.Run<IReadOnlyList<DiskInfo>>(() =>
         DiskEnumerator.List([AppContext.BaseDirectory, DataLayout.Default.Root])
@@ -148,17 +205,11 @@ sealed class FlashSession
     public async Task WriteAsync(DiskIdentity confirmed, CardImage image, bool keepData, Action<FlashEvent> progress, Action asking, CancellationToken cancellationToken)
     {
         if (Busy) throw new InvalidOperationException("busy");
-        Busy = true;
+        writing = true;
         try
         {
-            var helper = Path.Combine(AppContext.BaseDirectory, HelperName);
-            if (!File.Exists(helper)) throw new FileNotFoundException(helper);
-            // Held open, denying writes, renames and deletes, until the helper has connected: the
-            // file checked is the file elevated.
-            using var pinned = new FileStream(helper, FileMode.Open, FileAccess.Read, FileShare.Read);
-            var actual = Convert.ToHexStringLower(await SHA256.HashDataAsync(pinned, cancellationToken));
-            var publisher = await Task.Run(() => Authenticode.SamePublisherAsSelf(helper), cancellationToken);
-            if (!HelperTrust.Allows(publisher, Launcher.HelperSha256, actual, Launcher.Packaged)) throw new InvalidOperationException(S.HelperUntrusted);
+            var (helper, pinned) = await PinnedHelperAsync(cancellationToken);
+            using var held = pinned;
 
             var pipeName = "gizlet-flash-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12));
             var request = new FlashRequest
@@ -241,8 +292,134 @@ sealed class FlashSession
         }
         finally
         {
-            Busy = false;
+            writing = false;
         }
     }
 
+    /// <summary>
+    /// The helper beside the Launcher, open and denying writes, renames and deletes until it has
+    /// connected (the file checked is the file elevated), once it is the one this build shipped.
+    /// </summary>
+    static async Task<(string Path, FileStream Pinned)> PinnedHelperAsync(CancellationToken cancellationToken)
+    {
+        var helper = Path.Combine(AppContext.BaseDirectory, HelperName);
+        if (!File.Exists(helper)) throw new FileNotFoundException(helper);
+        var pinned = new FileStream(helper, FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
+        {
+            var actual = Convert.ToHexStringLower(await SHA256.HashDataAsync(pinned, cancellationToken));
+            var publisher = await Task.Run(() => Authenticode.SamePublisherAsSelf(helper), cancellationToken);
+            if (!HelperTrust.Allows(publisher, Launcher.HelperSha256, actual, Launcher.Packaged)) throw new InvalidOperationException(S.HelperUntrusted);
+            return (helper, pinned);
+        }
+        catch
+        {
+            await pinned.DisposeAsync();
+            throw;
+        }
+    }
+
+    static async Task HandOverAsync(string? name, uint helper)
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            await UserFiles.HandOverAsync(name ?? "", helper, timeout.Token);
+        }
+        catch (Exception e)
+        {
+            App.Log(new InvalidOperationException("Could not hand the card helper this user's identity.", e));
+        }
+    }
+
+    /// <summary>
+    /// Opens a Gizlet OS card for the TF card page: the helper is started once through UAC in card
+    /// mode with the card's identity, checks it with the rules for a write, and runs the pinned
+    /// gizlet-card on its data partition until the card is ejected or the Launcher closes.
+    /// </summary>
+    public static async Task<OpenCard> OpenCardAsync(CardDisk disk, Action asking, CancellationToken cancellationToken)
+    {
+        var (helper, pinned) = await PinnedHelperAsync(cancellationToken);
+        var pipeName = Core.Card.CardHelperRequest.PipePrefix + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12));
+        var request = new Core.Card.CardHelperRequest { Disk = DiskIdentity.Of(disk.Disk), Pipe = pipeName, Language = S.Language };
+        var pipe = FlashPipe.CreateServer(pipeName);
+        Process? process = null;
+        try
+        {
+            asking();
+            try
+            {
+                process = Process.Start(new ProcessStartInfo(helper, $"{Core.Card.CardHelperRequest.Argument} {request.Encode()}") { UseShellExecute = true, Verb = "runas" })
+                    ?? throw new GizletException(GizletError.DiskWriteFailed, "helper did not start");
+            }
+            catch (Win32Exception e) when (e.NativeErrorCode == ErrorCancelled)
+            {
+                throw new OperationCanceledException(S.PermissionDenied, e);
+            }
+            App.Log("Card helper: started; waiting for connection.");
+            using (var connect = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                connect.CancelAfter(TimeSpan.FromSeconds(30));
+                try
+                {
+                    await pipe.WaitForConnectionAsync(connect.Token);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    throw new InvalidOperationException(S.HelperConnectionTimeout);
+                }
+            }
+            await pinned.DisposeAsync();
+            if (!Native.GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var client) || client != (uint)process.Id)
+            {
+                throw new GizletException(GizletError.DiskWriteFailed, "another process answered on the pipe");
+            }
+            var reader = new StreamReader(pipe, new System.Text.UTF8Encoding(false), false, 4096, leaveOpen: true);
+            var writer = new StreamWriter(pipe, new System.Text.UTF8Encoding(false), 4096, leaveOpen: true) { AutoFlush = true, NewLine = "\n" };
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            OpenCard? opened = null;
+            var helperId = (uint)process.Id;
+            // Given to the client before it reads, so the helper's one "ready" cannot go by unseen.
+            void OnEvent(System.Text.Json.Nodes.JsonObject line)
+            {
+                switch (Core.Card.Nodes.Text(line["event"]))
+                {
+                    case "identify":
+                        // The helper acts as this Launcher's user for the user's files: it asks on a pipe of its own.
+                        _ = HandOverAsync(Core.Card.Nodes.Text(line["detail"]), helperId);
+                        break;
+                    case "ready":
+                        ready.TrySetResult();
+                        break;
+                    case "failed":
+                        var error = Enum.TryParse<GizletError>(Core.Card.Nodes.Text(line["error"]), out var parsed) ? parsed : GizletError.DiskNotEligible;
+                        ready.TrySetException(new GizletException(error, Core.Card.Nodes.Text(line["detail"]) ?? ""));
+                        break;
+                    case "disk_changed":
+                        App.Log("Card helper: the card was taken out or changed.");
+                        opened?.RaiseDiskChanged();
+                        break;
+                }
+            }
+            var cardClient = new Core.Card.CardClient(reader, writer, OnEvent);
+            _ = cardClient.Ended.ContinueWith(_ => ready.TrySetException(new Core.Card.CardToolException(Core.Card.CardToolException.Closed, "the card helper stopped")), TaskScheduler.Default);
+            await ready.Task.WaitAsync(TimeSpan.FromSeconds(60), cancellationToken);
+            App.Log($"Card helper: disk {disk.Disk.Number} open.");
+            var running = process;
+            process = null;
+            opened = new OpenCard(disk, cardClient, () =>
+            {
+                pipe.Dispose();
+                running.Dispose();
+            });
+            return opened;
+        }
+        catch
+        {
+            await pinned.DisposeAsync();
+            await pipe.DisposeAsync();
+            process?.Dispose();
+            throw;
+        }
+    }
 }

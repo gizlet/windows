@@ -16,6 +16,31 @@ public sealed record ProfileSettings
     public IReadOnlyList<string> Favorites { get; init; } = [];
     /// <summary>App IDs, most recently started first.</summary>
     public IReadOnlyList<string> Recent { get; init; } = [];
+    /// <summary>
+    /// Favorites starred in the Store, by app ID, with what shows them when they are not installed on
+    /// this PC: the repository, name and icon. Every one is in <see cref="Favorites"/> too.
+    /// </summary>
+    public IReadOnlyDictionary<string, FavoriteGizlet> StoreFavorites { get; init; } = new Dictionary<string, FavoriteGizlet>();
+}
+
+/// <summary>A gizlet starred in the Store, as the Store described it.</summary>
+public sealed record FavoriteGizlet
+{
+    public string Repo { get; init; } = "";
+    public string Name { get; init; } = "";
+    public Dictionary<string, string> Names { get; init; } = [];
+    /// <summary><c>app</c> or <c>service</c>.</summary>
+    public string Kind { get; init; } = "app";
+    public string? Category { get; init; }
+    public string? Color { get; init; }
+    public Uri? IconUrl { get; init; }
+    /// <summary>Whether it has a package for handhelds, and whether that needs a full-tier one.</summary>
+    public bool Handheld { get; init; }
+    public bool FullOnly { get; init; }
+    /// <summary><c>dev</c> for a gizlet with only development releases, which installs follow.</summary>
+    public string Channel { get; init; } = "stable";
+
+    public string NameIn(string language) => Names.TryGetValue(language, out var name) ? name : Name;
 }
 
 sealed record DeviceSettings
@@ -110,7 +135,21 @@ public sealed class ProfileStore(DataLayout layout)
             Language = ProfileLanguage.Normalize(settings.Language),
             Favorites = settings.Favorites.Where(Packages.PackageManifest.IsValidId).Distinct().ToList(),
             Recent = settings.Recent.Where(Packages.PackageManifest.IsValidId).Distinct().Take(50).ToList(),
+            StoreFavorites = (settings.StoreFavorites ?? new Dictionary<string, FavoriteGizlet>())
+                .Where(pair => Packages.PackageManifest.IsValidId(pair.Key) && settings.Favorites.Contains(pair.Key) && pair.Value.Repo.Length > 0)
+                .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal),
         };
+    }
+
+    /// <summary>Every profile's Store favorites, by app ID: what the handheld package cache keeps.</summary>
+    public IReadOnlyDictionary<string, FavoriteGizlet> AllStoreFavorites()
+    {
+        var all = new Dictionary<string, FavoriteGizlet>(StringComparer.Ordinal);
+        foreach (var profile in List())
+        {
+            foreach (var (id, favorite) in Settings(profile.Id).StoreFavorites) all.TryAdd(id, favorite);
+        }
+        return all;
     }
 
     public void SaveSettings(string id, ProfileSettings settings)

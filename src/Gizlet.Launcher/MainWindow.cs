@@ -14,7 +14,7 @@ using Windows.System;
 namespace Gizlet.Launcher;
 
 /// <summary>
-/// The window: Mica behind a title bar of its own, a Fluent side bar (Apps, Store, Flash a card,
+/// The window: Mica behind a title bar of its own, a Fluent side bar (Apps, Store, TF card,
 /// the current profile and Settings) and the Launcher update banner.
 /// </summary>
 sealed partial class MainWindow : Window
@@ -185,7 +185,7 @@ sealed partial class MainWindow : Window
             {
                 "store" => new StorePage(launcher),
                 "updates" => new UpdatesPage(launcher),
-                "flash" => new FlashPage(launcher),
+                "flash" => new CardPage(launcher),
                 "logs" => new LogsPage(launcher),
                 "settings" => new SettingsPage(launcher),
                 "controllers" => new ControllersPage(launcher),

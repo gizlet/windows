@@ -1,0 +1,676 @@
+using Gizlet.Core;
+using Gizlet.Core.Card;
+using Gizlet.Core.Flash;
+using Gizlet.Core.Store;
+using Gizlet.Launcher.Services;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.Windows.Storage.Pickers;
+
+namespace Gizlet.Launcher.Pages;
+
+/// <summary>An open card: its apps, services and system, the changes made to them, and writing them.</summary>
+sealed partial class CardPage
+{
+    OpenCard? card;
+    CardOpenState? openState;
+    CardInfo? info;
+    CardEditor? editor;
+    bool filesTab;
+    CardFiles? files;
+    /// <summary>The Files tab's Eject, which follows the card's file operations.</summary>
+    Button? filesEject;
+    bool filesChecked;
+    bool filesWritable;
+    /// <summary>Updates the Store offers for the card's packages, by ID.</summary>
+    Dictionary<string, StoreUpdate> updates = new(StringComparer.Ordinal);
+    readonly HashSet<string> fetching = new(StringComparer.Ordinal);
+
+    /// <summary>Whether the card's apps may be changed: a card-inbox system and a clean, writable filesystem.</summary>
+    bool Manageable => card is not null && card.Disk.Boot.Manageable && Writable;
+
+    bool Writable => openState is { Writable: true, State: CardOpenState.Clean or CardOpenState.Recovered };
+
+    HandheldTarget Target => HandheldTarget.Of(info?.Device);
+
+    async Task LoadAsync(OpenCard open)
+    {
+        info = await open.Client.InfoAsync();
+        editor = new CardEditor(info);
+        filesChecked = false;
+        files = null;
+        updates = new(StringComparer.Ordinal);
+        _ = CheckUpdatesAsync(open, info);
+    }
+
+    async Task ReloadAsync()
+    {
+        if (card is not { } open) return;
+        try
+        {
+            var keep = editor;
+            info = await open.Client.InfoAsync();
+            // Changes not written yet stay; the card's own pending ones come from it again otherwise.
+            editor = keep is not null && keep.Changed ? Rebase(keep, info) : new CardEditor(info);
+            _ = CheckUpdatesAsync(open, info);
+            // The Files tab shows none of it: the Apps tab is built from it when chosen.
+            if (view == View.Manage && !filesTab) Build();
+        }
+        catch (Exception e)
+        {
+            App.Log(e);
+        }
+    }
+
+    static CardEditor Rebase(CardEditor old, CardInfo card)
+    {
+        var editor = new CardEditor(card);
+        // Everything the card's plan has pending goes first, new installs included, so what was undone stays undone.
+        foreach (var id in card.Packages.Select(p => p.Id).Concat(old.Installs.Select(i => i.Id)).Concat(editor.Installs.Select(i => i.Id)).Distinct().ToList()) editor.Undo(id);
+        foreach (var uninstall in old.Uninstalls.Where(u => card.Packages.Any(p => p.Id == u.Id))) editor.Uninstall(uninstall.Id!);
+        foreach (var install in old.Installs) editor.Install(install);
+        editor.SetSystem(old.System);
+        return editor;
+    }
+
+    /// <summary>
+    /// Asks the Store, on each package's own channel, whether the card's Store packages have updates
+    /// for this handheld. Offline, only handheld packages downloaded on this PC count.
+    /// </summary>
+    async Task CheckUpdatesAsync(OpenCard open, CardInfo card)
+    {
+        var questions = card.Packages
+            .Where(p => card.Origins.ContainsKey(p.Id))
+            .Select(p => (new StoreInstalled(card.Origins[p.Id].Repo, card.Origins[p.Id].RepositoryId, p.Id, p.Version, card.Origins[p.Id].UpdateChannel), p.Target ?? HandheldTarget.Gnu))
+            .ToList();
+        if (questions.Count == 0) return;
+        try
+        {
+            var answers = await Launcher.Store.UpdatesAsync(questions, HandheldTarget.Of(card.Device).Tier);
+            var target = HandheldTarget.Of(card.Device);
+            var found = answers.Where(a => a.HasUpdate && !a.Downgrade && a.Package is { } package && target.Runs(package.Target) && target.RunsTier(package.Tier))
+                .GroupBy(a => a.Id).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+            if (this.card != open) return;
+            updates = found;
+            if (view == View.Manage && running is null) Build();
+        }
+        catch (Exception e)
+        {
+            App.Log(new InvalidOperationException("Could not check the card's apps for updates.", e));
+        }
+    }
+
+    /// <summary>A newer handheld package for <paramref name="package"/>: the Store's, else one downloaded on this PC.</summary>
+    (string Version, CachedPackage? Cached, StoreUpdate? Update)? UpdateFor(CardPackage package)
+    {
+        if (info is null || !info.Origins.TryGetValue(package.Id, out var origin)) return null;
+        var cached = Launcher.Handhelds.Cache.Find(package.Id);
+        if (cached is not null && !string.Equals(cached.Repo, origin.Repo, StringComparison.OrdinalIgnoreCase)) cached = null;
+        // An app on the stable channel never gets a development release, from the Store or from this PC.
+        if (cached is not null && origin.UpdateChannel == ReleaseChannel.Stable && GizletVersion.IsPrerelease(cached.Version)) cached = null;
+        if (updates.TryGetValue(package.Id, out var update) && update.Version is { } version)
+        {
+            return (version, cached is not null && cached.Version == version ? cached : null, update);
+        }
+        if (cached is not null && GizletVersion.Compare(cached.Version, package.Version) > 0 && Target.Runs(cached.Target) && Target.RunsTier(cached.Tier))
+        {
+            return (cached.Version, cached, null);
+        }
+        return null;
+    }
+
+    StackPanel BuildManage()
+    {
+        var open = card!;
+        var tabs = new SelectorBar();
+        var appsTab = new SelectorBarItem { Text = S.AppsTab, IsSelected = !filesTab };
+        var filesTabItem = new SelectorBarItem { Text = S.FilesTab, IsSelected = filesTab };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(appsTab, "CardAppsTab");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(filesTabItem, "CardFilesTab");
+        tabs.Items.Add(appsTab);
+        tabs.Items.Add(filesTabItem);
+        tabs.SelectionChanged += (_, _) =>
+        {
+            var wantFiles = tabs.SelectedItem == filesTabItem;
+            if (wantFiles == filesTab) return;
+            filesTab = wantFiles;
+            DispatcherQueue.TryEnqueue(Build);
+        };
+        var eject = Ui.Button(S.Eject, () => _ = EjectAsync(), "\uF847");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(eject, "CardEject");
+        // Not while a file operation runs: it is waited for.
+        eject.IsEnabled = running is null && !open.Session.Busy;
+        if (filesTab)
+        {
+            files ??= new CardFiles(open.Session, info?.Profiles ?? [], info?.FreeBytes ?? 0, Writable && open.Disk.Boot.Manageable, CheckBeforeWriteAsync, FilesChangedAsync, message => Show(InfoBarSeverity.Error, message));
+            files.Locked = running is not null;
+            // The same browser, where it was, when the page is built again: an element has one parent.
+            if (files.Parent is Panel previous) previous.Children.Remove(files);
+            filesEject = eject;
+            var foot = WithHint(eject, S.EjectHint);
+            return Ui.Stack(16, tabs, files, foot);
+        }
+        return Ui.Stack(16, tabs, Summary(open), Notices(open), SystemSection(open), AppsSection(), FavoritesSection() ?? new StackPanel(), ChangesBar(eject));
+    }
+
+    /// <summary>
+    /// After files were copied in or deleted: the card's info read again, so its free space on the Apps tab
+    /// and in the space check follows, and the free bytes for the file browser.
+    /// </summary>
+    async Task<long?> FilesChangedAsync()
+    {
+        await ReloadAsync();
+        return info?.FreeBytes;
+    }
+
+    /// <summary>Before the first file written after opening: a full check, and only browsing when it fails.</summary>
+    async Task<bool> CheckBeforeWriteAsync()
+    {
+        if (card is null) return false;
+        if (filesChecked) return filesWritable;
+        var check = await card.Client.CheckAsync();
+        filesChecked = true;
+        filesWritable = check.Ok;
+        if (!check.Ok)
+        {
+            App.Log($"Card: the data partition did not check clean: {string.Join("; ", check.Problems)}");
+            Show(InfoBarSeverity.Error, S.FsErrors);
+        }
+        return filesWritable;
+    }
+
+    Border Summary(OpenCard open)
+    {
+        var facts = new Grid { ColumnSpacing = 24 };
+        var installed = info?.Packages.Count ?? 0;
+        (string Label, string Value)[] items =
+        [
+            (S.HandheldLabel, info?.Device?.Model ?? open.Disk.Boot.Model ?? S.NotKnown),
+            (S.SystemLabel, info?.Device?.Base ?? S.NotKnown),
+            (S.InstalledCount, S.Count(installed)),
+            (S.FreeSpace, S.Size(info?.FreeBytes ?? 0)),
+        ];
+        for (var i = 0; i < items.Length; i++)
+        {
+            facts.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var value = Ui.Strong(items[i].Value, wrap: false);
+            if (items[i].Label == S.FreeSpace) Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(value, "CardFreeSpace");
+            var cell = Ui.Stack(2, Ui.Secondary(items[i].Label), value);
+            Grid.SetColumn(cell, i);
+            facts.Children.Add(cell);
+        }
+        var panel = Ui.Stack(12, Ui.Strong(open.Disk.Title), facts);
+        if (Results() is { } results) panel.Children.Add(results);
+        return Ui.Card(panel);
+    }
+
+    /// <summary>The last plan's results as the handheld wrote them, or that it waits for the handheld.</summary>
+    FrameworkElement? Results()
+    {
+        if (info?.Results is { } results && results.Results.Count > 0)
+        {
+            var lines = Ui.Stack(2, Ui.Text(S.LastChanges(results.DoneCount, results.RejectedCount, results.DeferredCount)));
+            foreach (var failed in results.Results.Where(r => r.Status != CardResult.Done))
+            {
+                var name = failed.Op == PlanChange.System ? $"{S.BoardName("")} {failed.Tag}" : $"{NameOf(failed.Id)} {failed.Version}".TrimEnd();
+                var when = results.Finished ?? results.Started;
+                lines.Children.Add(Ui.Secondary(S.Reason(name, S.ResultCode(failed.Code)) + (when is { } at ? $" · {S.RanAt(at)}" : "")));
+            }
+            var row = new Grid { ColumnSpacing = 12 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.Children.Add(lines);
+            if (results.RejectedCount > 0)
+            {
+                var badge = Ui.Badge(S.FailedCount(results.RejectedCount));
+                Grid.SetColumn(badge, 1);
+                row.Children.Add(badge);
+            }
+            return row;
+        }
+        if (editor?.Existing is not null) return Ui.Secondary(S.ChangesWaiting, "BodyTextBlockStyle");
+        return null;
+    }
+
+    string NameOf(string? id) => info?.Packages.FirstOrDefault(p => p.Id == id)?.NameIn(S.Language)
+        ?? Launcher.Settings.StoreFavorites.GetValueOrDefault(id ?? "")?.NameIn(S.Language) ?? id ?? "";
+
+    StackPanel Notices(OpenCard open)
+    {
+        var panel = new StackPanel { Spacing = 8 };
+        void Add(InfoBarSeverity severity, string message) =>
+            panel.Children.Add(new InfoBar { Severity = severity, Message = message, IsOpen = true, IsClosable = false });
+        if (editor is { Blocked: true }) Add(InfoBarSeverity.Warning, S.PlanUnreadable);
+        if (openState?.State == CardOpenState.Interrupted) Add(InfoBarSeverity.Warning, S.Interrupted);
+        else if (openState?.State == CardOpenState.Errors) Add(InfoBarSeverity.Error, S.FsErrors);
+        else if (openState is { Writable: false }) Add(InfoBarSeverity.Warning, S.WriteProtected);
+        else if (!open.Disk.Boot.Manageable) Add(InfoBarSeverity.Informational, S.OldCard);
+        if (Manageable && editor?.Existing is not null && info?.Results?.Plan != editor.Existing.Id) Add(InfoBarSeverity.Informational, S.PendingOnCard);
+        return panel;
+    }
+
+    StackPanel SystemSection(OpenCard open)
+    {
+        var current = info?.Device?.Base;
+        var image = ImageFor(open.Disk);
+        var systemDir = image is { } i ? Launcher.Flash.Images.CachedSystem(i.Board, i.Image.Tag!) : null;
+        var newer = image is { } found && (current is null || GizletVersion.Compare(found.Image.Tag!, current) > 0);
+        string title, detail;
+        UIElement? action = null;
+        Border? tag = null;
+        if (image is null)
+        {
+            title = $"{S.BoardName("")} {current ?? ""}".TrimEnd();
+            detail = S.SystemNoImage;
+        }
+        else if (!newer)
+        {
+            title = $"{S.BoardName("")} {current}";
+            detail = S.SystemCurrent;
+        }
+        else
+        {
+            title = S.SystemUpgrade(current ?? S.NotKnown, image.Value.Image.Tag!);
+            detail = S.SystemKeeps;
+            if (!open.Disk.Boot.Manageable)
+            {
+                // An older system: updated at once, then its apps can be changed in this same opening.
+                var update = Ui.Button(S.UpdateSystemEllipsis, () => _ = UpdateOldCardAsync(), accent: true);
+                update.IsEnabled = running is null && Writable && !open.Session.Busy;
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(update, "CardSystem");
+                action = update;
+            }
+            else
+            {
+                var pending = editor?.System is not null;
+                if (pending) tag = Ui.Badge(S.WillUpdateSystem, accent: true);
+                var toggle = Ui.Button(pending ? S.Undo : S.UpdateSystem, () =>
+                {
+                    if (editor is null) return;
+                    if (editor.System is not null) editor.SetSystem(null);
+                    else if (systemDir is not null) editor.SetSystem(new SystemSource(image.Value.Image.Tag!, systemDir, OsImages.FolderBytes(systemDir)));
+                    Build();
+                });
+                toggle.IsEnabled = running is null && Manageable && (pending || systemDir is not null);
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(toggle, "CardSystem");
+                action = toggle;
+            }
+        }
+        var row = Item(Ui.AppIcon(null, "#1D1D1F", "g", 40), title, detail, tag, action is null ? [] : [action]);
+        var content = Ui.Stack(12, row);
+        if (BoardChoice(open) is { } choice) content.Children.Add(choice);
+        return Ui.Stack(8, Ui.Subtitle(S.SystemLabel), Ui.Card(content, 12));
+    }
+
+    /// <summary>
+    /// When the card's kernel model does not pick one downloaded image (a card never started, or images
+    /// without update models), the boards to choose from; nothing is updated until one is chosen.
+    /// </summary>
+    StackPanel? BoardChoice(OpenCard open)
+    {
+        var boards = Launcher.Flash.BoardChoices(open.Disk.Boot.MachineModel);
+        if (boards.Count == 0) return null;
+        var options = boards.Select(board => new CachedChoice(board, $"{S.BoardName(board)} {Launcher.Flash.Cached[board].Tag}")).ToList();
+        var combo = new ComboBox { ItemsSource = options, DisplayMemberPath = "Name", SelectedValuePath = "Board", PlaceholderText = S.ChooseBoard, MinWidth = 240 };
+        Ui.AutomationName(combo, S.ChooseBoard);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(combo, "CardBoard");
+        combo.SelectedItem = chosenBoard is { } chosen && chosen.Card.SameCard(open.Disk) ? options.FirstOrDefault(option => option.Board == chosen.Board) : null;
+        combo.IsEnabled = running is null && editor?.System is null;
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (combo.SelectedValue is not string board) return;
+            chosenBoard = (open.Disk, board);
+            DispatcherQueue.TryEnqueue(Build);
+        };
+        return Ui.Stack(4, Ui.Secondary(S.ChooseBoardHint), combo);
+    }
+
+    /// <summary>One row: an icon, a name and what it is, a pending-change tag and its buttons.</summary>
+    static Grid Item(FrameworkElement icon, string title, string detail, Border? tag, UIElement[] actions, bool dim = false)
+    {
+        var grid = new Grid { ColumnSpacing = 16, Opacity = dim ? 0.55 : 1 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        icon.VerticalAlignment = VerticalAlignment.Center;
+        grid.Children.Add(icon);
+        var name = Ui.Row(8, Ui.Strong(title, wrap: false));
+        if (tag is not null) name.Children.Add(tag);
+        var text = Ui.Stack(2, name, Ui.Secondary(detail, wrap: false));
+        text.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(text, 1);
+        grid.Children.Add(text);
+        var buttons = Ui.Row(8, actions);
+        buttons.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(buttons, 2);
+        grid.Children.Add(buttons);
+        return grid;
+    }
+
+    static string Kind(string kind, string? category) => kind == "service" ? S.Service : category == "game" ? S.Game : S.App;
+
+    static string RepoName(string repo) => repo.StartsWith("github.com/", StringComparison.Ordinal) ? repo["github.com/".Length..] : repo;
+
+    StackPanel AppsSection()
+    {
+        var list = new StackPanel { Spacing = 4 };
+        var packages = info?.Packages ?? [];
+        if (packages.Count == 0) list.Children.Add(Ui.Card(Ui.Secondary(S.NoCardApps, "BodyTextBlockStyle"), 16));
+        foreach (var package in packages)
+        {
+            var name = package.NameIn(S.Language);
+            var origin = info!.Origins.GetValueOrDefault(package.Id);
+            var update = UpdateFor(package);
+            var pending = editor?.PendingFor(package.Id) ?? Pending.None;
+            var parts = new List<string> { package.Version, Kind(package.Kind, package.Category), origin is null ? S.FromFile : RepoName(origin.Repo) };
+            if (update is { } u && pending != Pending.Update) parts.Add(S.NewVersion(u.Version));
+            Border? tag = pending switch
+            {
+                Pending.Uninstall => Ui.Badge(S.WillUninstall, accent: true),
+                Pending.Update => Ui.Badge(S.WillUpdate(editor!.InstallOf(package.Id)!.Change.Version!), accent: true),
+                Pending.Install => Ui.Badge(S.WillInstall, accent: true),
+                _ => null,
+            };
+            var actions = new List<UIElement>();
+            if (Manageable)
+            {
+                if (fetching.Contains(package.Id)) actions.Add(new ProgressRing { IsActive = true, Width = 20, Height = 20 });
+                if (pending is Pending.Update or Pending.Install) actions.Add(Action(S.Undo, $"CardUndo:{package.Id}", () => Undo(package.Id)));
+                else if (pending == Pending.Uninstall) actions.Add(Action(S.Undo, $"CardUndo:{package.Id}", () => Undo(package.Id)));
+                else
+                {
+                    if (update is { } offer && !fetching.Contains(package.Id)) actions.Add(Action(S.Update, $"CardUpdate:{package.Id}", () => _ = UpdateAsync(package, offer)));
+                    actions.Add(Action(S.Uninstall, $"CardUninstall:{package.Id}", () => Uninstall(package.Id)));
+                }
+            }
+            var icon = Ui.DevMarked(Ui.AppIcon(null, package.Color, name, 40), origin?.UpdateChannel == ReleaseChannel.Dev);
+            list.Children.Add(Ui.Card(Item(icon, name, string.Join(" · ", parts), tag, [.. actions], dim: !Manageable), 12));
+        }
+        return Ui.Stack(8, Ui.Subtitle(S.CardApps), list);
+    }
+
+    Button Action(string text, string id, Action click)
+    {
+        var button = Ui.Button(text, click);
+        button.IsEnabled = running is null;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(button, id);
+        return button;
+    }
+
+    void Undo(string id)
+    {
+        editor?.Undo(id);
+        Build();
+    }
+
+    void Uninstall(string id)
+    {
+        editor?.Uninstall(id);
+        Build();
+    }
+
+    /// <summary>The favorites of the current profile that may go on a handheld card.</summary>
+    IEnumerable<(string Id, string Name, string Kind, string? Category, string? Color, bool FullOnly, bool Handheld)> Favorites()
+    {
+        foreach (var id in Launcher.Settings.Favorites)
+        {
+            if (Launcher.Settings.StoreFavorites.TryGetValue(id, out var favorite))
+            {
+                yield return (id, favorite.NameIn(S.Language), favorite.Kind, favorite.Category, favorite.Color, favorite.FullOnly, favorite.Handheld);
+            }
+            else if (Launcher.Library.Find(id) is { Origin: not null } app)
+            {
+                yield return (id, app.Manifest.NameIn(S.Language), "app", null, app.Manifest.Color, false, true);
+            }
+        }
+    }
+
+    StackPanel? FavoritesSection()
+    {
+        if (!Manageable) return null;
+        var list = new StackPanel { Spacing = 4 };
+        var target = Target;
+        var shown = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var favorite in Favorites().Where(f => !(info?.Packages.Any(p => p.Id == f.Id) ?? false)))
+        {
+            if (!favorite.Handheld) continue;
+            var (state, error, cached) = Launcher.Handhelds.For(favorite.Id);
+            var pending = editor?.PendingFor(favorite.Id) ?? Pending.None;
+            // Its row shows its install only with a package of this PC it can take; otherwise it is listed below.
+            if (pending == Pending.Install && (cached is null || !target.Runs(cached.Target) || !target.RunsTier(cached.Tier))) continue;
+            shown.Add(favorite.Id);
+            var icon = Ui.AppIcon(null, cached?.Color ?? favorite.Color, favorite.Name, 40);
+            string detail;
+            Border? tag = pending == Pending.Install ? Ui.Badge(S.WillInstall, accent: true) : null;
+            var actions = new List<UIElement>();
+            var dim = false;
+            if (cached is not null && !target.Runs(cached.Target))
+            {
+                detail = S.NotForThisHandheld;
+                tag = Ui.Badge(S.CannotInstallHere);
+                dim = true;
+            }
+            else if ((cached is not null && !target.RunsTier(cached.Tier)) || (cached is null && favorite.FullOnly && target.Tier != "full"))
+            {
+                detail = S.NeedsFull;
+                tag = Ui.Badge(S.CannotInstallHere);
+                dim = true;
+            }
+            else if (cached is not null)
+            {
+                detail = string.Join(" · ", cached.Version, Kind(cached.Kind, cached.Category), S.Size(cached.Size));
+                actions.Add(pending == Pending.Install
+                    ? Action(S.Undo, $"CardUndo:{favorite.Id}", () => Undo(favorite.Id))
+                    : Action(S.Get, $"CardInstall:{favorite.Id}", () => _ = AddAsync(new InstallSource(cached.Change(favorite: true), cached.Path, Math.Max(cached.UnpackedBytes, cached.Size), cached.NameIn(S.Language)), cached.IsService)));
+            }
+            else if (state == Handhelds.Status.Downloading)
+            {
+                detail = S.HandheldDownloading;
+                actions.Add(new ProgressRing { IsActive = true, Width = 20, Height = 20 });
+            }
+            else if (state == Handhelds.Status.NoPackage)
+            {
+                detail = S.NoHandheldVersion;
+                dim = true;
+            }
+            else
+            {
+                detail = error is null ? S.OfflineNotDownloaded : S.HandheldFailed(error);
+                tag = Ui.Badge(S.DownloadsWhenOnline);
+                dim = true;
+            }
+            list.Children.Add(Ui.Card(Item(icon, cached?.NameIn(S.Language) ?? favorite.Name, detail, tag, [.. actions], dim), 12));
+        }
+        // Every other new install pending: added from a file, staged on an earlier visit, by another profile
+        // or another PC. Each can be undone.
+        foreach (var install in editor?.Installs.Where(i => !shown.Contains(i.Id) && !(info?.Packages.Any(p => p.Id == i.Id) ?? false)) ?? [])
+        {
+            var name = install.InInbox ? NameOf(install.Id) : install.Name;
+            var source = install.InInbox ? S.OnTheCard : install.Change.IsStore ? null : S.FromFile;
+            var detail = string.Join(" · ", new[] { install.Change.Version, install.Change.Kind == "service" ? S.Service : S.App, S.Size(install.Change.Size), source }.OfType<string>());
+            list.Children.Add(Ui.Card(Item(Ui.AppIcon(null, null, name, 40), name, detail,
+                Ui.Badge(S.WillInstall, accent: true), [Action(S.Undo, $"CardUndo:{install.Id}", () => Undo(install.Id))]), 12));
+        }
+        if (list.Children.Count == 0) list.Children.Add(Ui.Card(Ui.Secondary(S.NoFavoritesForCard, "BodyTextBlockStyle"), 16));
+        var openFile = Ui.Button(S.OpenGzl, () => _ = OpenPackageAsync(), "\uE8E5");
+        openFile.IsEnabled = running is null;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(openFile, "CardOpenGzl");
+        return Ui.Stack(8, Ui.Subtitle(S.AddFromFavorites), list, Ui.Row(8, openFile));
+    }
+
+    /// <summary>Adds an install; a service is confirmed first, as in the Store, so the handheld does not ask again.</summary>
+    async Task AddAsync(InstallSource install, bool service)
+    {
+        if (editor is not { } edit) return;
+        if (service && !await ConfirmServiceAsync(install.Name)) return;
+        if (service) consent.Confirm(install.Change.Sha256!);
+        // The card may have been ejected, or another opened, while the dialog was up.
+        if (editor != edit) return;
+        edit.Install(install);
+        Build();
+    }
+
+    /// <summary>
+    /// Reads each package again from its own file, as the handheld checks it: one that is a background
+    /// service and was not confirmed as one is confirmed now, or <paramref name="drop"/> leaves it out.
+    /// The handheld does not ask again for a service put in its inbox.
+    /// </summary>
+    async Task ConsentAsync<T>(IReadOnlyList<T> items, Func<T, string> path, HandheldTarget target, Action<T> drop, CancellationToken token)
+    {
+        var unconfirmed = await Task.Run(() => consent.Unconfirmed(items, path, target, token), token);
+        foreach (var (item, package) in unconfirmed)
+        {
+            App.Log($"Card: {package.Id} {package.Version} is a service that was not confirmed as one.");
+            if (await ConfirmServiceAsync(package.NameIn(S.Language))) consent.Confirm(package.Sha256);
+            else drop(item);
+        }
+    }
+
+    async Task<bool> ConfirmServiceAsync(string name)
+    {
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = S.ServiceTitle(name),
+            Content = Ui.Stack(12, Ui.Text(S.ServiceBody), Ui.Secondary(S.ServiceNote, "BodyTextBlockStyle")),
+            PrimaryButtonText = S.AddToChanges,
+            CloseButtonText = S.Cancel,
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+    }
+
+    /// <summary>A local .gzl, checked as the handheld checks it before it goes into the changes.</summary>
+    async Task OpenPackageAsync()
+    {
+        var picker = new FileOpenPicker(Window.AppWindow.Id) { SuggestedStartLocation = PickerLocationId.Downloads };
+        picker.FileTypeFilter.Add(".gzl");
+        var file = await picker.PickSingleFileAsync();
+        if (file?.Path is not { Length: > 0 } path) return;
+        try
+        {
+            var target = Target;
+            var package = await Task.Run(() => HandheldPackage.Read(path, target));
+            var change = new PlanChange
+            {
+                Op = PlanChange.Install,
+                File = package.File,
+                Id = package.Id,
+                Version = package.Version,
+                Kind = package.Kind,
+                Size = package.Size,
+                Sha256 = package.Sha256,
+            };
+            await AddAsync(new InstallSource(change, path, Math.Max(package.UnpackedBytes, package.Size), package.NameIn(S.Language)), package.Kind == "service");
+        }
+        catch (Exception e)
+        {
+            Show(InfoBarSeverity.Error, S.PackageRefused(S.Error(e)));
+        }
+    }
+
+    /// <summary>Puts a newer package of an installed app into the changes, downloading it when it is not on this PC.</summary>
+    /// <remarks>
+    /// An update that turns an app into a background service is confirmed as a service install is. The
+    /// download is bound to the card it was asked for: when that card is no longer open, it is dropped.
+    /// </remarks>
+    async Task UpdateAsync(CardPackage package, (string Version, CachedPackage? Cached, StoreUpdate? Update) offer)
+    {
+        if (card is not { } open || editor is null || info is null || !info.Origins.TryGetValue(package.Id, out var origin)) return;
+        var channel = origin.UpdateChannel.Name();
+        var wasService = package.Kind == "service";
+        if (offer.Cached is { } cached)
+        {
+            var change = cached.Change(favorite: false) with { Channel = channel, Repo = origin.Repo, RepositoryId = cached.RepositoryId };
+            await AddAsync(new InstallSource(change, cached.Path, Math.Max(cached.UnpackedBytes, cached.Size), package.NameIn(S.Language)), service: cached.IsService && !wasService);
+            return;
+        }
+        if (offer.Update is not { Package: { } storePackage } update || !fetching.Add(package.Id)) return;
+        Build();
+        var target = Target;
+        string? file = null;
+        var kept = false;
+        try
+        {
+            var folder = Path.Combine(Launcher.Layout.Downloads, "card");
+            file = await Launcher.Store.DownloadAsync(storePackage, folder);
+            var checkedPackage = await Task.Run(() => HandheldPackage.Read(file, target));
+            if (checkedPackage.Id != package.Id) throw new GizletException(GizletError.HandheldBadId, checkedPackage.Id);
+            if (card != open || editor is not { } edit) return;
+            if (checkedPackage.Kind == "service" && !wasService)
+            {
+                if (!await ConfirmServiceAsync(package.NameIn(S.Language)) || card != open || editor != edit) return;
+                consent.Confirm(checkedPackage.Sha256);
+            }
+            var change = new PlanChange
+            {
+                Op = PlanChange.Install,
+                File = checkedPackage.File,
+                Id = checkedPackage.Id,
+                Version = checkedPackage.Version,
+                Kind = checkedPackage.Kind,
+                Size = checkedPackage.Size,
+                Sha256 = checkedPackage.Sha256,
+                Repo = origin.Repo,
+                RepositoryId = update.RepositoryId ?? origin.RepositoryId,
+                Channel = channel,
+            };
+            edit.Install(new InstallSource(change, file, Math.Max(checkedPackage.UnpackedBytes, checkedPackage.Size), package.NameIn(S.Language)));
+            // Removed once no pending change names it (undone, written, or the card closed).
+            downloads.Add(Path.GetFullPath(file));
+            kept = true;
+        }
+        catch (Exception e)
+        {
+            if (card == open) Show(InfoBarSeverity.Error, S.HandheldFailed(S.Error(e)));
+        }
+        finally
+        {
+            // Not used: refused, declined, or its card gone.
+            if (file is not null && !kept)
+            {
+                try
+                {
+                    File.Delete(file);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    App.Log(e);
+                }
+            }
+            fetching.Remove(package.Id);
+            Build();
+        }
+    }
+
+    Border ChangesBar(Button eject)
+    {
+        var bar = new Grid { ColumnSpacing = 12 };
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        string summary, space;
+        var write = Ui.Button(S.WriteChanges, () => _ = WriteAsync(), accent: true);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(write, "CardWrite");
+        if (editor is null || !Manageable)
+        {
+            summary = S.NoChanges;
+            space = S.SpaceFree(info?.FreeBytes ?? 0);
+            write.IsEnabled = false;
+        }
+        else
+        {
+            var (uninstall, install, update, system) = editor.Counts;
+            summary = editor.Any ? S.ChangesSummary(uninstall, install, update, system) : S.NoChanges;
+            var check = editor.Space();
+            space = !check.Fits ? S.SpaceShort(check.Missing) : check.Adding > 0 ? S.SpaceNeeded(check.Adding, check.Free) : S.SpaceFree(check.Free);
+            write.IsEnabled = running is null && card?.Session.Busy != true && !editor.Blocked && editor.Changed && check.Fits;
+        }
+        var text = Ui.Stack(2, Ui.Strong(summary), Ui.Secondary(space));
+        text.VerticalAlignment = VerticalAlignment.Center;
+        bar.Children.Add(text);
+        var buttons = Ui.Row(8, write, eject);
+        Grid.SetColumn(buttons, 1);
+        bar.Children.Add(buttons);
+        return Ui.Card(bar, 12);
+    }
+}

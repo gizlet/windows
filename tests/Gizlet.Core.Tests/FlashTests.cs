@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using System.Text;
 using Gizlet.Core.Flash;
 
 namespace Gizlet.Core.Tests;
@@ -109,6 +110,81 @@ public class FlashTests
         using var stream = new MemoryStream(image);
         Assert.Equal(expected, Assert.Throws<GizletException>(() => CardUpdate.Prepare(stream, disk)).Error);
         Assert.Equal(0, disk.Writes);
+    }
+
+    const string R36S = "Game Console R36S V30";
+    const string Max2 = "R36MAX2 (1024x768)";
+
+    /// <summary>A second sector listing <paramref name="models"/>, as Gizlet OS images carry it.</summary>
+    static byte[] ModelSector(params string[] models)
+    {
+        var sector = new byte[UpdateModels.Bytes];
+        Encoding.ASCII.GetBytes(string.Join('\n', [UpdateModels.Marker, .. models]) + "\n").CopyTo(sector, 0);
+        return sector;
+    }
+
+    [Fact]
+    public void ReadsAndChecksTheUpdateModels()
+    {
+        Assert.Equal([R36S, Max2], UpdateModels.Parse(ModelSector(R36S, Max2)));
+        Assert.Null(UpdateModels.Parse(new byte[512]));
+        Assert.Null(UpdateModels.Parse("GIZLET-UPDATE-MODELS-2\nX\n"u8));
+        var listed = ModelSector(R36S);
+        // An image without the list predates it and is not checked; a card with the same list came from such an image.
+        Assert.True(UpdateModels.Allows(new byte[512], ModelSector(Max2), null));
+        Assert.True(UpdateModels.Allows(listed, listed, null));
+        Assert.True(UpdateModels.Allows(listed, new byte[512], R36S));
+        Assert.False(UpdateModels.Allows(listed, new byte[512], Max2));
+        Assert.False(UpdateModels.Allows(listed, ModelSector(Max2), null));
+        Assert.False(UpdateModels.Allows(listed, new byte[512], "game console r36s v30"));
+        Assert.False(UpdateModels.Allows(listed, new byte[512], R36S + "\n" + Max2));
+    }
+
+    [Fact]
+    public void PicksOnlyTheImageForTheCardsBoard()
+    {
+        var both = new Dictionary<string, IReadOnlyList<string>?> { ["gameconsole/r36s"] = [R36S], ["gameconsole/r36max2"] = [Max2] };
+        Assert.Equal("gameconsole/r36max2", UpdateModels.Pick(both, Max2, null));
+        Assert.Equal("gameconsole/r36max2", UpdateModels.Pick(both, Max2, "gameconsole/r36s"));
+        Assert.Empty(UpdateModels.Choices(both, Max2));
+        // Only the R36S image downloaded: an R36MAX2 card gets nothing, never the other board's image.
+        var r36s = new Dictionary<string, IReadOnlyList<string>?> { ["gameconsole/r36s"] = [R36S] };
+        Assert.Null(UpdateModels.Pick(r36s, Max2, null));
+        Assert.Null(UpdateModels.Pick(r36s, Max2, "gameconsole/r36s"));
+        Assert.Empty(UpdateModels.Choices(r36s, Max2));
+        // A card that has not reported its model: only a board chosen for it.
+        Assert.Null(UpdateModels.Pick(both, null, null));
+        Assert.Equal(["gameconsole/r36max2", "gameconsole/r36s"], UpdateModels.Choices(both, null));
+        Assert.Equal("gameconsole/r36s", UpdateModels.Pick(both, null, "gameconsole/r36s"));
+        Assert.Null(UpdateModels.Pick(both, null, "gameconsole/other"));
+        // One image for both boards.
+        var one = new Dictionary<string, IReadOnlyList<string>?> { ["gameconsole/r36s"] = [R36S, Max2] };
+        Assert.Equal("gameconsole/r36s", UpdateModels.Pick(one, Max2, null));
+        // Images without a list cannot be matched: chosen, never guessed by name.
+        var old = new Dictionary<string, IReadOnlyList<string>?> { ["gameconsole/r36s"] = null, ["gameconsole/r36max2"] = [Max2] };
+        Assert.Null(UpdateModels.Pick(old, R36S, null));
+        Assert.Equal(["gameconsole/r36s"], UpdateModels.Choices(old, R36S));
+        Assert.Equal("gameconsole/r36s", UpdateModels.Pick(old, R36S, "gameconsole/r36s"));
+        Assert.Null(UpdateModels.Pick(old, R36S, "gameconsole/r36max2"));
+        Assert.Null(UpdateModels.Pick(new Dictionary<string, IReadOnlyList<string>?>(), R36S, null));
+    }
+
+    [Fact]
+    public void RefusesAnUpdateForAnotherBoardBeforeWriting()
+    {
+        var image = UpdateImage();
+        ModelSector(R36S).CopyTo(image, UpdateModels.Offset);
+        var disk = new MemoryDisk(5 << 20);
+        UpdateImage().CopyTo(disk.Data, 0);
+        using var stream = new MemoryStream(image);
+        Assert.Equal(GizletError.CardUpdateModel, Assert.Throws<GizletException>(() => CardUpdate.Prepare(stream, disk, Max2)).Error);
+        Assert.Equal(GizletError.CardUpdateModel, Assert.Throws<GizletException>(() => CardUpdate.Prepare(stream, disk, null)).Error);
+        Assert.Equal(0, disk.Writes);
+        var plan = CardUpdate.Prepare(stream, disk, R36S);
+        CardWriter.Write(plan, stream, disk);
+        Assert.True(disk.Data.AsSpan(UpdateModels.Offset, UpdateModels.Bytes).SequenceEqual(ModelSector(R36S)));
+        // Written from this list already: the same list on the card is enough, model or not.
+        CardUpdate.Prepare(stream, disk, null);
     }
 
     [Fact]

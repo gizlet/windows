@@ -12,14 +12,16 @@ namespace Gizlet.FlashHelper;
 /// volume, no system partition and not the image itself; the image is hashed from the open,
 /// write-locked file the write then reads. Progress goes to the Launcher's named pipe, one JSON
 /// line each; when the pipe goes away before writing starts, nothing is written. It never touches
-/// a filesystem, and it is compiled ahead of time into one executable, so everything it runs is
-/// covered by its signature.
+/// a filesystem itself, and it is compiled ahead of time into one executable, so everything it runs
+/// is covered by its signature. With <c>--card</c> it opens a card for the TF card page instead
+/// (<see cref="CardMode"/>), running only the pinned gizlet-card.
 /// </summary>
 static class Program
 {
     [STAThread]
     static int Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == Core.Card.CardHelperRequest.Argument) return CardMode.Run(args[1]);
         FlashRequest request;
         try
         {
@@ -137,61 +139,24 @@ sealed class Flasher(FlashRequest request, Reporter report)
 {
     public void Run(CancellationToken cancellationToken)
     {
-        report.Send(new FlashEvent { Stage = FlashStage.Checking });
-        var image = OpenImage();
-        using (image)
-        {
-            var disk = Identify(image.Name);
-            var checking = report.Progress(FlashStage.Checking);
-            CardPlan? erasePlan = null;
-            if (request.KeepData)
-                CardWriter.CheckImage(image, request.ImageSize, request.ImageSha256, disk.Size, checking, cancellationToken);
-            else
-                erasePlan = CardWriter.Prepare(image, request.ImageSize, request.ImageSha256, disk.Size, checking, cancellationToken);
-
-            // The checks again, as late as possible: the card may have been swapped while the image was hashed.
-            disk = Identify(image.Name);
-            cancellationToken.ThrowIfCancellationRequested();
-            using (var locked = LockedVolumes.Lock(disk.Volumes, TimeSpan.FromSeconds(10)))
-            using (var device = RawDisk.Open(request.Disk.DevicePath))
+        using var image = OpenImage();
+        ImageWrite.Run(request.Disk, image, request.ImageSize, request.ImageSha256, request.KeepData,
+            stage =>
             {
-                // The handle that writes is the one checked: the confirmed device, unchanged.
-                var facts = DiskEnumerator.Query(device.Handle) ?? throw new GizletException(GizletError.DiskChanged, "not a disk");
-                var confirmed = request.Disk;
-                if (facts.Number != confirmed.Number || facts.Size != confirmed.Size || facts.Bus != confirmed.Bus
-                    || facts.Vendor != confirmed.Vendor || facts.Product != confirmed.Product || facts.Serial != confirmed.Serial
-                    || device.Length != confirmed.Size)
-                {
-                    throw new GizletException(GizletError.DiskChanged, "another device");
-                }
-                if (facts.MediaChangeCount is null || facts.MediaChangeCount != confirmed.MediaChangeCount) throw new GizletException(GizletError.DiskChanged, "card taken out or put in");
-                // A reader plugged in again may count from scratch: its arrival time moves instead.
-                // Checked while the handle is open, so a later reconnect invalidates the handle itself.
-                if (confirmed.ArrivedAt is null || DiskEnumerator.ArrivalOf(confirmed.DevicePath) != confirmed.ArrivedAt) throw new GizletException(GizletError.DiskChanged, "reader plugged in again");
-                if (!facts.RemovableMedia) throw new GizletException(GizletError.DiskNotEligible, "fixed disk");
-                var lockedVolumes = disk.Volumes.Select(v => v.GuidPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                if (DiskEnumerator.VolumesOf(facts.Number).Any(v => !lockedVolumes.Contains(v.GuidPath))) throw new GizletException(GizletError.DiskChanged, "a volume appeared");
-                if (DiskEnumerator.HasSystemPartitions(device.Handle)) throw new GizletException(GizletError.DiskNotEligible, "holds an EFI, reserved or recovery partition");
-                var plan = erasePlan ?? CardUpdate.Prepare(image, device);
-                cancellationToken.ThrowIfCancellationRequested();
-                // From here a stop would leave a broken card: the write runs to its end.
-                CardWriter.Write(plan, image, device, report.Progress(FlashStage.Writing), CancellationToken.None);
-                CardWriter.Verify(plan, image, device, report.Progress(FlashStage.Verifying), CancellationToken.None);
-                try
-                {
-                    device.UpdateProperties();
-                }
-                catch (System.ComponentModel.Win32Exception)
-                {
-                }
-            }
-        }
+                if (stage == FlashStage.Checking) report.Send(new FlashEvent { Stage = stage });
+            },
+            report.Progress, cancellationToken);
     }
 
     /// <summary>The image, open so that nothing can change it until the write is done.</summary>
-    FileStream OpenImage()
+    FileStream OpenImage() => Images.Open(request.ImagePath, request.ImageSize);
+}
+
+static class Images
+{
+    /// <summary>A local image file, open and denying writes, of the size the Launcher named.</summary>
+    public static FileStream Open(string path, long size)
     {
-        var path = request.ImagePath;
         if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal)) throw new GizletException(GizletError.ImageBadLayout, "image path must be a local file");
         var info = new FileInfo(path);
         if (!info.Exists || info.Attributes.HasFlag(FileAttributes.ReparsePoint) || info.Attributes.HasFlag(FileAttributes.Directory))
@@ -199,21 +164,11 @@ sealed class Flasher(FlashRequest request, Reporter report)
             throw new GizletException(GizletError.ImageBadLayout, "image is not a regular file");
         }
         var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, FileOptions.SequentialScan);
-        if (stream.Length != request.ImageSize)
+        if (stream.Length != size)
         {
             stream.Dispose();
             throw new GizletException(GizletError.ImageBadChecksum, "image size changed");
         }
         return stream;
-    }
-
-    /// <summary>The disk the user confirmed, read again here; anything different is refused.</summary>
-    DiskInfo Identify(string imagePath)
-    {
-        var disks = DiskEnumerator.List([imagePath, AppContext.BaseDirectory]);
-        var disk = disks.FirstOrDefault(d => d.Number == request.Disk.Number);
-        if (disk is null || !DiskIdentity.Of(disk).SameAs(request.Disk)) throw new GizletException(GizletError.DiskChanged, $"disk {request.Disk.Number}");
-        if (DiskRules.Refusal(disk, request.ImageSize) is { } refusal) throw new GizletException(GizletError.DiskNotEligible, refusal);
-        return disk;
     }
 }

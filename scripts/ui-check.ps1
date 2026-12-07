@@ -1,10 +1,17 @@
 # Opens the installed Launcher's real window and walks its pages, as a user would, saving a
-# screenshot of each: Apps, Store, Flash a card, Logs, Settings and Controllers in English and light, then
+# screenshot of each: Apps, Store, TF card, Logs, Settings and Controllers in English and light, then
 # Apps again in Simplified Chinese and dark from a profile's settings, with Controllers showing a changed
 # mapping. The Apps page holds a Store install that follows the dev channel (the unlisted
-# gizlet/channels-test), shown with its DEV marker and its Update channel menu open. Fails when the
-# Launcher does not show a window or exits on its own. Uses its own GIZLET_PREFIX, so no user data is
-# touched.
+# gizlet/channels-test), shown with its DEV marker and its Update channel menu open. The TF card page
+# runs on in-memory demo cards (GIZLET_DEMO_CARDS=1) and the profile has Store favorites, two of them
+# with cached handheld packages: it is walked through choosing a card, managing it, a service's
+# confirmation, the changes, writing, the result, the same card again with its pending changes and a
+# second write, an older card, an interrupted one, the Files tab and
+# erasing a new card, in both runs; a file is copied in on the Files tab, with Eject held until it is
+# done and the free space read again; the erase view is built again with favorites off and on, an image
+# file is chosen in the real file dialog, and a write that fails gives the page back. Fails when the
+# Launcher does not show a window or exits on its own.
+# Uses its own GIZLET_PREFIX, so no user data is touched.
 #
 #   scripts/ui-check.ps1 -Launcher <Gizlet.Launcher.exe> -Output <folder for PNGs>
 param([Parameter(Mandatory)][string]$Launcher, [Parameter(Mandatory)][string]$Output)
@@ -30,10 +37,12 @@ if (Get-Process -Name 'Gizlet.Launcher' -ErrorAction SilentlyContinue) {
 
 function Open-Launcher {
     $env:GIZLET_PREFIX = $prefix
+    $env:GIZLET_DEMO_CARDS = '1'
     try {
         $process = Start-Process -FilePath $Launcher -PassThru
     } finally {
         $env:GIZLET_PREFIX = $savedPrefix
+        Remove-Item Env:GIZLET_DEMO_CARDS -ErrorAction SilentlyContinue
     }
     $started.Add($process.Id)
     for ($i = 0; $i -lt 120; $i++) {
@@ -49,6 +58,16 @@ function Open-Launcher {
 function Show-Log {
     $log = Join-Path $prefix 'device/launcher.log'
     if (Test-Path $log) { Write-Host '--- launcher.log'; Get-Content $log | Select-Object -Last 40 | Write-Host }
+}
+
+# Whether the Launcher is still running, and what Windows recorded if it ended.
+function Show-Exit($process) {
+    $process.Refresh()
+    if (-not $process.HasExited) { Write-Host "The Launcher is still running (window $((Get-Process -Id $process.Id -ErrorAction SilentlyContinue).MainWindowHandle))."; return }
+    Write-Host ("The Launcher exited with 0x{0:X8}." -f $process.ExitCode)
+    Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-20) } -ErrorAction SilentlyContinue |
+        Where-Object { $_.ProviderName -in 'Application Error', '.NET Runtime', 'Windows Error Reporting' -and $_.Message -match 'Gizlet' } |
+        Select-Object -First 3 | ForEach-Object { Write-Host "--- $($_.ProviderName) $($_.TimeCreated)"; Write-Host $_.Message }
 }
 
 # The window handle, read again from the running process: a cached Process object goes stale.
@@ -118,6 +137,226 @@ function Find-Element($process, [string]$id) {
     return $null
 }
 
+# The element with this automation ID, found in any of the Launcher's windows within a few seconds.
+function Wait-Element($process, [string]$id, [int]$seconds = 10) {
+    for ($i = 0; $i -lt $seconds * 2; $i++) {
+        $found = Find-Element $process $id
+        if ($found) { return $found }
+        Start-Sleep -Milliseconds 500
+    }
+    Snap-Screen "missing-$($id -replace '[^A-Za-z0-9-]', '_')"
+    $status = Find-Element $process 'CardStatus'
+    if ($status) { Write-Host "TF card message: $($status.Current.Name) $($status.Current.HelpText)" }
+    Show-Log
+    Show-Exit $process
+    throw "The Launcher has no $id"
+}
+
+# Clicks, selects or toggles the element with this automation ID, as the pattern it supports allows.
+function Use-Element($process, [string]$id, [double]$wait = 2) {
+    $element = Wait-Element $process $id
+    $found = $null
+    if ($element.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$found)) { $found.Invoke() }
+    elseif ($element.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$found)) { $found.Select() }
+    elseif ($element.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$found)) { $found.Toggle() }
+    else { throw "$id cannot be clicked, selected or toggled" }
+    Start-Sleep -Milliseconds ([int]($wait * 1000))
+}
+
+# Scrolls the TF card page to its end, where the changes and their buttons are, or to its top.
+function Scroll-CardPage($process, [double]$percent = 100) {
+    $scroll = Wait-Element $process 'CardScroll'
+    $pattern = $null
+    if ($scroll.TryGetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern, [ref]$pattern) -and $pattern.Current.VerticallyScrollable) {
+        $pattern.SetScrollPercent([Windows.Automation.ScrollPattern]::NoScroll, $percent)
+        Start-Sleep -Seconds 1
+    }
+}
+
+# Fails unless the element with this automation ID is enabled (or disabled) within a few seconds.
+function Assert-Enabled($process, [string]$id, [bool]$enabled = $true, [int]$seconds = 10) {
+    for ($i = 0; $i -lt $seconds * 2; $i++) {
+        if ((Wait-Element $process $id).Current.IsEnabled -eq $enabled) { return }
+        Start-Sleep -Milliseconds 500
+    }
+    Snap-Screen "state-$($id -replace '[^A-Za-z0-9-]', '_')"
+    Show-Log
+    throw "$id is not $(if ($enabled) { 'enabled' } else { 'disabled' })"
+}
+
+# Chooses a file in the open file dialog: its full path in File name (control 1148), then Enter. The
+# dialog is owned by the Launcher's window, so it is looked for anywhere under the desktop; when
+# automation cannot reach the box, the path is typed into it, as it has the focus when the dialog opens.
+function Pick-File($process, [string]$path, [string]$name = 'file-dialog', [double]$after = 2) {
+    $edit = New-Object Windows.Automation.AndCondition(
+        (New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id)),
+        (New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::AutomationIdProperty, '1148')),
+        (New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)))
+    $box = $null
+    for ($i = 0; $i -lt 20 -and -not $box; $i++) {
+        Start-Sleep -Milliseconds 500
+        $box = [Windows.Automation.AutomationElement]::RootElement.FindFirst([Windows.Automation.TreeScope]::Descendants, $edit)
+    }
+    $value = $null
+    if ($box -and $box.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$value)) {
+        $value.SetValue($path)
+        $box.SetFocus()
+    } else {
+        Write-Host 'The File name box was not found by automation; typing the path into the focused dialog.'
+        [Windows.Forms.SendKeys]::SendWait(($path -replace '[+^%~(){}\[\]]', '{$0}'))
+    }
+    Start-Sleep -Milliseconds 600
+    Snap-Screen "$name$script:suffix"
+    [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    Start-Sleep -Milliseconds ([int]($after * 1000))
+}
+
+# The TF card page, state by state, on the demo cards: a Gizlet OS card (4), one with an older system
+# (5), one whose last desktop write was cut short (6) and another card (7).
+function Walk-Card($process, [string]$suffix) {
+    $script:suffix = $suffix
+    Press $process '^3' 5
+    Use-Element $process 'Card:4'
+    Snap $process "3-card-pick$suffix"
+    Use-Element $process 'CardOpen' 4
+    Snap $process "3-card-manage$suffix"
+    Use-Element $process 'CardInstall:io.gizlet.live' 1
+    Use-Element $process 'CardUninstall:io.gizlet.hello' 1
+    Use-Element $process 'CardInstall:io.gizlet.share' 2
+    Snap $process "3-card-service$suffix"
+    Use-Element $process 'PrimaryButton' 2
+    Scroll-CardPage $process
+    Snap $process "3-card-changes$suffix"
+    Use-Element $process 'CardWrite' 0.8
+    Snap $process "3-card-writing$suffix"
+    $null = Wait-Element $process 'CardFinish' 40
+    Start-Sleep -Seconds 1
+    Snap $process "3-card-done$suffix"
+    Use-Element $process 'CardFinish' 2
+    # The same card again: what the handheld has not made yet is pending, and a second write in this window
+    # builds the writing view again.
+    Use-Element $process 'Card:4'
+    Use-Element $process 'CardOpen' 4
+    Scroll-CardPage $process
+    Snap $process "3-card-pending$suffix"
+    Use-Element $process 'CardUndo:io.gizlet.hello' 1
+    Scroll-CardPage $process
+    Use-Element $process 'CardWrite' 0.8
+    Snap $process "3-card-writing-again$suffix"
+    $null = Wait-Element $process 'CardFinish' 40
+    Use-Element $process 'CardFinish' 2
+    Use-Element $process 'Card:5'
+    Use-Element $process 'CardOpen' 4
+    Snap $process "3-card-old$suffix"
+    Use-Element $process 'CardEject' 3
+    Use-Element $process 'Card:6'
+    Use-Element $process 'CardOpen' 4
+    Snap $process "3-card-interrupted$suffix"
+    Use-Element $process 'CardEject' 3
+    Use-Element $process 'Card:4'
+    Use-Element $process 'CardOpen' 4
+    $appsFree = (Wait-Element $process 'CardFreeSpace').Current.Name
+    Use-Element $process 'CardFilesTab' 3
+    Snap $process "3-card-files$suffix"
+    # A file copied in: the card is held meanwhile (Eject waits for it), then its free space is read
+    # again, in the file browser and on the Apps tab.
+    $filesFree = (Wait-Element $process 'CardFilesFree').Current.Name
+    $video = Join-Path $prefix 'ui-check-video.mp4'
+    if (-not (Test-Path $video)) { $stream = [IO.File]::Create($video); $stream.SetLength(300MB); $stream.Dispose() }
+    # Opened from the keyboard, as the file dialog is modal: Add, then its first item, Add files.
+    $add = Wait-Element $process 'CardAddFiles'
+    [void][Gizlet.Win]::SetForegroundWindow((Window $process))
+    $add.SetFocus()
+    Start-Sleep -Milliseconds 400
+    [Windows.Forms.SendKeys]::SendWait(' ')
+    Start-Sleep -Seconds 1
+    $item = Find-Element $process 'CardAddFilesItem'
+    if ($item) { try { $item.SetFocus() } catch { Write-Host "Could not focus Add files: $_" } }
+    Start-Sleep -Milliseconds 400
+    [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    Pick-File $process $video 'file-dialog-add' 0.3
+    Assert-Enabled $process 'CardEject' $false 10
+    Snap $process "3-card-files-copying$suffix"
+    Assert-Enabled $process 'CardEject' $true 60
+    $now = (Wait-Element $process 'CardFilesFree').Current.Name
+    if ($now -eq $filesFree) { Snap-Screen 'files-free'; Show-Log; throw "The file browser still shows '$now' after a copy" }
+    Snap $process "3-card-files-added$suffix"
+    Use-Element $process 'CardAppsTab' 3
+    $now = (Wait-Element $process 'CardFreeSpace').Current.Name
+    if ($now -eq $appsFree) { Snap-Screen 'apps-free'; Show-Log; throw "The Apps tab still shows '$now' free after a copy" }
+    Use-Element $process 'CardEject' 3
+    Use-Element $process 'Card:7'
+    Use-Element $process 'CardErase' 2
+    Snap $process "3-card-new$suffix"
+    # The erase view built again, twice, with the same image controls: favorites off, then on.
+    Use-Element $process 'CardShipFavorites' 2
+    Snap $process "3-card-new-nofavorites$suffix"
+    Use-Element $process 'CardShipFavorites' 2
+    # No image downloaded: nothing to write until a file on this PC is chosen in the file dialog.
+    Assert-Enabled $process 'CardEraseWrite' $false
+    Scroll-CardPage $process 0
+    $image = Join-Path $prefix 'ui-check-card.img'
+    if (-not (Test-Path $image)) { [IO.File]::WriteAllBytes($image, [byte[]]::new(1MB)) }
+    # Pressed rather than invoked: the picker is modal, and an automation call would wait for it.
+    $browse = Wait-Element $process 'CardBrowse'
+    [void][Gizlet.Win]::SetForegroundWindow((Window $process))
+    $browse.SetFocus()
+    Start-Sleep -Milliseconds 400
+    [Windows.Forms.SendKeys]::SendWait(' ')
+    Pick-File $process $image
+    $chosen = (Wait-Element $process 'CardLocalImage').Current.Name
+    if ($chosen -ne 'ui-check-card.img') { Snap-Screen 'local-image'; throw "The chosen image shows as '$chosen'" }
+    Assert-Enabled $process 'CardEraseWrite'
+    Scroll-CardPage $process
+    Snap $process "3-card-new-local$suffix"
+    # Without favorites the helper's write mode runs, which finds no such reader on this PC: the write
+    # fails, says so, and the page is usable again.
+    Use-Element $process 'CardShipFavorites' 2
+    Use-Element $process 'CardEraseWrite' 1
+    # The message is at the top of the page.
+    Scroll-CardPage $process 0
+    $shown = $false
+    for ($i = 0; $i -lt 60 -and -not $shown; $i++) {
+        Start-Sleep -Milliseconds 500
+        $status = Find-Element $process 'CardStatus'
+        $shown = $status -and -not $status.Current.IsOffscreen -and $status.Current.BoundingRectangle.Height -gt 0
+    }
+    if (-not $shown) { Snap-Screen 'missing-card-status'; Show-Log; throw 'The failed write said nothing' }
+    Write-Host "TF card message: $($status.Current.Name) $($status.Current.HelpText)"
+    Assert-Enabled $process 'CardEraseWrite' $true 30
+    Assert-Enabled $process 'CardShipFavorites'
+    # The cards are listed again.
+    $null = Wait-Element $process 'Card:7'
+    Snap $process "3-card-new-failed$suffix"
+    Use-Element $process 'CardShipFavorites' 2
+}
+
+# A handheld package the Launcher checks as the handheld does: a manifest, an entry of $package.Bytes
+# bytes stored uncompressed (so the file is about that size), and CHECKSUMS covering both. Returns its
+# unpacked size.
+function New-HandheldPackage([string]$path, [hashtable]$package) {
+    Add-Type -AssemblyName System.IO.Compression
+    $manifest = [Text.Encoding]::UTF8.GetBytes('{"schema":2,"kind":"' + $package.Kind + '","id":"' + $package.Id + '","name":"' + $package.Name +
+        '","version":"' + $package.Version + '","runtime":1,"target":"aarch64-unknown-linux-gnu","tier":"lite","entry":"bin/main","color":"' + $package.Color + '"}')
+    $entry = [byte[]]::new($package.Bytes)
+    $sums = [Text.Encoding]::UTF8.GetBytes(
+        [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($manifest)).ToLowerInvariant() + "  manifest.json`n" +
+        [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($entry)).ToLowerInvariant() + "  bin/main`n")
+    $file = [IO.File]::Create($path)
+    try {
+        $zip = [IO.Compression.ZipArchive]::new($file, [IO.Compression.ZipArchiveMode]::Create)
+        foreach ($item in @(@('manifest.json', $manifest), @('bin/main', $entry), @('CHECKSUMS', $sums))) {
+            $stream = $zip.CreateEntry($item[0], [IO.Compression.CompressionLevel]::NoCompression).Open()
+            $stream.Write($item[1], 0, $item[1].Length)
+            $stream.Dispose()
+        }
+        $zip.Dispose()
+    } finally {
+        $file.Dispose()
+    }
+    return $manifest.Length + $entry.Length + $sums.Length
+}
+
 # Opens the seeded app's actions and their Update channel submenu, which reads the versions from the Store.
 function Show-ChannelMenu($process, [string]$name) {
     Invoke-Button $process 'AppActions:io.gizlet.channels-test' 2
@@ -144,6 +383,38 @@ try {
     '{"io.gizlet.channels-test":{"repo":"github.com/gizlet/channels-test","repository_id":1484299885,"tag":"v0.1.0-dev.18","channel":"dev"}}' |
         Set-Content -LiteralPath (Join-Path $prefix 'device/store/origins.json') -Encoding utf8
 
+    # A profile with Store favorites: Gizlet Live and the File Share service with their handheld packages
+    # downloaded, Pixel Garden that needs a full-tier handheld, and Bud Office not downloaded. Their
+    # repositories are not in the Store, so nothing replaces the seeded packages.
+    $profileId = 'a0b1c2d3e4f5'
+    $profileDir = Join-Path $prefix "profiles/$profileId"
+    New-Item -ItemType Directory -Force (Join-Path $profileDir 'apps') | Out-Null
+    ('{"id":"' + $profileId + '","name":"Default","created_at":"2026-01-01T00:00:00+00:00"}') | Set-Content -LiteralPath (Join-Path $profileDir 'profile.json') -Encoding utf8
+    ('{"current_profile":"' + $profileId + '"}') | Set-Content -LiteralPath (Join-Path $prefix 'device/settings.json') -Encoding utf8
+    $favorites = '"favorites":["io.gizlet.live","io.gizlet.share","io.gizlet.pixel-garden","io.gizlet.bud-office"],"store_favorites":{' +
+        '"io.gizlet.live":{"repo":"github.com/gizlet/ui-check-live","name":"Gizlet Live","kind":"app","category":"app","color":"#7A3FD1","handheld":true},' +
+        '"io.gizlet.share":{"repo":"github.com/gizlet/ui-check-share","name":"File Share","names":{"zh-CN":"文件快传"},"kind":"service","color":"#16865F","handheld":true},' +
+        '"io.gizlet.pixel-garden":{"repo":"github.com/gizlet/ui-check-pixel","name":"Pixel Garden","kind":"app","category":"game","color":"#5BBF6A","handheld":true,"full_only":true},' +
+        '"io.gizlet.bud-office":{"repo":"github.com/gizlet/ui-check-bud","name":"Bud Office","names":{"zh-CN":"牛马办公室"},"kind":"app","category":"game","color":"#C78B2C","handheld":true}}'
+    ('{"language":"en","theme":"light",' + $favorites + '}') | Set-Content -LiteralPath (Join-Path $profileDir 'settings.json') -Encoding utf8
+    foreach ($package in @(
+        @{ Id = 'io.gizlet.live'; Version = '0.9.1'; Kind = 'app'; Bytes = 41200000; Repo = 'github.com/gizlet/ui-check-live'; Name = 'Gizlet Live'; Color = '#7A3FD1' },
+        @{ Id = 'io.gizlet.share'; Version = '1.0.3'; Kind = 'service'; Bytes = 12700000; Repo = 'github.com/gizlet/ui-check-share'; Name = 'File Share'; Color = '#16865F' })) {
+        $folder = Join-Path $prefix "device/store/handheld/$($package.Id)"
+        New-Item -ItemType Directory -Force $folder | Out-Null
+        $file = "$($package.Id)-$($package.Version)-aarch64-unknown-linux-gnu-lite.gzl"
+        $path = Join-Path $folder $file
+        $unpacked = New-HandheldPackage $path $package
+        # The record says what the file is, as the Launcher's own download records it: each package is
+        # read again before it is written to a card, and a service is confirmed by its SHA-256.
+        $size = (Get-Item -LiteralPath $path).Length
+        $sha = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+        ('{"id":"' + $package.Id + '","version":"' + $package.Version + '","kind":"' + $package.Kind + '","size":' + $size +
+            ',"sha256":"' + $sha + '","repo":"' + $package.Repo + '","repository_id":1,"channel":"stable","file":"' + $file +
+            '","target":"aarch64-unknown-linux-gnu","tier":"lite","unpacked_bytes":' + $unpacked + ',"name":"' + $package.Name +
+            '","color":"' + $package.Color + '","downloaded":"2026-12-06T00:00:00Z"}') | Set-Content -LiteralPath (Join-Path $folder "$file.json") -Encoding utf8
+    }
+
     $running = Open-Launcher
     Snap $running '1-apps'
     Show-ChannelMenu $running '1-apps-channel'
@@ -155,7 +426,7 @@ try {
     if (-not [Gizlet.Win]::MoveWindow($storeWindow, $storeRect.Left, $storeRect.Top, 720, $storeHeight, $true)) { throw 'Cannot narrow the Store window' }
     Snap $running '2-store-narrow'
     if (-not [Gizlet.Win]::MoveWindow($storeWindow, $storeRect.Left, $storeRect.Top, ($storeRect.Right - $storeRect.Left), $storeHeight, $true)) { throw 'Cannot restore the Store window' }
-    Press $running '^3' 6; Snap $running '3-flash'
+    Walk-Card $running ''
     Press $running '^4' 4; Snap $running '4-logs'
     Press $running '^5' 4; Snap $running 'updates'
     $log = Join-Path $prefix 'device/launcher.log'
@@ -170,13 +441,14 @@ try {
     # The same profile, now in Simplified Chinese and dark, with K moved from A to B and a larger left dead zone.
     $profile = Get-ChildItem (Join-Path $prefix 'profiles') -Directory | Where-Object { $_.Name -notlike '.*' } | Select-Object -First 1
     if (-not $profile) { throw 'The first start made no profile' }
-    '{"language":"zh-CN","theme":"dark","favorites":[],"recent":[]}' | Set-Content -LiteralPath (Join-Path $profile.FullName 'settings.json') -Encoding utf8
+    ('{"language":"zh-CN","theme":"dark","recent":[],' + $favorites + '}') | Set-Content -LiteralPath (Join-Path $profile.FullName 'settings.json') -Encoding utf8
     '{"version":1,"keyboard":{"a":["Space","Enter"],"b":["Backspace","KeyJ","KeyK"]},"sticks":{"left":{"deadzone":0.5}}}' |
         Set-Content -LiteralPath (Join-Path $profile.FullName 'input.json') -Encoding utf8
     $running = Open-Launcher
     Snap $running '6-apps-zh-dark'
     Show-ChannelMenu $running '6-apps-channel-zh-dark'
     Press $running '^2' 10; Snap $running '7-store-zh-dark'
+    Walk-Card $running '-zh-dark'
     Press $running '^4' 4; Snap $running '8-logs-zh-dark'
     Press $running '^5' 4; Snap $running 'updates-zh-dark'
     Press $running '^,' 4; Invoke-Button $running 'OpenControllers'; Snap $running 'controllers-zh-dark'

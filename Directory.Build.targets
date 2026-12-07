@@ -11,4 +11,22 @@
     <DownloadFile Condition="!Exists('$(GizletGameHost)')" SourceUrl="https://github.com/gizlet/skill/releases/download/hosted-input-v0.2.0/gizlet-game-host.exe" DestinationFolder="$(GizletGameHostDir)" DestinationFileName="gizlet-game-host.exe" Retries="3" />
     <VerifyFileHash File="$(GizletGameHost)" Algorithm="SHA256" Hash="0A3F808A59F7099A8FB6CE12EB5818A7145BFE6DC99D232735FE2A5D072EB9BF" />
   </Target>
+
+  <!-- gizlet-card.exe (pinned in Directory.Build.props) beside the Launcher, where the elevated helper
+       runs it only when its SHA-256 is the pinned one, and beside the Core tests, which drive it. -->
+  <PropertyGroup Condition="'$(OS)' == 'Windows_NT' And ('$(MSBuildProjectName)' == 'Gizlet.Launcher' Or '$(MSBuildProjectName)' == 'Gizlet.Core.Tests')">
+    <GizletCardDir>$(MSBuildProjectDirectory)\$(BaseIntermediateOutputPath)card-tool-$(GizletCardVersion)</GizletCardDir>
+    <GizletCard>$(GizletCardDir)\gizlet-card.exe</GizletCard>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(GizletCard)' != ''">
+    <Content Include="$(GizletCard)" Link="gizlet-card.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- GPL-2.0: its licence and where its source is, beside it. -->
+    <Content Include="$(MSBuildThisFileDirectory)licenses\gizlet-card-LICENSE.txt" Link="gizlet-card-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="$(MSBuildThisFileDirectory)licenses\gizlet-card-NOTICE.txt" Link="gizlet-card-NOTICE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="FetchGizletCard" BeforeTargets="PrepareForBuild" Condition="'$(GizletCard)' != ''">
+    <MakeDir Directories="$(GizletCardDir)" />
+    <DownloadFile Condition="!Exists('$(GizletCard)')" SourceUrl="$(GizletCardUrl)" DestinationFolder="$(GizletCardDir)" DestinationFileName="gizlet-card.exe" Retries="3" />
+    <VerifyFileHash File="$(GizletCard)" Algorithm="SHA256" Hash="$(GizletCardSha256)" />
+  </Target>
 </Project>

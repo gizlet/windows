@@ -1,0 +1,311 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Gizlet.Core.Library;
+
+namespace Gizlet.Core.Card;
+
+/// <summary>A gizlet-card error: one of the codes below, with its message.</summary>
+public sealed class CardToolException(string code, string message, Exception? inner = null) : Exception(message, inner)
+{
+    public const string Forbidden = "forbidden";
+    public const string NotFound = "not_found";
+    public const string Exists = "exists";
+    public const string NoSpace = "no_space";
+    public const string Interrupted = "interrupted";
+    public const string FsErrors = "fs_errors";
+    public const string Unsupported = "unsupported";
+    public const string Checksum = "checksum";
+    public const string Invalid = "invalid";
+    public const string Io = "io";
+    /// <summary>The helper's own: the card was taken out, put back or swapped while open.</summary>
+    public const string DiskChanged = "disk_changed";
+    /// <summary>The helper's own: it stopped, or the connection to it ended.</summary>
+    public const string Closed = "closed";
+    /// <summary>The helper's own: a card write failed; <see cref="Gizlet"/> says why.</summary>
+    public const string Write = "write";
+    /// <summary>The helper's own: Windows could not eject the card (a volume in use, or the reader refused).</summary>
+    public const string NotEjected = "not_ejected";
+
+    public string Code { get; } = code;
+    /// <summary>For <see cref="NoSpace"/>: the bytes needed and free.</summary>
+    public long? Needed { get; init; }
+    public long? Free { get; init; }
+    /// <summary>For <see cref="Write"/>: the card writer's error.</summary>
+    public GizletError? Gizlet { get; init; }
+
+    internal static CardToolException From(JsonNode? error)
+    {
+        var code = Nodes.Text(error?["code"]) ?? Io;
+        var message = Nodes.Text(error?["message"]) ?? code;
+        GizletError? gizlet = Enum.TryParse<GizletError>(Nodes.Text(error?["gizlet"]), out var parsed) ? parsed : null;
+        return new CardToolException(code, message) { Needed = Nodes.Number(error?["needed"]), Free = Nodes.Number(error?["free"]), Gizlet = gizlet };
+    }
+
+}
+
+/// <summary>Values read from JSON lines as gizlet-card writes them.</summary>
+public static class Nodes
+{
+    public static string? Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+
+    public static long? Number(JsonNode? node) => node is JsonValue value && value.TryGetValue<long>(out var number) ? number
+        : node is JsonValue d && d.TryGetValue<double>(out var real) && real >= 0 && real <= long.MaxValue && real == Math.Floor(real) ? (long)real : null;
+
+    public static bool Bool(JsonNode? node) => node is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
+}
+
+/// <summary>A request's progress: bytes or items done of the total, and the file at hand.</summary>
+public readonly record struct CardProgress(long Done, long Total, string? Name);
+
+/// <summary><c>open</c>: the data filesystem's state. <c>interrupted</c> and <c>errors</c> are read-only.</summary>
+public sealed record CardOpenState(string State, bool Writable, long FreeBytes, string? Uuid)
+{
+    public const string Clean = "clean";
+    public const string Recovered = "recovered";
+    public const string Interrupted = "interrupted";
+    public const string Errors = "errors";
+
+    internal static CardOpenState Parse(JsonNode? node) => new(
+        Nodes.Text(node?["state"]) ?? Errors,
+        node?["writable"] is JsonValue w && w.TryGetValue<bool>(out var writable) && writable,
+        Nodes.Number(node?["free_bytes"]) ?? 0,
+        Nodes.Text(node?["uuid"]));
+}
+
+/// <summary><c>check</c> and <c>close</c>: whether the filesystem checked clean.</summary>
+public sealed record CardCheck(bool Ok, IReadOnlyList<string> Problems)
+{
+    internal static CardCheck Parse(JsonNode? node) => new(
+        node?["ok"] is JsonValue v && v.TryGetValue<bool>(out var ok) && ok,
+        node?["problems"] is JsonArray problems ? problems.Select(p => Nodes.Text(p) ?? "").Where(p => p.Length > 0).ToList() : []);
+}
+
+/// <summary>An app or service installed on the card, from its <c>manifest.json</c>.</summary>
+public sealed record CardPackage
+{
+    public required string Kind { get; init; }
+    public required string Id { get; init; }
+    public required string Name { get; init; }
+    public IReadOnlyDictionary<string, string> Names { get; init; } = new Dictionary<string, string>();
+    public required string Version { get; init; }
+    public string? Category { get; init; }
+    public string? Color { get; init; }
+    public string? Target { get; init; }
+    public string? Tier { get; init; }
+
+    public bool IsService => Kind == "service";
+    public string NameIn(string language) => Names.TryGetValue(language, out var name) ? name : Name;
+}
+
+/// <summary>The handheld's <c>device/info.json</c>, rewritten at every boot.</summary>
+public sealed record DeviceInfo
+{
+    public string? Model { get; init; }
+    public IReadOnlyList<string> Targets { get; init; } = [];
+    public string? Tier { get; init; }
+    /// <summary>The read-only base image's release tag.</summary>
+    public string? Base { get; init; }
+    public string? Launcher { get; init; }
+    public string? Runtime { get; init; }
+    public string? SystemChannel { get; init; }
+    /// <summary>The highest <c>plan.json</c> schema it applies.</summary>
+    public int Inbox { get; init; }
+}
+
+/// <summary>One change's outcome in the handheld's <c>results.json</c>.</summary>
+public sealed record CardResult(string Op, string? Id, string? Version, string? Tag, string Status, string? Code, string? Message)
+{
+    public const string Done = "done";
+    public const string Rejected = "rejected";
+    public const string Deferred = "deferred";
+}
+
+/// <summary>The handheld's <c>results.json</c>: how it applied the latest plan.</summary>
+public sealed record CardResults(string? Plan, string? From, DateTimeOffset? Started, DateTimeOffset? Finished, IReadOnlyList<CardResult> Results)
+{
+    public int DoneCount => Results.Count(r => r.Status == CardResult.Done);
+    public int RejectedCount => Results.Count(r => r.Status == CardResult.Rejected);
+    public int DeferredCount => Results.Count(r => r.Status == CardResult.Deferred);
+
+    public static CardResults? Parse(JsonNode? node)
+    {
+        if (node is not JsonObject root) return null;
+        var results = new List<CardResult>();
+        if (root["results"] is JsonArray items)
+        {
+            foreach (var item in items.OfType<JsonObject>())
+            {
+                if (Nodes.Text(item["op"]) is not { } op || Nodes.Text(item["status"]) is not { } status) continue;
+                results.Add(new CardResult(op, Nodes.Text(item["id"]), Nodes.Text(item["version"]), Nodes.Text(item["tag"]),
+                    status, Nodes.Text(item["code"]), Nodes.Text(item["message"])));
+            }
+        }
+        return new CardResults(Nodes.Text(root["plan"]), Nodes.Text(root["from"]),
+            Time(root["started"]), Time(root["finished"]), results);
+    }
+
+    static DateTimeOffset? Time(JsonNode? node) =>
+        Nodes.Text(node) is { } text && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var when) ? when : null;
+}
+
+public sealed record InboxEntry(string Name, long Bytes);
+
+/// <summary>A profile on the card: <c>profiles/&lt;id&gt;/</c>, named in its <c>profile.ini</c>.</summary>
+public sealed record CardProfile(string Id, string Name)
+{
+    /// <summary>The card path of its home folder, or of <paramref name="parts"/> below it.</summary>
+    public string Home(params IEnumerable<string> parts) => CardPaths.Home(Id, parts);
+}
+
+/// <summary><c>info</c>: what is on the card, read from its data partition.</summary>
+public sealed record CardInfo
+{
+    public long FreeBytes { get; init; }
+    public IReadOnlyList<CardPackage> Packages { get; init; } = [];
+    public IReadOnlyDictionary<string, AppOrigin> Origins { get; init; } = new Dictionary<string, AppOrigin>();
+    public DeviceInfo? Device { get; init; }
+    /// <summary>The pending <c>plan.json</c>, as read.</summary>
+    public InboxPlan? Plan { get; init; }
+    /// <summary>
+    /// A <c>plan.json</c> this version cannot read whole: another schema, or changes it does not know.
+    /// Writing would drop them, so the card's apps are not changed until the handheld has made them.
+    /// </summary>
+    public bool PlanUnreadable { get; init; }
+    public CardResults? Results { get; init; }
+    /// <summary>Every entry of <c>device/inbox/</c>, <c>plan.json</c> and <c>results.json</c> included.</summary>
+    public IReadOnlyList<InboxEntry> Inbox { get; init; } = [];
+    public IReadOnlyList<CardProfile> Profiles { get; init; } = [];
+
+    /// <summary>The inbox's packages and system folders: everything but the plan and the results.</summary>
+    public IEnumerable<InboxEntry> Staged => Inbox.Where(e => e.Name is not ("plan.json" or "plan.json.new" or "results.json"));
+
+    public static CardInfo Parse(JsonNode? node)
+    {
+        var packages = new List<CardPackage>();
+        if (node?["packages"] is JsonArray list)
+        {
+            foreach (var item in list.OfType<JsonObject>())
+            {
+                if (Package(item) is { } package) packages.Add(package);
+            }
+        }
+        var origins = new Dictionary<string, AppOrigin>(StringComparer.Ordinal);
+        if (node?["origins"] is JsonObject originsNode)
+        {
+            foreach (var (id, value) in originsNode)
+            {
+                if (value is not JsonObject || !Gizlet.Core.Packages.PackageManifest.IsValidId(id)) continue;
+                try
+                {
+                    if (value.Deserialize<AppOrigin>(JsonFile.Options) is { Repo.Length: > 0 } origin) origins[id] = origin;
+                }
+                catch (JsonException)
+                {
+                }
+            }
+        }
+        var inbox = new List<InboxEntry>();
+        if (node?["inbox"] is JsonArray entries)
+        {
+            foreach (var entry in entries.OfType<JsonObject>())
+            {
+                if (Nodes.Text(entry["name"]) is { Length: > 0 } name) inbox.Add(new InboxEntry(name, Nodes.Number(entry["bytes"]) ?? 0));
+            }
+        }
+        var profiles = new List<CardProfile>();
+        if (node?["profiles"] is JsonArray profileList)
+        {
+            foreach (var profile in profileList.OfType<JsonObject>())
+            {
+                if (Nodes.Text(profile["id"]) is { Length: > 0 } id && CardPaths.IsProfileId(id))
+                    profiles.Add(new CardProfile(id, Nodes.Text(profile["name"]) is { Length: > 0 } name ? name : id));
+            }
+        }
+        return new CardInfo
+        {
+            FreeBytes = Nodes.Number(node?["free_bytes"]) ?? 0,
+            Packages = packages.OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase).ToList(),
+            Origins = origins,
+            Device = ParseDevice(node?["info"] as JsonObject),
+            Plan = node?["plan"] is JsonObject plan ? InboxPlan.Parse(plan) : null,
+            PlanUnreadable = node?["plan"] is JsonObject unread && InboxPlan.Parse(unread) is not { Unreadable: 0 },
+            Results = CardResults.Parse(node?["results"]),
+            Inbox = inbox,
+            Profiles = profiles,
+        };
+    }
+
+    static CardPackage? Package(JsonObject item)
+    {
+        var manifest = item["manifest"] as JsonObject;
+        var id = Nodes.Text(item["id"]) ?? Nodes.Text(manifest?["id"]);
+        if (id is null || !Gizlet.Core.Packages.PackageManifest.IsValidId(id)) return null;
+        var names = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (manifest?["names"] is JsonObject languages)
+        {
+            foreach (var (language, value) in languages)
+            {
+                if (Nodes.Text(value) is { Length: > 0 } text) names[language] = text;
+            }
+        }
+        var kind = Nodes.Text(item["kind"]) ?? Nodes.Text(manifest?["kind"]) ?? "app";
+        return new CardPackage
+        {
+            Kind = kind == "service" ? "service" : "app",
+            Id = id,
+            Name = Nodes.Text(manifest?["name"]) is { Length: > 0 } name ? name : id,
+            Names = names,
+            Version = Nodes.Text(manifest?["version"]) ?? "?",
+            Category = Nodes.Text(manifest?["category"]),
+            Color = Nodes.Text(manifest?["color"]),
+            Target = Nodes.Text(manifest?["target"]),
+            Tier = Nodes.Text(manifest?["tier"]),
+        };
+    }
+
+    static DeviceInfo? ParseDevice(JsonObject? info)
+    {
+        if (info is null) return null;
+        return new DeviceInfo
+        {
+            Model = Nodes.Text(info["model"]),
+            Targets = info["targets"] is JsonArray targets ? targets.Select(Nodes.Text).OfType<string>().ToList() : [],
+            Tier = Nodes.Text(info["tier"]),
+            Base = Nodes.Text(info["base"]),
+            Launcher = Nodes.Text(info["launcher"]),
+            Runtime = Nodes.Text(info["runtime"]),
+            SystemChannel = Nodes.Text(info["system_channel"]),
+            Inbox = (int)(Nodes.Number(info["inbox"]) ?? 0),
+        };
+    }
+}
+
+/// <summary><c>ls</c>: one entry of a home folder.</summary>
+public sealed record CardEntry(string Name, bool IsDirectory, long Bytes, DateTimeOffset Modified);
+
+/// <summary><c>get</c> and <c>put</c>: what was copied, and what was left out.</summary>
+public sealed record CardCopy(long Files, long Bytes, IReadOnlyList<CardSkip> Skipped);
+
+/// <summary>A file a copy left out: a <c>link</c>, a <c>special</c> file, a name <c>too_long</c>, or a <c>system</c> file.</summary>
+public sealed record CardSkip(string Path, string Reason);
+
+/// <summary>Paths on the card that the file commands accept: a profile's home folder and below.</summary>
+public static class CardPaths
+{
+    public static bool IsProfileId(string id) => id.Length is > 0 and <= 64 && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
+
+    /// <summary><c>profiles/&lt;id&gt;/home[/part...]</c>.</summary>
+    public static string Home(string profileId, IEnumerable<string> parts)
+    {
+        if (!IsProfileId(profileId)) throw new ArgumentException($"Not a profile id: {profileId}", nameof(profileId));
+        var path = $"profiles/{profileId}/home";
+        foreach (var part in parts)
+        {
+            if (part.Length == 0 || part is "." or ".." || part.Contains('/', StringComparison.Ordinal) || part.Contains('\0', StringComparison.Ordinal))
+                throw new ArgumentException($"Not a name: {part}", nameof(parts));
+            path += "/" + part;
+        }
+        return path;
+    }
+}

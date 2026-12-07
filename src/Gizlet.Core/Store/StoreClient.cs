@@ -52,14 +52,19 @@ public sealed class StoreClient
     /// </summary>
     const string ListChannel = "channel=dev";
 
+    /// <summary>
+    /// The whole catalogue, apps, games and services alike, not only what this PC runs: the Store
+    /// page marks those without a package for this PC Handheld (<see cref="Runs"/>), and any can be
+    /// starred to write it to a handheld's card.
+    /// </summary>
     public async Task<StoreFeatured> FeaturedAsync(CancellationToken cancellationToken = default)
     {
-        var featured = await GetAsync<StoreFeatured>($"v1/featured?kind=app&{ListChannel}", cancellationToken).ConfigureAwait(false);
+        var featured = await GetAsync<StoreFeatured>($"v1/featured?{ListChannel}", cancellationToken).ConfigureAwait(false);
         return featured with
         {
-            Hero = featured.Hero.Where(Runs).Select(Rewrite).ToList(),
+            Hero = featured.Hero.Select(Rewrite).ToList(),
             Sections = featured.Sections
-                .Select(s => s with { Gizlets = s.Gizlets.Where(Runs).Select(Rewrite).ToList() })
+                .Select(s => s with { Gizlets = s.Gizlets.Select(Rewrite).ToList() })
                 .Where(s => s.Gizlets.Count > 0)
                 .ToList(),
         };
@@ -67,19 +72,43 @@ public sealed class StoreClient
 
     public async Task<StoreSearch> SearchAsync(string query, string? cursor = null, int limit = 24, CancellationToken cancellationToken = default)
     {
-        // Filtered here rather than by the server, which takes one target: this PC runs several
-        // (msvc, gnullvm and gnu builds; on Arm64, x64 ones too).
-        var path = $"v1/gizlets?kind=app&q={Uri.EscapeDataString(query.Trim())}&limit={limit}&{ListChannel}";
+        var path = $"v1/gizlets?q={Uri.EscapeDataString(query.Trim())}&limit={limit}&{ListChannel}";
         if (cursor is not null) path += $"&cursor={Uri.EscapeDataString(cursor)}";
         var search = await GetAsync<StoreSearch>(path, cancellationToken).ConfigureAwait(false);
-        return search with { Gizlets = search.Gizlets.Where(Runs).Select(Rewrite).ToList() };
+        return search with { Gizlets = search.Gizlets.Select(Rewrite).ToList() };
     }
 
     public async Task<StoreGizlet> GizletAsync(string repo, CancellationToken cancellationToken = default) =>
         Rewrite(await GetAsync<StoreGizlet>($"v1/gizlets/{RepoPath(repo)}", cancellationToken).ConfigureAwait(false));
 
-    /// <summary>Whether the gizlet has a package for this machine.</summary>
+    /// <summary>Whether the gizlet has a package for this machine. Services never run on a PC.</summary>
     public bool Runs(StoreGizlet gizlet) => gizlet.Kind == "app" && gizlet.Targets.Any(target.Runs);
+
+    /// <summary>
+    /// The handheld package of a gizlet on <paramref name="channel"/>, for an R36 card: the
+    /// <c>aarch64-unknown-linux-gnu</c> one, else the static <c>-musl</c> one, of the lite tier. Apps
+    /// and services alike.
+    /// </summary>
+    public async Task<StoreInstall> HandheldInstallAsync(string repo, ReleaseChannel channel, CancellationToken cancellationToken = default)
+    {
+        GizletException? missing = null;
+        foreach (var triple in new[] { "aarch64-unknown-linux-gnu", "aarch64-unknown-linux-musl" })
+        {
+            try
+            {
+                var install = await GetAsync<StoreInstall>(
+                    $"v1/gizlets/{RepoPath(repo)}/install?target={triple}&tier=lite&channel={channel.Name()}", cancellationToken).ConfigureAwait(false);
+                if (install.Package is not { Url: not null, Sha256: not null, Size: not null } package) throw new GizletException(GizletError.StoreNotReady, repo);
+                if (install.Kind is not ("app" or "service")) throw new GizletException(GizletError.PackageBadManifest, install.Kind);
+                return install with { Package = Rewrite(package) };
+            }
+            catch (GizletException e) when (e.Error == GizletError.StoreNoPackage)
+            {
+                missing = e;
+            }
+        }
+        throw missing ?? new GizletException(GizletError.StoreNoPackage, repo);
+    }
 
     /// <summary>
     /// The package to install from <paramref name="channel"/>: the best target the gizlet has for
@@ -101,7 +130,11 @@ public sealed class StoreClient
     /// channel. On stable, an installed development release gets the stable release as an update,
     /// marked <see cref="StoreUpdate.Downgrade"/> when that is older, and stays current while there is none.
     /// </summary>
-    public async Task<IReadOnlyList<StoreUpdate>> UpdatesAsync(IEnumerable<(StoreInstalled App, string Target)> installed, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<StoreUpdate>> UpdatesAsync(IEnumerable<(StoreInstalled App, string Target)> installed, CancellationToken cancellationToken = default) =>
+        await UpdatesAsync(installed, Tier, cancellationToken).ConfigureAwait(false);
+
+    /// <summary>The same, for a device of <paramref name="tier"/>, such as a handheld's card.</summary>
+    public async Task<IReadOnlyList<StoreUpdate>> UpdatesAsync(IEnumerable<(StoreInstalled App, string Target)> installed, string tier, CancellationToken cancellationToken = default)
     {
         var requestUri = new Uri(api, "v1/updates");
         EnsureAllowed(requestUri);
@@ -113,7 +146,7 @@ public sealed class StoreClient
                 var body = new
                 {
                     target = group.Key,
-                    tier = Tier,
+                    tier,
                     installed = chunk.Select(a => new { repo = a.Repo, repository_id = a.RepositoryId, id = a.Id, version = a.Version, channel = a.Channel.Name() }),
                 };
                 using var response = await http.PostAsJsonAsync(requestUri, body, JsonFile.Options, cancellationToken).ConfigureAwait(false);
