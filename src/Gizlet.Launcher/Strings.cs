@@ -652,7 +652,7 @@ static class S
                 $"それまでに完了したものはカードに残っています：{string.Join("、", done)}。", $"在它之前完成的已保留在卡上：{string.Join("，", done)}。");
         var rest = listed
             ? T(" What was not made is still listed; write changes to try again.", "没完成的更改仍列在下面，可以再次写入。", "完了していない変更は一覧に残っているので、もう一度書き込めます。", "沒完成的更改仍列在下面，可以再次寫入。")
-            : T(" Open the card again to write the rest.", "重新打开这张卡，再写入其余的更改。", "残りを書き込むには、カードをもう一度開いてください。", "重新開啟這張卡，再寫入其餘的更改。");
+            : T(" Open the card to add the rest.", "打开这张卡，再添加其余的应用。", "残りはカードを開いて追加してください。", "開啟這張卡，再新增其餘的應用。");
         return T($"Writing stopped at “{what}”: {why}.", $"写到「{what}」时停止了：{why}。", $"「{what}」で書き込みが止まりました：{why}。", $"寫到「{what}」時停止了：{why}。") + made + rest;
     }
     public static string StepCheckAgain => T("Check again", "再检查一遍", "もう一度確認", "再檢查一遍");
@@ -761,6 +761,7 @@ static class S
             _ => c.Message,
         },
         OperationCanceledException { Message: { Length: > 0 } message } when message != new OperationCanceledException().Message => message,
+        OperationCanceledException and not TaskCanceledException => T("it was stopped", "已停止", "停止しました", "已停止"),
         _ => Error(e),
     };
 
