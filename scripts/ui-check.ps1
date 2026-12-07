@@ -320,6 +320,32 @@ function Walk-Card($process, [string]$suffix) {
     Use-Element $process 'CardShipFavorites' 2
 }
 
+# A handheld package the Launcher checks as the handheld does: a manifest, an entry of $package.Bytes
+# bytes stored uncompressed (so the file is about that size), and CHECKSUMS covering both. Returns its
+# unpacked size.
+function New-HandheldPackage([string]$path, [hashtable]$package) {
+    Add-Type -AssemblyName System.IO.Compression
+    $manifest = [Text.Encoding]::UTF8.GetBytes('{"schema":2,"kind":"' + $package.Kind + '","id":"' + $package.Id + '","name":"' + $package.Name +
+        '","version":"' + $package.Version + '","runtime":1,"target":"aarch64-unknown-linux-gnu","tier":"lite","entry":"bin/main","color":"' + $package.Color + '"}')
+    $entry = [byte[]]::new($package.Bytes)
+    $sums = [Text.Encoding]::UTF8.GetBytes(
+        [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($manifest)).ToLowerInvariant() + "  manifest.json`n" +
+        [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($entry)).ToLowerInvariant() + "  bin/main`n")
+    $file = [IO.File]::Create($path)
+    try {
+        $zip = [IO.Compression.ZipArchive]::new($file, [IO.Compression.ZipArchiveMode]::Create)
+        foreach ($item in @(@('manifest.json', $manifest), @('bin/main', $entry), @('CHECKSUMS', $sums))) {
+            $stream = $zip.CreateEntry($item[0], [IO.Compression.CompressionLevel]::NoCompression).Open()
+            $stream.Write($item[1], 0, $item[1].Length)
+            $stream.Dispose()
+        }
+        $zip.Dispose()
+    } finally {
+        $file.Dispose()
+    }
+    return $manifest.Length + $entry.Length + $sums.Length
+}
+
 # Opens the seeded app's actions and their Update channel submenu, which reads the versions from the Store.
 function Show-ChannelMenu($process, [string]$name) {
     Invoke-Button $process 'AppActions:io.gizlet.channels-test' 2
@@ -366,10 +392,15 @@ try {
         $folder = Join-Path $prefix "device/store/handheld/$($package.Id)"
         New-Item -ItemType Directory -Force $folder | Out-Null
         $file = "$($package.Id)-$($package.Version)-aarch64-unknown-linux-gnu-lite.gzl"
-        $stream = [IO.File]::Create((Join-Path $folder $file)); $stream.SetLength($package.Bytes); $stream.Dispose()
-        ('{"id":"' + $package.Id + '","version":"' + $package.Version + '","kind":"' + $package.Kind + '","size":' + $package.Bytes +
-            ',"sha256":"' + ('ab' * 32) + '","repo":"' + $package.Repo + '","repository_id":1,"channel":"stable","file":"' + $file +
-            '","target":"aarch64-unknown-linux-gnu","tier":"lite","unpacked_bytes":' + ($package.Bytes * 2) + ',"name":"' + $package.Name +
+        $path = Join-Path $folder $file
+        $unpacked = New-HandheldPackage $path $package
+        # The record says what the file is, as the Launcher's own download records it: each package is
+        # read again before it is written to a card, and a service is confirmed by its SHA-256.
+        $size = (Get-Item -LiteralPath $path).Length
+        $sha = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+        ('{"id":"' + $package.Id + '","version":"' + $package.Version + '","kind":"' + $package.Kind + '","size":' + $size +
+            ',"sha256":"' + $sha + '","repo":"' + $package.Repo + '","repository_id":1,"channel":"stable","file":"' + $file +
+            '","target":"aarch64-unknown-linux-gnu","tier":"lite","unpacked_bytes":' + $unpacked + ',"name":"' + $package.Name +
             '","color":"' + $package.Color + '","downloaded":"2026-12-06T00:00:00Z"}') | Set-Content -LiteralPath (Join-Path $folder "$file.json") -Encoding utf8
     }
 
