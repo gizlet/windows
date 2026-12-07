@@ -58,7 +58,14 @@ public sealed class CardClient : IDisposable
     /// </summary>
     public async Task<JsonNode?> RequestAsync(string op, JsonObject? arguments = null, IProgress<CardProgress>? progress = null, CancellationToken cancellationToken = default)
     {
-        await turn.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await turn.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException e)
+        {
+            throw new CardToolException(CardToolException.Closed, "closed", e);
+        }
         try
         {
             var request = new JsonObject { ["id"] = 0, ["op"] = op };
@@ -90,7 +97,14 @@ public sealed class CardClient : IDisposable
         }
         finally
         {
-            turn.Release();
+            // Closed meanwhile (Dispose): the request ends with that, not with the lock gone.
+            try
+            {
+                turn.Release();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
         }
     }
 

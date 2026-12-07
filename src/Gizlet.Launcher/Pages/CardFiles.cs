@@ -23,10 +23,11 @@ sealed class CardFiles : UserControl
     readonly bool writable;
     readonly Func<Task<bool>> checkBeforeWrite;
     readonly Func<Task<long?>> changed;
-    readonly Action<string> error;
     readonly ListView profileList = new() { SelectionMode = ListViewSelectionMode.Single, MinWidth = 160 };
     readonly ListView entries = new() { SelectionMode = ListViewSelectionMode.Extended, IsMultiSelectCheckBoxEnabled = false };
-    readonly TextBlock crumb = Ui.Strong("", wrap: false);
+    /// <summary>The path's parts, the profile first: each goes there, and the last lists it again.</summary>
+    readonly StackPanel crumbs = new() { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+    readonly Button retry;
     readonly TextBlock free = Ui.Secondary("");
     readonly TextBlock empty = Ui.Secondary(S.EmptyFolder, "BodyTextBlockStyle");
     readonly InfoBar result = new() { IsClosable = true };
@@ -36,10 +37,9 @@ sealed class CardFiles : UserControl
     readonly DropDownButton add;
     readonly Button export;
     readonly Button delete;
-    CardProfile? profile;
-    readonly List<string> path = [];
+    /// <summary>Where the pane is, and the rules that always leave it a way out (<see cref="CardFolderNavigation"/>).</summary>
+    readonly CardFolderNavigation where = new();
     Listing? listed;
-    int generation;
     bool busy;
     bool locked;
 
@@ -68,7 +68,7 @@ sealed class CardFiles : UserControl
 
     /// <param name="changed">After files were copied in or deleted: reads the card's info again and gives its free bytes.</param>
     /// <param name="notice">Why files cannot be changed on this card, when they cannot.</param>
-    public CardFiles(CardSession session, IReadOnlyList<CardProfile> profiles, long freeBytes, bool writable, Notice? notice, Func<Task<bool>> checkBeforeWrite, Func<Task<long?>> changed, Action<string> error)
+    public CardFiles(CardSession session, IReadOnlyList<CardProfile> profiles, long freeBytes, bool writable, Notice? notice, Func<Task<bool>> checkBeforeWrite, Func<Task<long?>> changed)
     {
         this.session = session;
         client = session.Client;
@@ -76,10 +76,19 @@ sealed class CardFiles : UserControl
         this.writable = writable;
         this.checkBeforeWrite = checkBeforeWrite;
         this.changed = changed;
-        this.error = error;
         free.Text = S.PartitionFree(freeBytes);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(free, "CardFilesFree");
-        up = Ui.Button(S.Up, () => Go(path.Count > 0 ? path.Take(path.Count - 1).ToList() : path), "\uE74A");
+        up = Ui.Button(S.Up, () =>
+        {
+            if (where.Parent is { } parent) Go(where.Profile, parent);
+        }, "\uE74A");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(up, "CardFilesUp");
+        retry = Ui.Button(S.TryAgain, () =>
+        {
+            if (!busy && !locked && where.Reload() is { } token) _ = LoadAsync(token);
+        }, "\uE72C");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(retry, "CardFilesRetry");
+        retry.Visibility = Visibility.Collapsed;
         var addMenu = new MenuFlyout();
         var addFiles = new MenuFlyoutItem { Text = S.AddFilesMenu, Icon = new FontIcon { Glyph = "\uE8E5" } };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(addFiles, "CardAddFilesItem");
@@ -103,11 +112,7 @@ sealed class CardFiles : UserControl
         }
         profileList.SelectionChanged += (_, _) =>
         {
-            if ((profileList.SelectedItem as ListViewItem)?.Tag is CardProfile chosen && chosen != profile)
-            {
-                profile = chosen;
-                Go([]);
-            }
+            if ((profileList.SelectedItem as ListViewItem)?.Tag is CardProfile chosen && chosen != where.Profile) Go(chosen, []);
         };
 
         var header = new Grid { ColumnSpacing = 12, Padding = new Thickness(12, 0, 12, 0) };
@@ -121,9 +126,8 @@ sealed class CardFiles : UserControl
         toolbar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         toolbar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         toolbar.Children.Add(up);
-        crumb.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetColumn(crumb, 1);
-        toolbar.Children.Add(crumb);
+        Grid.SetColumn(crumbs, 1);
+        toolbar.Children.Add(crumbs);
         var actions = Ui.Row(8, add, export, delete);
         Grid.SetColumn(actions, 2);
         toolbar.Children.Add(actions);
@@ -136,7 +140,8 @@ sealed class CardFiles : UserControl
         foot.Children.Add(free);
 
         entries.MinHeight = 240;
-        var main = Ui.Stack(8, toolbar, header, entries, empty, Ui.Stack(4, progressText, progress), foot);
+        empty.VerticalAlignment = VerticalAlignment.Center;
+        var main = Ui.Stack(8, toolbar, header, entries, Ui.Row(12, empty, retry), Ui.Stack(4, progressText, progress), foot);
         var side = Ui.Stack(8, Ui.Strong(S.Profiles_), profileList);
         var layout = new Grid { ColumnSpacing = 16 };
         layout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -156,9 +161,9 @@ sealed class CardFiles : UserControl
         if (bar is not null) panel.Children.Insert(0, bar);
         Content = panel;
         // The first profile at once, listed now: the pane is never left empty waiting for a choice.
-        profile = profiles[0];
+        var first = where.Go(profiles[0], []);
         profileList.SelectedIndex = 0;
-        _ = LoadAsync();
+        _ = LoadAsync(first);
     }
 
     static InfoBar? NoticeBar(Notice? notice)
@@ -190,47 +195,64 @@ sealed class CardFiles : UserControl
         grid.Children.Add(cell);
     }
 
-    void Go(List<string> next)
+    void Go(CardProfile? profile, IReadOnlyList<string> next)
     {
-        if (profile is null || busy) return;
-        path.Clear();
-        path.AddRange(next);
-        _ = LoadAsync();
+        if (profile is null || busy || locked) return;
+        _ = LoadAsync(where.Go(profile, next));
+    }
+
+    /// <summary>The path's parts as buttons, the profile first; they stay enabled whatever the listing did.</summary>
+    void ShowCrumbs()
+    {
+        crumbs.Children.Clear();
+        var parts = where.Crumbs;
+        for (var i = 0; i < parts.Count; i++)
+        {
+            if (i > 0) crumbs.Children.Add(Ui.Secondary("›", "BodyTextBlockStyle"));
+            var (name, to) = parts[i];
+            var button = new HyperlinkButton { Content = Ui.Text(name, wrap: false), Padding = new Thickness(4, 2, 4, 2) };
+            Ui.AutomationName(button, name);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(button, i == 0 ? "CardFilesHome" : $"CardFilesCrumb:{i}");
+            var profile = where.Profile;
+            button.Click += (_, _) => Go(profile, to);
+            crumbs.Children.Add(button);
+        }
     }
 
     /// <summary>
     /// Lists the folder chosen now. The entries shown before go at once, so nothing is done to them while
     /// another profile or folder loads, and a listing that comes back after a newer one started is dropped.
     /// </summary>
-    async Task LoadAsync()
+    /// <param name="token">From <see cref="CardFolderNavigation.Go"/>: the folder to list.</param>
+    async Task LoadAsync(int token)
     {
-        if (profile is null) return;
-        var at = ++generation;
-        var from = profile;
-        var where = path.ToList();
+        if (where.Profile is not { } from) return;
+        var at = where.Path;
         listed = null;
         entries.Items.Clear();
         empty.Text = S.Loading;
         empty.Visibility = Visibility.Visible;
-        crumb.Text = string.Join(" › ", new[] { from.Name }.Concat(where));
+        ShowCrumbs();
         Update();
         List<CardEntry> found;
         try
         {
-            found = (await client.ListAsync(from.Home([.. where]))).OrderByDescending(e => e.IsDirectory).ThenBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+            // A card that does not answer is said, as a failure, and the pane can still go elsewhere.
+            found = (await client.ListAsync(from.Home([.. at])).WaitAsync(CardFolderNavigation.ListTimeout))
+                .OrderByDescending(e => e.IsDirectory).ThenBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
         }
         catch (Exception e)
         {
-            if (at != generation) return;
-            found = [];
-            error(S.CardError(e));
-            empty.Text = S.FolderUnreadable(S.CardError(e));
+            var reason = e is TimeoutException ? S.CardNoAnswer : S.CardError(e);
+            if (!where.Fail(token, reason)) return;
+            App.Log(new InvalidOperationException($"Card: listing {from.Home([.. at])} failed.", e));
+            empty.Text = S.FolderUnreadable(reason);
             empty.Visibility = Visibility.Visible;
             Update();
             return;
         }
-        if (at != generation) return;
-        var listing = new Listing(from, where, found);
+        if (!where.Done(token)) return;
+        var listing = new Listing(from, at, found);
         listed = listing;
         foreach (var entry in found)
         {
@@ -243,7 +265,7 @@ sealed class CardFiles : UserControl
             Ui.AutomationName(item, entry.Name);
             if (entry.IsDirectory) item.DoubleTapped += (_, _) =>
             {
-                if (listed == listing && profile == listing.Profile) Go([.. listing.Path, entry.Name]);
+                if (listed == listing && where.Profile == listing.Profile) Go(listing.Profile, [.. listing.Path, entry.Name]);
             };
             entries.Items.Add(item);
         }
@@ -258,13 +280,18 @@ sealed class CardFiles : UserControl
 
     void Update()
     {
-        var ready = !busy && !locked && !session.Busy && listed is not null;
+        // Going elsewhere needs nothing but no operation running: never a listing that came back.
+        var navigate = CardFolderNavigation.CanNavigate(busy || locked);
+        var ready = where.CanAct(busy || locked || session.Busy) && listed is not null;
         var any = ready && entries.SelectedItems.Count > 0;
-        up.IsEnabled = ready && path.Count > 0;
+        up.IsEnabled = navigate && where.Parent is not null;
+        foreach (var part in crumbs.Children.OfType<HyperlinkButton>()) part.IsEnabled = navigate;
+        retry.Visibility = where.State == CardFolderState.Failed ? Visibility.Visible : Visibility.Collapsed;
+        retry.IsEnabled = navigate;
         add.IsEnabled = ready && writable;
         export.IsEnabled = any;
         delete.IsEnabled = any && writable;
-        profileList.IsEnabled = entries.IsEnabled = !busy && !locked;
+        profileList.IsEnabled = entries.IsEnabled = navigate;
     }
 
     /// <summary>
@@ -302,7 +329,7 @@ sealed class CardFiles : UserControl
                         App.Log(e);
                     }
                 }
-                await LoadAsync();
+                if (where.Reload() is { } token) await LoadAsync(token);
             });
         }
         finally

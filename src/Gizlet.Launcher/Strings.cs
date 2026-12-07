@@ -529,6 +529,7 @@ static class S
         "现在还不能往这张卡里添加文件：卡上的系统版本太旧，桌面版没法修改文件。先更新系统（应用、存档和设置都会保留），之后就能在这里添加文件。",
         "このカードにはまだファイルを追加できません。システムが古く、デスクトップ版からファイルを変更できないためです。システムを更新すると（アプリ、セーブデータ、設定は保持されます）、ここでファイルを追加できます。",
         "現在還不能往這張卡裡新增檔案：卡上的系統版本太舊，桌面版沒法修改檔案。先更新系統（應用、存檔和設定都會保留），之後就能在這裡新增檔案。");
+    public static string CardNoAnswer => T("the card did not answer in time", "卡没有及时响应", "カードが時間内に応答しませんでした", "卡沒有及時回應");
     public static string FolderUnreadable(string reason) => T($"This folder could not be read: {reason}", $"读不出这个文件夹：{reason}", $"このフォルダーを読み込めませんでした：{reason}", $"讀不出這個資料夾：{reason}");
     public static string OldCard => T("This card's system cannot have its apps changed from a PC yet. Update the system first (apps, saves and settings are kept); then you can change them here.",
         "这张卡的系统还不支持从电脑修改应用。先更新系统（应用、存档和设置都会保留），之后在这里就能修改。",
