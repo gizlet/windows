@@ -518,7 +518,7 @@ public sealed class MemoryCard
     }
 
     /// <summary>The <c>plan.json</c> the card holds now, as the handheld would read it.</summary>
-    public InboxPlan? PlanRead => Plan is null ? null : InboxPlan.Parse(Plan);
+    public InboxPlan? PlanRead => Plan is null ? null : InboxPlan.Parse(Json(Plan.ToJsonString()));
 
     public static JsonObject Json(string text) => JsonNode.Parse(text) as JsonObject ?? throw new JsonException("not an object");
 }

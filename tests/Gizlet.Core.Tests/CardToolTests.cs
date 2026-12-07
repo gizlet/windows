@@ -434,7 +434,10 @@ public sealed class CardToolTests : IDisposable
         Assert.True((await reopened.CloseAsync(ct)).Ok);
     }
 
-    /// <summary>An older desktop's plan that installs an app at the next start: the next write installs it from the inbox and drops it from the plan.</summary>
+    /// <summary>
+    /// An older desktop's plan that installs two apps at the next start: the next write installs them from the
+    /// inbox, and each leaves the plan only once made, so a write stopped between them keeps the second.
+    /// </summary>
     [Fact]
     public async Task MakesAnAppChangeAnOlderDesktopLeftInTheInbox()
     {
@@ -444,30 +447,44 @@ public sealed class CardToolTests : IDisposable
         using var client = Serve(tool, image);
         RequireDirectInstalls(tool);
         await client.OpenAsync(ct);
-        var (path, change) = HandheldPackage("io.gizlet.live", "1.0.0", "github.com/gizlet/live", favorite: true);
-        var older = new InboxPlan { Id = "20261205T081500Z-9c4e", From = "Gizlet Launcher for Windows 0.2.3", Changes = [change, new PlanChange { Op = PlanChange.Uninstall, Id = "io.gizlet.share", Kind = "service" }] };
-        await client.StageAsync(new StageRequest(older, [new StageFile(change.File!, path, change.Size, change.Sha256!)], []), cancellationToken: ct);
+        var (livePath, live) = HandheldPackage("io.gizlet.live", "1.0.0", "github.com/gizlet/live", favorite: true);
+        var (budPath, bud) = HandheldPackage("io.gizlet.bud-office", "1.2.0", "github.com/gizlet/bud-office");
+        var older = new InboxPlan
+        {
+            Id = "20261205T081500Z-9c4e",
+            From = "Gizlet Launcher for Windows 0.2.3",
+            Changes = [new PlanChange { Op = PlanChange.Uninstall, Id = "io.gizlet.share", Kind = "service" }, live, bud],
+        };
+        await client.StageAsync(new StageRequest(older, [new StageFile(live.File!, livePath, live.Size, live.Sha256!), new StageFile(bud.File!, budPath, bud.Size, bud.Sha256!)], []), cancellationToken: ct);
 
         var editor = new CardEditor(await client.InfoAsync(ct));
         Assert.True(editor.Waiting("io.gizlet.live"));
         Assert.True(editor.OnCard("io.gizlet.share"));
-        Assert.Equal(new ChangeSummary(0, 0, 0, false, 1, 0, 1), editor.Summary);
+        Assert.Equal(new ChangeSummary(0, 0, 0, false, 1, 0, 2), editor.Summary);
         Assert.True(editor.Summary.OnlyWaiting);
-        var plan = editor.Plan("Gizlet Launcher for Windows 0.2.4", DateTimeOffset.UtcNow);
-        await client.StageAsync(editor.Stage(plan), cancellationToken: ct);
-        var done = await AppChanges.MakeAsync(client, editor.Apps, cancellationToken: ct);
-        Assert.Equal("1.0.0", Assert.Single(done).Version);
-
+        // Stopped once Live is made, before Bud Office: the plan keeps Bud Office and its package, Live's goes.
+        using var stop = new CancellationTokenSource();
+        var stopped = await Assert.ThrowsAsync<AppsStoppedException>(() => CardWrite.RunAsync(client, editor, "Gizlet Launcher for Windows 0.2.4", (step, i) =>
+        {
+            if (step == CardWriteStep.App && i == 1) stop.Cancel();
+        }, cancellationToken: stop.Token));
+        Assert.Equal("1.0.0", Assert.Single(stopped.Done).Version);
         var info = await client.InfoAsync(ct);
         Assert.Equal("1.0.0", info.Packages.Single(p => p.Id == "io.gizlet.live").Version);
+        Assert.Equal(["io.gizlet.share", "io.gizlet.bud-office"], info.Plan!.Changes.Select(c => c.Id));
+        Assert.Equal([bud.File], info.Staged.Select(e => e.Name));
+
+        // The next write makes Bud Office from the inbox; then the plan keeps the service only, and no package is left.
+        var again = CardEditor.Resume(info, stopped.NotMade);
+        Assert.Equal(new ChangeSummary(0, 0, 0, false, 1, 0, 1), again.Summary);
+        Assert.Equal("1.2.0", Assert.Single(await CardWrite.RunAsync(client, again, "Gizlet Launcher for Windows 0.2.4", cancellationToken: ct)).Version);
+        info = await client.InfoAsync(ct);
+        Assert.Equal("1.2.0", info.Packages.Single(p => p.Id == "io.gizlet.bud-office").Version);
         Assert.Equal(["io.gizlet.share"], info.Plan!.Changes.Select(c => c.Id));
+        Assert.Empty(info.Staged);
         var after = new CardEditor(info);
         Assert.False(after.Changed);
         Assert.Equal(new ChangeSummary(0, 0, 0, false, 1, 0, 0), after.Summary);
-        // The package, named by no plan now, goes with the next write of the inbox.
-        after.Undo("io.gizlet.share");
-        await client.StageAsync(after.Stage(after.Plan("x", DateTimeOffset.UtcNow)), cancellationToken: ct);
-        Assert.Empty((await client.InfoAsync(ct)).Staged);
         Assert.True((await client.CloseAsync(ct)).Ok);
     }
 

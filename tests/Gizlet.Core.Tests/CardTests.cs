@@ -287,9 +287,14 @@ public class CardTests
         var kept = new CardEditor(new CardInfo { FreeBytes = 100_000_000, Inbox = [new InboxEntry("old.gzl", 500_000_000)] });
         kept.Install(new InstallSource(Install("io.gizlet.a", "1.0.0", 20_000_000, kind: "service"), @"C:\a.gzl", 30_000_000, "A"));
         Assert.True(kept.Space().Fits);
-        // An app goes onto the card itself, after the inbox has dropped what it no longer names.
+        // An app goes onto the card itself. A write that changes only apps does not stage, so what the inbox no
+        // longer names stays until the handheld deletes it at its next start, and frees nothing now.
         var app = new CardEditor(new CardInfo { FreeBytes = 100_000_000, Inbox = [new InboxEntry("old.gzl", 500_000_000)] });
         app.Install(new InstallSource(Install("io.gizlet.a", "1.0.0", 200_000_000), @"C:\a.gzl", 300_000_000, "A"));
+        Assert.False(app.InboxChanged);
+        Assert.Equal(CardEditor.Margin + 200_000_000, app.Space().Missing);
+        // With a system update the write stages first, which deletes it before the app is installed.
+        app.SetSystem(new SystemSource("v0.5.1", @"C:\system", 10_000_000));
         Assert.True(app.Space().Fits);
     }
 

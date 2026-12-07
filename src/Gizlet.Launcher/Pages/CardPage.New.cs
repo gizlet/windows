@@ -365,16 +365,9 @@ sealed partial class CardPage
             foreach (var source in sources) edit.Install(source);
             var space = edit.Space();
             if (!space.Fits) throw new CardToolException(CardToolException.NoSpace, "") { Needed = space.Missing + space.Free, Free = space.Free };
-            var at = 2;
-            if (edit.InboxChanged)
-            {
-                await open.Client.StageAsync(edit.Stage(edit.Plan(From, DateTimeOffset.UtcNow)), StepProgress(), CancellationToken.None);
-                StepTo(++at);
-            }
             // Starred in the profile the handheld makes at its first start (device/inbox-stars on a new card).
-            var first = at;
-            var made = await AppChanges.MakeAsync(open.Client, edit.Apps, (i, _) => StepTo(first + i), StepProgress(), CancellationToken.None);
-            at += made.Count;
+            var made = await CardWrite.RunAsync(open.Client, edit, From, (step, i) => StepTo(2 + WriteStepAt(edit, step, i)), StepProgress(), CancellationToken.None);
+            var at = 2 + WriteSteps(edit).Count;
             StepTo(at);
             doneApps = made.Select(d => (d.Change.Id, AppLine(d))).ToList();
             var closed = await open.Session.CloseAsync();

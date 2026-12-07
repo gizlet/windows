@@ -45,7 +45,9 @@ public sealed record SpaceCheck(long Adding, long Free, long Missing)
 /// back in the handheld; services and system updates go through its inbox (<c>plan.json</c>), which the
 /// handheld applies at its next start. The changes pending on the card's plan come first: its service and
 /// system changes are kept, and its app changes, written by an older desktop, are made by the next write
-/// (from the package in the inbox) and dropped from the plan.
+/// (from the package in the inbox). Those stay in the plan while the write makes them
+/// (<see cref="WritingPlan"/>) and leave it only once made (<see cref="Plan"/>, <see cref="PlanKeeping"/>),
+/// so a write that stops part-way leaves the rest for the handheld or the next write.
 /// </summary>
 public sealed class CardEditor
 {
@@ -210,28 +212,59 @@ public sealed class CardEditor
         .. installs.Where(i => !i.IsService).Select(i => new AppChange(IsInstalled(i.Id) ? Pending.Update : Pending.Install, i.Id, i.Name, i)),
     ];
 
-    /// <summary>The changes the inbox's plan holds, in the order the handheld makes them: services, then the system.</summary>
-    public IReadOnlyList<PlanChange> InboxChanges =>
-        [.. uninstalls.Where(IsService), .. installs.Where(i => i.IsService).Select(i => i.Change), .. System is { } system ? [system.Change] : Array.Empty<PlanChange>()];
+    /// <summary>
+    /// The plan's changes, in the order the handheld makes them (uninstalls, installs, the system): the
+    /// services' and the system's, and the app changes waiting from an older desktop that <paramref name="keep"/> names.
+    /// </summary>
+    IReadOnlyList<PlanChange> PlanChanges(Func<string, bool> keep) =>
+    [
+        .. uninstalls.Where(c => IsService(c) || (Waiting(c.Id!) && keep(c.Id!))),
+        .. installs.Where(i => i.IsService || (Waiting(i.Id) && keep(i.Id))).Select(i => i.Change),
+        .. System is { } system ? [system.Change] : Array.Empty<PlanChange>(),
+    ];
 
-    /// <summary>Whether the card's inbox must be written: its plan changes, or a file goes into it.</summary>
+    /// <summary>The changes the inbox's plan holds once the write is done, in the order the handheld makes them: services, then the system.</summary>
+    public IReadOnlyList<PlanChange> InboxChanges => PlanChanges(_ => false);
+
+    /// <summary>The plan's changes while the write runs: <see cref="InboxChanges"/> and the app changes waiting from an older desktop, until they are made.</summary>
+    public IReadOnlyList<PlanChange> WritingChanges => PlanChanges(_ => true);
+
+    /// <summary>
+    /// Whether the write begins with <c>stage</c>: the plan it keeps while it runs (<see cref="WritingChanges"/>)
+    /// differs from the card's, or a file goes into the inbox.
+    /// </summary>
     public bool InboxChanged
     {
         get
         {
             var existing = Existing?.Changes ?? [];
-            var now = InboxChanges;
+            var now = WritingChanges;
             if (existing.Count != now.Count) return true;
             if (installs.Any(i => i.IsService && !i.InInbox) || System is { Directory: not null }) return true;
             return !existing.Zip(now).All(pair => pair.First.SameAs(pair.Second));
         }
     }
 
+    /// <summary>Whether the write ends with <c>stage</c>: app changes waiting from an older desktop leave the plan once made.</summary>
+    public bool DropsWaiting => PendingIds.Any(Waiting);
+
     /// <summary>Whether writing would change what the card holds now: any app change is made by writing.</summary>
     public bool Changed => Apps.Count > 0 || InboxChanged;
 
-    /// <summary>The plan to write, with the service and system changes only, or null when none is pending, which removes the card's.</summary>
-    public InboxPlan? Plan(string from, DateTimeOffset now) => InboxChanges is { Count: > 0 } changes
+    /// <summary>The plan to leave on the card once the write is done, with the service and system changes only, or null when none is pending, which removes the card's.</summary>
+    public InboxPlan? Plan(string from, DateTimeOffset now) => PlanOf(InboxChanges, from, now);
+
+    /// <summary>The plan the write's first <c>stage</c> writes: it keeps the app changes waiting from an older desktop until they are made.</summary>
+    public InboxPlan? WritingPlan(string from, DateTimeOffset now) => PlanOf(WritingChanges, from, now);
+
+    /// <summary>After a write stopped part-way: the plan with the app changes waiting from an older desktop that <paramref name="notMade"/> names, and no others.</summary>
+    public InboxPlan? PlanKeeping(IEnumerable<string> notMade, string from, DateTimeOffset now)
+    {
+        var left = notMade.ToHashSet(StringComparer.Ordinal);
+        return PlanOf(PlanChanges(left.Contains), from, now);
+    }
+
+    static InboxPlan? PlanOf(IReadOnlyList<PlanChange> changes, string from, DateTimeOffset now) => changes.Count > 0
         ? new InboxPlan
         {
             Id = InboxPlan.NewId(now),
@@ -242,18 +275,28 @@ public sealed class CardEditor
         : null;
 
     /// <summary>
-    /// What <c>stage</c> writes: every service package and the system folder the plan names, copied from
-    /// this PC, or kept (no source) when they are in the inbox already as a change read from the card. An
-    /// app the card's plan held is dropped from the plan but its package kept, for <c>install</c> to take it
-    /// from the inbox right after.
+    /// What <c>stage</c> writes with <paramref name="plan"/>: every package and the system folder it names,
+    /// copied from this PC, or kept (no source) when they are in the inbox already as a change read from the
+    /// card. Whatever it does not name is deleted, so a waiting app's package stays while a plan names it.
     /// </summary>
-    public StageRequest Stage(InboxPlan? plan) => new(
-        plan,
-        [
-            .. installs.Where(i => i.IsService).Select(i => new StageFile(i.Change.File!, i.Path, i.Change.Size, i.Change.Sha256!)),
-            .. installs.Where(i => !i.IsService && i.InInbox).Select(i => new StageFile(i.Change.File!, null, i.Change.Size, i.Change.Sha256!)),
-        ],
-        System is { } system ? [new StageDirectory(system.Change.Dir!, system.Directory, system.Bytes)] : []);
+    public StageRequest Stage(InboxPlan? plan)
+    {
+        var changes = plan?.Changes ?? [];
+        var files = new List<StageFile>();
+        foreach (var change in changes.Where(c => c.Op == PlanChange.Install))
+        {
+            var install = InstallOf(change.Id!) ?? throw new ArgumentException($"The plan installs {change.Id}, which is not pending", nameof(plan));
+            files.Add(new StageFile(install.Change.File!, install.Path, install.Change.Size, install.Change.Sha256!));
+        }
+        var dirs = System is { } system && changes.Any(c => c.Op == PlanChange.System)
+            ? new List<StageDirectory> { new(system.Change.Dir!, system.Directory, system.Bytes) }
+            : [];
+        return new StageRequest(plan, files, dirs);
+    }
+
+    /// <summary>The inbox entries a plan of <paramref name="changes"/> names: what <c>stage</c> with it keeps.</summary>
+    static HashSet<string> Named(IEnumerable<PlanChange> changes) =>
+        changes.Select(c => c.Op == PlanChange.Install ? c.File : c.Op == PlanChange.System ? c.Dir : null).OfType<string>().ToHashSet(StringComparer.Ordinal);
 
     /// <summary>The bytes the new service packages and system update add to the inbox.</summary>
     public long InboxAdding => installs.Where(i => i.IsService && !i.InInbox).Sum(i => i.Change.Size) + (System is { Directory: not null } s ? s.Bytes : 0);
@@ -262,19 +305,22 @@ public sealed class CardEditor
     public long Adding => InboxAdding + installs.Where(i => !i.IsService).Sum(i => i.UnpackedBytes);
 
     /// <summary>
-    /// Whether the changes fit on the card, counted as they are made. First the inbox: its new files are
-    /// copied while everything there now is still there (<c>stage</c> deletes what it no longer names only
-    /// after). Then this PC's app changes: each uninstall frees its installed folder; each install needs its
-    /// unpacked size beside the version it replaces, which is freed after. Then the handheld's, at its next
-    /// start: service uninstalls and installs the same way, each package freed once installed, and the system
-    /// update, which needs its files again.
+    /// Whether the changes fit on the card, counted as they are made. First the inbox, when the write begins
+    /// with <c>stage</c>: its new files are copied while everything there now is still there, and only then
+    /// is what the plan no longer names deleted. Then this PC's app changes: each uninstall frees its
+    /// installed folder; each install needs its unpacked size beside the version it replaces, which is freed
+    /// after. Then, when the write ends with <c>stage</c>, the packages of the older desktop's app changes
+    /// it made, and anything else the plan does not name, are deleted. Then the handheld's, at its next start:
+    /// service uninstalls and installs the same way, each package freed once installed, and the system
+    /// update, which needs its files again. Leftovers in the inbox count as freed only when this write runs
+    /// <c>stage</c>; otherwise the handheld deletes them at its next start, after the apps were made.
     /// </summary>
     public SpaceCheck Space()
     {
-        var named = Stage(null).Files.Select(f => f.Name).Concat(System is { } s ? [s.Change.Dir!] : []).ToHashSet(StringComparer.Ordinal);
-        var freed = Card.Staged.Where(e => !named.Contains(e.Name)).Sum(e => e.Bytes);
+        var staged = Card.Staged.ToList();
+        var first = InboxChanged ? staged.Where(e => !Named(WritingChanges).Contains(e.Name)).Sum(e => e.Bytes) : 0;
         var staging = Card.FreeBytes - InboxAdding;
-        var free = staging + freed;
+        var free = staging + first;
         var lowest = Math.Min(staging, free);
         foreach (var uninstall in uninstalls.Where(c => !IsService(c))) free += Card.InstalledBytes(uninstall.Id!);
         foreach (var install in installs.Where(i => !i.IsService))
@@ -282,6 +328,7 @@ public sealed class CardEditor
             lowest = Math.Min(lowest, free - install.UnpackedBytes);
             free += Card.InstalledBytes(install.Id) - install.UnpackedBytes;
         }
+        if (DropsWaiting) free += staged.Where(e => !Named(InboxChanges).Contains(e.Name)).Sum(e => e.Bytes) - first;
         foreach (var uninstall in uninstalls.Where(IsService)) free += Card.InstalledBytes(uninstall.Id!);
         foreach (var install in installs.Where(i => i.IsService))
         {

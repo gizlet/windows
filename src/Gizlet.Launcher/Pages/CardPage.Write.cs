@@ -164,6 +164,28 @@ sealed partial class CardPage
         : done.Replaced is not null ? S.AppUpdated(AppName(done.Change), done.Version ?? "")
         : S.AppInstalled(AppName(done.Change), done.Version ?? "");
 
+    /// <summary>The steps <see cref="CardWrite.RunAsync"/> takes for <paramref name="edit"/>: the inbox, each app, and the plan without an older desktop's app changes.</summary>
+    List<string> WriteSteps(CardEditor edit)
+    {
+        var names = new List<string>();
+        if (edit.InboxChanged) names.Add(S.StepInbox);
+        names.AddRange(edit.Apps.Select(StepName));
+        if (edit.DropsWaiting) names.Add(S.StepPlan);
+        return names;
+    }
+
+    /// <summary>Where <paramref name="step"/> is among <see cref="WriteSteps"/>.</summary>
+    static int WriteStepAt(CardEditor edit, CardWriteStep step, int index)
+    {
+        var inbox = edit.InboxChanged ? 1 : 0;
+        return step switch
+        {
+            CardWriteStep.Inbox => 0,
+            CardWriteStep.App => inbox + index,
+            _ => inbox + edit.Apps.Count,
+        };
+    }
+
     /// <summary>What the done view says is left for the handheld: the services and the system update in its inbox, or that the card is ready.</summary>
     static string HandheldText(IReadOnlyList<PlanChange> inbox) => inbox.Count == 0 ? S.CardReady
         : S.ChangesWill(inbox.Count(c => c.Op == PlanChange.Uninstall), inbox.Count(c => c.Op == PlanChange.Install), inbox.Any(c => c.Op == PlanChange.System));
@@ -252,8 +274,7 @@ sealed partial class CardPage
         var names = new List<string>();
         if (image is not null) names.Add(S.StepSystem);
         names.Add(S.StepCheck);
-        if (stage) names.Add(S.StepInbox);
-        names.AddRange(apps.Select(StepName));
+        names.AddRange(WriteSteps(edit));
         names.AddRange([S.StepCheckAgain, S.StepEject]);
         running = new CancellationTokenSource();
         var token = running.Token;
@@ -273,18 +294,12 @@ sealed partial class CardPage
             var check = await open.Client.CheckAsync(token);
             if (!check.Ok) throw new CardToolException(CardToolException.FsErrors, string.Join("; ", check.Problems));
             StepTo(++at);
-            // The services and the system for the handheld first: the plan no longer names the apps, whose
-            // packages in the inbox stay until they are installed from there.
-            var plan = edit.Plan(From, DateTimeOffset.UtcNow);
+            // The services and the system for the handheld first, then the apps; an older desktop's app changes
+            // leave the plan only once they are made.
             var handheld = edit.InboxChanges;
-            if (stage)
-            {
-                await open.Client.StageAsync(edit.Stage(plan), StepProgress(), token);
-                StepTo(++at);
-            }
             var first = at;
-            var made = await AppChanges.MakeAsync(open.Client, apps, (i, _) => StepTo(first + i), StepProgress(), token);
-            at = first + apps.Count;
+            var made = await CardWrite.RunAsync(open.Client, edit, From, (step, i) => StepTo(first + WriteStepAt(edit, step, i)), StepProgress(), token);
+            at = first + WriteSteps(edit).Count;
             StepTo(at);
             // Said by name while the card's info is still here.
             doneApps = made.Select(d => (d.Change.Id, AppLine(d))).ToList();
@@ -298,7 +313,7 @@ sealed partial class CardPage
             // Written and checked: whatever the eject does now, the write ends as written.
             card = null;
             var ejected = await EjectAfterWriteAsync(open);
-            App.Log($"Card: changes written ({plan?.Id ?? "no plan"}, {made.Count} apps changed), checked{(ejected ? " and ejected" : ", not ejected")}.");
+            App.Log($"Card: changes written ({handheld.Count} for the handheld, {made.Count} apps changed), checked{(ejected ? " and ejected" : ", not ejected")}.");
             doneTitle = S.ChangesWritten(open.Disk.Name);
             doneText = HandheldText(handheld);
             view = View.Done;
@@ -409,7 +424,7 @@ sealed partial class CardPage
         Launcher.Flash.CardWriting = true;
         try
         {
-            BeginSteps(S.WritingCard(open.Disk.Name), [S.StepSystem, S.StepCheck, S.StepPlan, S.StepCheckAgain]);
+            BeginSteps(S.WritingCard(open.Disk.Name), [S.StepSystem, S.StepCheck, S.StepInbox, S.StepCheckAgain]);
             await open.Client.UpdateSystemAsync(found.Image, StepProgress(), token);
             var features = await Task.Run(() =>
             {
@@ -427,13 +442,12 @@ sealed partial class CardPage
                 StepTo(2);
                 fresh.SetSystem(new SystemSource(found.Image.Tag!, systemDir, OsImages.FolderBytes(systemDir!)));
                 // App changes its plan held from an earlier write are made on the card now, as any write makes them.
-                var apps = fresh.Apps;
-                steps.InsertRange(3, apps.Select(StepName));
+                var written = WriteSteps(fresh);
+                steps.RemoveAt(2);
+                steps.InsertRange(2, written);
                 PaintSteps();
-                await open.Client.StageAsync(fresh.Stage(fresh.Plan(From, DateTimeOffset.UtcNow)), StepProgress(), CancellationToken.None);
-                StepTo(3);
-                await AppChanges.MakeAsync(open.Client, apps, (i, _) => StepTo(3 + i), StepProgress(), CancellationToken.None);
-                StepTo(3 + apps.Count);
+                await CardWrite.RunAsync(open.Client, fresh, From, (step, i) => StepTo(2 + WriteStepAt(fresh, step, i)), StepProgress(), CancellationToken.None);
+                StepTo(2 + written.Count);
                 var closed = await open.Session.CloseAsync();
                 if (!closed.Ok) throw new CardToolException(CardToolException.FsErrors, string.Join("; ", closed.Problems));
             }

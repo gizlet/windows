@@ -69,3 +69,64 @@ public static class AppChanges
         return done;
     }
 }
+
+/// <summary>A step of <see cref="CardWrite.RunAsync"/>, announced as it begins.</summary>
+public enum CardWriteStep
+{
+    /// <summary>The first <c>stage</c>: the services, the system update and the plan the write keeps while it runs.</summary>
+    Inbox,
+    /// <summary>One app change, by its index in <see cref="CardEditor.Apps"/>.</summary>
+    App,
+    /// <summary>The last <c>stage</c>: the older desktop's app changes, now made, leave the plan.</summary>
+    Plan,
+}
+
+/// <summary>
+/// Writes a card's changes after its check, in this order: <c>stage</c> the inbox with the services, the
+/// system update and the app changes an older desktop left there (<see cref="CardEditor.WritingPlan"/>),
+/// when anything of it changed; each app change made on the card (<see cref="AppChanges.MakeAsync"/>);
+/// then <c>stage</c> again without those older app changes (<see cref="CardEditor.Plan"/>), when there were
+/// any. An older app change thus stays in <c>plan.json</c> until it is made: a write stopped before the last
+/// <c>stage</c> leaves it for the handheld, which installs the same version again from the inbox at worst.
+/// </summary>
+public static class CardWrite
+{
+    /// <param name="starting">Called as each step begins, on the caller's context: the step and, for an app, its index.</param>
+    /// <exception cref="AppsStoppedException">An app change failed or the write was stopped: what was made stays, and while
+    /// the card still answers, its plan is written again keeping only the older desktop's app changes not made.</exception>
+    public static async Task<IReadOnlyList<AppDone>> RunAsync(CardClient client, CardEditor edit, string from, Action<CardWriteStep, int>? starting = null,
+        IProgress<CardProgress>? progress = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        ArgumentNullException.ThrowIfNull(edit);
+        if (edit.InboxChanged)
+        {
+            starting?.Invoke(CardWriteStep.Inbox, 0);
+            await client.StageAsync(edit.Stage(edit.WritingPlan(from, DateTimeOffset.UtcNow)), progress, cancellationToken).ConfigureAwait(true);
+        }
+        IReadOnlyList<AppDone> made;
+        try
+        {
+            made = await AppChanges.MakeAsync(client, edit.Apps, (i, _) => starting?.Invoke(CardWriteStep.App, i), progress, cancellationToken).ConfigureAwait(true);
+        }
+        catch (AppsStoppedException stopped) when (stopped.Done.Any(d => edit.Waiting(d.Change.Id)) && !client.IsClosed)
+        {
+            // The older desktop's changes made leave the plan; those not made stay, for the handheld or the next write.
+            try
+            {
+                await client.StageAsync(edit.Stage(edit.PlanKeeping(stopped.NotMade.Select(c => c.Id), from, DateTimeOffset.UtcNow)), cancellationToken: CancellationToken.None).ConfigureAwait(true);
+            }
+            catch (CardToolException)
+            {
+                // The plan the write began with stays: the handheld makes again what was made, the same version.
+            }
+            throw;
+        }
+        if (edit.DropsWaiting)
+        {
+            starting?.Invoke(CardWriteStep.Plan, 0);
+            await client.StageAsync(edit.Stage(edit.Plan(from, DateTimeOffset.UtcNow)), progress, CancellationToken.None).ConfigureAwait(true);
+        }
+        return made;
+    }
+}

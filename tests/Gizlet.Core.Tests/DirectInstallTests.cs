@@ -162,25 +162,38 @@ public class DirectInstallTests
         lock (card.Operations) return [.. card.Operations];
     }
 
-    /// <summary>A card an older desktop wrote: an app to install and one to uninstall, and a service to install, all in its inbox.</summary>
-    static MemoryCard OlderPlan()
+    /// <summary>An app install an older desktop put in the inbox, with its package there.</summary>
+    static PlanChange OlderInstall(MemoryCard card, string id, string name, string version, long size)
+    {
+        var change = InboxChange(id, version, size);
+        card.Inbox[change.File!] = change.Size;
+        card.InboxSha[change.File!] = change.Sha256!;
+        card.InboxManifests[change.File!] = MemoryCard.Json($$"""{"schema":2,"kind":"app","id":"{{id}}","name":"{{name}}","version":"{{version}}"}""");
+        return change;
+    }
+
+    /// <summary>
+    /// A card an older desktop wrote: hello to uninstall, Live (starred) and, with <paramref name="bud"/>, Bud
+    /// Office to install, and File Share, a service, to install; every package in its inbox.
+    /// </summary>
+    static MemoryCard OlderPlan(bool bud = false, bool hello = true)
     {
         var card = FakeCard.Sample();
-        var live = InboxChange("io.gizlet.live", "0.9.1", 41_000_000);
+        var live = OlderInstall(card, "io.gizlet.live", "Gizlet Live", "0.9.1", 41_000_000);
         var share = InboxChange("io.gizlet.share", "1.0.3", 13_000_000, "service");
-        card.Inbox[live.File!] = live.Size;
-        card.InboxSha[live.File!] = live.Sha256!;
         card.Inbox[share.File!] = share.Size;
         card.InboxSha[share.File!] = share.Sha256!;
-        card.InboxManifests[live.File!] = MemoryCard.Json("""{"schema":2,"kind":"app","id":"io.gizlet.live","name":"Gizlet Live","version":"0.9.1"}""");
-        card.Plan = new InboxPlan
-        {
-            Id = "20261205T081500Z-9c4e",
-            From = "Gizlet Launcher for Windows 0.2.3",
-            Changes = [new PlanChange { Op = PlanChange.Uninstall, Id = "io.gizlet.hello", Kind = "app" }, live with { Favorite = true }, share],
-        }.ToJson();
+        List<PlanChange> changes = hello ? [new PlanChange { Op = PlanChange.Uninstall, Id = "io.gizlet.hello", Kind = "app" }] : [];
+        changes.Add(live with { Favorite = true });
+        if (bud) changes.Add(OlderInstall(card, "io.gizlet.bud-office", "Bud Office", "1.2.0", 38_000_000));
+        changes.Add(share);
+        card.Plan = new InboxPlan { Id = "20261205T081500Z-9c4e", From = "Gizlet Launcher for Windows 0.2.3", Changes = changes }.ToJson();
         return card;
     }
+
+    static string LiveFile => PlanChange.PackageFile("io.gizlet.live", "0.9.1", HandheldTarget.Gnu, "lite");
+    static string BudFile => PlanChange.PackageFile("io.gizlet.bud-office", "1.2.0", HandheldTarget.Gnu, "lite");
+    static string ShareFile => PlanChange.PackageFile("io.gizlet.share", "1.0.3", HandheldTarget.Gnu, "lite");
 
     [Fact]
     public async Task AppChangesAnOlderDesktopLeftInTheInboxAreMadeFromThere()
@@ -194,39 +207,93 @@ public class DirectInstallTests
         Assert.True(editor.OnCard("io.gizlet.share"));
         Assert.Equal(new ChangeSummary(0, 0, 0, false, 1, 0, 2), editor.Summary);
         Assert.True(editor.Summary.OnlyWaiting);
-        // So writing is offered with nothing else changed: the plan keeps the service only.
+        // So writing is offered with nothing else changed. The plan the write keeps while it runs is the card's,
+        // so it begins with the apps; once they are made, the plan keeps the service only.
         Assert.True(editor.Changed);
-        Assert.True(editor.InboxChanged);
+        Assert.False(editor.InboxChanged);
+        Assert.True(editor.DropsWaiting);
+        Assert.Equal(["io.gizlet.hello", "io.gizlet.live", "io.gizlet.share"], editor.WritingChanges.Select(c => c.Id));
         var plan = editor.Plan("test", DateTimeOffset.UtcNow)!;
         Assert.Equal(["io.gizlet.share"], plan.Changes.Select(c => c.Id));
-        // Both packages are kept in the inbox, the app's for install to take it from there.
-        var stage = editor.Stage(plan);
-        Assert.All(stage.Files, f => Assert.True(f.Kept));
-        Assert.Equal(2, stage.Files.Count);
+        Assert.Equal([ShareFile], editor.Stage(plan).Files.Select(f => f.Name));
+        Assert.All(editor.Stage(editor.WritingPlan("test", DateTimeOffset.UtcNow)).Files, f => Assert.True(f.Kept));
         var request = InstallRequest.For(editor.Apps[1].Install!);
         Assert.Null(request.Source);
-        Assert.Equal("io.gizlet.live-0.9.1-aarch64-unknown-linux-gnu-lite.gzl", request.Inbox);
+        Assert.Equal(LiveFile, request.Inbox);
         Assert.True(request.Favorite);
         Assert.Equal(new InstallOrigin("github.com/gizlet/live", 9, "stable"), request.Origin);
         var json = request.ToJson();
         Assert.False(json.ContainsKey("src"));
         Assert.Equal(["app", "inbox", "size", "sha256", "origin", "favorite"], json.Select(p => p.Key));
 
-        await fake.Client.StageAsync(stage, cancellationToken: Ct);
-        var done = await AppChanges.MakeAsync(fake.Client, editor.Apps, cancellationToken: Ct);
+        // While each app is made, the plan still holds it.
+        var steps = new List<(CardWriteStep, int, int)>();
+        var done = await CardWrite.RunAsync(fake.Client, editor, "test", (step, i) => steps.Add((step, i, fake.Card.PlanRead?.Changes.Count ?? 0)), cancellationToken: Ct);
+        Assert.Equal([(CardWriteStep.App, 0, 3), (CardWriteStep.App, 1, 3), (CardWriteStep.Plan, 0, 3)], steps);
         Assert.Equal(2, done.Count);
-        // Installed from the inbox, starred; the package stays there until the inbox is next written.
+        // Installed from the inbox, starred; then the plan keeps the service, and the app's package goes.
         var info = await fake.Client.InfoAsync(Ct);
         Assert.Equal("Gizlet Live", info.Packages.Single(p => p.Id == "io.gizlet.live").Name);
+        Assert.DoesNotContain(info.Packages, p => p.Id == "io.gizlet.hello");
         Assert.Equal(["io.gizlet.live"], fake.Card.Stars["a1b2c3"]);
         Assert.Equal(["io.gizlet.share"], info.Plan!.Changes.Select(c => c.Id));
+        Assert.Equal([ShareFile], fake.Card.Inbox.Keys);
         var after = new CardEditor(info);
         Assert.False(after.Changed);
         Assert.Equal(new ChangeSummary(0, 0, 0, false, 1, 0, 0), after.Summary);
-        // Its package, named by nothing now, is counted as freed by the next write of the inbox.
-        Assert.Contains(info.Staged, e => e.Name == "io.gizlet.live-0.9.1-aarch64-unknown-linux-gnu-lite.gzl");
-        after.SetSystem(new SystemSource("v0.5.1", "/tmp/system", 1000));
-        Assert.DoesNotContain("io.gizlet.live-0.9.1-aarch64-unknown-linux-gnu-lite.gzl", after.Stage(after.Plan("x", DateTimeOffset.UtcNow)).Files.Select(f => f.Name));
+    }
+
+    [Fact]
+    public async Task AWriteStoppedAfterTheFirstOfTwoOlderInstallsLeavesTheSecondInThePlan()
+    {
+        var card = OlderPlan(bud: true);
+        using var fake = new FakeCard(card);
+        var editor = new CardEditor(await fake.Client.InfoAsync(Ct));
+        Assert.Equal([(Pending.Uninstall, "io.gizlet.hello"), (Pending.Install, "io.gizlet.live"), (Pending.Install, "io.gizlet.bud-office")], editor.Apps.Select(a => (a.Op, a.Id)));
+        // Stopped as Bud Office begins: hello and Live are made.
+        using var stop = new CancellationTokenSource();
+        var stopped = await Assert.ThrowsAsync<AppsStoppedException>(() => CardWrite.RunAsync(fake.Client, editor, "test", (step, i) =>
+        {
+            if (step == CardWriteStep.App && i == 2) stop.Cancel();
+        }, cancellationToken: stop.Token));
+        Assert.Equal(["io.gizlet.hello", "io.gizlet.live"], stopped.Done.Select(d => d.Change.Id));
+        Assert.Equal("io.gizlet.bud-office", stopped.Failed.Id);
+        // The plan keeps only what was not made: Bud Office, beside the service; Live's package goes, Bud Office's stays.
+        var plan = card.PlanRead!;
+        Assert.Equal([(PlanChange.Install, "io.gizlet.bud-office"), (PlanChange.Install, "io.gizlet.share")], plan.Changes.Select(c => (c.Op, c.Id)));
+        Assert.Equal(new HashSet<string> { BudFile, ShareFile }, card.Inbox.Keys.ToHashSet());
+        var info = await fake.Client.InfoAsync(Ct);
+        Assert.Contains(info.Packages, p => p.Id == "io.gizlet.live");
+        Assert.DoesNotContain(info.Packages, p => p.Id is "io.gizlet.hello" or "io.gizlet.bud-office");
+
+        // Opened again: Bud Office still waits, and the next write makes it from the inbox.
+        var again = CardEditor.Resume(info, stopped.NotMade);
+        Assert.True(again.Waiting("io.gizlet.bud-office"));
+        Assert.Equal(new ChangeSummary(0, 0, 0, false, 1, 0, 1), again.Summary);
+        Assert.Equal(["io.gizlet.bud-office"], again.Apps.Select(a => a.Id));
+        Assert.Single(await CardWrite.RunAsync(fake.Client, again, "test", cancellationToken: Ct));
+        Assert.Equal(["io.gizlet.share"], card.PlanRead!.Changes.Select(c => c.Id));
+        Assert.Contains((await fake.Client.InfoAsync(Ct)).Packages, p => p.Id == "io.gizlet.bud-office");
+    }
+
+    [Fact]
+    public async Task AnOlderInstallThatFailsStaysInThePlan()
+    {
+        var card = OlderPlan(bud: true);
+        card.InstallFails["io.gizlet.bud-office"] = CardToolException.Tier;
+        using var fake = new FakeCard(card);
+        var editor = new CardEditor(await fake.Client.InfoAsync(Ct));
+        var stopped = await Assert.ThrowsAsync<AppsStoppedException>(() => CardWrite.RunAsync(fake.Client, editor, "test", cancellationToken: Ct));
+        Assert.Equal(CardToolException.Tier, Assert.IsType<CardToolException>(stopped.InnerException).Code);
+        Assert.Equal(["io.gizlet.bud-office", "io.gizlet.share"], card.PlanRead!.Changes.Select(c => c.Id));
+        // Stopped before any older change was made: the plan is not written again.
+        var none = OlderPlan(bud: true, hello: false);
+        none.InstallFails["io.gizlet.live"] = CardToolException.Io;
+        using var other = new FakeCard(none);
+        var held = (await other.Client.InfoAsync(Ct)).Plan!.Id;
+        var otherEditor = new CardEditor(await other.Client.InfoAsync(Ct));
+        await Assert.ThrowsAsync<AppsStoppedException>(() => CardWrite.RunAsync(other.Client, otherEditor, "test", cancellationToken: Ct));
+        Assert.Equal(held, none.PlanRead!.Id);
     }
 
     [Fact]
@@ -412,6 +479,37 @@ public class DirectInstallTests
         // Freed by this PC before the handheld unpacks it: 60 + 70 - 50 = 80.
         service.Uninstall("io.gizlet.big");
         Assert.True(service.Space().Fits);
+    }
+
+    [Fact]
+    public void AnOlderInstallsPackageIsFreedOnlyWhenTheLastStageDropsIt()
+    {
+        // 100 MB free; an older desktop's install waits in the inbox (40 MB, 50 MB unpacked); a new service
+        // (10 MB, 60 MB unpacked) goes in the inbox for the handheld.
+        var older = InboxChange("io.gizlet.x", "1.0.0", 40_000_000);
+        var card = new CardInfo
+        {
+            FreeBytes = 100_000_000,
+            Plan = new InboxPlan { Id = "20261205T081500Z-9c4e", Changes = [older] },
+            Inbox = [new InboxEntry(older.File!, 40_000_000, 50_000_000), new InboxEntry("plan.json", 500)],
+        };
+        var editor = new CardEditor(card);
+        Assert.True(editor.Waiting("io.gizlet.x"));
+        editor.Install(new InstallSource(InboxChange("io.gizlet.s", "1.0.0", 10_000_000, "service"), @"C:\s.gzl", 60_000_000, "S"));
+        Assert.True(editor.InboxChanged);
+        Assert.True(editor.DropsWaiting);
+        // Staging copies 10 MB (90 left), x unpacks beside its package (40 left), the last stage deletes the
+        // package (80), then the handheld unpacks the service (20 left): above the margin. Without that
+        // package freed it would be 20 MB short.
+        Assert.True(editor.Space().Fits);
+        // Undone, its package goes with the first stage instead: 90 + 40 = 130, the service leaves 70.
+        editor.Undo("io.gizlet.x");
+        Assert.False(editor.DropsWaiting);
+        Assert.True(editor.Space().Fits);
+        // A service 25 MB larger does not fit beside x: 80 - 85 is 5 MB short, and the margin.
+        var big = new CardEditor(card);
+        big.Install(new InstallSource(InboxChange("io.gizlet.s", "1.0.0", 10_000_000, "service"), @"C:\s.gzl", 85_000_000, "S"));
+        Assert.Equal(CardEditor.Margin + 5_000_000, big.Space().Missing);
     }
 
     [Fact]
