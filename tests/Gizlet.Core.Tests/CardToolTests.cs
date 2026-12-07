@@ -3,7 +3,6 @@ using System.IO.Compression;
 using System.IO.Pipelines;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json.Nodes;
 using Gizlet.Core.Card;
 
 namespace Gizlet.Core.Tests;
@@ -17,13 +16,14 @@ namespace Gizlet.Core.Tests;
 /// <c>Fixtures/card-data.img.gz</c> is <c>ext4-data-seed</c> (gizlet/os's 128 MiB data filesystem)
 /// with, written by debugfs and checked clean by <c>e2fsck -fn</c>: <c>device/packages/apps/io.gizlet.hello</c>,
 /// <c>device/packages/services/io.gizlet.share</c> (a Store install in <c>device/store/origins.json</c>),
-/// <c>device/info.json</c> and the profile <c>a1b2c3d4e5f6</c> ("Ming") whose home holds
+/// <c>device/info.json</c> and the profile <c>a1b2c3d4e5f6a7b8</c> ("Ming", a 16-hex ID as the handheld makes them, so
+/// gizlet-card names it the boot profile) whose home holds
 /// <c>notes.txt</c> and <c>Music/</c>.
 /// </para>
 /// </summary>
 public sealed class CardToolTests : IDisposable
 {
-    const string Profile = "a1b2c3d4e5f6";
+    const string Profile = "a1b2c3d4e5f6a7b8";
     readonly TempDirectory temp = new();
     readonly List<Process> processes = [];
 
@@ -321,16 +321,44 @@ public sealed class CardToolTests : IDisposable
         Assert.True((await reopened.CloseAsync(ct)).Ok);
     }
 
+    /// <summary>The version a gizlet-card reports (<c>--version</c>).</summary>
+    static string ToolVersion(string tool)
+    {
+        using var process = Process.Start(new ProcessStartInfo(tool, "--version") { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true })!;
+        var text = process.StandardOutput.ReadToEnd().Trim();
+        process.WaitForExit();
+        return text.StartsWith("gizlet-card ", StringComparison.Ordinal) ? text["gizlet-card ".Length..] : "0.0.0";
+    }
+
     /// <summary>
     /// gizlet-card 0.2.0 installs apps; an older one skips these tests, but the pinned build on Windows CI
     /// must have them once it is 0.2.0 or newer.
     /// </summary>
-    static async Task RequireDirectInstallsAsync(CardClient client, CancellationToken ct)
+    static void RequireDirectInstalls(string tool)
     {
-        if (await client.RequestAsync("info", cancellationToken: ct) is JsonObject info && info.ContainsKey("boot_profile")) return;
+        if (GizletVersion.Compare(ToolVersion(tool), "0.2.0") >= 0) return;
         var pinned = GizletVersion.Compare(CardTool.Version.TrimStart('v'), "0.2.0") >= 0;
         Assert.False(pinned && OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("GIZLET_CARD") is not { Length: > 0 }, "the pinned gizlet-card does not install apps");
         Assert.Skip("this gizlet-card predates install (0.2.0)");
+    }
+
+    /// <summary>What gizlet-card 0.2.0 adds to <c>info</c>: the profile a favourite is starred in, and each package's installed size.</summary>
+    [Fact]
+    public async Task InfoTellsTheBootProfileAndWhatEachPackageTakes()
+    {
+        var tool = RequireTool();
+        RequireDirectInstalls(tool);
+        var ct = TestContext.Current.CancellationToken;
+        using var client = Serve(tool, Image());
+        await client.OpenAsync(ct);
+        var info = await client.InfoAsync(ct);
+        Assert.Equal(Profile, info.BootProfile);
+        Assert.All(info.Packages, p => Assert.True(p.Bytes > 0, p.Id));
+        // An app installed takes at least its files: the space check counts it freed when it is replaced or uninstalled.
+        var (path, change) = HandheldPackage("io.gizlet.live", "1.0.0");
+        await client.InstallAsync(InstallRequest.For(new InstallSource(change, path, 1, "")), cancellationToken: ct);
+        Assert.True((await client.InfoAsync(ct)).InstalledBytes("io.gizlet.live") >= 240_000);
+        Assert.True((await client.CloseAsync(ct)).Ok);
     }
 
     /// <summary>A handheld package as the Store builds one: an R36 target, lite, its entry and CHECKSUMS.</summary>
@@ -351,11 +379,9 @@ public sealed class CardToolTests : IDisposable
         var image = Image();
         var ct = TestContext.Current.CancellationToken;
         using var client = Serve(tool, image);
+        RequireDirectInstalls(tool);
         await client.OpenAsync(ct);
-        await RequireDirectInstallsAsync(client, ct);
         var info = await client.InfoAsync(ct);
-        Assert.Equal(Profile, info.BootProfile);
-        Assert.All(info.Packages, p => Assert.True(p.Bytes > 0, p.Id));
 
         // Written as the page writes it: hello uninstalled, Live installed and starred, nothing for the handheld.
         var (v1, live) = HandheldPackage("io.gizlet.live", "1.0.0", "github.com/gizlet/live", favorite: true);
@@ -374,7 +400,6 @@ public sealed class CardToolTests : IDisposable
         info = await client.InfoAsync(ct);
         var installed = info.Packages.Single(p => p.Id == "io.gizlet.live");
         Assert.Equal("1.0.0", installed.Version);
-        Assert.True(installed.Bytes >= 240_000);
         Assert.Equal("github.com/gizlet/live", info.Origins["io.gizlet.live"].Repo);
         Assert.Equal(42, info.Origins["io.gizlet.live"].RepositoryId);
         Assert.DoesNotContain(info.Packages, p => p.Id == "io.gizlet.hello");
@@ -417,8 +442,8 @@ public sealed class CardToolTests : IDisposable
         var image = Image();
         var ct = TestContext.Current.CancellationToken;
         using var client = Serve(tool, image);
+        RequireDirectInstalls(tool);
         await client.OpenAsync(ct);
-        await RequireDirectInstallsAsync(client, ct);
         var (path, change) = HandheldPackage("io.gizlet.live", "1.0.0", "github.com/gizlet/live", favorite: true);
         var older = new InboxPlan { Id = "20261205T081500Z-9c4e", From = "Gizlet Launcher for Windows 0.2.3", Changes = [change, new PlanChange { Op = PlanChange.Uninstall, Id = "io.gizlet.share", Kind = "service" }] };
         await client.StageAsync(new StageRequest(older, [new StageFile(change.File!, path, change.Size, change.Sha256!)], []), cancellationToken: ct);
