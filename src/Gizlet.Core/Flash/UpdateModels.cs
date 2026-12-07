@@ -32,29 +32,42 @@ public static class UpdateModels
     }
 
     /// <summary>
-    /// The downloaded image that may update a card, by board: the one image whose list names the card's
-    /// <paramref name="machineModel"/>. When none or several do, or the model is not known, only a board
-    /// the person chose among <see cref="Choices"/>; never another board's image by its name.
+    /// The downloaded image that may update a card, by board: the image whose list names the card's
+    /// <paramref name="machineModel"/>, the newest of several that do (by <paramref name="tags"/>), as
+    /// each lists the card itself. When none does, or the model is not known, only a board the person
+    /// chose among <see cref="Choices"/>; never another board's image by its name.
     /// </summary>
     /// <param name="boards">Each downloaded image's board and its list (null when the image has none).</param>
-    public static string? Pick(IReadOnlyDictionary<string, IReadOnlyList<string>?> boards, string? machineModel, string? chosen)
+    /// <param name="tags">Each downloaded image's release, to tell the newest of several that list the model.</param>
+    public static string? Pick(IReadOnlyDictionary<string, IReadOnlyList<string>?> boards, string? machineModel, string? chosen, IReadOnlyDictionary<string, string?>? tags = null)
     {
         var listing = Listing(boards, machineModel);
         if (listing.Count == 1) return listing[0];
-        return chosen is not null && Choices(boards, machineModel).Contains(chosen, StringComparer.Ordinal) ? chosen : null;
+        if (Newest(listing, tags) is { } newest) return newest;
+        return chosen is not null && Choices(boards, machineModel, tags).Contains(chosen, StringComparer.Ordinal) ? chosen : null;
     }
 
     /// <summary>
-    /// The boards a person chooses from when <see cref="Pick"/> cannot tell: none when one image names the
-    /// card's model; the several that do; with the model known, the images without a list (the others
-    /// exclude it); with it unknown, every image, which the helper checks again against the card.
+    /// The boards a person chooses from when <see cref="Pick"/> cannot tell: none when one image (or the
+    /// newest of several) names the card's model; the several that do, of the same release; with the model
+    /// known, the images without a list (the others exclude it); with it unknown, every image, which the
+    /// helper checks again against the card.
     /// </summary>
-    public static IReadOnlyList<string> Choices(IReadOnlyDictionary<string, IReadOnlyList<string>?> boards, string? machineModel)
+    public static IReadOnlyList<string> Choices(IReadOnlyDictionary<string, IReadOnlyList<string>?> boards, string? machineModel, IReadOnlyDictionary<string, string?>? tags = null)
     {
         var listing = Listing(boards, machineModel);
-        if (listing.Count == 1) return [];
+        if (listing.Count == 1 || Newest(listing, tags) is not null) return [];
         if (listing.Count > 1) return listing;
         return boards.Where(pair => machineModel is null || pair.Value is null).Select(pair => pair.Key).Order(StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>Of several boards whose images list the model, the one with the newest release, when exactly one is.</summary>
+    static string? Newest(List<string> listing, IReadOnlyDictionary<string, string?>? tags)
+    {
+        if (tags is null || listing.Count < 2) return null;
+        if (listing.Any(board => tags.GetValueOrDefault(board) is null)) return null;
+        var best = listing.Aggregate((a, b) => GizletVersion.Compare(tags[a]!, tags[b]!) >= 0 ? a : b);
+        return listing.Count(board => GizletVersion.Compare(tags[board]!, tags[best]!) == 0) == 1 ? best : null;
     }
 
     static List<string> Listing(IReadOnlyDictionary<string, IReadOnlyList<string>?> boards, string? machineModel) => machineModel is null

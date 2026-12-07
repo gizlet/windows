@@ -11,7 +11,9 @@ namespace Gizlet.Launcher.Pages;
 /// to the card at once. Links and special files are never shown; copies skip them and say how many.
 /// Each operation holds the card (<see cref="CardSession.RunAsync"/>) for its whole length, so the page's
 /// Eject, Write changes and closing wait for it; after a copy in or a delete the card's info is read
-/// again, so the free space shown here, on the Apps tab and in its space check follows.
+/// again, so the free space shown here, on the Apps tab and in its space check follows. The first profile
+/// is chosen at once; a card without profiles says so, and one whose files cannot be changed says why at
+/// the top, with what to do (an older card's Update system).
 /// </summary>
 sealed class CardFiles : UserControl
 {
@@ -61,8 +63,12 @@ sealed class CardFiles : UserControl
         public string At(params string[] more) => Profile.Home([.. Path, .. more]);
     }
 
+    /// <summary>Why the card's files cannot be changed, shown at the top, with a button that does something about it.</summary>
+    public sealed record Notice(string Message, string? Action = null, Action? Click = null);
+
     /// <param name="changed">After files were copied in or deleted: reads the card's info again and gives its free bytes.</param>
-    public CardFiles(CardSession session, IReadOnlyList<CardProfile> profiles, long freeBytes, bool writable, Func<Task<bool>> checkBeforeWrite, Func<Task<long?>> changed, Action<string> error)
+    /// <param name="notice">Why files cannot be changed on this card, when they cannot.</param>
+    public CardFiles(CardSession session, IReadOnlyList<CardProfile> profiles, long freeBytes, bool writable, Notice? notice, Func<Task<bool>> checkBeforeWrite, Func<Task<long?>> changed, Action<string> error)
     {
         this.session = session;
         client = session.Client;
@@ -138,15 +144,36 @@ sealed class CardFiles : UserControl
         layout.Children.Add(side);
         Grid.SetColumn(main, 1);
         layout.Children.Add(main);
-        var panel = Ui.Stack(12, result, Ui.Card(layout));
-        if (!writable) panel.Children.Insert(0, new InfoBar { Severity = InfoBarSeverity.Informational, Message = S.FilesReadOnly, IsOpen = true, IsClosable = false });
+        var bar = NoticeBar(notice) ?? (writable ? null : new InfoBar { Severity = InfoBarSeverity.Informational, Message = S.FilesReadOnly, IsOpen = true, IsClosable = false });
         if (profiles.Count == 0)
         {
-            Content = Ui.Card(Ui.Secondary(S.NoCardProfiles, "BodyTextBlockStyle"), 24);
+            var none = Ui.Card(Ui.Secondary(S.NoCardProfiles, "BodyTextBlockStyle"), 24);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(none, "CardFilesNoProfiles");
+            Content = bar is null ? none : Ui.Stack(12, bar, none);
             return;
         }
+        var panel = Ui.Stack(12, result, Ui.Card(layout));
+        if (bar is not null) panel.Children.Insert(0, bar);
         Content = panel;
+        // The first profile at once, listed now: the pane is never left empty waiting for a choice.
+        profile = profiles[0];
         profileList.SelectedIndex = 0;
+        _ = LoadAsync();
+    }
+
+    static InfoBar? NoticeBar(Notice? notice)
+    {
+        if (notice is null) return null;
+        var bar = new InfoBar { Severity = InfoBarSeverity.Warning, Message = notice.Message, IsOpen = true, IsClosable = false };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(bar, "CardFilesNotice");
+        if (notice is { Action: { } action, Click: { } click })
+        {
+            var button = new Button { Content = action };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(button, "CardFilesUpdateSystem");
+            button.Click += (_, _) => click();
+            bar.ActionButton = button;
+        }
+        return bar;
     }
 
     static void Columns(Grid grid)
@@ -183,7 +210,8 @@ sealed class CardFiles : UserControl
         var where = path.ToList();
         listed = null;
         entries.Items.Clear();
-        empty.Visibility = Visibility.Collapsed;
+        empty.Text = S.Loading;
+        empty.Visibility = Visibility.Visible;
         crumb.Text = string.Join(" › ", new[] { from.Name }.Concat(where));
         Update();
         List<CardEntry> found;
@@ -196,6 +224,10 @@ sealed class CardFiles : UserControl
             if (at != generation) return;
             found = [];
             error(S.CardError(e));
+            empty.Text = S.FolderUnreadable(S.CardError(e));
+            empty.Visibility = Visibility.Visible;
+            Update();
+            return;
         }
         if (at != generation) return;
         var listing = new Listing(from, where, found);
@@ -215,6 +247,7 @@ sealed class CardFiles : UserControl
             };
             entries.Items.Add(item);
         }
+        empty.Text = S.EmptyFolder;
         empty.Visibility = found.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         Update();
     }

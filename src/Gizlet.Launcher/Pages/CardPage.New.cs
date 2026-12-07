@@ -23,6 +23,9 @@ sealed partial class CardPage
     TextBlock localName = Ui.Secondary(S.NoFileChosen);
     bool useOfficial = true;
     string? cachedBoard;
+    /// <summary>A board was picked in the list; until then the newest release's (<see cref="CardImagePlan.EraseBoard"/>).</summary>
+    bool boardPicked;
+    StackPanel officialStatus = new();
     string? localImage;
     bool shipFavorites = true;
     readonly HashSet<string> shipped = new(StringComparer.Ordinal);
@@ -33,26 +36,37 @@ sealed partial class CardPage
     bool Official => useOfficial;
     Button? eraseWrite;
 
-    /// <summary>The downloaded image chosen, when it is still downloaded.</summary>
-    CardImage? CachedImage => cachedBoard is { } board && Launcher.Flash.Cached.TryGetValue(board, out var image) ? image : null;
+    /// <summary>The board whose image Erase and write uses: the one picked, else the newest release's.</summary>
+    string? EraseBoard() => Launcher.Flash.EraseBoard(boardPicked ? cachedBoard : null);
 
-    /// <summary>Whether an image is chosen: a downloaded one, or a file on this PC.</summary>
-    bool ImageReady => useOfficial ? CachedImage is not null : localImage is not null;
+    /// <summary>The downloaded image of that board, when it is downloaded.</summary>
+    CardImage? CachedImage => EraseBoard() is { } board && Launcher.Flash.Cached.TryGetValue(board, out var image) ? image : null;
+
+    /// <summary>
+    /// Whether an image is chosen and may be written: a downloaded one that is not being replaced by a
+    /// newer one now (the newest is looked for or downloading), or a file on this PC.
+    /// </summary>
+    bool ImageReady => useOfficial ? CachedImage is not null && EraseWait() is null : localImage is not null;
+
+    /// <summary>Why Erase and write waits for its image now; null when it does not.</summary>
+    string? EraseWait() => useOfficial && Launcher.Flash.CardImages.Work(EraseBoard()) is { HoldsErase: true } work ? S.EraseWaits(work) : null;
 
     void GoNew()
     {
         view = View.New;
         status.IsOpen = false;
         Build();
+        // Erase and write gets the newest image by itself.
+        _ = RefreshImageAsync("Erase and write");
     }
 
     /// <summary>The image section as the choice is now, with new controls.</summary>
     Border ImageSection()
     {
-        var options = Launcher.Flash.Cached.OrderBy(pair => pair.Key)
-            .Select(pair => new CachedChoice(pair.Key, $"{S.BoardName(pair.Key)} {pair.Value.Tag}")).ToList();
-        // The board chosen before, while it is downloaded, else the first.
-        cachedBoard = options.FirstOrDefault(option => option.Board == cachedBoard)?.Board ?? options.FirstOrDefault()?.Board;
+        // The boards downloaded and those of the newest release, which download when chosen.
+        var options = Launcher.Flash.EraseBoards()
+            .Select(board => new CachedChoice(board, $"{S.BoardName(board)} {Launcher.Flash.Cached.GetValueOrDefault(board)?.Tag ?? Launcher.Flash.Releases.GetValueOrDefault(board)?.Tag}".TrimEnd())).ToList();
+        cachedBoard = EraseBoard();
         imageChoice = new RadioButtons { IsEnabled = running is null };
         imageChoice.Items.Add(S.OfficialImage);
         imageChoice.Items.Add(S.LocalImage);
@@ -80,21 +94,28 @@ sealed partial class CardPage
         };
         board.SelectionChanged += (_, _) =>
         {
-            if (board != cachedChoice) return;
-            cachedBoard = board.SelectedValue as string;
+            if (board != cachedChoice || board.SelectedValue is not string picked || picked == cachedBoard) return;
+            cachedBoard = picked;
+            boardPicked = true;
+            // The board picked gets its newest image too.
+            _ = RefreshImageAsync($"{picked} chosen for Erase and write");
             UpdateImage();
         };
         var browse = Ui.Button(S.Browse, () => _ = BrowseAsync(), "\uE8E5");
         browse.IsEnabled = running is null;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(browse, "CardBrowse");
-        return Ui.Card(Ui.Stack(8, imageChoice, cachedChoice, Ui.Row(12, browse, localName)));
+        officialStatus = new StackPanel();
+        if (ImageStatusView(EraseBoard()) is { } imageStatus) officialStatus.Children.Add(imageStatus);
+        return Ui.Card(Ui.Stack(8, imageChoice, cachedChoice, officialStatus, Ui.Row(12, browse, localName)));
     }
 
     /// <summary>The image controls and the write button as the choice is now: called from every selection and the file picker.</summary>
     void UpdateImage()
     {
         cachedChoice.Visibility = useOfficial && cachedChoice.Items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        localName.Text = useOfficial ? (CachedImage is null ? S.GetImageInUpdates : "") : localImage is null ? S.NoFileChosen : Path.GetFileName(localImage);
+        officialStatus.Visibility = useOfficial ? Visibility.Visible : Visibility.Collapsed;
+        // What the status above says is not said again.
+        localName.Text = useOfficial ? (CachedImage is null && officialStatus.Children.Count == 0 ? S.NoImageYet : "") : localImage is null ? S.NoFileChosen : Path.GetFileName(localImage);
         if (eraseWrite is not null) eraseWrite.IsEnabled = running is null && selected is not null && ImageReady;
     }
 
@@ -225,6 +246,13 @@ sealed partial class CardPage
     async Task EraseAsync()
     {
         if (selected is not { } disk || running is not null) return;
+        // Not while the newest image is looked for or downloaded: an older one is not written meanwhile.
+        if (EraseWait() is { } wait)
+        {
+            App.Log($"Card: Erase and write of disk {disk.Disk.Number} waits for the image.");
+            Show(InfoBarSeverity.Informational, wait);
+            return;
+        }
         running = new CancellationTokenSource();
         var token = running.Token;
         var useOfficial = Official;
@@ -241,7 +269,7 @@ sealed partial class CardPage
             CardImage image;
             if (useOfficial)
             {
-                image = CachedImage ?? throw new InvalidOperationException(S.GetImageInUpdates);
+                image = CachedImage ?? throw new InvalidOperationException(S.EraseNoImage(ImageProblem(EraseBoard())));
             }
             else
             {
@@ -279,6 +307,8 @@ sealed partial class CardPage
             }
             if (DiskRules.Refusal(now.Disk, image.Size) is not null && source is ReaderCards) throw new GizletException(GizletError.ImageTooLarge, $"{image.Size} bytes");
             if (!await ConfirmEraseAsync(now, keepData: false)) throw new OperationCanceledException(S.NothingWritten);
+            // A newer image may have started downloading while the dialog was up: the older one is not written then.
+            if (EraseWait() is { } waits) throw new OperationCanceledException(waits);
             var after = (await source.ListAsync()).FirstOrDefault(d => d.Disk.Number == now.Disk.Number);
             if (after is null || !after.SameCard(now))
             {
@@ -357,6 +387,8 @@ sealed partial class CardPage
             ?? throw new GizletException(GizletError.DiskChanged, "before confirmation");
         if (DiskRules.Refusal(now, image.Size) is not null) throw new GizletException(GizletError.ImageTooLarge, $"{image.Size} bytes");
         if (!await ConfirmEraseAsync(disk with { Disk = now }, keepData: false)) throw new OperationCanceledException(S.NothingWritten);
+        // A newer image may have started downloading while the dialog was up: the older one is not written then.
+        if (EraseWait() is { } waits) throw new OperationCanceledException(waits);
         var identity = DiskIdentity.Of(now);
         var after = (await FlashSession.CardsAsync()).FirstOrDefault(d => d.Number == now.Number);
         if (after is null || !DiskIdentity.Of(after).SameAs(identity))

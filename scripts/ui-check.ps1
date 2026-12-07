@@ -6,7 +6,7 @@
 # runs on in-memory demo cards (GIZLET_DEMO_CARDS=1) and the profile has Store favorites, two of them
 # with cached handheld packages: it is walked through choosing a card, managing it, a service's
 # confirmation, the changes (kept while every page is built again for another theme and back), writing,
-# the result, the same card again with its pending changes and a second write, an older card, an interrupted one, the Files tab and
+# the result, the same card again with its pending changes and a second write, an older card (and its Files tab's notice), an interrupted one, the Files tab and
 # erasing a new card, in both runs; a file is copied in on the Files tab, with Eject held until it is
 # done and the free space read again; the erase view is built again with favorites off and on, an image
 # file is chosen in the real file dialog, and a write that fails gives the page back. Fails when the
@@ -274,6 +274,12 @@ function Walk-Card($process, [string]$suffix, [string[]]$themes) {
     Use-Element $process 'Card:5'
     Use-Element $process 'CardOpen' 4
     Snap $process "3-card-old$suffix"
+    # Its Files tab says at the top why files cannot be added, with Update system there; its profile is listed.
+    Use-Element $process 'CardFilesTab' 3
+    $null = Wait-Element $process 'CardFilesNotice'
+    $null = Wait-Element $process 'CardFilesUpdateSystem'
+    Snap $process "3-card-files-old$suffix"
+    Use-Element $process 'CardAppsTab' 2
     Use-Element $process 'CardEject' 3
     Use-Element $process 'Card:6'
     Use-Element $process 'CardOpen' 4

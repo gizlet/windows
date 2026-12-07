@@ -47,8 +47,26 @@ sealed partial class CardPage : LauncherPage
     /// The downloaded image that may update <paramref name="disk"/>: the one listing the model its kernel
     /// reported, or else the board chosen for this card. Never another board's image.
     /// </summary>
-    (string Board, CardImage Image)? ImageFor(CardDisk disk) =>
-        Launcher.Flash.ImageFor(disk.Boot.MachineModel, ChosenBoard is { } chosen && chosen.Card.SameMedia(disk) ? chosen.Board : null);
+    (string Board, CardImage Image)? ImageFor(CardDisk disk) => Launcher.Flash.ImageFor(disk.Boot.MachineModel, ChosenFor(disk));
+
+    string? ChosenFor(CardDisk disk) => ChosenBoard is { } chosen && chosen.Card.SameMedia(disk) ? chosen.Board : null;
+
+    /// <summary>The board whose newest image <paramref name="disk"/> gets: only the card's own (<see cref="CardImagePlan.CardBoard"/>).</summary>
+    string? BoardFor(CardDisk disk) => Launcher.Flash.TargetBoard(disk.Boot.MachineModel, ChosenFor(disk));
+
+    /// <summary>The board whose image the page brings now: Erase and write's, the open card's, or the selected Gizlet OS card's.</summary>
+    string? ImageBoard() => view switch
+    {
+        View.New => EraseBoard(),
+        View.Manage when card is not null => BoardFor(card.Disk),
+        _ => selected is { IsGizlet: true } disk ? BoardFor(disk) : null,
+    };
+
+    /// <summary>The card last selected whose image was brought up to date.</summary>
+    CardDisk? imageCheckedFor;
+    /// <summary>The download shown now, updated as it goes without building the page again.</summary>
+    TextBlock? imageText;
+    ProgressBar? imageBar;
 
     /// <summary>Package files a pending change or a write still reads, for the handheld cache to keep; set in <see cref="Build"/>.</summary>
     volatile HashSet<string> inUse = new(StringComparer.OrdinalIgnoreCase);
@@ -156,6 +174,10 @@ sealed partial class CardPage : LauncherPage
     {
         Launcher.Flash.ReleaseChanged -= OnReleaseChanged;
         Launcher.Flash.ReleaseChanged += OnReleaseChanged;
+        Launcher.Flash.ImageProgress -= OnImageProgress;
+        Launcher.Flash.ImageProgress += OnImageProgress;
+        Launcher.Flash.ImageSiteAnswered -= OnImageSiteAnswered;
+        Launcher.Flash.ImageSiteAnswered += OnImageSiteAnswered;
         Launcher.Handhelds.Changed -= OnHandheldsChanged;
         Launcher.Handhelds.Changed += OnHandheldsChanged;
         timer.Start();
@@ -166,11 +188,15 @@ sealed partial class CardPage : LauncherPage
         // Back before a file operation ended: the card stays open.
         Launcher.Flash.Card?.Session.KeepOpen();
         if (card is not null && running is null && !card.Session.Busy) _ = ReloadAsync();
+        // The card shown, or Erase and write, gets the newest image.
+        if (card is not null || view == View.New || selected is { IsGizlet: true }) _ = RefreshImageAsync("TF card page shown");
     }
 
     public override void Hidden()
     {
         Launcher.Flash.ReleaseChanged -= OnReleaseChanged;
+        Launcher.Flash.ImageProgress -= OnImageProgress;
+        Launcher.Flash.ImageSiteAnswered -= OnImageSiteAnswered;
         Launcher.Handhelds.Changed -= OnHandheldsChanged;
         timer.Stop();
         // gizlet-card marks the filesystem valid again and checks it, after a file operation running now;
@@ -186,9 +212,127 @@ sealed partial class CardPage : LauncherPage
 
     void OnReleaseChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(() =>
     {
-        if (running is not null) return;
+        // The Files tab shows nothing of the image; its browser is left where it is.
+        if (running is not null || (view == View.Manage && filesTab && files is not null)) return;
         Build();
     });
+
+    void OnImageProgress(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (imageText is null || imageBar is null) return;
+        if (Launcher.Flash.CardImages.Status(ImageBoard()) is not { State: CardImageState.Downloading, Transfer: { } transfer }) return;
+        imageText.Text = DownloadText(transfer);
+        imageBar.IsIndeterminate = transfer.Fraction is null;
+        imageBar.Value = (transfer.Fraction ?? 0) * 100;
+    });
+
+    /// <summary>The site answered again after the page found it unreachable: the image is brought up to date.</summary>
+    void OnImageSiteAnswered(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(() => _ = RefreshImageAsync("the Gizlet site answered again"));
+
+    /// <summary>
+    /// Brings the image the page shows to the newest release (<see cref="CardImages.RefreshAsync"/>): when a
+    /// card is selected or opened, when Erase and write shows, on Try again and when the site answers again.
+    /// </summary>
+    async Task RefreshImageAsync(string reason)
+    {
+        try
+        {
+            await Launcher.Flash.CardImages.RefreshAsync(ImageBoard, reason);
+        }
+        catch (Exception e)
+        {
+            App.Log(new InvalidOperationException("Bringing the TF card page's image up to date failed.", e));
+        }
+    }
+
+    static string DownloadText(CardImageTransfer transfer) =>
+        transfer.System ? S.ImageDownloadingSystem(transfer.Tag, transfer.Fraction) : S.ImageDownloading(transfer.Tag, transfer.Fraction, transfer.Unpacking);
+
+    /// <summary>
+    /// What the page says about the image of <paramref name="board"/>: the newest being looked for or
+    /// downloaded, with its progress, or which image is used and why, with Try again; null when there is
+    /// nothing to say. Without the card's board, only that the newest is looked for.
+    /// </summary>
+    FrameworkElement? ImageStatusView(string? board, bool showCurrent = true)
+    {
+        var status = Launcher.Flash.CardImages.Status(board);
+        if (status is null || (board is null && status.State != CardImageState.Checking) || (!showCurrent && status.State == CardImageState.Current)) return null;
+        FrameworkElement view;
+        switch (status.State)
+        {
+            case CardImageState.Checking:
+                view = Ui.Row(8, new ProgressRing { IsActive = true, Width = 16, Height = 16 }, Ui.Secondary(S.ImageChecking));
+                break;
+            case CardImageState.Downloading:
+                var transfer = status.Transfer!;
+                imageText = Ui.Secondary(DownloadText(transfer));
+                imageBar = new ProgressBar { Maximum = 100, IsIndeterminate = transfer.Fraction is null, Value = (transfer.Fraction ?? 0) * 100 };
+                view = Ui.Stack(4, imageText, imageBar);
+                break;
+            case CardImageState.Current:
+                view = Ui.Row(8, Ui.Glyph("\uE73E", 14), Ui.Secondary(S.ImageCurrent(status.Cached!)));
+                break;
+            default:
+                // The newest image here, its Runtime and Launcher not: those are what failed.
+                var message = status.State == CardImageState.Offline ? S.ImageOffline(status.Cached)
+                    : status is { Cached: { } has, Tag: { } newest } && GizletVersion.Compare(has, newest) >= 0 ? S.ImageSystemFailed(has)
+                    : S.ImageFailed(status.Tag, status.Cached);
+                var retry = Ui.Button(S.TryAgain, () => _ = RefreshImageAsync("Try again"), "\uE72C");
+                retry.IsEnabled = running is null;
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(retry, "CardImageRetry");
+                var grid = new Grid { ColumnSpacing = 12 };
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var text = Ui.Stack(2, Ui.Text(message), Ui.Secondary(status.Reason ?? ""));
+                text.VerticalAlignment = VerticalAlignment.Center;
+                grid.Children.Add(text);
+                retry.VerticalAlignment = VerticalAlignment.Center;
+                Grid.SetColumn(retry, 1);
+                grid.Children.Add(retry);
+                view = grid;
+                break;
+        }
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(view, "CardImageStatus");
+        return view;
+    }
+
+    /// <summary>Why the newest image could not be had, when the image of <paramref name="board"/> is offline or failed.</summary>
+    string? ImageProblem(string? board) => Launcher.Flash.CardImages.Status(board) is { State: CardImageState.Offline or CardImageState.Failed } status ? status.Reason : null;
+
+    /// <summary>The first reason a system update of <paramref name="disk"/> cannot start now (<see cref="SystemUpdateCheck"/>).</summary>
+    SystemUpdateRefusal? SystemRefusal(CardDisk disk, bool opened, bool needsSystemFiles)
+    {
+        var image = ImageFor(disk);
+        var current = opened ? info?.Device?.Base : null;
+        return SystemUpdateCheck.Check(
+            busy: running is not null || Launcher.Flash.Busy,
+            work: Launcher.Flash.CardImages.Work(BoardFor(disk)),
+            chooseBoard: image is null && ChosenFor(disk) is null && Launcher.Flash.BoardChoices(disk.Boot.MachineModel).Count > 0,
+            hasImage: image is not null,
+            readOnly: opened && !Writable,
+            newer: image is { } found && (current is null || GizletVersion.Compare(found.Image.Tag!, current) > 0),
+            needsSystemFiles: needsSystemFiles,
+            hasSystemFiles: image is { } withFiles && Launcher.Flash.Images.CachedSystem(withFiles.Board, withFiles.Image.Tag!) is not null);
+    }
+
+    /// <summary>Says why a system update of <paramref name="disk"/> does not start, and logs it.</summary>
+    void Refuse(SystemUpdateRefusal refusal, CardDisk disk)
+    {
+        var board = BoardFor(disk);
+        var tag = ImageFor(disk)?.Image.Tag ?? "";
+        var text = refusal switch
+        {
+            SystemUpdateRefusal.Busy => S.CardInUse,
+            SystemUpdateRefusal.ImageComing => S.UpdateWaits(Launcher.Flash.CardImages.Work(board) ?? new CardImageWork(CardImageWorkKind.Checking)),
+            SystemUpdateRefusal.ChooseBoard => S.ChooseBoardFirst,
+            SystemUpdateRefusal.NoImage => S.UpdateNoImage(ImageProblem(board)),
+            SystemUpdateRefusal.ReadOnly => openState?.State == CardOpenState.Interrupted ? S.Interrupted : openState?.State == CardOpenState.Errors ? S.FsErrors : S.WriteProtected,
+            SystemUpdateRefusal.UpToDate => S.UpdateUpToDate(tag),
+            _ => S.SystemFilesMissing(tag, (ImageFor(disk) is { } found ? Launcher.Flash.Errors.GetValueOrDefault(found.Board) : null) ?? Launcher.Flash.ReleaseError),
+        };
+        App.Log($"Card: Update system for disk {disk.Disk.Number} does not start: {refusal}.");
+        Show(refusal is SystemUpdateRefusal.ImageComing or SystemUpdateRefusal.UpToDate or SystemUpdateRefusal.ChooseBoard ? InfoBarSeverity.Informational : InfoBarSeverity.Warning, text);
+    }
 
     void OnHandheldsChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(() =>
     {
@@ -201,6 +345,8 @@ sealed partial class CardPage : LauncherPage
         var changes = Editor ?? Launcher.Flash.Card?.Session.Editor;
         inUse = new HashSet<string>((changes?.Installs.Select(i => i.Path) ?? []).Concat(erasing).OfType<string>().Select(Path.GetFullPath), StringComparer.OrdinalIgnoreCase);
         SweepDownloads();
+        imageText = null;
+        imageBar = null;
         body.Content = view switch
         {
             View.Manage when card is not null => BuildManage(),
@@ -254,6 +400,12 @@ sealed partial class CardPage : LauncherPage
             if (same && !force) return;
             disks = found;
             selected = (selected is null ? null : disks.FirstOrDefault(d => d.SameCard(selected)) ?? disks.FirstOrDefault(d => d.SameMedia(selected))) ?? (disks.Count > 0 ? disks[0] : null);
+            // A Gizlet OS card selected now gets the newest image for its handheld.
+            if (selected is { IsGizlet: true } shown && (imageCheckedFor is null || !imageCheckedFor.SameMedia(shown)))
+            {
+                imageCheckedFor = shown;
+                _ = RefreshImageAsync($"disk {shown.Disk.Number} selected");
+            }
             // The open card's volumes are locked by the helper, so Windows no longer describes them: it is
             // followed by its reader and media, as the helper itself does.
             if (card is not null && !disks.Any(d => d.SameMedia(card.Disk)) && running is null)
@@ -298,6 +450,11 @@ sealed partial class CardPage : LauncherPage
             {
                 if (selected is not null && selected.SameCard(disk)) return;
                 selected = disk;
+                if (disk.IsGizlet && (imageCheckedFor is null || !imageCheckedFor.SameMedia(disk)))
+                {
+                    imageCheckedFor = disk;
+                    _ = RefreshImageAsync($"disk {disk.Disk.Number} selected");
+                }
                 DispatcherQueue.TryEnqueue(Build);
             };
             list.Children.Add(Ui.Card(radio, 12));
@@ -343,9 +500,9 @@ sealed partial class CardPage : LauncherPage
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(open, "CardOpen");
         var update = Ui.Button(S.UpdateSystemEllipsis, () => _ = UpdateFromPickAsync(selected));
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(update, "CardUpdateSystem");
+        // Update system is offered whatever the image: asked when it cannot start, it says why.
         open.IsEnabled = update.IsEnabled = erase.IsEnabled = running is null && !Launcher.Flash.Busy;
-        // Without an identified board the card opens, and its board is chosen there.
-        update.IsEnabled &= ImageFor(selected) is not null || Launcher.Flash.BoardChoices(selected.Boot.MachineModel).Count > 0;
+        if (ImageStatusView(BoardFor(selected)) is { } imageStatus) facts.Children.Add(imageStatus);
         panel.Children.Add(Ui.Stack(8, Ui.Subtitle(S.ThisCard), Ui.Card(facts)));
         panel.Children.Add(Ui.Row(8, open, update, erase));
         return panel;
@@ -384,6 +541,7 @@ sealed partial class CardPage : LauncherPage
             await LoadAsync(open);
             view = View.Manage;
             filesTab = false;
+            _ = RefreshImageAsync($"disk {disk.Disk.Number} opened");
         }
         catch (Exception e)
         {

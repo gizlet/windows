@@ -14,7 +14,7 @@ namespace Gizlet.Launcher.Services;
 /// with what the user confirmed and follows its progress over a named pipe. The helper decides for
 /// itself whether the write may go ahead.
 /// </summary>
-sealed class FlashSession
+sealed class FlashSession : ICardImageSource
 {
     public const string HelperName = "Gizlet.FlashHelper.exe";
     const int ErrorCancelled = 1223;
@@ -30,7 +30,20 @@ sealed class FlashSession
     {
         this.launcher = launcher;
         Images = CreateImages();
+        CardImages = new CardImages(this)
+        {
+            // A system update pending from this PC writes its release's image: a newer one does not replace it.
+            Protected = () => Card?.Session.Editor?.System is { Directory: not null } pending ? pending.Tag : null,
+            Busy = () => writing || CardWriting,
+            Log = message => App.Log(message),
+            // ui-check's demo cards walk the page against the real site: nothing is downloaded for them.
+            Downloads = !DemoCards.Enabled,
+        };
+        CardImages.Changed += (_, _) => ReleaseChanged?.Invoke(this, EventArgs.Empty);
     }
+
+    /// <summary>The TF card page's image, brought to the newest release by itself.</summary>
+    public CardImages CardImages { get; }
 
     OsImages CreateImages() => new(launcher.Http, releaseKey, launcher.Layout.Images, launcher.Site);
 
@@ -71,7 +84,17 @@ sealed class FlashSession
     public DateTimeOffset? CheckedAt { get; private set; }
     public bool CheckingRelease { get; private set; }
     public bool ReleaseCheckFailed { get; private set; }
+    /// <summary>Why the last release check failed; null after one that reached the site.</summary>
+    public string? ReleaseError { get; private set; }
     public event EventHandler? ReleaseChanged;
+    /// <summary>A download's progress moved: raised at most a few times a second, without rebuilding pages.</summary>
+    public event EventHandler? ImageProgress;
+    /// <summary>A release check reached the site after the TF card page found it unreachable: the page refreshes its image.</summary>
+    public event EventHandler? ImageSiteAnswered;
+
+    readonly Dictionary<string, Task> downloads = new(StringComparer.Ordinal);
+    readonly Dictionary<string, CardImageTransfer> transfers = new(StringComparer.Ordinal);
+    long lastProgress;
 
     public void ResetForSiteChange()
     {
@@ -81,23 +104,28 @@ sealed class FlashSession
         Releases = new Dictionary<string, OsRelease>();
         CheckedAt = null;
         ReleaseCheckFailed = false;
+        ReleaseError = null;
         CheckingRelease = false;
         ReleaseChanged?.Invoke(this, EventArgs.Empty);
-        if (releaseCheckStarted) _ = CheckReleaseAsync(forceAfterReset: true);
+        if (releaseCheckStarted) _ = CheckReleaseAsync(wait: true, reuseFresh: false);
     }
 
-    public Task CheckReleaseAsync() => CheckReleaseAsync(forceAfterReset: false);
+    public Task CheckReleaseAsync() => CheckReleaseAsync(wait: false, reuseFresh: false);
 
-    async Task CheckReleaseAsync(bool forceAfterReset)
+    /// <param name="wait">Waits for a check already running, instead of leaving it to that one.</param>
+    /// <param name="reuseFresh">Keeps an answer under a minute old, which a check waited for may have just brought.</param>
+    async Task CheckReleaseAsync(bool wait, bool reuseFresh)
     {
         releaseCheckStarted = true;
         var targetGeneration = releaseGeneration;
-        if (forceAfterReset) await releaseCheckLock.WaitAsync();
+        if (wait) await releaseCheckLock.WaitAsync();
         else if (!await releaseCheckLock.WaitAsync(0)) return;
         CancellationTokenSource? timeout = null;
+        var answered = false;
         try
         {
             if (targetGeneration != releaseGeneration) return;
+            if (reuseFresh && ReleaseError is null && CheckedAt is { } at && DateTimeOffset.Now - at < CardImages.Freshness) return;
             var images = Images;
             CheckingRelease = true;
             ReleaseChanged?.Invoke(this, EventArgs.Empty);
@@ -108,6 +136,8 @@ sealed class FlashSession
             Releases = latest;
             CheckedAt = DateTimeOffset.Now;
             ReleaseCheckFailed = false;
+            ReleaseError = null;
+            answered = true;
         }
         catch (OperationCanceledException) when (targetGeneration != releaseGeneration)
         {
@@ -116,6 +146,7 @@ sealed class FlashSession
         {
             if (targetGeneration != releaseGeneration) return;
             ReleaseCheckFailed = true;
+            ReleaseError = S.Error(error);
             App.Log(new InvalidOperationException("Could not check for Gizlet OS updates.", error));
         }
         finally
@@ -129,34 +160,87 @@ sealed class FlashSession
             ReleaseChanged?.Invoke(this, EventArgs.Empty);
             releaseCheckLock.Release();
         }
+        if (answered && CardImages.SiteAnswered()) ImageSiteAnswered?.Invoke(this, EventArgs.Empty);
     }
 
     public bool HasDownload(string board) => Releases.TryGetValue(board, out var release)
         && (!Cached.TryGetValue(board, out var local) || Version.Parse(release.Tag[1..]) > Version.Parse(local.Tag![1..]));
 
-    public async Task DownloadAsync(string board)
+    /// <summary>
+    /// Downloads and checks the board's newest image and its release's system update, from Updates or the
+    /// TF card page; a download of the board already running is waited for, not started again.
+    /// </summary>
+    public Task DownloadAsync(string board)
     {
-        if (!HasDownload(board) || !Downloading.Add(board)) return;
+        if (downloads.TryGetValue(board, out var running)) return running;
+        if (!HasDownload(board)) return Task.CompletedTask;
+        var task = RunDownloadAsync(board, Releases[board], system: false);
+        downloads[board] = task;
+        return task;
+    }
+
+    /// <summary>
+    /// The system update (Runtime and Launcher) of the board's downloaded image, when it is the newest
+    /// release's and its update is not here yet; a download of the board already running is waited for.
+    /// </summary>
+    public Task DownloadSystemAsync(string board)
+    {
+        if (downloads.TryGetValue(board, out var running)) return running;
+        if (!Cached.TryGetValue(board, out var image) || !Releases.TryGetValue(board, out var release) || release.Tag != image.Tag
+            || Images.CachedSystem(board, image.Tag) is not null) return Task.CompletedTask;
+        var task = RunDownloadAsync(board, release, system: true);
+        downloads[board] = task;
+        return task;
+    }
+
+    async Task RunDownloadAsync(string board, OsRelease release, bool system)
+    {
         var images = Images;
-        var release = Releases[board];
+        // In downloads before anything runs, so it is removed after it was put there.
+        await Task.Yield();
+        if (!system) Downloading.Add(board);
         Errors.Remove(board);
+        transfers[board] = new CardImageTransfer(release.Tag, system, null);
         ReleaseChanged?.Invoke(this, EventArgs.Empty);
         try
         {
-            await images.DownloadAsync(release);
-            cached = Images.CachedImages();
+            var progress = new Progress<(string Stage, double Fraction)>(p => Report(board, release.Tag, p.Stage, p.Fraction));
+            if (system)
+            {
+                await images.DownloadSystemAsync(release, progress);
+            }
+            else
+            {
+                await images.DownloadAsync(release, progress);
+                cached = Images.CachedImages();
+            }
         }
         catch (Exception error)
         {
             Errors[board] = S.Error(error);
-            App.Log(error);
+            App.Log(new InvalidOperationException($"Could not download {(system ? "the system update of " : "")}Gizlet OS {release.Tag} for {board}.", error));
         }
         finally
         {
             Downloading.Remove(board);
+            transfers.Remove(board);
+            downloads.Remove(board);
             ReleaseChanged?.Invoke(this, EventArgs.Empty);
         }
     }
+
+    void Report(string board, string tag, string stage, double fraction)
+    {
+        if (!transfers.ContainsKey(board)) return;
+        transfers[board] = new CardImageTransfer(tag, stage == "system", Math.Clamp(fraction, 0, 1), stage == "unpack");
+        var tick = Environment.TickCount64;
+        if (tick - lastProgress < 150 && fraction < 1) return;
+        lastProgress = tick;
+        ImageProgress?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>The download of the board running now, as far as it has come.</summary>
+    public CardImageTransfer? Transfer(string board) => transfers.GetValueOrDefault(board);
 
     /// <summary>
     /// For every downloaded image of the newest release, that release's Runtime and Launcher update
@@ -164,20 +248,59 @@ sealed class FlashSession
     /// </summary>
     public async Task EnsureSystemAsync()
     {
-        foreach (var (board, image) in Cached)
-        {
-            if (!Releases.TryGetValue(board, out var release) || release.Tag != image.Tag || Images.CachedSystem(board, image.Tag) is not null) continue;
-            try
-            {
-                await Images.DownloadSystemAsync(release);
-            }
-            catch (Exception e)
-            {
-                App.Log(new InvalidOperationException($"Could not download the system update of {board} {image.Tag}.", e));
-            }
-        }
+        foreach (var board in Cached.Keys.ToList()) await DownloadSystemAsync(board);
         ReleaseChanged?.Invoke(this, EventArgs.Empty);
     }
+
+    // ---------- the TF card page's images (ICardImageSource)
+
+    Task ICardImageSource.CheckReleaseAsync() => CheckReleaseAsync(wait: true, reuseFresh: true);
+
+    string? ICardImageSource.Newest(string board) => Releases.TryGetValue(board, out var release) ? release.Tag : null;
+
+    string? ICardImageSource.Cached(string board) => Cached.TryGetValue(board, out var image) ? image.Tag : null;
+
+    bool ICardImageSource.HasSystem(string board, string tag)
+    {
+        if (Images.CachedSystem(board, tag) is not null) return true;
+        // A release without a system update for cards (before Gizlet OS 0.5.0) has none to download.
+        try
+        {
+            return Releases.TryGetValue(board, out var release) && release.Tag == tag && (release.Manifest is null || OsImages.OtaFiles(release.Manifest).Count == 0);
+        }
+        catch (Exception e) when (e is GizletException or System.Text.Json.JsonException)
+        {
+            return false;
+        }
+    }
+
+    string? ICardImageSource.Failure(string board) => Errors.GetValueOrDefault(board);
+
+    async Task<bool> ICardImageSource.DownloadImageAsync(string board)
+    {
+        await DownloadAsync(board);
+        return !Errors.ContainsKey(board);
+    }
+
+    async Task<bool> ICardImageSource.DownloadSystemAsync(string board)
+    {
+        await DownloadSystemAsync(board);
+        return !Errors.ContainsKey(board);
+    }
+
+    /// <summary>The boards of the newest release, when the last check reached the site.</summary>
+    List<string> Released => ReleaseError is null ? [.. Releases.Keys] : [];
+
+    Dictionary<string, string?> Tags() => Cached.ToDictionary(pair => pair.Key, pair => pair.Value.Tag, StringComparer.Ordinal);
+
+    /// <summary>The board whose newest image a card gets (<see cref="CardImagePlan.CardBoard"/>): only the card's own.</summary>
+    public string? TargetBoard(string? machineModel, string? chosenBoard) => CardImagePlan.CardBoard(BoardModels(), Released, machineModel, chosenBoard);
+
+    /// <summary>The board whose image Erase and write uses (<see cref="CardImagePlan.EraseBoard"/>).</summary>
+    public string? EraseBoard(string? picked) => CardImagePlan.EraseBoard(Cached.Keys.ToList(), Released, picked);
+
+    /// <summary>The boards Erase and write offers: those downloaded and those of the newest release.</summary>
+    public IReadOnlyList<string> EraseBoards() => Cached.Keys.Union(Released, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
 
     readonly Dictionary<string, IReadOnlyList<string>?> modelLists = new(StringComparer.OrdinalIgnoreCase);
 
@@ -200,10 +323,22 @@ sealed class FlashSession
     /// among <see cref="BoardChoices"/>. The helper checks the models again before it writes.
     /// </summary>
     public (string Board, CardImage Image)? ImageFor(string? machineModel, string? chosenBoard) =>
-        UpdateModels.Pick(BoardModels(), machineModel, chosenBoard) is { } board && Cached.TryGetValue(board, out var image) ? (board, image) : null;
+        UpdateModels.Pick(BoardModels(), machineModel, chosenBoard, Tags()) is { } board && Cached.TryGetValue(board, out var image) ? (board, image) : null;
 
-    /// <summary>The boards to choose from for a card whose image <see cref="ImageFor"/> cannot tell by itself.</summary>
-    public IReadOnlyList<string> BoardChoices(string? machineModel) => UpdateModels.Choices(BoardModels(), machineModel);
+    /// <summary>
+    /// The boards to choose from for a card whose image <see cref="ImageFor"/> cannot tell by itself: with
+    /// the card's handheld unknown, or no image here known to be its while the release has several, the
+    /// newest release's boards too, downloaded once one is chosen.
+    /// </summary>
+    public IReadOnlyList<string> BoardChoices(string? machineModel)
+    {
+        var models = BoardModels();
+        var tags = Tags();
+        var choices = UpdateModels.Choices(models, machineModel, tags);
+        if (machineModel is null || (choices.Count == 0 && UpdateModels.Pick(models, machineModel, null, tags) is null && Released.Count > 1))
+            return choices.Union(Released, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
+        return choices;
+    }
 
     /// <summary>Card readers: USB, SD and MMC disks that hold no system volume, smallest first.</summary>
     public static Task<IReadOnlyList<DiskInfo>> CardsAsync() => Task.Run<IReadOnlyList<DiskInfo>>(() =>

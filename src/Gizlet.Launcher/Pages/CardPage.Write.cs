@@ -129,7 +129,28 @@ sealed partial class CardPage
     /// </summary>
     async Task WriteAsync()
     {
-        if (card is not { } open || Editor is not { } edit || running is not null || confirming || open.Session.Busy || !Manageable || edit.Blocked || !edit.Space().Fits) return;
+        if (card is not { } open || Editor is not { } edit) return;
+        // Each reason the changes cannot be written now is said, not passed over.
+        if (running is not null || confirming || open.Session.Busy)
+        {
+            Show(InfoBarSeverity.Informational, S.CardInUse);
+            return;
+        }
+        if (!Manageable)
+        {
+            Show(InfoBarSeverity.Warning, !open.Disk.Boot.Manageable ? S.OldCard : openState?.State == CardOpenState.Interrupted ? S.Interrupted : openState?.State == CardOpenState.Errors ? S.FsErrors : S.WriteProtected);
+            return;
+        }
+        if (edit.Blocked)
+        {
+            Show(InfoBarSeverity.Warning, S.PlanUnreadable);
+            return;
+        }
+        if (edit.Space() is { Fits: false } space)
+        {
+            Show(InfoBarSeverity.Warning, S.SpaceShort(space.Missing));
+            return;
+        }
         // Read again from their own files right before writing: an install whose package became a service
         // after it was added (and is not one on the card already) is confirmed now, or undone.
         confirming = true;
@@ -234,10 +255,45 @@ sealed partial class CardPage
     /// </summary>
     async Task UpdateOldCardAsync()
     {
-        if (card is not { } open || running is not null || open.Session.Busy || !Writable) return;
-        if (ImageFor(open.Disk) is not { } found) return;
-        if (!await Ui.ConfirmAsync(XamlRoot, S.UpdateCard, S.UpdateCardBody, S.Update)) return;
+        if (card is not { } open) return;
+        App.Log($"Card: Update system requested for the open disk {open.Disk.Disk.Number}.");
+        if (SystemRefusal(open.Disk, opened: true, needsSystemFiles: false) is { } refusal)
+        {
+            Refuse(refusal, open.Disk);
+            return;
+        }
+        var found = ImageFor(open.Disk)!.Value;
+        // An image that takes app changes puts its release's Runtime and Launcher in the card's inbox: they are
+        // downloaded first, and without them nothing is written.
+        var takesInbox = await Task.Run(() =>
+        {
+            using var image = File.OpenRead(found.Image.Path);
+            return BootInfo.ImageFeatures(image).Contains(BootInfo.CardInbox);
+        });
         var systemDir = Launcher.Flash.Images.CachedSystem(found.Board, found.Image.Tag!);
+        if (takesInbox && systemDir is null)
+        {
+            await Launcher.Flash.DownloadSystemAsync(found.Board);
+            systemDir = Launcher.Flash.Images.CachedSystem(found.Board, found.Image.Tag!);
+            if (systemDir is null)
+            {
+                Refuse(SystemUpdateRefusal.NoSystemFiles, open.Disk);
+                return;
+            }
+        }
+        if (!await Ui.ConfirmAsync(XamlRoot, S.UpdateCard, S.UpdateCardBody, S.Update)) return;
+        // Asked again: the card may have gone, a write started or a newer image come while the dialog was up.
+        if (card != open) return;
+        if (SystemRefusal(open.Disk, opened: true, needsSystemFiles: false) is { } late)
+        {
+            Refuse(late, open.Disk);
+            return;
+        }
+        if (ImageFor(open.Disk)?.Image.Tag != found.Image.Tag)
+        {
+            Show(InfoBarSeverity.Warning, S.SystemImageChanged);
+            return;
+        }
         running = new CancellationTokenSource();
         var token = running.Token;
         Launcher.Flash.CardWriting = true;
@@ -289,22 +345,49 @@ sealed partial class CardPage
         }
     }
 
-    /// <summary>"Update system…" on a card not opened yet: opened (one UAC), then updated with its inbox.</summary>
+    /// <summary>
+    /// "Update system…" on a card not opened yet: opened (one UAC), then updated with its inbox. Whatever
+    /// keeps it from starting is said, before Windows asks for permission when it can be told then: the
+    /// newest image still being looked for or downloaded, or none here for the card's handheld.
+    /// </summary>
     async Task UpdateFromPickAsync(CardDisk disk)
     {
+        App.Log($"Card: Update system requested for disk {disk.Disk.Number}.");
+        if (Launcher.Flash.CardImages.Work(BoardFor(disk)) is not null)
+        {
+            Refuse(SystemUpdateRefusal.ImageComing, disk);
+            return;
+        }
+        // A card that says its handheld and has no image for it: nothing to open it for. Without a model it
+        // opens, and its model is chosen under System.
+        if (disk.Boot.MachineModel is not null && ImageFor(disk) is null)
+        {
+            Refuse(SystemUpdateRefusal.NoImage, disk);
+            return;
+        }
         await OpenAsync(disk, then: async () =>
         {
-            if (card is null) return;
-            if (!card.Disk.Boot.Manageable)
+            // Opening said why when it failed.
+            if (card is not { } open || Editor is not { } edit) return;
+            if (!open.Disk.Boot.Manageable)
             {
                 await UpdateOldCardAsync();
                 return;
             }
-            if (!Manageable || Editor is not { } edit || ImageFor(card.Disk) is not { } found) return;
-            var current = info?.Device?.Base;
-            if (current is not null && GizletVersion.Compare(found.Image.Tag!, current) <= 0) return;
-            if (Launcher.Flash.Images.CachedSystem(found.Board, found.Image.Tag!) is not { } dir) return;
-            if (!await Ui.ConfirmAsync(XamlRoot, S.UpdateCard, S.UpdateCardBody, S.Update) || Editor != edit) return;
+            var refusal = SystemRefusal(open.Disk, opened: true, needsSystemFiles: true);
+            if (refusal == SystemUpdateRefusal.NoSystemFiles && ImageFor(open.Disk) is { } missing)
+            {
+                await Launcher.Flash.DownloadSystemAsync(missing.Board);
+                refusal = SystemRefusal(open.Disk, opened: true, needsSystemFiles: true);
+            }
+            if (refusal is not null)
+            {
+                Refuse(refusal.Value, open.Disk);
+                return;
+            }
+            var found = ImageFor(open.Disk)!.Value;
+            var dir = Launcher.Flash.Images.CachedSystem(found.Board, found.Image.Tag!)!;
+            if (!await Ui.ConfirmAsync(XamlRoot, S.UpdateCard, S.UpdateCardBody, S.Update) || Editor != edit || card != open) return;
             edit.SetSystem(new SystemSource(found.Image.Tag!, dir, OsImages.FolderBytes(dir)));
             await WriteAsync();
         });
