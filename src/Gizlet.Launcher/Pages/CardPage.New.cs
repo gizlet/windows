@@ -16,9 +16,13 @@ namespace Gizlet.Launcher.Pages;
 /// </summary>
 sealed partial class CardPage
 {
-    readonly RadioButtons imageChoice = new();
-    readonly ComboBox cachedChoice = new() { HorizontalAlignment = HorizontalAlignment.Stretch, DisplayMemberPath = "Name", SelectedValuePath = "Board" };
-    readonly TextBlock localName = Ui.Secondary(S.NoFileChosen);
+    // The image controls are made new by each build (BuildNew), so none is ever moved between layouts;
+    // the choice they show lives in these fields.
+    RadioButtons imageChoice = new();
+    ComboBox cachedChoice = new();
+    TextBlock localName = Ui.Secondary(S.NoFileChosen);
+    bool useOfficial = true;
+    string? cachedBoard;
     string? localImage;
     bool shipFavorites = true;
     readonly HashSet<string> shipped = new(StringComparer.Ordinal);
@@ -26,63 +30,72 @@ sealed partial class CardPage
 
     sealed record CachedChoice(string Board, string Name);
 
-    bool Official => imageChoice.SelectedIndex == 0;
+    bool Official => useOfficial;
     Button? eraseWrite;
 
-    /// <summary>Whether an image is chosen: a downloaded one, or a file on this PC.</summary>
-    bool ImageReady => Official ? cachedChoice.SelectedItem is not null : localImage is not null;
+    /// <summary>The downloaded image chosen, when it is still downloaded.</summary>
+    CardImage? CachedImage => cachedBoard is { } board && Launcher.Flash.Cached.TryGetValue(board, out var image) ? image : null;
 
-    void InitNew()
-    {
-        imageChoice.Items.Add(S.OfficialImage);
-        imageChoice.Items.Add(S.LocalImage);
-        imageChoice.SelectedIndex = 0;
-        Ui.AutomationName(imageChoice, S.ChooseImage);
-        imageChoice.SelectionChanged += (_, _) => UpdateImage();
-        cachedChoice.SelectionChanged += (_, _) => UpdateImage();
-    }
+    /// <summary>Whether an image is chosen: a downloaded one, or a file on this PC.</summary>
+    bool ImageReady => useOfficial ? CachedImage is not null : localImage is not null;
 
     void GoNew()
     {
         view = View.New;
         status.IsOpen = false;
-        ShowImages();
         Build();
     }
 
-    void ShowImages()
+    /// <summary>The image section as the choice is now, with new controls.</summary>
+    Border ImageSection()
     {
-        var previous = cachedChoice.SelectedValue as string;
         var options = Launcher.Flash.Cached.OrderBy(pair => pair.Key)
             .Select(pair => new CachedChoice(pair.Key, $"{S.BoardName(pair.Key)} {pair.Value.Tag}")).ToList();
-        cachedChoice.ItemsSource = options;
-        cachedChoice.SelectedItem = options.FirstOrDefault(option => option.Board == previous) ?? options.FirstOrDefault();
-        UpdateImage();
+        // The board chosen before, while it is downloaded, else the first.
+        cachedBoard = options.FirstOrDefault(option => option.Board == cachedBoard)?.Board ?? options.FirstOrDefault()?.Board;
+        imageChoice = new RadioButtons { IsEnabled = running is null };
+        imageChoice.Items.Add(S.OfficialImage);
+        imageChoice.Items.Add(S.LocalImage);
+        imageChoice.SelectedIndex = useOfficial ? 0 : 1;
+        Ui.AutomationName(imageChoice, S.ChooseImage);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(imageChoice, "CardImageChoice");
+        cachedChoice = new ComboBox
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            DisplayMemberPath = "Name",
+            SelectedValuePath = "Board",
+            ItemsSource = options,
+            SelectedItem = options.FirstOrDefault(option => option.Board == cachedBoard),
+            IsEnabled = running is null,
+        };
+        localName = Ui.Secondary("");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(localName, "CardLocalImage");
+        var choice = imageChoice;
+        var board = cachedChoice;
+        choice.SelectionChanged += (_, _) =>
+        {
+            if (choice != imageChoice) return;
+            useOfficial = choice.SelectedIndex == 0;
+            UpdateImage();
+        };
+        board.SelectionChanged += (_, _) =>
+        {
+            if (board != cachedChoice) return;
+            cachedBoard = board.SelectedValue as string;
+            UpdateImage();
+        };
+        var browse = Ui.Button(S.Browse, () => _ = BrowseAsync(), "\uE8E5");
+        browse.IsEnabled = running is null;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(browse, "CardBrowse");
+        return Ui.Card(Ui.Stack(8, imageChoice, cachedChoice, Ui.Row(12, browse, localName)));
     }
 
     /// <summary>The image controls and the write button as the choice is now: called from every selection and the file picker.</summary>
     void UpdateImage()
     {
-        cachedChoice.Visibility = Official && cachedChoice.Items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        localName.Text = Official ? (cachedChoice.SelectedItem is null ? S.GetImageInUpdates : "") : localImage is null ? S.NoFileChosen : Path.GetFileName(localImage);
+        cachedChoice.Visibility = useOfficial && cachedChoice.Items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        localName.Text = useOfficial ? (CachedImage is null ? S.GetImageInUpdates : "") : localImage is null ? S.NoFileChosen : Path.GetFileName(localImage);
         if (eraseWrite is not null) eraseWrite.IsEnabled = running is null && selected is not null && ImageReady;
-    }
-
-    /// <summary>Takes a control kept across builds out of the layout it was in: an element has one parent.</summary>
-    static void Detach(FrameworkElement element)
-    {
-        switch (element.Parent)
-        {
-            case Panel panel:
-                panel.Children.Remove(element);
-                break;
-            case Border border:
-                border.Child = null;
-                break;
-            case ContentControl holder:
-                holder.Content = null;
-                break;
-        }
     }
 
     async Task BrowseAsync()
@@ -93,6 +106,7 @@ sealed partial class CardPage
         var file = await picker.PickSingleFileAsync();
         if (file?.Path is not { Length: > 0 } path) return;
         localImage = path;
+        useOfficial = false;
         imageChoice.SelectedIndex = 1;
         UpdateImage();
     }
@@ -117,14 +131,7 @@ sealed partial class CardPage
 
     StackPanel BuildNew()
     {
-        var browse = Ui.Button(S.Browse, () => _ = BrowseAsync(), "\uE8E5");
-        browse.IsEnabled = running is null;
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(browse, "CardBrowse");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(localName, "CardLocalImage");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(imageChoice, "CardImageChoice");
-        foreach (var kept in new FrameworkElement[] { imageChoice, cachedChoice, localName }) Detach(kept);
-        imageChoice.IsEnabled = cachedChoice.IsEnabled = running is null;
-        var imageCard = Ui.Card(Ui.Stack(8, imageChoice, cachedChoice, Ui.Row(12, browse, localName)));
+        var imageCard = ImageSection();
         var back = Ui.Button(S.Back, () =>
         {
             view = View.Pick;
@@ -233,8 +240,7 @@ sealed partial class CardPage
             CardImage image;
             if (useOfficial)
             {
-                if (cachedChoice.SelectedValue is not string board || !Launcher.Flash.Cached.TryGetValue(board, out var cached)) throw new InvalidOperationException(S.GetImageInUpdates);
-                image = cached;
+                image = CachedImage ?? throw new InvalidOperationException(S.GetImageInUpdates);
             }
             else
             {
@@ -248,6 +254,13 @@ sealed partial class CardPage
                 await FlashWriteAsync(disk, image, token);
                 return;
             }
+            // Apps go in the inbox only for a system that reads it: checked before anything is erased.
+            var imageFeatures = await Task.Run(() =>
+            {
+                using var stream = File.OpenRead(image.Path);
+                return BootInfo.ImageFeatures(stream);
+            }, token);
+            if (!imageFeatures.Contains(BootInfo.CardInbox)) throw new InvalidOperationException(S.ImageWithoutInbox);
             // The card as it is now, confirmed by typing its name.
             var now = (await source.ListAsync()).FirstOrDefault(d => d.SameCard(disk));
             if (now is null)

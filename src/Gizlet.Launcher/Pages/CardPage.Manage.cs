@@ -62,7 +62,8 @@ sealed partial class CardPage
     static CardEditor Rebase(CardEditor old, CardInfo card)
     {
         var editor = new CardEditor(card);
-        foreach (var id in card.Packages.Select(p => p.Id).Concat(old.Installs.Select(i => i.Id)).Distinct().ToList()) editor.Undo(id);
+        // Everything the card's plan has pending goes first, new installs included, so what was undone stays undone.
+        foreach (var id in card.Packages.Select(p => p.Id).Concat(old.Installs.Select(i => i.Id)).Concat(editor.Installs.Select(i => i.Id)).Distinct().ToList()) editor.Undo(id);
         foreach (var uninstall in old.Uninstalls.Where(u => card.Packages.Any(p => p.Id == u.Id))) editor.Uninstall(uninstall.Id!);
         foreach (var install in old.Installs) editor.Install(install);
         editor.SetSystem(old.System);

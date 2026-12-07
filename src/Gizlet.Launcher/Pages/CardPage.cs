@@ -76,7 +76,6 @@ sealed partial class CardPage : LauncherPage
             }
             _ = ListAsync();
         };
-        InitNew();
         launcher.Handhelds.Cache.InUse = path => inUse.Contains(path);
         // Updates downloaded by an earlier page or run, which no change names any more.
         if (!launcher.Flash.Busy) ClearDownloads();
@@ -191,8 +190,7 @@ sealed partial class CardPage : LauncherPage
     void OnReleaseChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(() =>
     {
         if (running is not null) return;
-        if (view == View.New) ShowImages();
-        else Build();
+        Build();
     });
 
     void OnHandheldsChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(() =>
@@ -244,7 +242,11 @@ sealed partial class CardPage : LauncherPage
     /// <summary>Lists the cards again, keeping the choice only while it is the same card.</summary>
     async Task ListAsync(bool force = false)
     {
-        if (listing || running is not null || Launcher.Flash.Busy) return;
+        if (listing || running is not null || Launcher.Flash.Busy)
+        {
+            if (force) App.Log($"Card: the card list is not read again now (listing {listing}, running {running is not null}, busy {Launcher.Flash.Busy}).");
+            return;
+        }
         listing = true;
         try
         {
@@ -264,7 +266,7 @@ sealed partial class CardPage : LauncherPage
         }
         catch (Exception e)
         {
-            App.Log(e);
+            App.Log(new InvalidOperationException("Listing the cards failed.", e));
         }
         finally
         {

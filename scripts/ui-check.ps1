@@ -167,6 +167,7 @@ function Assert-Enabled($process, [string]$id, [bool]$enabled = $true, [int]$sec
         Start-Sleep -Milliseconds 500
     }
     Snap-Screen "state-$($id -replace '[^A-Za-z0-9-]', '_')"
+    Show-Log
     throw "$id is not $(if ($enabled) { 'enabled' } else { 'disabled' })"
 }
 
@@ -272,16 +273,20 @@ function Walk-Card($process, [string]$suffix) {
     # fails, says so, and the page is usable again.
     Use-Element $process 'CardShipFavorites' 2
     Use-Element $process 'CardEraseWrite' 1
+    # The message is at the top of the page.
+    Scroll-CardPage $process 0
     $shown = $false
     for ($i = 0; $i -lt 60 -and -not $shown; $i++) {
         Start-Sleep -Milliseconds 500
         $status = Find-Element $process 'CardStatus'
         $shown = $status -and -not $status.Current.IsOffscreen -and $status.Current.BoundingRectangle.Height -gt 0
     }
-    if (-not $shown) { Snap-Screen 'missing-card-status'; throw 'The failed write said nothing' }
+    if (-not $shown) { Snap-Screen 'missing-card-status'; Show-Log; throw 'The failed write said nothing' }
+    Write-Host "TF card message: $($status.Current.Name) $($status.Current.HelpText)"
     Assert-Enabled $process 'CardEraseWrite' $true 30
     Assert-Enabled $process 'CardShipFavorites'
-    Scroll-CardPage $process 0
+    # The cards are listed again.
+    $null = Wait-Element $process 'Card:7'
     Snap $process "3-card-new-failed$suffix"
     Use-Element $process 'CardShipFavorites' 2
 }
