@@ -127,7 +127,7 @@ sealed partial class CardPage
     /// </summary>
     async Task WriteAsync()
     {
-        if (card is not { } open || editor is not { } edit || running is not null || !Manageable || edit.Blocked || !edit.Space().Fits) return;
+        if (card is not { } open || editor is not { } edit || running is not null || open.Session.Busy || !Manageable || edit.Blocked || !edit.Space().Fits) return;
         var (uninstall, install, update, system) = edit.Counts;
         CardImage? image = null;
         if (edit.System is { Directory: not null } requested)
@@ -167,7 +167,7 @@ sealed partial class CardPage
             }), token);
             at += 2;
             StepTo(at);
-            var closed = await open.Client.CloseAsync();
+            var closed = await open.Session.CloseAsync();
             if (!closed.Ok)
             {
                 App.Log($"Card: the data partition did not check clean after writing: {string.Join("; ", closed.Problems)}");
@@ -208,7 +208,7 @@ sealed partial class CardPage
     /// </summary>
     async Task UpdateOldCardAsync()
     {
-        if (card is not { } open || running is not null || !Writable) return;
+        if (card is not { } open || running is not null || open.Session.Busy || !Writable) return;
         if (ImageFor(open.Disk) is not { } found) return;
         if (!await Ui.ConfirmAsync(XamlRoot, S.UpdateCard, S.UpdateCardBody, S.Update)) return;
         var systemDir = Launcher.Flash.Images.CachedSystem(found.Board, found.Image.Tag!);
@@ -236,7 +236,7 @@ sealed partial class CardPage
                 fresh.SetSystem(new SystemSource(found.Image.Tag!, systemDir, OsImages.FolderBytes(systemDir!)));
                 await open.Client.StageAsync(fresh.Stage(fresh.Plan(From, DateTimeOffset.UtcNow)), StepProgress(), CancellationToken.None);
                 StepTo(3);
-                var closed = await open.Client.CloseAsync(CancellationToken.None);
+                var closed = await open.Session.CloseAsync();
                 if (!closed.Ok) throw new CardToolException(CardToolException.FsErrors, string.Join("; ", closed.Problems));
             }
             App.Log($"Card: system updated to {found.Image.Tag}.");

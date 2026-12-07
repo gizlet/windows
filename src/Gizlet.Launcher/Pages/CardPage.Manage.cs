@@ -135,16 +135,28 @@ sealed partial class CardPage
         };
         var eject = Ui.Button(S.Eject, () => _ = EjectAsync(), "\uF847");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(eject, "CardEject");
-        eject.IsEnabled = running is null;
+        // Not while a file operation runs: it is waited for.
+        eject.IsEnabled = running is null && !open.Session.Busy;
         if (filesTab)
         {
-            files ??= new CardFiles(open.Client, info?.Profiles ?? [], info?.FreeBytes ?? 0, Writable && open.Disk.Boot.Manageable, CheckBeforeWriteAsync, message => Show(InfoBarSeverity.Error, message));
+            files ??= new CardFiles(open.Session, info?.Profiles ?? [], info?.FreeBytes ?? 0, Writable && open.Disk.Boot.Manageable, CheckBeforeWriteAsync, FilesChangedAsync, message => Show(InfoBarSeverity.Error, message));
+            files.Locked = running is not null;
             // The same browser, where it was, when the page is built again: an element has one parent.
             if (files.Parent is Panel previous) previous.Children.Remove(files);
             var foot = WithHint(eject, S.EjectHint);
             return Ui.Stack(16, tabs, files, foot);
         }
         return Ui.Stack(16, tabs, Summary(open), Notices(open), SystemSection(open), AppsSection(), FavoritesSection() ?? new StackPanel(), ChangesBar(eject));
+    }
+
+    /// <summary>
+    /// After files were copied in or deleted: the card's info read again, so its free space on the Apps tab
+    /// and in the space check follows, and the free bytes for the file browser.
+    /// </summary>
+    async Task<long?> FilesChangedAsync()
+    {
+        await ReloadAsync();
+        return info?.FreeBytes;
     }
 
     /// <summary>Before the first file written after opening: a full check, and only browsing when it fails.</summary>
@@ -177,7 +189,9 @@ sealed partial class CardPage
         for (var i = 0; i < items.Length; i++)
         {
             facts.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            var cell = Ui.Stack(2, Ui.Secondary(items[i].Label), Ui.Strong(items[i].Value, wrap: false));
+            var value = Ui.Strong(items[i].Value, wrap: false);
+            if (items[i].Label == S.FreeSpace) Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(value, "CardFreeSpace");
+            var cell = Ui.Stack(2, Ui.Secondary(items[i].Label), value);
             Grid.SetColumn(cell, i);
             facts.Children.Add(cell);
         }
@@ -258,7 +272,7 @@ sealed partial class CardPage
             {
                 // An older system: updated at once, then its apps can be changed in this same opening.
                 var update = Ui.Button(S.UpdateSystemEllipsis, () => _ = UpdateOldCardAsync(), accent: true);
-                update.IsEnabled = running is null && Writable;
+                update.IsEnabled = running is null && Writable && !open.Session.Busy;
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(update, "CardSystem");
                 action = update;
             }
@@ -624,7 +638,7 @@ sealed partial class CardPage
             summary = editor.Any ? S.ChangesSummary(uninstall, install, update, system) : S.NoChanges;
             var check = editor.Space();
             space = !check.Fits ? S.SpaceShort(check.Missing) : check.Adding > 0 ? S.SpaceNeeded(check.Adding, check.Free) : S.SpaceFree(check.Free);
-            write.IsEnabled = running is null && !editor.Blocked && editor.Changed && check.Fits;
+            write.IsEnabled = running is null && card?.Session.Busy != true && !editor.Blocked && editor.Changed && check.Fits;
         }
         var text = Ui.Stack(2, Ui.Strong(summary), Ui.Secondary(space));
         text.VerticalAlignment = VerticalAlignment.Center;

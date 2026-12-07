@@ -27,6 +27,8 @@ sealed class OpenCard(CardDisk disk, CardClient client, Action close) : IDisposa
 {
     public CardDisk Disk { get; set; } = disk;
     public CardClient Client { get; } = client;
+    /// <summary>The card's file operations, closing and ejecting, shared by every page that shows it.</summary>
+    public CardSession Session { get; } = new(client) { Log = message => App.Log(message) };
     /// <summary>What <c>open</c> said about the data filesystem.</summary>
     public CardOpenState? State { get; set; }
 

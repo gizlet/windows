@@ -96,7 +96,7 @@ public sealed class MemoryCard
                 continue;
             }
             if (request.Op == "abort") continue;
-            Operations.Add(request.Op);
+            lock (Operations) Operations.Add(request.Op);
             string answer;
             try
             {
@@ -297,10 +297,15 @@ public sealed class MemoryCard
                 return;
             }
             var data = await File.ReadAllBytesAsync(from).ConfigureAwait(false);
+            // Progress every 64 MiB, as a real copy goes.
+            for (long at = Math.Min(64L << 20, data.Length); ; at = Math.Min(at + (64L << 20), data.Length))
+            {
+                await progress(bytes + at, total, unique).ConfigureAwait(false);
+                if (at >= data.Length) break;
+            }
             into.Children[unique] = new Node { Data = data };
             files++;
             bytes += data.Length;
-            await progress(bytes, total, unique).ConfigureAwait(false);
         }
         await CopyAsync(source, folder).ConfigureAwait(false);
         return new JsonObject { ["files"] = files, ["bytes"] = bytes, ["skipped"] = skipped };

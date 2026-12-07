@@ -156,7 +156,9 @@ sealed partial class CardPage : LauncherPage
         // Favorites' handheld packages and the system update, brought up to date for the card.
         _ = Launcher.Handhelds.RefreshAsync();
         _ = Launcher.Flash.EnsureSystemAsync();
-        if (card is not null && running is null) _ = ReloadAsync();
+        // Back before a file operation ended: the card stays open.
+        Launcher.Flash.Card?.Session.KeepOpen();
+        if (card is not null && running is null && !card.Session.Busy) _ = ReloadAsync();
     }
 
     public override void Hidden()
@@ -164,26 +166,14 @@ sealed partial class CardPage : LauncherPage
         Launcher.Flash.ReleaseChanged -= OnReleaseChanged;
         Launcher.Handhelds.Changed -= OnHandheldsChanged;
         timer.Stop();
-        // gizlet-card marks the filesystem valid again and checks it; the helper stays for the next visit.
-        if (card is not null && running is null) _ = CloseToolAsync(card);
-    }
-
-    static async Task CloseToolAsync(OpenCard open)
-    {
-        try
-        {
-            var check = await open.Client.CloseAsync();
-            if (!check.Ok) App.Log($"Card: the data partition did not check clean: {string.Join("; ", check.Problems)}");
-        }
-        catch (Exception e)
-        {
-            App.Log(e);
-        }
+        // gizlet-card marks the filesystem valid again and checks it, after a file operation running now;
+        // the helper stays for the next visit.
+        if (card is not null && running is null) card.Session.CloseWhenIdle();
     }
 
     public override void Refresh()
     {
-        if (card is not null && running is null) _ = ReloadAsync();
+        if (card is not null && running is null && !card.Session.Busy) _ = ReloadAsync();
         else _ = ListAsync(force: true);
     }
 
@@ -368,7 +358,7 @@ sealed partial class CardPage : LauncherPage
 
     async Task OpenAsync(CardDisk disk, Func<Task>? then)
     {
-        if (running is not null) return;
+        if (running is not null || Launcher.Flash.Busy) return;
         running = new CancellationTokenSource();
         status.IsOpen = false;
         try
@@ -405,6 +395,11 @@ sealed partial class CardPage : LauncherPage
     /// <summary>Back to the card list when the card is taken out or the helper goes.</summary>
     void Watch(OpenCard open)
     {
+        // Eject, Write changes and the like follow the card's file operations.
+        open.Session.BusyChanged += (_, _) => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (card == open && running is null && view == View.Manage) Build();
+        });
         open.DiskChanged += (_, _) => DispatcherQueue.TryEnqueue(() =>
         {
             if (card == open && running is null) CloseCard(S.CardError(new CardToolException(CardToolException.DiskChanged, "")));
@@ -438,7 +433,7 @@ sealed partial class CardPage : LauncherPage
     {
         try
         {
-            await open.Client.EjectAsync(CancellationToken.None);
+            await open.Session.EjectAsync();
             return true;
         }
         catch (CardToolException e) when (e.Code == CardToolException.NotEjected)
@@ -450,15 +445,16 @@ sealed partial class CardPage : LauncherPage
 
     async Task EjectAsync()
     {
-        if (card is not { } open || running is not null) return;
+        if (card is not { } open || running is not null || open.Session.Busy) return;
         running = new CancellationTokenSource();
         try
         {
             Build();
             Report(S.StepCheckAgain, null);
-            var check = await open.Client.CloseAsync();
+            // A close already running (the page was left a moment ago) is awaited, not started again.
+            var check = await open.Session.CloseAsync();
             Report(S.StepEject, null);
-            await open.Client.EjectAsync();
+            await open.Session.EjectAsync();
             App.Log($"Card: ejected; check {(check.Ok ? "clean" : string.Join("; ", check.Problems))}.");
             card = null;
             CloseOpen(open);

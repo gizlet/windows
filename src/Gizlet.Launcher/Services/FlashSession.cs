@@ -37,7 +37,8 @@ sealed class FlashSession
     bool writing;
 
     /// <summary>A card is being written: Launcher updates wait, and closing the window only hides it.</summary>
-    public bool Busy => writing || CardWriting;
+    /// <summary>A card is being written, or the open card's files are being copied or deleted.</summary>
+    public bool Busy => writing || CardWriting || Card is { Session.Busy: true };
 
     /// <summary>The TF card page is writing an open card.</summary>
     public bool CardWriting { get; set; }

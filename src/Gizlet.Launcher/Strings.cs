@@ -397,10 +397,10 @@ static class S
         "这个镜像的系统不支持安装从电脑放到卡上的应用。请关闭「同时写入收藏的应用」，或选择更新的镜像。",
         "このイメージのシステムは、PCからカードに入れたアプリをインストールできません。「お気に入りのアプリも書き込む」をオフにするか、新しいイメージを選んでください。",
         "這個映像檔的系統不支援安裝從電腦放到卡上的應用。請關閉「同時寫入收藏的應用」，或選擇更新的映像檔。");
-    public static string CardBusy => T("A card is being written. This page shows it again when the write has finished.",
-        "正在写卡。写完后这里会再显示它。",
-        "カードに書き込んでいます。書き込みが終わると、ここにもう一度表示されます。",
-        "正在寫卡。寫完後這裡會再顯示它。");
+    public static string CardBusy => T("The card is busy. This page shows it again when it has finished.",
+        "这张卡正在使用中。完成后这里会再显示它。",
+        "カードを使用中です。終わると、ここにもう一度表示されます。",
+        "這張卡正在使用中。完成後這裡會再顯示它。");
     public static string OnTheCard => T("On the card", "已在卡上", "カード上", "已在卡上");
     public static string NotEjectedAfterWrite => T("Windows could not eject the card: eject it in File Explorer before you take it out.",
         "Windows 无法推出这张卡：请先在文件资源管理器中推出，再拔出卡。",

@@ -335,6 +335,72 @@ public class CardTests
         Assert.Equal(2, InboxPlan.Parse(card.Plan!)!.Changes.Count);
     }
 
+    static int Count(MemoryCard card, string op)
+    {
+        lock (card.Operations) return card.Operations.Count(o => o == op);
+    }
+
+    [Fact]
+    public async Task AFileOperationHoldsTheCardAndACloseFollowsIt()
+    {
+        using var fake = new FakeCard();
+        var session = new CardSession(fake.Client);
+        var changes = 0;
+        session.BusyChanged += (_, _) => Interlocked.Increment(ref changes);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var copying = session.RunAsync(async () =>
+        {
+            await fake.Client.ListAsync("profiles/a1b2c3/home");
+            await release.Task;
+            await fake.Client.ListAsync("profiles/a1b2c3/home/Music");
+        });
+        Assert.True(session.Busy);
+        // The page is left: the close waits for the copy.
+        session.CloseWhenIdle();
+        await Task.Delay(200);
+        Assert.Equal(0, Count(fake.Card, "close"));
+        release.SetResult();
+        await copying;
+        Assert.False(session.Busy);
+        Assert.Equal(2, changes);
+        // Running now, it is joined rather than sent again.
+        Assert.True((await session.CloseAsync()).Ok);
+        Assert.Equal(1, Count(fake.Card, "close"));
+        var ls = Count(fake.Card, "ls");
+        Assert.Equal(2, ls);
+
+        // Back on the page before the copy ends: the card stays open.
+        var again = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = session.RunAsync(() => again.Task);
+        session.CloseWhenIdle();
+        session.KeepOpen();
+        again.SetResult();
+        await second;
+        await Task.Delay(200);
+        Assert.Equal(1, Count(fake.Card, "close"));
+    }
+
+    [Fact]
+    public async Task ACloseOrEjectRunningIsAwaitedNotSentAgain()
+    {
+        var card = FakeCard.Sample();
+        using var fake = new FakeCard(card);
+        var session = new CardSession(fake.Client);
+        var first = session.CloseAsync();
+        var second = session.CloseAsync();
+        Assert.Same(first, second);
+        await first;
+        Assert.Equal(1, Count(card, "close"));
+        // Done: the next close is a new one.
+        await session.CloseAsync();
+        Assert.Equal(2, Count(card, "close"));
+        var eject = session.EjectAsync();
+        Assert.Same(eject, session.EjectAsync());
+        await eject;
+        Assert.True(card.Ejected);
+        Assert.Equal(1, Count(card, "eject"));
+    }
+
     [Fact]
     public void AChangeIsPendingForOneIdAtATime()
     {

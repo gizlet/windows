@@ -9,13 +9,18 @@ namespace Gizlet.Launcher.Pages;
 /// The files of each profile's home folder on an open card (<c>/home</c> on the handheld), and
 /// nothing else of the card: copy files or folders in, export to this PC, delete. Each operation goes
 /// to the card at once. Links and special files are never shown; copies skip them and say how many.
+/// Each operation holds the card (<see cref="CardSession.RunAsync"/>) for its whole length, so the page's
+/// Eject, Write changes and closing wait for it; after a copy in or a delete the card's info is read
+/// again, so the free space shown here, on the Apps tab and in its space check follows.
 /// </summary>
 sealed class CardFiles : UserControl
 {
     readonly CardClient client;
+    readonly CardSession session;
     readonly IReadOnlyList<CardProfile> profiles;
     readonly bool writable;
     readonly Func<Task<bool>> checkBeforeWrite;
+    readonly Func<Task<long?>> changed;
     readonly Action<string> error;
     readonly ListView profileList = new() { SelectionMode = ListViewSelectionMode.Single, MinWidth = 160 };
     readonly ListView entries = new() { SelectionMode = ListViewSelectionMode.Extended, IsMultiSelectCheckBoxEnabled = false };
@@ -34,6 +39,18 @@ sealed class CardFiles : UserControl
     Listing? listed;
     int generation;
     bool busy;
+    bool locked;
+
+    /// <summary>Another operation on the card runs (a write, an eject): nothing is started here meanwhile.</summary>
+    public bool Locked
+    {
+        get => locked;
+        set
+        {
+            locked = value;
+            Update();
+        }
+    }
 
     /// <summary>
     /// The entries shown and the profile and folder they were listed from: every action on them goes
@@ -44,17 +61,22 @@ sealed class CardFiles : UserControl
         public string At(params string[] more) => Profile.Home([.. Path, .. more]);
     }
 
-    public CardFiles(CardClient client, IReadOnlyList<CardProfile> profiles, long freeBytes, bool writable, Func<Task<bool>> checkBeforeWrite, Action<string> error)
+    /// <param name="changed">After files were copied in or deleted: reads the card's info again and gives its free bytes.</param>
+    public CardFiles(CardSession session, IReadOnlyList<CardProfile> profiles, long freeBytes, bool writable, Func<Task<bool>> checkBeforeWrite, Func<Task<long?>> changed, Action<string> error)
     {
-        this.client = client;
+        this.session = session;
+        client = session.Client;
         this.profiles = profiles;
         this.writable = writable;
         this.checkBeforeWrite = checkBeforeWrite;
+        this.changed = changed;
         this.error = error;
         free.Text = S.PartitionFree(freeBytes);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(free, "CardFilesFree");
         up = Ui.Button(S.Up, () => Go(path.Count > 0 ? path.Take(path.Count - 1).ToList() : path), "\uE74A");
         var addMenu = new MenuFlyout();
         var addFiles = new MenuFlyoutItem { Text = S.AddFilesMenu, Icon = new FontIcon { Glyph = "\uE8E5" } };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(addFiles, "CardAddFilesItem");
         addFiles.Click += (_, _) => _ = AddAsync(folder: false);
         var addFolder = new MenuFlyoutItem { Text = S.AddFolderMenu, Icon = new FontIcon { Glyph = "\uE8F4" } };
         addFolder.Click += (_, _) => _ = AddAsync(folder: true);
@@ -203,43 +225,57 @@ sealed class CardFiles : UserControl
 
     void Update()
     {
-        var ready = !busy && listed is not null;
+        var ready = !busy && !locked && !session.Busy && listed is not null;
         var any = ready && entries.SelectedItems.Count > 0;
         up.IsEnabled = ready && path.Count > 0;
         add.IsEnabled = ready && writable;
         export.IsEnabled = any;
         delete.IsEnabled = any && writable;
-        profileList.IsEnabled = entries.IsEnabled = !busy;
+        profileList.IsEnabled = entries.IsEnabled = !busy && !locked;
     }
 
-    async Task RunAsync(Func<Task> work)
+    /// <summary>
+    /// One operation, holding the card until it and the listing after it are done; with
+    /// <paramref name="changes"/> (a copy in or a delete) the card's info is read again first.
+    /// </summary>
+    async Task RunAsync(Func<Task> work, bool changes)
     {
-        if (busy) return;
+        if (busy || locked || session.Busy) return;
         busy = true;
         result.IsOpen = false;
         Update();
         try
         {
-            await work();
-        }
-        catch (Exception e)
-        {
-            Say(InfoBarSeverity.Error, S.CardError(e));
+            await session.RunAsync(async () =>
+            {
+                try
+                {
+                    await work();
+                }
+                catch (Exception e)
+                {
+                    Say(InfoBarSeverity.Error, S.CardError(e));
+                }
+                progress.Visibility = Visibility.Collapsed;
+                progressText.Text = "";
+                if (changes)
+                {
+                    try
+                    {
+                        if (await changed() is { } bytes) free.Text = S.PartitionFree(bytes);
+                    }
+                    catch (Exception e)
+                    {
+                        App.Log(e);
+                    }
+                }
+                await LoadAsync();
+            });
         }
         finally
         {
             busy = false;
-            progress.Visibility = Visibility.Collapsed;
-            progressText.Text = "";
-            try
-            {
-                free.Text = S.PartitionFree((await client.OpenAsync()).FreeBytes);
-            }
-            catch (Exception e)
-            {
-                App.Log(e);
-            }
-            await LoadAsync();
+            Update();
         }
     }
 
@@ -289,7 +325,7 @@ sealed class CardFiles : UserControl
                 other += copied.Skipped.Count(s => s.Reason is not ("link" or "special"));
             }
             Say(links + other > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success, $"{S.CopiedFiles(files)} {S.SkippedFiles(links, other)}".Trim());
-        });
+        }, changes: true);
     }
 
     /// <summary>Copies what is selected to a folder of this PC, renamed as Windows needs.</summary>
@@ -309,7 +345,7 @@ sealed class CardFiles : UserControl
                 skipped += copied.Skipped.Count;
             }
             Say(skipped > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success, $"{S.CopiedFiles(files)} {S.SkippedFiles((int)skipped, 0)}".Trim());
-        });
+        }, changes: false);
     }
 
     async Task DeleteAsync()
@@ -321,6 +357,6 @@ sealed class CardFiles : UserControl
         {
             if (!await checkBeforeWrite()) return;
             foreach (var entry in chosen) await client.RemoveAsync(from.At(entry.Name));
-        });
+        }, changes: true);
     }
 }

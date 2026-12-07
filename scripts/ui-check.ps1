@@ -7,8 +7,10 @@
 # with cached handheld packages: it is walked through choosing a card, managing it, a service's
 # confirmation, the changes, writing, the result, the same card again with its pending changes and a
 # second write, an older card, an interrupted one, the Files tab and
-# erasing a new card, in both runs; the erase view is built again with favorites off and on, an image
-# file is chosen in the real file dialog, and a write that fails gives the page back. Fails when the Launcher does not show a window or exits on its own.
+# erasing a new card, in both runs; a file is copied in on the Files tab, with Eject held until it is
+# done and the free space read again; the erase view is built again with favorites off and on, an image
+# file is chosen in the real file dialog, and a write that fails gives the page back. Fails when the
+# Launcher does not show a window or exits on its own.
 # Uses its own GIZLET_PREFIX, so no user data is touched.
 #
 #   scripts/ui-check.ps1 -Launcher <Gizlet.Launcher.exe> -Output <folder for PNGs>
@@ -174,7 +176,7 @@ function Assert-Enabled($process, [string]$id, [bool]$enabled = $true, [int]$sec
 # Chooses a file in the open file dialog: its full path in File name (control 1148), then Enter. The
 # dialog is owned by the Launcher's window, so it is looked for anywhere under the desktop; when
 # automation cannot reach the box, the path is typed into it, as it has the focus when the dialog opens.
-function Pick-File($process, [string]$path) {
+function Pick-File($process, [string]$path, [string]$name = 'file-dialog', [double]$after = 2) {
     $edit = New-Object Windows.Automation.AndCondition(
         (New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id)),
         (New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::AutomationIdProperty, '1148')),
@@ -193,9 +195,9 @@ function Pick-File($process, [string]$path) {
         [Windows.Forms.SendKeys]::SendWait(($path -replace '[+^%~(){}\[\]]', '{$0}'))
     }
     Start-Sleep -Milliseconds 600
-    Snap-Screen "file-dialog$script:suffix"
+    Snap-Screen "$name$script:suffix"
     [Windows.Forms.SendKeys]::SendWait('{ENTER}')
-    Start-Sleep -Seconds 2
+    Start-Sleep -Milliseconds ([int]($after * 1000))
 }
 
 # The TF card page, state by state, on the demo cards: a Gizlet OS card (4), one with an older system
@@ -242,8 +244,35 @@ function Walk-Card($process, [string]$suffix) {
     Use-Element $process 'CardEject' 3
     Use-Element $process 'Card:4'
     Use-Element $process 'CardOpen' 4
+    $appsFree = (Wait-Element $process 'CardFreeSpace').Current.Name
     Use-Element $process 'CardFilesTab' 3
     Snap $process "3-card-files$suffix"
+    # A file copied in: the card is held meanwhile (Eject waits for it), then its free space is read
+    # again, in the file browser and on the Apps tab.
+    $filesFree = (Wait-Element $process 'CardFilesFree').Current.Name
+    $video = Join-Path $prefix 'ui-check-video.mp4'
+    if (-not (Test-Path $video)) { $stream = [IO.File]::Create($video); $stream.SetLength(300MB); $stream.Dispose() }
+    # Opened from the keyboard, as the file dialog is modal: Add, then its first item, Add files.
+    $add = Wait-Element $process 'CardAddFiles'
+    [void][Gizlet.Win]::SetForegroundWindow((Window $process))
+    $add.SetFocus()
+    Start-Sleep -Milliseconds 400
+    [Windows.Forms.SendKeys]::SendWait(' ')
+    Start-Sleep -Seconds 1
+    $item = Find-Element $process 'CardAddFilesItem'
+    if ($item) { try { $item.SetFocus() } catch { Write-Host "Could not focus Add files: $_" } }
+    Start-Sleep -Milliseconds 400
+    [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    Pick-File $process $video 'file-dialog-add' 0.3
+    Assert-Enabled $process 'CardEject' $false 10
+    Snap $process "3-card-files-copying$suffix"
+    Assert-Enabled $process 'CardEject' $true 60
+    $now = (Wait-Element $process 'CardFilesFree').Current.Name
+    if ($now -eq $filesFree) { Snap-Screen 'files-free'; Show-Log; throw "The file browser still shows '$now' after a copy" }
+    Snap $process "3-card-files-added$suffix"
+    Use-Element $process 'CardAppsTab' 3
+    $now = (Wait-Element $process 'CardFreeSpace').Current.Name
+    if ($now -eq $appsFree) { Snap-Screen 'apps-free'; Show-Log; throw "The Apps tab still shows '$now' free after a copy" }
     Use-Element $process 'CardEject' 3
     Use-Element $process 'Card:7'
     Use-Element $process 'CardErase' 2

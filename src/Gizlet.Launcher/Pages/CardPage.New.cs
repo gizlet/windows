@@ -302,7 +302,7 @@ sealed partial class CardPage
                 if (p.Name == "plan.json" && stepAt < 3) StepTo(3);
             }), CancellationToken.None);
             StepTo(4);
-            var closed = await open.Client.CloseAsync(CancellationToken.None);
+            var closed = await open.Session.CloseAsync();
             if (!closed.Ok) throw new CardToolException(CardToolException.FsErrors, string.Join("; ", closed.Problems));
             StepTo(5);
             var ejected = await EjectAfterWriteAsync(open);
