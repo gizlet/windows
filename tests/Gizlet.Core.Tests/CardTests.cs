@@ -211,6 +211,65 @@ public class CardTests
     }
 
     [Fact]
+    public void AnInstallWaitingOnTheCardTakesItsUnpackedSizeFromGizletCard()
+    {
+        var file = PlanChange.PackageFile("io.gizlet.big", "1.0.0", HandheldTarget.Gnu, "lite");
+        var plain = PlanChange.PackageFile("io.gizlet.small", "1.0.0", HandheldTarget.Gnu, "lite");
+        string Card(string unpacked) => $$"""
+            {"free_bytes":100000000,
+             "plan":{"schema":1,"id":"20261206T120000Z-abcd","changes":[
+               {"op":"install","file":"{{file}}","id":"io.gizlet.big","version":"1.0.0","kind":"app","size":10000000,"sha256":"{{new string('a', 64)}}"},
+               {"op":"install","file":"{{plain}}","id":"io.gizlet.small","version":"1.0.0","kind":"app","size":1000000,"sha256":"{{new string('b', 64)}}"}]},
+             "inbox":[{"name":"plan.json","bytes":900},{"name":"{{file}}","bytes":10000000{{unpacked}}},{"name":"{{plain}}","bytes":1000000}]}
+            """;
+        var card = CardInfo.Parse(JsonNode.Parse(Card(",\"unpacked_bytes\":95000000")));
+        Assert.Equal(95_000_000, card.Inbox.Single(e => e.Name == file).UnpackedBytes);
+        Assert.Null(card.Inbox.Single(e => e.Name == plain).UnpackedBytes);
+        var editor = new CardEditor(card);
+        Assert.Equal(95_000_000, editor.InstallOf("io.gizlet.big")!.UnpackedBytes);
+        // Without it, the package's own size stands in.
+        Assert.Equal(1_000_000, editor.InstallOf("io.gizlet.small")!.UnpackedBytes);
+        // 100 MB free: unpacking 95 MB leaves 5 MB, under the margin.
+        Assert.False(editor.Space().Fits);
+        Assert.Equal(CardEditor.Margin - 5_000_000, editor.Space().Missing);
+        // A gizlet-card that does not report it: the compressed size, and the estimate is low.
+        var older = new CardEditor(CardInfo.Parse(JsonNode.Parse(Card(""))));
+        Assert.Equal(10_000_000, older.InstallOf("io.gizlet.big")!.UnpackedBytes);
+        Assert.True(older.Space().Fits);
+    }
+
+    [Fact]
+    public void ASystemUpdateWaitingOnTheCardIsUndoneAndKeptWithoutItsImage()
+    {
+        var card = CardInfo.Parse(JsonNode.Parse("""
+            {"free_bytes":100000000,
+             "plan":{"schema":1,"id":"20261206T120000Z-abcd","changes":[{"op":"system","tag":"v0.5.1","dir":"system-v0.5.1"}]},
+             "inbox":[{"name":"plan.json","bytes":300},{"name":"system-v0.5.1","bytes":30000000}]}
+            """));
+        var editor = new CardEditor(card);
+        Assert.NotNull(editor.CardSystem);
+        Assert.Equal(editor.CardSystem, editor.System);
+        Assert.Equal(30_000_000, editor.CardSystem!.Bytes);
+        Assert.Null(editor.CardSystem.Directory);
+        Assert.False(editor.Changed);
+        editor.SetSystem(null);
+        Assert.True(editor.Changed);
+        Assert.Empty(editor.Stage(editor.Plan("test", DateTimeOffset.UtcNow)).Directories);
+        // Put back as it was: kept in the inbox, nothing copied, nothing to write.
+        editor.SetSystem(editor.CardSystem);
+        Assert.False(editor.Changed);
+        var stage = editor.Stage(editor.Plan("test", DateTimeOffset.UtcNow));
+        Assert.True(Assert.Single(stage.Directories).Kept);
+        Assert.Equal("""{"name":"system-v0.5.1"}""", stage.Directories[0].ToJson().ToJsonString());
+        Assert.Equal(0, editor.Adding);
+        // A plan whose system folder is no longer in the inbox cannot be kept.
+        var gone = new CardEditor(CardInfo.Parse(JsonNode.Parse("""
+            {"free_bytes":100000000,"plan":{"schema":1,"id":"20261206T120000Z-abcd","changes":[{"op":"system","tag":"v0.5.1","dir":"system-v0.5.1"}]},"inbox":[]}
+            """)));
+        Assert.Null(gone.CardSystem);
+    }
+
+    [Fact]
     public void StagingNeedsItsNewFilesBeforeTheOldOnesGo()
     {
         // 100 MB free and a 500 MB package the plan no longer names: a new 200 MB package, 300 MB unpacked,
@@ -268,14 +327,29 @@ public class CardTests
     }
 
     [Fact]
-    public void GivesGizletCardTheReadersOwnPath()
+    public void GivesGizletCardTheHelpersOwnHandle()
     {
-        Assert.Equal(@"\\.\usbstor#disk&ven_generic&prod_sd_card&rev_1.00#000000000001&0#{53f56307-b6bf-11d0-94f2-00a0c91efb8b}",
-            CardTool.Device(@"\\?\usbstor#disk&ven_generic&prod_sd_card&rev_1.00#000000000001&0#{53f56307-b6bf-11d0-94f2-00a0c91efb8b}"));
-        foreach (var bad in new[] { @"\\.\PhysicalDrive3", @"\\?\", @"\\?\GLOBALROOT\Device\Harddisk3\DR3", @"\\?\usbstor#a/b", @"C:\x", "", "\\\\?\\a\u0001" })
-        {
-            Assert.Throws<ArgumentException>(() => CardTool.Device(bad));
-        }
+        Assert.Equal(["--handle", "1234", "--offset", "352321536", "serve"], CardTool.ServeArguments(1234, 688128L * 512));
+        Assert.Throws<ArgumentOutOfRangeException>(() => CardTool.ServeArguments(0, 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => CardTool.ServeArguments(-1, 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => CardTool.ServeArguments(4, -512));
+    }
+
+    [Fact]
+    public void AnAbortStopsWhatWasReadBeforeItOnly()
+    {
+        using var aborts = new AbortSignal();
+        var running = aborts.Token;
+        var waiting = aborts.Token;
+        aborts.Abort();
+        var after = aborts.Token;
+        Assert.True(running.IsCancellationRequested);
+        Assert.True(waiting.IsCancellationRequested);
+        Assert.Throws<OperationCanceledException>(() => waiting.ThrowIfCancellationRequested());
+        Assert.False(after.IsCancellationRequested);
+        aborts.Abort();
+        Assert.True(after.IsCancellationRequested);
+        Assert.False(aborts.Token.IsCancellationRequested);
     }
 
     [Fact]
@@ -648,6 +722,22 @@ public class CardTests
         Assert.Equal("a_b_c_d_e_f_g_h_", HostNames.ForWindows("a\\b*c?d\"e<f>g|h\u0001"));
         Assert.Equal("name_", HostNames.ForWindows("name."));
         Assert.Equal("_CON.txt", HostNames.ForWindows("CON.txt"));
+        // Every name Windows keeps for a device is renamed, by the rule the helper checks the name with, so
+        // exporting it never fails there.
+        foreach (var device in new[] { "CONIN$", "conout$.log", "COM¹.txt", "LPT³", "con .txt", "Aux  .tar.gz", "COM0", "nul" })
+        {
+            Assert.True(WindowsNames.IsDevice(device), device);
+            Assert.False(InboxNames.IsWindowsName(device), device);
+            Assert.Equal("_" + device, HostNames.ForWindows(device));
+            Assert.True(InboxNames.IsWindowsName(HostNames.ForWindows(device)), device);
+            Assert.False(Packages.PackagePath.IsValid("bin/" + device), device);
+        }
+        foreach (var name in new[] { "CON", "a:b", "name. ", "COM¹.txt", " con", "con-x.txt", "COM10", "\u0001", "." })
+        {
+            Assert.True(InboxNames.IsWindowsName(HostNames.ForWindows(name)), name);
+        }
+        Assert.Equal(" con", HostNames.ForWindows(" con"));
+        Assert.Equal("COM10", HostNames.ForWindows("COM10"));
         var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Path.Combine("out", "a.txt"), Path.Combine("out", "a (2).txt") };
         Assert.Equal(Path.Combine("out", "A (3).txt"), HostNames.Unique("out", "A.txt", taken.Contains));
         Assert.Equal(Path.Combine("out", "b"), HostNames.Unique("out", "b", taken.Contains));

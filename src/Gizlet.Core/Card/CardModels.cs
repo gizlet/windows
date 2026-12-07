@@ -149,7 +149,11 @@ public sealed record CardResults(string? Plan, string? From, DateTimeOffset? Sta
         Nodes.Text(node) is { } text && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var when) ? when : null;
 }
 
-public sealed record InboxEntry(string Name, long Bytes);
+/// <summary>
+/// An entry of <c>device/inbox/</c>: its bytes (a folder's files together), and for a package, what its
+/// files take unpacked (the sum of its zip entries' sizes), when gizlet-card could read them.
+/// </summary>
+public sealed record InboxEntry(string Name, long Bytes, long? UnpackedBytes = null);
 
 /// <summary>A profile on the card: <c>profiles/&lt;id&gt;/</c>, named in its <c>profile.ini</c>.</summary>
 public sealed record CardProfile(string Id, string Name)
@@ -210,7 +214,7 @@ public sealed record CardInfo
         {
             foreach (var entry in entries.OfType<JsonObject>())
             {
-                if (Nodes.Text(entry["name"]) is { Length: > 0 } name) inbox.Add(new InboxEntry(name, Nodes.Number(entry["bytes"]) ?? 0));
+                if (Nodes.Text(entry["name"]) is { Length: > 0 } name) inbox.Add(new InboxEntry(name, Nodes.Number(entry["bytes"]) ?? 0, Nodes.Number(entry["unpacked_bytes"])));
             }
         }
         var profiles = new List<CardProfile>();

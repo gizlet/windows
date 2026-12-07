@@ -37,8 +37,6 @@ sealed partial class CardPage : LauncherPage
     bool listing;
     CancellationTokenSource? running;
     (CardDisk Card, string Board)? chosenBoard;
-    /// <summary>The services confirmed on this page, each for its exact package.</summary>
-    readonly ServiceConsent consent = new();
 
     /// <summary>
     /// The downloaded image that may update <paramref name="disk"/>: the one listing the model its kernel
@@ -50,8 +48,6 @@ sealed partial class CardPage : LauncherPage
     /// <summary>Package files a pending change or a write still reads, for the handheld cache to keep; set in <see cref="Build"/>.</summary>
     volatile HashSet<string> inUse = new(StringComparer.OrdinalIgnoreCase);
     IReadOnlyList<string> erasing = [];
-    /// <summary>Updates downloaded for the open card: removed once no pending change names them.</summary>
-    readonly HashSet<string> downloads = new(StringComparer.OrdinalIgnoreCase);
 
     public CardPage(Services.Launcher launcher) : base(launcher)
     {
@@ -79,16 +75,18 @@ sealed partial class CardPage : LauncherPage
             _ = ListAsync();
         };
         launcher.Handhelds.Cache.InUse = path => inUse.Contains(path);
-        // Updates downloaded by an earlier page or run, which no change names any more.
-        if (!launcher.Flash.Busy) ClearDownloads();
+        // Updates downloaded by an earlier run, or for a card that is closed now: no change names them any more.
+        // A card still open keeps its changes, and the updates downloaded for them, in its session.
+        if (!launcher.Flash.Busy && launcher.Flash.Card is null) ClearDownloads();
         // A write that the page before this one (another language, theme or profile) is still doing: this
         // page waits for it, and does nothing to the card meanwhile.
         if (launcher.Flash.Busy) view = View.Busy;
         else if (launcher.Flash.Card is { } open)
         {
-            // A card opened before the page was built again stays open.
+            // A card opened before the page was built again stays open, with the changes made to it.
             card = open;
             openState = open.State;
+            info = open.Session.Editor?.Card;
             view = View.Manage;
             Watch(open);
         }
@@ -116,6 +114,7 @@ sealed partial class CardPage : LauncherPage
 
     void ClearDownloads()
     {
+        Launcher.Flash.CardDownloads.Clear();
         var folder = Path.Combine(Launcher.Layout.Downloads, "card");
         try
         {
@@ -127,10 +126,11 @@ sealed partial class CardPage : LauncherPage
         }
     }
 
-    /// <summary>Removes downloaded updates no pending change names.</summary>
+    /// <summary>Removes downloaded updates no pending change names; never while a card is written.</summary>
     void SweepDownloads()
     {
-        if (running is not null) return;
+        if (running is not null || Launcher.Flash.Busy) return;
+        var downloads = Launcher.Flash.CardDownloads;
         foreach (var file in downloads.Where(file => !inUse.Contains(file)).ToList())
         {
             downloads.Remove(file);
@@ -192,7 +192,9 @@ sealed partial class CardPage : LauncherPage
 
     void Build()
     {
-        inUse = new HashSet<string>((editor?.Installs.Select(i => i.Path) ?? []).Concat(erasing).OfType<string>().Select(Path.GetFullPath), StringComparer.OrdinalIgnoreCase);
+        // The open card's changes, also while the page before this one is still writing them.
+        var changes = Editor ?? Launcher.Flash.Card?.Session.Editor;
+        inUse = new HashSet<string>((changes?.Installs.Select(i => i.Path) ?? []).Concat(erasing).OfType<string>().Select(Path.GetFullPath), StringComparer.OrdinalIgnoreCase);
         SweepDownloads();
         body.Content = view switch
         {
@@ -423,8 +425,8 @@ sealed partial class CardPage : LauncherPage
         card = null;
         if (Launcher.Flash.Card == open) Launcher.Flash.Card = null;
         open.Dispose();
+        open.Session.Editor = null;
         info = null;
-        editor = null;
         openState = null;
         files = null;
         view = View.Pick;
@@ -493,8 +495,8 @@ sealed partial class CardPage : LauncherPage
     {
         if (Launcher.Flash.Card == open) Launcher.Flash.Card = null;
         open.Dispose();
+        open.Session.Editor = null;
         info = null;
-        editor = null;
         openState = null;
         files = null;
     }

@@ -84,6 +84,30 @@ public sealed unsafe class RawDisk : IBlockDevice, IDisposable
         return Native.Ioctl(handle, Native.IoctlStorageEjectMedia, [], [], out _) >= 0;
     }
 
+    /// <summary>
+    /// A second handle to this open disk that child processes inherit, for <c>gizlet-card --handle</c>: the
+    /// disk the helper identified and checks, never opened again by its path, where another card could be
+    /// by then. It shares this handle's synchronous, unbuffered access. Close it once the child has started,
+    /// so no later child inherits it.
+    /// </summary>
+    public SafeFileHandle Inheritable() => Inheritable(handle);
+
+    /// <summary>A duplicate of <paramref name="handle"/> that child processes inherit; the original stays private.</summary>
+    public static SafeFileHandle Inheritable(SafeFileHandle handle)
+    {
+        ArgumentNullException.ThrowIfNull(handle);
+        var self = Native.GetCurrentProcess();
+        if (!Native.DuplicateHandle(self, handle, self, out var copy, 0, inherit: true, Native.DuplicateSameAccess))
+        {
+            throw new Win32Exception(Marshal.GetLastPInvokeError());
+        }
+        return new SafeFileHandle(copy, ownsHandle: true);
+    }
+
+    /// <summary>Whether child processes inherit <paramref name="handle"/>.</summary>
+    public static bool IsInheritable(SafeHandle handle) =>
+        Native.GetHandleInformation(handle, out var flags) ? (flags & Native.HandleFlagInherit) != 0 : throw new Win32Exception(Marshal.GetLastPInvokeError());
+
     /// <summary>The reader's media change count, as <see cref="DiskInfo.MediaChangeCount"/> reads it.</summary>
     public uint? MediaChangeCount()
     {

@@ -49,12 +49,14 @@ public sealed class CardEditor
                     break;
                 case PlanChange.Install:
                     var name = card.Packages.FirstOrDefault(p => p.Id == change.Id)?.Name ?? change.Id!;
-                    // Its unpacked size is unknown here: the package's own size stands in for it.
-                    installs.Add(new InstallSource(change, null, change.Size, name));
+                    // Its unpacked size as gizlet-card reads it from the package in the inbox; else its own size stands in.
+                    var file = card.Inbox.FirstOrDefault(e => e.Name == change.File);
+                    installs.Add(new InstallSource(change, null, Math.Max(file?.UnpackedBytes ?? 0, change.Size), name));
                     break;
                 case PlanChange.System when System is null:
                     var staged = card.Inbox.FirstOrDefault(e => e.Name == change.Dir);
                     System = new SystemSource(change.Tag!, null, staged?.Bytes ?? 0);
+                    if (staged is not null) CardSystem = System;
                     break;
             }
         }
@@ -65,6 +67,12 @@ public sealed class CardEditor
     public IReadOnlyList<PlanChange> Uninstalls => uninstalls;
     public IReadOnlyList<InstallSource> Installs => installs;
     public SystemSource? System { get; private set; }
+
+    /// <summary>
+    /// The system update the card's plan holds, its release files in the inbox: pending until undone, and
+    /// put back as it is (kept, nothing copied) whether or not this PC has that release.
+    /// </summary>
+    public SystemSource? CardSystem { get; }
 
     /// <summary>The card's plan cannot be read whole (<see cref="CardInfo.PlanUnreadable"/>): nothing may be written over it.</summary>
     public bool Blocked => Card.PlanUnreadable;

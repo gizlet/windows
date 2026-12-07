@@ -16,6 +16,13 @@ public sealed class CardSession(CardClient client)
 
     public CardClient Client => client;
 
+    /// <summary>
+    /// The changes made to this card and not written yet. They belong to the open card, not to the page
+    /// showing it, so a page built again (another language, theme or profile) takes them up as they were,
+    /// with the updates downloaded for them.
+    /// </summary>
+    public CardEditor? Editor { get; set; }
+
     /// <summary>Gets what a close made when idle found, as nobody awaits it.</summary>
     public Action<string>? Log { get; set; }
 

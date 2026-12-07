@@ -226,4 +226,33 @@ public class WindowsTests
             Directory.Delete(directory, recursive: true);
         }
     }
+
+    [Fact]
+    public void HandsAnOpenDiskToAChildOnlyThroughAnInheritableCopy()
+    {
+        OnlyOnWindows();
+        var path = Path.Combine(Path.GetTempPath(), "gizlet-handle-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            File.WriteAllBytes(path, new byte[4096]);
+            using var file = File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+            Assert.False(RawDisk.IsInheritable(file));
+            using (var copy = RawDisk.Inheritable(file))
+            {
+                Assert.True(RawDisk.IsInheritable(copy));
+                Assert.NotEqual(file.DangerousGetHandle(), copy.DangerousGetHandle());
+                // The same open file, with the same access: written through the copy, read through the original.
+                RandomAccess.Write(copy, new byte[] { 1, 2, 3 }, 512);
+                var back = new byte[3];
+                Assert.Equal(3, RandomAccess.Read(file, back, 512));
+                Assert.Equal(new byte[] { 1, 2, 3 }, back);
+            }
+            // The original is never handed down.
+            Assert.False(RawDisk.IsInheritable(file));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
 }

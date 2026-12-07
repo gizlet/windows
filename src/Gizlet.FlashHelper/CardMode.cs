@@ -16,9 +16,10 @@ namespace Gizlet.FlashHelper;
 /// Card mode: one UAC prompt opens a Gizlet OS card for the TF card page until it is ejected. The
 /// helper identifies the disk again as for a write, copies gizlet-card.exe into a folder only
 /// administrators can write and runs it only when its SHA-256 is the one pinned at build time
-/// (<see cref="CardTool.Sha256"/>), as <c>gizlet-card serve --device \\.\&lt;reader&gt; --offset
-/// &lt;partition 3&gt;</c>: the confirmed reader's own device path, never a disk number another disk could
-/// take, with the card's volumes locked and dismounted for as long as it runs, and the offset read from
+/// (<see cref="CardTool.Sha256"/>), as <c>gizlet-card --handle &lt;N&gt; --offset &lt;partition 3&gt; serve</c>:
+/// N is an inherited copy of the helper's own handle to the disk it identified and checks, opened by
+/// the confirmed reader's device path once, so gizlet-card never opens a card swapped in meanwhile;
+/// the card's volumes are locked and dismounted for as long as it runs, and the offset is read from
 /// the card's own partition table. Requests from the
 /// Launcher are checked (<see cref="CardRelay"/>) and relayed over the same named pipe as writes;
 /// paths on this PC are read and written as the signed-in user, never as administrator. A card
@@ -103,12 +104,15 @@ sealed class CardHost : IDisposable
     readonly RawDisk disk;
     readonly string tool;
     readonly Lock gate = new();
+    readonly AbortSignal aborts = new();
     readonly Timer watchdog;
     readonly StringBuilder errors = new();
     DiskIdentity confirmed;
     Process? process;
     LockedVolumes? locks;
     CancellationTokenSource? imageWrite;
+    /// <summary>gizlet-card has a request: what an abort stops by ending it. Set and read under <see cref="gate"/>.</summary>
+    bool exchanging;
     volatile bool diskChanged;
 
     CardHost(DiskIdentity confirmed, Lines output, UserFiles user, AdminFolder folder, RawDisk disk, string tool)
@@ -155,10 +159,13 @@ sealed class CardHost : IDisposable
         }
     }
 
-    /// <summary>Answers the Launcher's requests, one at a time, until the pipe closes.</summary>
+    /// <summary>
+    /// Answers the Launcher's requests, one at a time, until the pipe closes. An <c>abort</c> stops every
+    /// request read before it (<see cref="AbortSignal"/>): the one running, copying files or waiting.
+    /// </summary>
     public void Serve(StreamReader input)
     {
-        using var queue = new BlockingCollection<string>();
+        using var queue = new BlockingCollection<(string Line, CancellationToken Stop)>();
         var reader = new Thread(() =>
         {
             try
@@ -167,7 +174,7 @@ sealed class CardHost : IDisposable
                 {
                     // Stopping cannot wait for the request it stops.
                     if (line.Contains("\"abort\"", StringComparison.Ordinal) && IsAbort(line)) Abort();
-                    else queue.Add(line);
+                    else queue.Add((line, aborts.Token));
                 }
             }
             catch (Exception e) when (e is IOException or ObjectDisposedException)
@@ -179,7 +186,7 @@ sealed class CardHost : IDisposable
             }
         }) { IsBackground = true };
         reader.Start();
-        foreach (var line in queue.GetConsumingEnumerable()) Handle(line);
+        foreach (var (line, stop) in queue.GetConsumingEnumerable()) Handle(line, stop);
         StopTool();
     }
 
@@ -195,16 +202,21 @@ sealed class CardHost : IDisposable
         }
     }
 
+    /// <summary>
+    /// Stops what runs and what waits: gizlet-card is ended only while it has a request, so an abort
+    /// while the helper copies files leaves the card as gizlet-card's last request left it.
+    /// </summary>
     void Abort()
     {
         lock (gate)
         {
+            aborts.Abort();
             imageWrite?.Cancel();
-            Kill();
+            if (exchanging) Kill();
         }
     }
 
-    void Handle(string line)
+    void Handle(string line, CancellationToken stop)
     {
         CardRelay.Request request;
         try
@@ -223,8 +235,9 @@ sealed class CardHost : IDisposable
         }
         try
         {
-            if (request.ForTool) Relay(request);
-            else Helper(request);
+            stop.ThrowIfCancellationRequested();
+            if (request.ForTool) Relay(request, stop);
+            else Helper(request, stop);
         }
         catch (CardToolException e)
         {
@@ -244,8 +257,11 @@ sealed class CardHost : IDisposable
         }
     }
 
-    /// <summary>A gizlet-card request, with every path on this PC swapped for a copy made as the user.</summary>
-    void Relay(CardRelay.Request request)
+    /// <summary>
+    /// A gizlet-card request, with every path on this PC swapped for a copy made as the user. Stopped
+    /// (<paramref name="stop"/>) while it copies, it never reaches gizlet-card.
+    /// </summary>
+    void Relay(CardRelay.Request request, CancellationToken stop)
     {
         var body = (JsonObject)request.Body.DeepClone();
         var copies = new List<AdminFolder.Slot>();
@@ -267,7 +283,7 @@ sealed class CardHost : IDisposable
                 {
                     var source = request.Text("src")!;
                     var staged = Slot(Path.GetFileName(source)).Path;
-                    var copied = user.CopyIn(source, staged, done => output.Send(CardRelay.Progress(request.Id, done, 0, "preparing")));
+                    var copied = user.CopyIn(source, staged, done => output.Send(CardRelay.Progress(request.Id, done, 0, "preparing")), stop);
                     skipped = copied.Skipped;
                     body["src"] = staged;
                     break;
@@ -291,7 +307,7 @@ sealed class CardHost : IDisposable
                         var staged = Slot(name).Path;
                         try
                         {
-                            user.CopyInChecked(Nodes.Text(file["src"])!, staged, Nodes.Number(file["size"])!.Value, Nodes.Text(file["sha256"])!);
+                            user.CopyInChecked(Nodes.Text(file["src"])!, staged, Nodes.Number(file["size"])!.Value, Nodes.Text(file["sha256"])!, cancellationToken: stop);
                         }
                         catch (InvalidDataException e)
                         {
@@ -304,18 +320,18 @@ sealed class CardHost : IDisposable
                         var name = Nodes.Text(dir["name"])!;
                         if (!InboxNames.IsValid(name)) throw new CardToolException(CardToolException.Invalid, "not an inbox name");
                         var staged = Slot(name).Path;
-                        user.CopyIn(Nodes.Text(dir["src"])!, staged);
+                        user.CopyIn(Nodes.Text(dir["src"])!, staged, cancellationToken: stop);
                         dir["src"] = staged;
                     }
                     break;
                 }
             }
-            var answer = Exchange(request.Id, body);
+            var answer = Exchange(request.Id, body, stop);
             if (answer["ok"] is JsonValue ok && ok.TryGetValue<bool>(out var success) && success)
             {
                 if (exportFrom is not null && exportTo is not null && (File.Exists(exportFrom) || Directory.Exists(exportFrom)))
                 {
-                    user.CopyOut(exportFrom, exportTo, done => output.Send(CardRelay.Progress(request.Id, done, 0, "copying")));
+                    user.CopyOut(exportFrom, exportTo, done => output.Send(CardRelay.Progress(request.Id, done, 0, "copying")), stop);
                 }
                 // Links the copy as the user left out are skipped as gizlet-card skips them.
                 if (skipped.Count > 0 && answer["result"] is JsonObject result)
@@ -338,12 +354,30 @@ sealed class CardHost : IDisposable
     }
 
     /// <summary>Sends one request to gizlet-card and relays its progress; returns its result line.</summary>
-    JsonObject Exchange(long id, JsonObject body)
+    JsonObject Exchange(long id, JsonObject body, CancellationToken stop)
     {
         var running = EnsureTool();
         // The card is checked again on each side of every request, so a card swapped in the reader
         // meanwhile gets no further request and its answer is not taken.
         CheckCard();
+        // Stopped before it is sent, it is never sent; an abort from then on ends gizlet-card.
+        lock (gate)
+        {
+            stop.ThrowIfCancellationRequested();
+            exchanging = true;
+        }
+        try
+        {
+            return Send(running, id, body, stop);
+        }
+        finally
+        {
+            lock (gate) exchanging = false;
+        }
+    }
+
+    JsonObject Send(Process running, long id, JsonObject body, CancellationToken stop)
+    {
         running.StandardInput.WriteLine(body.ToJsonString());
         running.StandardInput.Flush();
         while (running.StandardOutput.ReadLine() is { } line)
@@ -366,6 +400,7 @@ sealed class CardHost : IDisposable
             }
         }
         Kill();
+        stop.ThrowIfCancellationRequested();
         string detail;
         lock (errors) detail = errors.ToString().Trim();
         throw new CardToolException(diskChanged ? CardToolException.DiskChanged : CardToolException.Io, $"gizlet-card stopped {detail}".Trim());
@@ -384,6 +419,9 @@ sealed class CardHost : IDisposable
             var mbr = new byte[disk.SectorSize];
             disk.Read(0, mbr);
             var offset = CardUpdate.DataOffset(mbr, disk.Length);
+            // The disk as opened and checked here, handed down rather than opened again by its path. The
+            // copy exists only while gizlet-card starts, under the gate: the helper starts no other process.
+            using var inherited = disk.Inheritable();
             var start = new ProcessStartInfo(tool)
             {
                 UseShellExecute = false,
@@ -396,11 +434,7 @@ sealed class CardHost : IDisposable
                 StandardErrorEncoding = new UTF8Encoding(false),
                 WorkingDirectory = folder.Path,
             };
-            start.ArgumentList.Add("--device");
-            start.ArgumentList.Add(CardTool.Device(confirmed.DevicePath));
-            start.ArgumentList.Add("--offset");
-            start.ArgumentList.Add(offset.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            start.ArgumentList.Add("serve");
+            foreach (var argument in CardTool.ServeArguments(inherited.DangerousGetHandle(), offset)) start.ArgumentList.Add(argument);
             var started = Process.Start(start) ?? throw new CardToolException(CardToolException.Io, "gizlet-card did not start");
             started.StandardInput.NewLine = "\n";
             started.StandardInput.AutoFlush = true;
@@ -470,7 +504,7 @@ sealed class CardHost : IDisposable
     }
 
     /// <summary>The helper's own operations.</summary>
-    void Helper(CardRelay.Request request)
+    void Helper(CardRelay.Request request, CancellationToken stop)
     {
         switch (request.Op)
         {
@@ -478,7 +512,7 @@ sealed class CardHost : IDisposable
                 StopTool();
                 // The write locks the volumes itself, after reading the card's model from its boot partition.
                 lock (gate) ReleaseVolumes();
-                using (var cancel = new CancellationTokenSource())
+                using (var cancel = CancellationTokenSource.CreateLinkedTokenSource(stop))
                 {
                     lock (gate) imageWrite = cancel;
                     try
@@ -589,6 +623,7 @@ sealed class CardHost : IDisposable
     {
         watchdog.Dispose();
         StopTool();
+        aborts.Dispose();
         lock (gate) ReleaseVolumes();
         disk.Dispose();
         folder.Dispose();

@@ -43,8 +43,17 @@ sealed class FlashSession
     /// <summary>The TF card page is writing an open card.</summary>
     public bool CardWriting { get; set; }
 
-    /// <summary>The card open on the TF card page, closed with the Launcher.</summary>
+    /// <summary>The card open on the TF card page, closed with the Launcher; its unwritten changes are in its session.</summary>
     public OpenCard? Card { get; set; }
+
+    /// <summary>
+    /// Updates downloaded for the open card's changes (full paths), kept while a change names them. They
+    /// outlive the TF card page, which is built again for another language, theme or profile.
+    /// </summary>
+    public HashSet<string> CardDownloads { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The services confirmed on the TF card page, each for its exact package, for as long as the Launcher runs.</summary>
+    public Core.Card.ServiceConsent Consent { get; } = new();
 
     public OsImages Images { get; private set; }
 

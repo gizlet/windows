@@ -60,7 +60,9 @@ public sealed class CardToolTests : IDisposable
     }
 
     /// <summary>gizlet-card serving the image, behind the helper's relay rules.</summary>
-    CardClient Serve(string tool, string image)
+    CardClient Serve(string tool, string image) => Serve(tool, ["--device", image, "--offset", "0", "serve"]);
+
+    CardClient Serve(string tool, IEnumerable<string> arguments)
     {
         var start = new ProcessStartInfo(tool)
         {
@@ -73,7 +75,7 @@ public sealed class CardToolTests : IDisposable
             StandardOutputEncoding = new UTF8Encoding(false),
             StandardErrorEncoding = new UTF8Encoding(false),
         };
-        foreach (var argument in new[] { "--device", image, "--offset", "0", "serve" }) start.ArgumentList.Add(argument);
+        foreach (var argument in arguments) start.ArgumentList.Add(argument);
         var process = Process.Start(start)!;
         processes.Add(process);
         process.StandardInput.NewLine = "\n";
@@ -124,6 +126,76 @@ public sealed class CardToolTests : IDisposable
         RepositoryId = repo is null ? null : 42,
         Channel = repo is null ? null : "stable",
     };
+
+    /// <summary>
+    /// As the helper serves a card: gizlet-card is given a handle it inherits (<see cref="CardTool.ServeArguments"/>),
+    /// never the disk's path. The image is opened here once, the way the helper opens the disk, synchronous and
+    /// read/write, and only the handle reaches gizlet-card.
+    /// </summary>
+    [Fact]
+    public async Task ServesACardThroughAnInheritedHandle()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "inherited handles are gizlet-card's on Windows");
+        var tool = RequireTool();
+        var image = Image();
+        var ct = TestContext.Current.CancellationToken;
+        CardClient client;
+        using (var handle = File.OpenHandle(image, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Inheritable))
+        {
+            client = Serve(tool, CardTool.ServeArguments(handle.DangerousGetHandle(), 0));
+        }
+        using (client)
+        {
+            var opened = await client.OpenAsync(ct);
+            Assert.Equal(CardOpenState.Clean, opened.State);
+            Assert.True(opened.Writable);
+            var info = await client.InfoAsync(ct);
+            Assert.Equal(["io.gizlet.hello", "io.gizlet.share"], info.Packages.Select(p => p.Id).Order());
+            var put = Package("hello.txt", 5_000);
+            Assert.Equal(1, (await client.PutAsync(put, CardPaths.Home(Profile, []), cancellationToken: ct)).Files);
+            Assert.True((await client.CloseAsync(ct)).Ok);
+        }
+        // Written through the handle into the image file.
+        using var again = Serve(tool, image);
+        await again.OpenAsync(ct);
+        Assert.Contains(await again.ListAsync(CardPaths.Home(Profile, []), ct), e => e.Name == "hello.txt");
+    }
+
+    /// <summary>
+    /// A package waiting in the inbox reports what its files take unpacked (the sum of its zip entries'
+    /// sizes, from gizlet-card 0.1.1), which the space check counts instead of its compressed size.
+    /// </summary>
+    [Fact]
+    public async Task APackageWaitingOnTheCardReportsItsUnpackedSize()
+    {
+        var tool = RequireTool();
+        var image = Image();
+        var ct = TestContext.Current.CancellationToken;
+        using var client = Serve(tool, image);
+        await client.OpenAsync(ct);
+        var path = temp.Combine("demo.gzl");
+        long unpacked = 0;
+        using (var zip = ZipFile.Open(path, ZipArchiveMode.Create))
+        {
+            zip.CreateEntry("data/");
+            foreach (var (name, bytes) in new[] { ("manifest.json", new byte[300]), ("bin/demo", RandomNumberGenerator.GetBytes(50_000)), ("data/zeros.bin", new byte[2_000_000]) })
+            {
+                using var entry = zip.CreateEntry(name, CompressionLevel.SmallestSize).Open();
+                entry.Write(bytes);
+                unpacked += bytes.Length;
+            }
+        }
+        var change = Install("io.gizlet.demo", "1.0.0", path);
+        Assert.True(change.Size < unpacked / 10);
+        var editor = new CardEditor(await client.InfoAsync(ct));
+        editor.Install(new InstallSource(change, path, unpacked, "Demo"));
+        await client.StageAsync(editor.Stage(editor.Plan("test", DateTimeOffset.UtcNow)), cancellationToken: ct);
+        var info = await client.InfoAsync(ct);
+        Assert.Equal(unpacked, info.Inbox.Single(e => e.Name == change.File).UnpackedBytes);
+        Assert.Null(info.Inbox.Single(e => e.Name == "plan.json").UnpackedBytes);
+        Assert.Equal(unpacked, new CardEditor(info).InstallOf("io.gizlet.demo")!.UnpackedBytes);
+        Assert.True((await client.CloseAsync(ct)).Ok);
+    }
 
     [Fact]
     public async Task OpensReadsStagesAndClosesARealCard()

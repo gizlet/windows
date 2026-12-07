@@ -177,7 +177,7 @@ sealed partial class CardPage
                     box.IsChecked = false;
                     return;
                 }
-                if (package.IsService) consent.Confirm(package.Sha256);
+                if (package.IsService) Launcher.Flash.Consent.Confirm(package.Sha256);
                 shipped.Add(id);
                 declined.Remove(id);
                 DispatcherQueue.TryEnqueue(Build);

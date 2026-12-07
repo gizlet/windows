@@ -94,6 +94,8 @@ sealed class Handhelds(Launcher launcher)
             var package = install.Package!;
             if (Cache.Find(id) is { } cached && string.Equals(cached.Sha256, package.Sha256, StringComparison.OrdinalIgnoreCase))
             {
+                // Older files kept for a change that has been written or undone since go now.
+                Cache.Tidy(id);
                 states.Remove(id);
                 return;
             }
