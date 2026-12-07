@@ -417,25 +417,63 @@ public class DirectInstallTests
         Assert.Equal(ui.ThreadId, after);
     }
 
-    [Fact]
-    public async Task ANewCardsFavoritesAreStarredForItsFirstProfile()
+    /// <summary>A card just written: no profile yet, nothing installed, an empty inbox.</summary>
+    static MemoryCard NewCard()
     {
-        using var temp = new TempDirectory();
-        // A card just written: no profile yet, so the star waits on the device for the first one.
         var card = new MemoryCard { Capacity = 4_000_000_000, Baseline = 1_000_000_000 };
         card.Info = MemoryCard.Json("""{"schema":1,"targets":["aarch64-unknown-linux-gnu","aarch64-unknown-linux-musl"],"tier":"lite","inbox":1}""");
+        return card;
+    }
+
+    [Fact]
+    public async Task ANewCardsFavoritesAreInstalledAndStarredWhenItsSystemTakesTheStars()
+    {
+        using var temp = new TempDirectory();
+        var card = NewCard();
         using var fake = new FakeCard(card);
         var info = await fake.Client.InfoAsync(Ct);
         Assert.Null(info.BootProfile);
-        var editor = new CardEditor(info);
+        var editor = CardEditor.ForNewCard(info, new HashSet<string> { BootInfo.CardInbox, BootInfo.CardInstall });
+        Assert.False(editor.AppsThroughInbox);
         editor.Install(Package(temp, "io.gizlet.live", "0.9.1", favorite: true));
         editor.Install(Package(temp, "io.gizlet.share", "1.0.3", "service", favorite: true));
-        await fake.Client.StageAsync(editor.Stage(editor.Plan("test", DateTimeOffset.UtcNow)), cancellationToken: Ct);
-        var done = await AppChanges.MakeAsync(fake.Client, editor.Apps, cancellationToken: Ct);
+        var steps = new List<CardWriteStep>();
+        var done = await CardWrite.RunAsync(fake.Client, editor, "test", (step, _) => steps.Add(step), cancellationToken: Ct);
+        Assert.Equal([CardWriteStep.Inbox, CardWriteStep.App], steps);
         Assert.Equal("io.gizlet.live", Assert.Single(done).Change.Id);
+        // No profile yet: the star waits on the device for the first one.
         Assert.Equal(["io.gizlet.live"], card.Stars["device"]);
-        // The service is starred by the handheld when it installs it.
-        Assert.True(Assert.Single(card.PlanRead!.Changes).Favorite);
+        // The service is installed and starred by the handheld at its first start.
+        Assert.Equal("io.gizlet.share", Assert.Single(card.PlanRead!.Changes).Id);
+        Assert.True(card.PlanRead!.Changes[0].Favorite);
+    }
+
+    [Fact]
+    public async Task ANewCardsFavoritesGoThroughTheInboxWhenItsSystemPredatesCardInstall()
+    {
+        // Gizlet OS v0.5.0 and v0.5.1 take the inbox but not device/inbox-stars: the apps go in the plan with
+        // their favourite flag, as before, to be installed and starred at the first start.
+        using var temp = new TempDirectory();
+        var card = NewCard();
+        using var fake = new FakeCard(card);
+        var editor = CardEditor.ForNewCard(await fake.Client.InfoAsync(Ct), new HashSet<string> { BootInfo.CardInbox });
+        Assert.True(editor.AppsThroughInbox);
+        var live = Package(temp, "io.gizlet.live", "0.9.1", favorite: true);
+        editor.Install(live);
+        editor.Install(Package(temp, "io.gizlet.share", "1.0.3", "service", favorite: true));
+        Assert.Empty(editor.Apps);
+        Assert.Equal(live.Change.Size + editor.InstallOf("io.gizlet.share")!.Change.Size, editor.InboxAdding);
+        Assert.True(editor.Space().Fits);
+        var steps = new List<CardWriteStep>();
+        Assert.Empty(await CardWrite.RunAsync(fake.Client, editor, "test", (step, _) => steps.Add(step), cancellationToken: Ct));
+        Assert.Equal([CardWriteStep.Inbox], steps);
+        Assert.Equal([PlanChange.Install, PlanChange.Install], card.PlanRead!.Changes.Select(c => c.Op));
+        Assert.Equal(["io.gizlet.live", "io.gizlet.share"], card.PlanRead!.Changes.Select(c => c.Id));
+        Assert.All(card.PlanRead!.Changes, c => Assert.True(c.Favorite));
+        Assert.Equal(new HashSet<string> { live.Change.File!, ShareFile }, card.Inbox.Keys.ToHashSet());
+        Assert.DoesNotContain("install", Ops(card));
+        Assert.Empty(card.Stars);
+        Assert.DoesNotContain(card.Packages, p => Nodes.Text(p.Manifest["id"]) == "io.gizlet.live");
     }
 
     [Fact]

@@ -99,6 +99,17 @@ public sealed class CardEditor
         return editor;
     }
 
+    /// <summary>
+    /// The editor for a card just written with an image of <paramref name="imageFeatures"/>: its apps are
+    /// installed on it by this PC when its system takes their stars (<see cref="BootInfo.CardInstall"/>), and
+    /// otherwise go through its inbox with the services, to be installed and starred at its first start.
+    /// </summary>
+    public static CardEditor ForNewCard(CardInfo card, IReadOnlySet<string> imageFeatures)
+    {
+        ArgumentNullException.ThrowIfNull(imageFeatures);
+        return new CardEditor(card) { AppsThroughInbox = !imageFeatures.Contains(BootInfo.CardInstall) };
+    }
+
     public CardInfo Card { get; }
     public InboxPlan? Existing { get; }
     public IReadOnlyList<PlanChange> Uninstalls => uninstalls;
@@ -124,6 +135,18 @@ public sealed class CardEditor
     public InstallSource? InstallOf(string id) => installs.FirstOrDefault(i => i.Id == id);
 
     static bool IsService(PlanChange change) => change.Kind == "service";
+
+    /// <summary>
+    /// App changes go through the inbox, as services do, for the handheld to make at its next start, instead
+    /// of being made on the card by this PC: for a card written with an image whose system cannot take the
+    /// stars of apps installed before its first start (no <see cref="BootInfo.CardInstall"/>), as every app
+    /// change went before.
+    /// </summary>
+    public bool AppsThroughInbox { get; init; }
+
+    bool ThroughInbox(PlanChange change) => AppsThroughInbox || IsService(change);
+
+    bool ThroughInbox(InstallSource install) => AppsThroughInbox || install.IsService;
 
     /// <summary>The change pending for <paramref name="id"/> is the one the card's plan holds, not one made on this PC.</summary>
     bool FromCard(string id) => installs.FirstOrDefault(i => i.Id == id) is { } install
@@ -208,8 +231,8 @@ public sealed class CardEditor
     /// </summary>
     public IReadOnlyList<AppChange> Apps =>
     [
-        .. uninstalls.Where(c => !IsService(c)).Select(c => new AppChange(Pending.Uninstall, c.Id!, Card.Packages.FirstOrDefault(p => p.Id == c.Id)?.Name ?? c.Id!, null)),
-        .. installs.Where(i => !i.IsService).Select(i => new AppChange(IsInstalled(i.Id) ? Pending.Update : Pending.Install, i.Id, i.Name, i)),
+        .. uninstalls.Where(c => !ThroughInbox(c)).Select(c => new AppChange(Pending.Uninstall, c.Id!, Card.Packages.FirstOrDefault(p => p.Id == c.Id)?.Name ?? c.Id!, null)),
+        .. installs.Where(i => !ThroughInbox(i)).Select(i => new AppChange(IsInstalled(i.Id) ? Pending.Update : Pending.Install, i.Id, i.Name, i)),
     ];
 
     /// <summary>
@@ -218,8 +241,8 @@ public sealed class CardEditor
     /// </summary>
     IReadOnlyList<PlanChange> PlanChanges(Func<string, bool> keep) =>
     [
-        .. uninstalls.Where(c => IsService(c) || (Waiting(c.Id!) && keep(c.Id!))),
-        .. installs.Where(i => i.IsService || (Waiting(i.Id) && keep(i.Id))).Select(i => i.Change),
+        .. uninstalls.Where(c => ThroughInbox(c) || (Waiting(c.Id!) && keep(c.Id!))),
+        .. installs.Where(i => ThroughInbox(i) || (Waiting(i.Id) && keep(i.Id))).Select(i => i.Change),
         .. System is { } system ? [system.Change] : Array.Empty<PlanChange>(),
     ];
 
@@ -240,7 +263,7 @@ public sealed class CardEditor
             var existing = Existing?.Changes ?? [];
             var now = WritingChanges;
             if (existing.Count != now.Count) return true;
-            if (installs.Any(i => i.IsService && !i.InInbox) || System is { Directory: not null }) return true;
+            if (installs.Any(i => ThroughInbox(i) && !i.InInbox) || System is { Directory: not null }) return true;
             return !existing.Zip(now).All(pair => pair.First.SameAs(pair.Second));
         }
     }
@@ -299,10 +322,10 @@ public sealed class CardEditor
         changes.Select(c => c.Op == PlanChange.Install ? c.File : c.Op == PlanChange.System ? c.Dir : null).OfType<string>().ToHashSet(StringComparer.Ordinal);
 
     /// <summary>The bytes the new service packages and system update add to the inbox.</summary>
-    public long InboxAdding => installs.Where(i => i.IsService && !i.InInbox).Sum(i => i.Change.Size) + (System is { Directory: not null } s ? s.Bytes : 0);
+    public long InboxAdding => installs.Where(i => ThroughInbox(i) && !i.InInbox).Sum(i => i.Change.Size) + (System is { Directory: not null } s ? s.Bytes : 0);
 
     /// <summary>The bytes writing adds: the inbox's new files and every app installed, unpacked.</summary>
-    public long Adding => InboxAdding + installs.Where(i => !i.IsService).Sum(i => i.UnpackedBytes);
+    public long Adding => InboxAdding + installs.Where(i => !ThroughInbox(i)).Sum(i => i.UnpackedBytes);
 
     /// <summary>
     /// Whether the changes fit on the card, counted as they are made. First the inbox, when the write begins
@@ -322,15 +345,15 @@ public sealed class CardEditor
         var staging = Card.FreeBytes - InboxAdding;
         var free = staging + first;
         var lowest = Math.Min(staging, free);
-        foreach (var uninstall in uninstalls.Where(c => !IsService(c))) free += Card.InstalledBytes(uninstall.Id!);
-        foreach (var install in installs.Where(i => !i.IsService))
+        foreach (var uninstall in uninstalls.Where(c => !ThroughInbox(c))) free += Card.InstalledBytes(uninstall.Id!);
+        foreach (var install in installs.Where(i => !ThroughInbox(i)))
         {
             lowest = Math.Min(lowest, free - install.UnpackedBytes);
             free += Card.InstalledBytes(install.Id) - install.UnpackedBytes;
         }
         if (DropsWaiting) free += staged.Where(e => !Named(InboxChanges).Contains(e.Name)).Sum(e => e.Bytes) - first;
-        foreach (var uninstall in uninstalls.Where(IsService)) free += Card.InstalledBytes(uninstall.Id!);
-        foreach (var install in installs.Where(i => i.IsService))
+        foreach (var uninstall in uninstalls.Where(ThroughInbox)) free += Card.InstalledBytes(uninstall.Id!);
+        foreach (var install in installs.Where(ThroughInbox))
         {
             lowest = Math.Min(lowest, free - install.UnpackedBytes);
             free += install.Change.Size + Card.InstalledBytes(install.Id) - install.UnpackedBytes;

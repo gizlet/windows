@@ -12,6 +12,11 @@ namespace Gizlet.Core.Card;
 public sealed partial record BootInfo(string? Model, DateTimeOffset? LastBoot, IReadOnlySet<string> Features)
 {
     public const string CardInbox = "card-inbox";
+    /// <summary>
+    /// The system takes the stars of apps installed on a card before its first start (<c>device/inbox-stars</c>),
+    /// from Gizlet OS v0.5.2: without it, a new card's favourite apps go through the inbox to be starred.
+    /// </summary>
+    public const string CardInstall = "card-install";
 
     public static BootInfo Unknown { get; } = new(null, null, new HashSet<string>());
 

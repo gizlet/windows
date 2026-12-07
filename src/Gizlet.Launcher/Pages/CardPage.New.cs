@@ -260,7 +260,8 @@ sealed partial class CardPage
 
     /// <summary>
     /// Erases the chosen card and writes the image, then, with favorites chosen, installs the apps on it
-    /// and puts the services in its inbox, in the same helper session. <see cref="running"/> is set for the
+    /// and puts the services in its inbox, in the same helper session; with an image whose system predates
+    /// <see cref="BootInfo.CardInstall"/>, the apps go in its inbox too, starred at its first start. <see cref="running"/> is set for the
     /// whole flow and always reset.
     /// </summary>
     async Task EraseAsync()
@@ -340,15 +341,18 @@ sealed partial class CardPage
             Launcher.Flash.CardWriting = true;
             var sources = chosen.Select(p => new InstallSource(p.Change(favorite: true) with { Kind = kinds.GetValueOrDefault(p.Id, p.Kind) }, p.Path,
                 Math.Max(p.UnpackedBytes, p.Size), p.NameIn(S.Language))).ToList();
-            var services = sources.Count(s => s.IsService);
-            var appSources = sources.Where(s => !s.IsService).ToList();
-            List<string> names = [S.StepImage, S.StepCheck];
-            if (services > 0) names.Add(S.StepInbox);
-            names.AddRange(appSources.Select(s => S.StepInstallApp(s.Name, s.Change.Version!)));
-            names.AddRange([S.StepCheckAgain, S.StepEject]);
+            // An image whose system takes the stars of apps installed before its first start gets its apps
+            // installed now; an older one (v0.5.0, v0.5.1) gets them in its inbox, starred at its first start.
+            CardEditor Changes(CardInfo info)
+            {
+                var edit = CardEditor.ForNewCard(info, imageFeatures);
+                foreach (var source in sources) edit.Install(source);
+                return edit;
+            }
+            List<string> names = [S.StepImage, S.StepCheck, .. WriteSteps(Changes(new CardInfo())), S.StepCheckAgain, S.StepEject];
             BeginSteps(S.WritingCard(now.Name), names);
             Report(S.AskingCardPermission, null);
-            App.Log($"Card: erasing disk {now.Disk.Number} with {chosen.Count} favorite apps.");
+            App.Log($"Card: erasing disk {now.Disk.Number} with {chosen.Count} favorite apps, {(imageFeatures.Contains(BootInfo.CardInstall) ? "installed on the card" : "through the inbox")}.");
             open = await source.OpenAsync(now, () => { }, token);
             card = open;
             Launcher.Flash.Card = open;
@@ -361,8 +365,7 @@ sealed partial class CardPage
             var check = await open.Client.CheckAsync(CancellationToken.None);
             if (!check.Ok) throw new CardToolException(CardToolException.FsErrors, string.Join("; ", check.Problems));
             StepTo(2);
-            var edit = new CardEditor(fresh);
-            foreach (var source in sources) edit.Install(source);
+            var edit = Changes(fresh);
             var space = edit.Space();
             if (!space.Fits) throw new CardToolException(CardToolException.NoSpace, "") { Needed = space.Missing + space.Free, Free = space.Free };
             // Starred in the profile the handheld makes at its first start (device/inbox-stars on a new card).
@@ -378,7 +381,7 @@ sealed partial class CardPage
             var written = open;
             open = null;
             var ejected = await EjectAfterWriteAsync(written);
-            App.Log($"Card: written, {made.Count} favorite apps installed, {services} services staged, checked{(ejected ? " and ejected" : ", not ejected")}.");
+            App.Log($"Card: written, {made.Count} favorite apps installed, {edit.InboxChanges.Count} changes staged for the handheld, checked{(ejected ? " and ejected" : ", not ejected")}.");
             doneTitle = S.ChangesWritten(now.Name);
             doneText = HandheldText(edit.InboxChanges);
             view = View.Done;
