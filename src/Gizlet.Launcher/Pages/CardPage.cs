@@ -56,7 +56,7 @@ sealed partial class CardPage : LauncherPage
 
     public CardPage(Services.Launcher launcher) : base(launcher)
     {
-        source = DemoCards.Enabled ? new DemoCards() : new ReaderCards();
+        source = DemoCards.Enabled ? DemoCards.Shared : new ReaderCards();
         var page = Ui.Page(Ui.Stack(16,
             Ui.Stack(4, Ui.Title(S.Flash), Ui.Secondary(S.FlashIntro, "BodyTextBlockStyle")),
             status,
