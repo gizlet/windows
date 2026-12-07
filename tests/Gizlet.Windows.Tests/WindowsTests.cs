@@ -61,6 +61,41 @@ public class WindowsTests
     }
 
     [Fact]
+    public async Task TakesTheLaunchersIdentityOnItsOwnPipe()
+    {
+        OnlyOnWindows();
+        // The Launcher serves the main pipe; the helper is its client.
+        var mainName = "gizlet-test-" + Guid.NewGuid().ToString("N");
+        await using var server = FlashPipe.CreateServer(mainName);
+        await using var client = FlashPipe.OpenClient(mainName);
+        var accepting = server.WaitForConnectionAsync();
+        await client.ConnectAsync(10_000);
+        await accepting;
+        var self = (uint)Environment.ProcessId;
+        Task? handing = null;
+        using (var user = await Task.Run(() => UserFiles.FromLauncher(client.SafePipeHandle, name => handing = UserFiles.HandOverAsync(name, self, CancellationToken.None), TimeSpan.FromSeconds(30))))
+        {
+            await handing!;
+            using var me = System.Security.Principal.WindowsIdentity.GetCurrent();
+            var (sid, level) = user.AsUser(() =>
+            {
+                using var now = System.Security.Principal.WindowsIdentity.GetCurrent();
+                return (now.User, now.ImpersonationLevel);
+            });
+            Assert.Equal(me.User, sid);
+            Assert.Equal(System.Security.Principal.TokenImpersonationLevel.Impersonation, level);
+        }
+        // Nobody answers: no identity, and no wait without end.
+        Assert.Throws<TimeoutException>(() => UserFiles.FromLauncher(client.SafePipeHandle, _ => { }, TimeSpan.FromMilliseconds(300)));
+        // The Launcher hands its identity only to the helper it started.
+        Task? refused = null;
+        Assert.ThrowsAny<Exception>(() => UserFiles.FromLauncher(client.SafePipeHandle, name => refused = UserFiles.HandOverAsync(name, self + 1, CancellationToken.None), TimeSpan.FromSeconds(3)));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => refused!);
+        Assert.False(UserFiles.IsIdentityPipe(@"..\gizlet-user-0123456789abcdef01234567"));
+        Assert.True(UserFiles.IsIdentityPipe("gizlet-user-0123456789abcdef01234567"));
+    }
+
+    [Fact]
     public void CopiesTheUsersFilesAsTheUser()
     {
         OnlyOnWindows();

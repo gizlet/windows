@@ -40,6 +40,10 @@ static unsafe partial class Native
     public static partial bool GetNamedPipeServerProcessId(SafeHandle pipe, out uint processId);
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool GetNamedPipeClientProcessId(SafeHandle pipe, out uint processId);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
     public static partial nint OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint processId);
 
     [LibraryImport("advapi32.dll", SetLastError = true)]

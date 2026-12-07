@@ -172,6 +172,41 @@ public class HandheldTests
         Assert.False(File.Exists(chosen.Path));
     }
 
+    [Fact]
+    public void AServiceIsConfirmedForTheExactPackageReadFromItsFile()
+    {
+        using var temp = new TempDirectory();
+        var cache = new HandheldCache(new DataLayout(temp.Path));
+        static string Lite(string manifest) => manifest.Replace("\"tier\":\"full\"", "\"tier\":\"lite\"", StringComparison.Ordinal);
+        CachedPackage Add(byte[] bytes)
+        {
+            var file = cache.Download("io.gizlet.share");
+            File.WriteAllBytes(file, bytes);
+            var read = HandheldPackage.Read(file, HandheldTarget.R36, TestContext.Current.CancellationToken);
+            // Recorded as an app either way, as when the gizlet was chosen.
+            return cache.Add(file, Cached("io.gizlet.share", "0.9.1") with { Size = bytes.Length, Sha256 = read.Sha256 });
+        }
+        var consent = new ServiceConsent();
+        var app = Add(Rebuild(Handheld("io.gizlet.share"), Lite));
+        Assert.Empty(consent.Unconfirmed([app], p => p.Path, HandheldTarget.R36, TestContext.Current.CancellationToken));
+        var appSha = app.Sha256;
+        // A refresh turns the chosen app into a service, in the same file name: what was recorded does not count.
+        var service = Add(Rebuild(new TestPackage { Id = "io.gizlet.share", Kind = "service", Version = "0.9.1", Target = HandheldTarget.Gnu, Entry = "bin/share", Machine = 0 }, Lite));
+        Assert.Equal(app.Path, service.Path);
+        Assert.False(cache.Find("io.gizlet.share")!.IsService);
+        var (item, package) = Assert.Single(consent.Unconfirmed([service], p => p.Path, HandheldTarget.R36, TestContext.Current.CancellationToken));
+        Assert.Same(service, item);
+        Assert.Equal("service", package.Kind);
+        // Confirmed for the exact package: the app's confirmation, or none, is not this one's.
+        consent.Confirm(appSha);
+        Assert.Single(consent.Unconfirmed([service], p => p.Path, HandheldTarget.R36, TestContext.Current.CancellationToken));
+        consent.Confirm(package.Sha256);
+        Assert.Empty(consent.Unconfirmed([service], p => p.Path, HandheldTarget.R36, TestContext.Current.CancellationToken));
+        // A package that cannot be read stops the write.
+        File.WriteAllBytes(service.Path, [1, 2, 3]);
+        Assert.Throws<GizletException>(() => consent.Unconfirmed([service], p => p.Path, HandheldTarget.R36, TestContext.Current.CancellationToken));
+    }
+
     sealed class Server(Func<Uri, HttpResponseMessage?> answer) : HttpMessageHandler
     {
         public List<Uri> Asked { get; } = [];

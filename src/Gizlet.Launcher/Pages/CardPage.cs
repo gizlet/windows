@@ -37,6 +37,8 @@ sealed partial class CardPage : LauncherPage
     bool listing;
     CancellationTokenSource? running;
     (CardDisk Card, string Board)? chosenBoard;
+    /// <summary>The services confirmed on this page, each for its exact package.</summary>
+    readonly ServiceConsent consent = new();
 
     /// <summary>
     /// The downloaded image that may update <paramref name="disk"/>: the one listing the model its kernel

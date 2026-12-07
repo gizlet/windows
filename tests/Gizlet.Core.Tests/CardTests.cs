@@ -363,8 +363,9 @@ public class CardTests
         await copying;
         Assert.False(session.Busy);
         Assert.Equal(2, changes);
-        // Running now, it is joined rather than sent again.
-        Assert.True((await session.CloseAsync()).Ok);
+        // It follows the copy's end on its own, once.
+        for (var i = 0; i < 200 && Count(fake.Card, "close") == 0; i++) await Task.Delay(25);
+        await Task.Delay(100);
         Assert.Equal(1, Count(fake.Card, "close"));
         var ls = Count(fake.Card, "ls");
         Assert.Equal(2, ls);

@@ -499,10 +499,27 @@ sealed partial class CardPage
     {
         if (editor is not { } edit) return;
         if (service && !await ConfirmServiceAsync(install.Name)) return;
+        if (service) consent.Confirm(install.Change.Sha256!);
         // The card may have been ejected, or another opened, while the dialog was up.
         if (editor != edit) return;
         edit.Install(install);
         Build();
+    }
+
+    /// <summary>
+    /// Reads each package again from its own file, as the handheld checks it: one that is a background
+    /// service and was not confirmed as one is confirmed now, or <paramref name="drop"/> leaves it out.
+    /// The handheld does not ask again for a service put in its inbox.
+    /// </summary>
+    async Task ConsentAsync<T>(IReadOnlyList<T> items, Func<T, string> path, HandheldTarget target, Action<T> drop, CancellationToken token)
+    {
+        var unconfirmed = await Task.Run(() => consent.Unconfirmed(items, path, target, token), token);
+        foreach (var (item, package) in unconfirmed)
+        {
+            App.Log($"Card: {package.Id} {package.Version} is a service that was not confirmed as one.");
+            if (await ConfirmServiceAsync(package.NameIn(S.Language))) consent.Confirm(package.Sha256);
+            else drop(item);
+        }
     }
 
     async Task<bool> ConfirmServiceAsync(string name)
@@ -576,7 +593,11 @@ sealed partial class CardPage
             var checkedPackage = await Task.Run(() => HandheldPackage.Read(file, target));
             if (checkedPackage.Id != package.Id) throw new GizletException(GizletError.HandheldBadId, checkedPackage.Id);
             if (card != open || editor is not { } edit) return;
-            if (checkedPackage.Kind == "service" && !wasService && (!await ConfirmServiceAsync(package.NameIn(S.Language)) || card != open || editor != edit)) return;
+            if (checkedPackage.Kind == "service" && !wasService)
+            {
+                if (!await ConfirmServiceAsync(package.NameIn(S.Language)) || card != open || editor != edit) return;
+                consent.Confirm(checkedPackage.Sha256);
+            }
             var change = new PlanChange
             {
                 Op = PlanChange.Install,

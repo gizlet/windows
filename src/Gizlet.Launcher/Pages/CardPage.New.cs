@@ -177,6 +177,7 @@ sealed partial class CardPage
                     box.IsChecked = false;
                     return;
                 }
+                if (package.IsService) consent.Confirm(package.Sha256);
                 shipped.Add(id);
                 declined.Remove(id);
                 DispatcherQueue.TryEnqueue(Build);
@@ -248,6 +249,14 @@ sealed partial class CardPage
                 image = await Launcher.Flash.Images.LocalAsync(localPath!, new Progress<(string Stage, double Fraction)>(p => Report(S.PreparingImage, p.Fraction)), token);
                 EndReport();
             }
+            // Read again from their own files right before anything is erased: a service not confirmed as
+            // one (a refresh turned a chosen app into a service) is confirmed now, or left out.
+            await ConsentAsync(chosen.ToList(), p => p.Path, HandheldTarget.R36, p =>
+            {
+                chosen.Remove(p);
+                shipped.Remove(p.Id);
+                declined.Add(p.Id);
+            }, token);
             if (chosen.Count == 0)
             {
                 // No apps to put in: the helper's write mode, as before.

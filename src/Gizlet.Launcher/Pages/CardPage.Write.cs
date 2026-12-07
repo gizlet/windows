@@ -21,6 +21,8 @@ sealed partial class CardPage
     int stepAt;
     string doneTitle = "";
     string doneText = "";
+    /// <summary>Services are being confirmed before a write.</summary>
+    bool confirming;
 
     static string From => $"Gizlet Launcher for Windows {Services.Launcher.Version}";
 
@@ -127,7 +129,31 @@ sealed partial class CardPage
     /// </summary>
     async Task WriteAsync()
     {
-        if (card is not { } open || editor is not { } edit || running is not null || open.Session.Busy || !Manageable || edit.Blocked || !edit.Space().Fits) return;
+        if (card is not { } open || editor is not { } edit || running is not null || confirming || open.Session.Busy || !Manageable || edit.Blocked || !edit.Space().Fits) return;
+        // Read again from their own files right before writing: an install whose package became a service
+        // after it was added (and is not one on the card already) is confirmed now, or undone.
+        confirming = true;
+        try
+        {
+            var installs = edit.Installs.Where(i => i.Path is not null && !edit.Card.Packages.Any(p => p.Id == i.Id && p.Kind == "service")).ToList();
+            await ConsentAsync(installs, i => i.Path!, Target, i => edit.Undo(i.Id), CancellationToken.None);
+        }
+        catch (Exception e)
+        {
+            App.Log(new InvalidOperationException("Reading the packages again before writing failed.", e));
+            Show(InfoBarSeverity.Error, S.ChangesNotWritten(S.Error(e)));
+            Build();
+            return;
+        }
+        finally
+        {
+            confirming = false;
+        }
+        if (card != open || editor != edit || running is not null || open.Session.Busy || !edit.Changed || !edit.Space().Fits)
+        {
+            Build();
+            return;
+        }
         var (uninstall, install, update, system) = edit.Counts;
         CardImage? image = null;
         if (edit.System is { Directory: not null } requested)

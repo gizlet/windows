@@ -319,6 +319,19 @@ sealed class FlashSession
         }
     }
 
+    static async Task HandOverAsync(string? name, uint helper)
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            await UserFiles.HandOverAsync(name ?? "", helper, timeout.Token);
+        }
+        catch (Exception e)
+        {
+            App.Log(new InvalidOperationException("Could not hand the card helper this user's identity.", e));
+        }
+    }
+
     /// <summary>
     /// Opens a Gizlet OS card for the TF card page: the helper is started once through UAC in card
     /// mode with the card's identity, checks it with the rules for a write, and runs the pinned
@@ -365,11 +378,16 @@ sealed class FlashSession
             var writer = new StreamWriter(pipe, new System.Text.UTF8Encoding(false), 4096, leaveOpen: true) { AutoFlush = true, NewLine = "\n" };
             var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             OpenCard? opened = null;
+            var helperId = (uint)process.Id;
             // Given to the client before it reads, so the helper's one "ready" cannot go by unseen.
             void OnEvent(System.Text.Json.Nodes.JsonObject line)
             {
                 switch (Core.Card.Nodes.Text(line["event"]))
                 {
+                    case "identify":
+                        // The helper acts as this Launcher's user for the user's files: it asks on a pipe of its own.
+                        _ = HandOverAsync(Core.Card.Nodes.Text(line["detail"]), helperId);
+                        break;
                     case "ready":
                         ready.TrySetResult();
                         break;

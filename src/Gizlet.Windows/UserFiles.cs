@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
@@ -20,16 +21,80 @@ public sealed class UserFiles : IDisposable
 
     UserFiles(SafeAccessTokenHandle token) => this.token = token;
 
+    const string IdentityPrefix = "gizlet-user-";
+
+    /// <summary>A pipe the helper asks for the Launcher's identity on: <c>gizlet-user-</c> and 24 lowercase hex digits.</summary>
+    public static bool IsIdentityPipe(string? name) =>
+        name is { Length: 36 } && name.StartsWith(IdentityPrefix, StringComparison.Ordinal) && name[IdentityPrefix.Length..].All(c => char.IsAsciiDigit(c) || c is >= 'a' and <= 'f');
+
     /// <summary>
-    /// The token of the process that serves <paramref name="pipe"/>: the Launcher, unelevated, as the
-    /// signed-in user (who may not be the administrator who approved UAC).
+    /// The Launcher's identity, for the elevated helper, handed over on a pipe of the helper's own: the
+    /// Launcher connects to it as a client at impersonation level (<see cref="HandOverAsync"/>), and the
+    /// helper impersonates it to take its token, from that one process only, the one serving
+    /// <paramref name="main"/>. Unlike opening the Launcher's process token this needs no privilege, so
+    /// it works whichever account approved UAC: the signed-in user or another administrator.
     /// </summary>
-    public static UserFiles ForPipeServer(SafeHandle pipe)
+    /// <param name="announce">Tells the Launcher the pipe's name.</param>
+    public static UserFiles FromLauncher(SafeHandle main, Action<string> announce, TimeSpan timeout)
     {
-        if (!Native.GetNamedPipeServerProcessId(pipe, out var processId)) throw new Win32Exception(Marshal.GetLastPInvokeError());
-        return ForProcess(processId);
+        ArgumentNullException.ThrowIfNull(announce);
+        if (!Native.GetNamedPipeServerProcessId(main, out var launcher)) throw new Win32Exception(Marshal.GetLastPInvokeError());
+        var name = IdentityPrefix + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12));
+        var security = new PipeSecurity();
+        // Whichever account the Launcher runs as may connect; only the Launcher's own process is taken.
+        security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null), PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize, AccessControlType.Allow));
+        using (var self = WindowsIdentity.GetCurrent()) security.AddAccessRule(new PipeAccessRule(self.User!, PipeAccessRights.FullControl, AccessControlType.Allow));
+        using var pipe = NamedPipeServerStreamAcl.Create(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 16, 16, security);
+        using var cancel = new CancellationTokenSource(timeout);
+        try
+        {
+            announce(name);
+            pipe.WaitForConnectionAsync(cancel.Token).GetAwaiter().GetResult();
+            if (!Native.GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var client) || client != launcher)
+                throw new UnauthorizedAccessException("another process answered for the Launcher");
+            // A pipe's client can be impersonated only once something was read from it.
+            var buffer = new byte[1];
+            if (pipe.ReadAsync(buffer, cancel.Token).AsTask().GetAwaiter().GetResult() != 1) throw new IOException("the Launcher sent nothing");
+            WindowsIdentity? identity = null;
+            pipe.RunAsClient(() => identity = WindowsIdentity.GetCurrent(TokenAccessLevels.Query | TokenAccessLevels.Duplicate | TokenAccessLevels.Impersonate));
+            using (identity)
+            {
+                if (identity is null || !Native.DuplicateTokenEx(identity.AccessToken.DangerousGetHandle(), Native.TokenImpersonate | Native.TokenQuery, 0,
+                        Native.SecurityImpersonation, Native.TokenTypeImpersonation, out var duplicate))
+                    throw new Win32Exception(Marshal.GetLastPInvokeError());
+                var files = new UserFiles(new SafeAccessTokenHandle(duplicate));
+                // The Launcher lets go of the pipe once this arrives.
+                pipe.WriteAsync(buffer, cancel.Token).AsTask().GetAwaiter().GetResult();
+                return files;
+            }
+        }
+        catch (OperationCanceledException e)
+        {
+            throw new TimeoutException("The Launcher did not hand over its identity.", e);
+        }
     }
 
+    /// <summary>
+    /// The Launcher's side of <see cref="FromLauncher"/>: connects to the pipe the helper
+    /// <paramref name="helper"/> serves, at impersonation level, sends one byte and waits until the
+    /// helper has taken its identity.
+    /// </summary>
+    public static async Task HandOverAsync(string name, uint helper, CancellationToken cancellationToken)
+    {
+        if (!IsIdentityPipe(name)) throw new ArgumentException("Not an identity pipe", nameof(name));
+        using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Impersonation);
+        await pipe.ConnectAsync(cancellationToken).ConfigureAwait(false);
+        // Only the helper this Launcher started gets to act as its user.
+        if (!Native.GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var server) || server != helper)
+            throw new UnauthorizedAccessException("another process serves the identity pipe");
+        var buffer = new byte[] { 1 };
+        await pipe.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
+        await pipe.FlushAsync(cancellationToken).ConfigureAwait(false);
+        _ = await pipe.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>The token of a process of this account (tests); the helper takes the Launcher's with <see cref="FromLauncher"/>.</summary>
     public static UserFiles ForProcess(uint processId)
     {
         var process = Native.OpenProcess(Native.ProcessQueryLimitedInformation, false, processId);

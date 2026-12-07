@@ -124,7 +124,8 @@ sealed class CardHost : IDisposable
 
     public static CardHost Start(CardHelperRequest request, NamedPipeClientStream pipe, Lines output)
     {
-        var user = UserFiles.ForPipeServer(pipe.SafePipeHandle);
+        // The Launcher's identity, for the user's files: handed over on a pipe, whichever account approved UAC.
+        var user = UserFiles.FromLauncher(pipe.SafePipeHandle, name => output.Send(CardRelay.Event("identify", name)), TimeSpan.FromSeconds(30));
         RawDisk? disk = null;
         AdminFolder? folder = null;
         try
