@@ -22,6 +22,13 @@ sealed partial class App : Application
             Log(e.Exception);
             e.Handled = true;
         };
+        // Off the UI thread an exception ends the process: it is logged first.
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => Log($"Unhandled, ending: {e.ExceptionObject}");
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            Log(e.Exception);
+            e.SetObserved();
+        };
     }
 
     public static new App? Current { get; private set; }

@@ -18,6 +18,8 @@ sealed partial class CardPage
     CardEditor? editor;
     bool filesTab;
     CardFiles? files;
+    /// <summary>The Files tab's Eject, which follows the card's file operations.</summary>
+    Button? filesEject;
     bool filesChecked;
     bool filesWritable;
     /// <summary>Updates the Store offers for the card's packages, by ID.</summary>
@@ -51,7 +53,8 @@ sealed partial class CardPage
             // Changes not written yet stay; the card's own pending ones come from it again otherwise.
             editor = keep is not null && keep.Changed ? Rebase(keep, info) : new CardEditor(info);
             _ = CheckUpdatesAsync(open, info);
-            if (view == View.Manage) Build();
+            // The Files tab shows none of it: the Apps tab is built from it when chosen.
+            if (view == View.Manage && !filesTab) Build();
         }
         catch (Exception e)
         {
@@ -143,6 +146,7 @@ sealed partial class CardPage
             files.Locked = running is not null;
             // The same browser, where it was, when the page is built again: an element has one parent.
             if (files.Parent is Panel previous) previous.Children.Remove(files);
+            filesEject = eject;
             var foot = WithHint(eject, S.EjectHint);
             return Ui.Stack(16, tabs, files, foot);
         }

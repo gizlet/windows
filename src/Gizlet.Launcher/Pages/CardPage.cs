@@ -400,7 +400,10 @@ sealed partial class CardPage : LauncherPage
         // Eject, Write changes and the like follow the card's file operations.
         open.Session.BusyChanged += (_, _) => DispatcherQueue.TryEnqueue(() =>
         {
-            if (card == open && running is null && view == View.Manage) Build();
+            if (card != open || running is not null || view != View.Manage) return;
+            // On the Files tab only Eject follows; the file browser stays where it is.
+            if (filesTab && filesEject is not null) filesEject.IsEnabled = !open.Session.Busy;
+            else Build();
         });
         open.DiskChanged += (_, _) => DispatcherQueue.TryEnqueue(() =>
         {

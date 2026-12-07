@@ -60,6 +60,16 @@ function Show-Log {
     if (Test-Path $log) { Write-Host '--- launcher.log'; Get-Content $log | Select-Object -Last 40 | Write-Host }
 }
 
+# Whether the Launcher is still running, and what Windows recorded if it ended.
+function Show-Exit($process) {
+    $process.Refresh()
+    if (-not $process.HasExited) { Write-Host "The Launcher is still running (window $((Get-Process -Id $process.Id -ErrorAction SilentlyContinue).MainWindowHandle))."; return }
+    Write-Host ("The Launcher exited with 0x{0:X8}." -f $process.ExitCode)
+    Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-20) } -ErrorAction SilentlyContinue |
+        Where-Object { $_.ProviderName -in 'Application Error', '.NET Runtime', 'Windows Error Reporting' -and $_.Message -match 'Gizlet' } |
+        Select-Object -First 3 | ForEach-Object { Write-Host "--- $($_.ProviderName) $($_.TimeCreated)"; Write-Host $_.Message }
+}
+
 # The window handle, read again from the running process: a cached Process object goes stale.
 function Window($process) {
     for ($i = 0; $i -lt 40; $i++) {
@@ -138,6 +148,7 @@ function Wait-Element($process, [string]$id, [int]$seconds = 10) {
     $status = Find-Element $process 'CardStatus'
     if ($status) { Write-Host "TF card message: $($status.Current.Name) $($status.Current.HelpText)" }
     Show-Log
+    Show-Exit $process
     throw "The Launcher has no $id"
 }
 
