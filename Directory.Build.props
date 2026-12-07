@@ -16,8 +16,8 @@
        TF card page. Downloaded from this release, checked against this SHA-256, shipped beside the
        Launcher, and compiled into Gizlet.Core (Card/CardTool.cs) so the elevated helper runs no other. -->
   <PropertyGroup>
-    <GizletCardVersion>v0.1.0</GizletCardVersion>
-    <GizletCardSha256>b9bdb12a4ab0cbb36bbfb73367eebdd0d71cad0ddfd4af61bc08fa576cb341eb</GizletCardSha256>
+    <GizletCardVersion>v0.1.2</GizletCardVersion>
+    <GizletCardSha256>52ff533cb0af54e09bb68cdd62d9f6fe085ca03eb16ff18f00880d7184795714</GizletCardSha256>
     <GizletCardUrl>https://github.com/gizlet/card-tool/releases/download/$(GizletCardVersion)/gizlet-card-windows-x64.exe</GizletCardUrl>
   </PropertyGroup>
 </Project>

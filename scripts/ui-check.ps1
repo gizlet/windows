@@ -5,8 +5,8 @@
 # gizlet/channels-test), shown with its DEV marker and its Update channel menu open. The TF card page
 # runs on in-memory demo cards (GIZLET_DEMO_CARDS=1) and the profile has Store favorites, two of them
 # with cached handheld packages: it is walked through choosing a card, managing it, a service's
-# confirmation, the changes, writing, the result, the same card again with its pending changes and a
-# second write, an older card, an interrupted one, the Files tab and
+# confirmation, the changes (kept while every page is built again for another theme and back), writing,
+# the result, the same card again with its pending changes and a second write, an older card, an interrupted one, the Files tab and
 # erasing a new card, in both runs; a file is copied in on the Files tab, with Eject held until it is
 # done and the free space read again; the erase view is built again with favorites off and on, an image
 # file is chosen in the real file dialog, and a write that fails gives the page back. Fails when the
@@ -211,9 +211,30 @@ function Pick-File($process, [string]$path, [string]$name = 'file-dialog', [doub
     Start-Sleep -Milliseconds ([int]($after * 1000))
 }
 
+# Chooses an appearance in Settings by its name, which builds every page again, as a change of
+# language, theme or profile does.
+function Choose-Theme($process, [string]$name) {
+    Press $process '^,' 4
+    $choice = New-Object Windows.Automation.AndCondition(
+        (New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::RadioButton)),
+        (New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty, $name)))
+    $found = $null
+    for ($i = 0; $i -lt 20 -and -not $found; $i++) {
+        $found = [Windows.Automation.AutomationElement]::FromHandle((Window $process)).FindFirst([Windows.Automation.TreeScope]::Descendants, $choice)
+        if (-not $found) { Start-Sleep -Milliseconds 500 }
+    }
+    if (-not $found) {
+        Snap-Screen "missing-theme$script:suffix"
+        throw "Settings has no $name appearance"
+    }
+    $found.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Start-Sleep -Seconds 4
+}
+
 # The TF card page, state by state, on the demo cards: a Gizlet OS card (4), one with an older system
-# (5), one whose last desktop write was cut short (6) and another card (7).
-function Walk-Card($process, [string]$suffix) {
+# (5), one whose last desktop write was cut short (6) and another card (7). $themes are the names of
+# another appearance and of the run's own, chosen in turn while changes wait to be written.
+function Walk-Card($process, [string]$suffix, [string[]]$themes) {
     $script:suffix = $suffix
     Press $process '^3' 5
     Use-Element $process 'Card:4'
@@ -225,6 +246,11 @@ function Walk-Card($process, [string]$suffix) {
     Use-Element $process 'CardInstall:io.gizlet.share' 2
     Snap $process "3-card-service$suffix"
     Use-Element $process 'PrimaryButton' 2
+    # Every page built again, for another theme and back: the changes not written yet stay with the open
+    # card, and the service stays confirmed.
+    foreach ($theme in $themes) { Choose-Theme $process $theme }
+    Press $process '^3' 5
+    foreach ($id in @('CardUndo:io.gizlet.live', 'CardUndo:io.gizlet.hello', 'CardUndo:io.gizlet.share')) { $null = Wait-Element $process $id }
     Scroll-CardPage $process
     Snap $process "3-card-changes$suffix"
     Use-Element $process 'CardWrite' 0.8
@@ -426,7 +452,7 @@ try {
     if (-not [Gizlet.Win]::MoveWindow($storeWindow, $storeRect.Left, $storeRect.Top, 720, $storeHeight, $true)) { throw 'Cannot narrow the Store window' }
     Snap $running '2-store-narrow'
     if (-not [Gizlet.Win]::MoveWindow($storeWindow, $storeRect.Left, $storeRect.Top, ($storeRect.Right - $storeRect.Left), $storeHeight, $true)) { throw 'Cannot restore the Store window' }
-    Walk-Card $running ''
+    Walk-Card $running '' @('Dark', 'Light')
     Press $running '^4' 4; Snap $running '4-logs'
     Press $running '^5' 4; Snap $running 'updates'
     $log = Join-Path $prefix 'device/launcher.log'
@@ -448,7 +474,7 @@ try {
     Snap $running '6-apps-zh-dark'
     Show-ChannelMenu $running '6-apps-channel-zh-dark'
     Press $running '^2' 10; Snap $running '7-store-zh-dark'
-    Walk-Card $running '-zh-dark'
+    Walk-Card $running '-zh-dark' @('浅色', '深色')
     Press $running '^4' 4; Snap $running '8-logs-zh-dark'
     Press $running '^5' 4; Snap $running 'updates-zh-dark'
     Press $running '^,' 4; Invoke-Button $running 'OpenControllers'; Snap $running 'controllers-zh-dark'

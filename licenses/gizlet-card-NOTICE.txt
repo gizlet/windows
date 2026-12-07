@@ -1,12 +1,12 @@
 gizlet-card.exe
 
 Gizlet Launcher for Windows ships gizlet-card.exe, which reads and writes the ext4 data partition
-of a Gizlet OS card for the TF card page. It is gizlet-card-windows-x64.exe from the v0.1.0 release
+of a Gizlet OS card for the TF card page. It is gizlet-card-windows-x64.exe from the v0.1.2 release
 of gizlet/card-tool, unmodified, checked against the SHA-256 pinned in this release's build.
 
 It is free software under the GNU General Public License, version 2 (gizlet-card-LICENSE.txt),
 built from e2fsprogs 1.47.3 sources (libext2fs, libe2p, libcom_err, libuuid and e2fsck's journal
 recovery), whose notices its source keeps.
 
-Source code: https://github.com/gizlet/card-tool/tree/v0.1.0
-Release:     https://github.com/gizlet/card-tool/releases/tag/v0.1.0
+Source code: https://github.com/gizlet/card-tool/tree/v0.1.2
+Release:     https://github.com/gizlet/card-tool/releases/tag/v0.1.2

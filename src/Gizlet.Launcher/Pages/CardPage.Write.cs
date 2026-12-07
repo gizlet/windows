@@ -129,7 +129,7 @@ sealed partial class CardPage
     /// </summary>
     async Task WriteAsync()
     {
-        if (card is not { } open || editor is not { } edit || running is not null || confirming || open.Session.Busy || !Manageable || edit.Blocked || !edit.Space().Fits) return;
+        if (card is not { } open || Editor is not { } edit || running is not null || confirming || open.Session.Busy || !Manageable || edit.Blocked || !edit.Space().Fits) return;
         // Read again from their own files right before writing: an install whose package became a service
         // after it was added (and is not one on the card already) is confirmed now, or undone.
         confirming = true;
@@ -149,7 +149,7 @@ sealed partial class CardPage
         {
             confirming = false;
         }
-        if (card != open || editor != edit || running is not null || open.Session.Busy || !edit.Changed || !edit.Space().Fits)
+        if (card != open || Editor != edit || running is not null || open.Session.Busy || !edit.Changed || !edit.Space().Fits)
         {
             Build();
             return;
@@ -300,12 +300,12 @@ sealed partial class CardPage
                 await UpdateOldCardAsync();
                 return;
             }
-            if (!Manageable || editor is null || ImageFor(card.Disk) is not { } found) return;
+            if (!Manageable || Editor is not { } edit || ImageFor(card.Disk) is not { } found) return;
             var current = info?.Device?.Base;
             if (current is not null && GizletVersion.Compare(found.Image.Tag!, current) <= 0) return;
             if (Launcher.Flash.Images.CachedSystem(found.Board, found.Image.Tag!) is not { } dir) return;
-            if (!await Ui.ConfirmAsync(XamlRoot, S.UpdateCard, S.UpdateCardBody, S.Update)) return;
-            editor.SetSystem(new SystemSource(found.Image.Tag!, dir, OsImages.FolderBytes(dir)));
+            if (!await Ui.ConfirmAsync(XamlRoot, S.UpdateCard, S.UpdateCardBody, S.Update) || Editor != edit) return;
+            edit.SetSystem(new SystemSource(found.Image.Tag!, dir, OsImages.FolderBytes(dir)));
             await WriteAsync();
         });
     }

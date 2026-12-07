@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace Gizlet.Core.Card;
 
 /// <summary>
@@ -11,16 +13,14 @@ public static partial class CardTool
     public const string FileName = "gizlet-card.exe";
 
     /// <summary>
-    /// The device gizlet-card is given for a card in the reader at <paramref name="devicePath"/>, a device
-    /// interface path (<c>\\?\usbstor#…</c>): the same path as <c>\\.\usbstor#…</c>, which gizlet-card opens as
-    /// a raw disk. It names that reader only, unlike <c>\\.\PhysicalDriveN</c>, whose number another disk
-    /// takes once the reader is gone.
+    /// The command line that serves a card to the helper: <c>--handle</c> names the helper's own open handle
+    /// to the disk it identified and checked, which gizlet-card inherits, so no card swapped into the reader
+    /// meanwhile is opened by its path; <c>--offset</c> is where partition 3 starts on it.
     /// </summary>
-    public static string Device(string devicePath) =>
-        devicePath is { Length: > 4 and <= 1024 } && devicePath.StartsWith(@"\\?\", StringComparison.Ordinal)
-        && !devicePath[4..].Any(c => c is '\\' or '/' || char.IsControl(c))
-            ? @"\\.\" + devicePath[4..]
-            : throw new ArgumentException("Not a device interface path", nameof(devicePath));
+    public static IReadOnlyList<string> ServeArguments(long handle, long offset) =>
+        handle > 0 && offset >= 0
+            ? ["--handle", handle.ToString(CultureInfo.InvariantCulture), "--offset", offset.ToString(CultureInfo.InvariantCulture), "serve"]
+            : throw new ArgumentOutOfRangeException(handle > 0 ? nameof(offset) : nameof(handle));
 
     /// <summary>Whether <paramref name="sha256"/> is the pinned build of gizlet-card.</summary>
     public static bool Allows(string sha256) => Sha256.Length == 64 && string.Equals(sha256, Sha256, StringComparison.OrdinalIgnoreCase);

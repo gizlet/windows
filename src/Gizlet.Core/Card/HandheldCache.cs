@@ -78,31 +78,35 @@ public sealed class HandheldCache(DataLayout layout)
     public CachedPackage? Find(string id)
     {
         if (!Packages.PackageManifest.IsValidId(id)) return null;
-        lock (gate)
+        lock (gate) return Newest(id);
+    }
+
+    CachedPackage? Newest(string id)
+    {
+        var folder = Folder(id);
+        if (!Directory.Exists(folder)) return null;
+        CachedPackage? newest = null;
+        foreach (var sidecar in Directory.EnumerateFiles(folder, "*.gzl.json"))
         {
-            var folder = Folder(id);
-            if (!Directory.Exists(folder)) return null;
-            CachedPackage? newest = null;
-            foreach (var sidecar in Directory.EnumerateFiles(folder, "*.gzl.json"))
+            CachedPackage? package;
+            try
             {
-                CachedPackage? package;
-                try
-                {
-                    using var stream = System.IO.File.OpenRead(sidecar);
-                    package = JsonSerializer.Deserialize<CachedPackage>(stream, JsonFile.Options);
-                }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
-                {
-                    continue;
-                }
-                var file = sidecar[..^".json".Length];
-                if (package is null || package.Id != id || System.IO.Path.GetFileName(file) != package.File) continue;
-                var info = new FileInfo(file);
-                if (!info.Exists || info.Length != package.Size) continue;
-                if (newest is null || GizletVersion.Compare(package.Version, newest.Version) > 0) newest = package with { Path = file };
+                using var stream = System.IO.File.OpenRead(sidecar);
+                package = JsonSerializer.Deserialize<CachedPackage>(stream, JsonFile.Options);
             }
-            return newest;
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
+            {
+                continue;
+            }
+            var file = sidecar[..^".json".Length];
+            if (package is null || package.Id != id || !IsStoredAs(System.IO.Path.GetFileName(file), package.File)) continue;
+            var info = new FileInfo(file);
+            if (!info.Exists || info.Length != package.Size) continue;
+            // The same version twice is a release published again under its name: the later download.
+            var order = newest is null ? 1 : GizletVersion.Compare(package.Version, newest.Version);
+            if (order > 0 || (order == 0 && package.Downloaded > newest!.Downloaded)) newest = package with { Path = file };
         }
+        return newest;
     }
 
     /// <summary>
@@ -129,7 +133,9 @@ public sealed class HandheldCache(DataLayout layout)
     /// <summary>
     /// Moves a downloaded and checked package into the cache as the gizlet's newest, removing the
     /// one it replaces unless a pending change still reads it (<see cref="InUse"/>). The file is moved,
-    /// not copied.
+    /// not copied. It is stored under its release name, or, when a file a pending change reads has that
+    /// name (a release published again under the same name), beside it as <c>&lt;name&gt;~&lt;8 hex&gt;.gzl</c>:
+    /// a file in use is never overwritten.
     /// </summary>
     public CachedPackage Add(string downloaded, CachedPackage package)
     {
@@ -138,16 +144,50 @@ public sealed class HandheldCache(DataLayout layout)
         {
             var folder = Folder(package.Id);
             Directory.CreateDirectory(folder);
+            // Of two of the same version, the later download is the newest.
+            if (Newest(package.Id) is { } current && GizletVersion.Compare(current.Version, package.Version) == 0 && current.Downloaded >= package.Downloaded)
+            {
+                package = package with { Downloaded = current.Downloaded.AddTicks(1) };
+            }
             var file = System.IO.Path.Combine(folder, package.File);
+            while (System.IO.File.Exists(file) && Used(file))
+            {
+                file = System.IO.Path.Combine(folder, $"{package.File[..^".gzl".Length]}~{Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(4))}.gzl");
+            }
             System.IO.File.Move(downloaded, file, overwrite: true);
             JsonFile.Write(file + ".json", package);
-            foreach (var other in Directory.EnumerateFiles(folder))
-            {
-                var name = System.IO.Path.GetFileName(other);
-                if (name != package.File && name != package.File + ".json" && !Used(other)) TryDelete(other);
-            }
+            Tidy(folder, file);
             return package with { Path = file };
         }
+    }
+
+    /// <summary>Removes the files of <paramref name="id"/>'s older packages that no pending change reads any more.</summary>
+    public void Tidy(string id)
+    {
+        if (!Packages.PackageManifest.IsValidId(id)) return;
+        lock (gate)
+        {
+            if (Newest(id) is { } newest) Tidy(System.IO.Path.GetDirectoryName(newest.Path)!, newest.Path);
+        }
+    }
+
+    void Tidy(string folder, string keep)
+    {
+        var name = System.IO.Path.GetFileName(keep);
+        foreach (var other in Directory.EnumerateFiles(folder))
+        {
+            var otherName = System.IO.Path.GetFileName(other);
+            if (otherName != name && otherName != name + ".json" && !Used(other)) TryDelete(other);
+        }
+    }
+
+    /// <summary>Whether <paramref name="stored"/>, a file in the cache, holds the package released as <paramref name="file"/>.</summary>
+    static bool IsStoredAs(string stored, string file)
+    {
+        if (stored == file) return true;
+        var stem = file.EndsWith(".gzl", StringComparison.Ordinal) ? file[..^".gzl".Length] + "~" : null;
+        return stem is not null && stored.Length == stem.Length + 12 && stored.StartsWith(stem, StringComparison.Ordinal) && stored.EndsWith(".gzl", StringComparison.Ordinal)
+            && stored[stem.Length..^".gzl".Length].All(char.IsAsciiHexDigitLower);
     }
 
     public void Remove(string id)

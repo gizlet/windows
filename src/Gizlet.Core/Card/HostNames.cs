@@ -9,15 +9,11 @@ namespace Gizlet.Core.Card;
 /// </summary>
 public static class HostNames
 {
-    static readonly HashSet<string> Reserved = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-    };
-
     /// <summary>
     /// <paramref name="name"/> with the characters Windows does not allow, and control characters,
-    /// replaced by <c>_</c>; a trailing dot or space and a device name such as <c>CON</c> too.
+    /// replaced by <c>_</c>; a trailing dot or space too, and a device name such as <c>CON</c> or
+    /// <c>con .txt</c> gets <c>_</c> before it, by the same rule (<see cref="WindowsNames.IsDevice"/>) as the
+    /// helper checks the name with (<see cref="InboxNames.IsWindowsName"/>).
     /// </summary>
     public static string ForWindows(string name)
     {
@@ -26,8 +22,7 @@ public static class HostNames
         if (text.Length == 0) return "_";
         if (text[^1] is '.' or ' ') text[^1] = '_';
         var result = text.ToString();
-        var stem = result.Split('.')[0];
-        return Reserved.Contains(stem) ? "_" + result : result;
+        return WindowsNames.IsDevice(result) ? "_" + result : result;
     }
 
     /// <summary>

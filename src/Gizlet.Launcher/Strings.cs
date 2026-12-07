@@ -379,6 +379,7 @@ static class S
     public static string SystemUpgrade(string from, string to) => $"{BoardName("")} {from} → {to}";
     public static string SystemKeeps => T("Downloaded · keeps apps, saves and settings", "已下载 · 保留应用、存档和设置", "ダウンロード済み・アプリ、セーブデータ、設定は保持", "已下載 · 保留應用、存檔和設定");
     public static string SystemDownloaded => T("Downloaded", "已下载", "ダウンロード済み", "已下載");
+    public static string SystemOnCard => T("On the card · keeps apps, saves and settings", "已在卡上 · 保留应用、存档和设置", "カードに保存済み・アプリ、セーブデータ、設定は保持", "已在卡上 · 保留應用、存檔和設定");
     public static string SystemCurrent => T("Up to date", "已是最新", "最新です", "已是最新");
     public static string ChooseBoard => T("Choose the handheld", "选择掌机型号", "携帯ゲーム機を選択", "選擇掌機型號");
     public static string ChooseBoardHint => T("This card has not told which handheld it is in yet. Choose its model to update it; the system is checked against the card again before anything is written.",

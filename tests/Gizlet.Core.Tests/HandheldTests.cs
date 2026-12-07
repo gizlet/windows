@@ -173,6 +173,45 @@ public class HandheldTests
     }
 
     [Fact]
+    public void AReleasePublishedAgainNeverOverwritesAFileInUse()
+    {
+        using var temp = new TempDirectory();
+        var cache = new HandheldCache(new DataLayout(temp.Path));
+        var first = cache.Download("io.gizlet.live");
+        File.WriteAllBytes(first, [1, 2, 3]);
+        var chosen = cache.Add(first, Cached("io.gizlet.live", "0.9.1"));
+        var pending = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Path.GetFullPath(chosen.Path) };
+        cache.InUse = pending.Contains;
+        // 0.9.1 published again under the same name, while a pending change reads the first one.
+        var again = cache.Download("io.gizlet.live");
+        File.WriteAllBytes(again, [4, 5, 6]);
+        var added = cache.Add(again, Cached("io.gizlet.live", "0.9.1") with { Sha256 = new string('c', 64) });
+        Assert.NotEqual(chosen.Path, added.Path);
+        Assert.Equal(chosen.File, added.File);
+        Assert.Equal([1, 2, 3], File.ReadAllBytes(chosen.Path));
+        Assert.Equal(new string('b', 64), System.Text.Json.JsonDocument.Parse(File.ReadAllText(chosen.Path + ".json")).RootElement.GetProperty("sha256").GetString());
+        var found = cache.Find("io.gizlet.live")!;
+        Assert.Equal(added.Path, found.Path);
+        Assert.Equal(new string('c', 64), found.Sha256);
+        Assert.Equal([4, 5, 6], File.ReadAllBytes(found.Path));
+        // Its install change names the release's file, as the card's inbox takes it.
+        Assert.Equal(chosen.File, found.Change(favorite: true).File);
+        cache.Tidy("io.gizlet.live");
+        Assert.True(File.Exists(chosen.Path));
+        // Written or undone: the next refresh removes the older file, and a third publication takes the name again.
+        pending.Clear();
+        cache.Tidy("io.gizlet.live");
+        Assert.False(File.Exists(chosen.Path));
+        Assert.Equal(found.Path, cache.Find("io.gizlet.live")!.Path);
+        var third = cache.Download("io.gizlet.live");
+        File.WriteAllBytes(third, [7, 8, 9]);
+        var latest = cache.Add(third, Cached("io.gizlet.live", "0.9.1") with { Sha256 = new string('d', 64) });
+        Assert.Equal(chosen.Path, latest.Path);
+        Assert.Equal(new string('d', 64), cache.Find("io.gizlet.live")!.Sha256);
+        Assert.Equal(2, Directory.GetFiles(Path.GetDirectoryName(latest.Path)!).Length);
+    }
+
+    [Fact]
     public void AServiceIsConfirmedForTheExactPackageReadFromItsFile()
     {
         using var temp = new TempDirectory();

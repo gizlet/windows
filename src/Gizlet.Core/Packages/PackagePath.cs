@@ -9,13 +9,6 @@ public static class PackagePath
 {
     const int MaxLength = 200;
 
-    static readonly HashSet<string> Reserved = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
-        "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "COM¹", "COM²", "COM³",
-        "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³",
-    };
-
     /// <summary>Whether <paramref name="path"/> names a file inside a package (no trailing <c>/</c>).</summary>
     public static bool IsValid(string path)
     {
@@ -35,8 +28,7 @@ public static class PackagePath
         {
             if (c < 0x20 || c == 0x7f || c is '\\' or ':' or '*' or '?' or '"' or '<' or '>' or '|') return false;
         }
-        var stem = part.Split('.')[0].TrimEnd(' ');
-        return !Reserved.Contains(stem);
+        return !WindowsNames.IsDevice(part);
     }
 
     /// <summary>The key two paths collide under on Windows: case-insensitive, Unicode form C.</summary>

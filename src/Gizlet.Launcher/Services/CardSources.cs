@@ -88,6 +88,14 @@ sealed class DemoCards : ICardSource
 {
     public static bool Enabled => Environment.GetEnvironmentVariable("GIZLET_DEMO_CARDS") == "1";
 
+    static readonly Lazy<DemoCards> shared = new(() => new DemoCards());
+
+    /// <summary>
+    /// The demo cards for as long as the Launcher runs, as real cards outlive a TF card page built again for
+    /// another language, theme or profile: a card written by the page before is the same card here.
+    /// </summary>
+    public static DemoCards Shared => shared.Value;
+
     readonly Dictionary<int, MemoryCard> cards = [];
     readonly IReadOnlyList<CardDisk> disks;
 

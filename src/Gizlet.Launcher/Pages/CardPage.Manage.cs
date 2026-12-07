@@ -15,7 +15,9 @@ sealed partial class CardPage
     OpenCard? card;
     CardOpenState? openState;
     CardInfo? info;
-    CardEditor? editor;
+
+    /// <summary>The open card's changes not written yet: kept in its session, so a page built again takes them up.</summary>
+    CardEditor? Editor => card?.Session.Editor;
     bool filesTab;
     CardFiles? files;
     /// <summary>The Files tab's Eject, which follows the card's file operations.</summary>
@@ -36,7 +38,7 @@ sealed partial class CardPage
     async Task LoadAsync(OpenCard open)
     {
         info = await open.Client.InfoAsync();
-        editor = new CardEditor(info);
+        open.Session.Editor = new CardEditor(info);
         filesChecked = false;
         files = null;
         updates = new(StringComparer.Ordinal);
@@ -48,10 +50,10 @@ sealed partial class CardPage
         if (card is not { } open) return;
         try
         {
-            var keep = editor;
             info = await open.Client.InfoAsync();
             // Changes not written yet stay; the card's own pending ones come from it again otherwise.
-            editor = keep is not null && keep.Changed ? Rebase(keep, info) : new CardEditor(info);
+            var keep = open.Session.Editor;
+            open.Session.Editor = keep is not null && keep.Changed ? Rebase(keep, info) : new CardEditor(info);
             _ = CheckUpdatesAsync(open, info);
             // The Files tab shows none of it: the Apps tab is built from it when chosen.
             if (view == View.Manage && !filesTab) Build();
@@ -64,13 +66,13 @@ sealed partial class CardPage
 
     static CardEditor Rebase(CardEditor old, CardInfo card)
     {
-        var editor = new CardEditor(card);
+        var rebased = new CardEditor(card);
         // Everything the card's plan has pending goes first, new installs included, so what was undone stays undone.
-        foreach (var id in card.Packages.Select(p => p.Id).Concat(old.Installs.Select(i => i.Id)).Concat(editor.Installs.Select(i => i.Id)).Distinct().ToList()) editor.Undo(id);
-        foreach (var uninstall in old.Uninstalls.Where(u => card.Packages.Any(p => p.Id == u.Id))) editor.Uninstall(uninstall.Id!);
-        foreach (var install in old.Installs) editor.Install(install);
-        editor.SetSystem(old.System);
-        return editor;
+        foreach (var id in card.Packages.Select(p => p.Id).Concat(old.Installs.Select(i => i.Id)).Concat(rebased.Installs.Select(i => i.Id)).Distinct().ToList()) rebased.Undo(id);
+        foreach (var uninstall in old.Uninstalls.Where(u => card.Packages.Any(p => p.Id == u.Id))) rebased.Uninstall(uninstall.Id!);
+        foreach (var install in old.Installs) rebased.Install(install);
+        rebased.SetSystem(old.System);
+        return rebased;
     }
 
     /// <summary>
@@ -228,7 +230,7 @@ sealed partial class CardPage
             }
             return row;
         }
-        if (editor?.Existing is not null) return Ui.Secondary(S.ChangesWaiting, "BodyTextBlockStyle");
+        if (Editor?.Existing is not null) return Ui.Secondary(S.ChangesWaiting, "BodyTextBlockStyle");
         return null;
     }
 
@@ -240,12 +242,12 @@ sealed partial class CardPage
         var panel = new StackPanel { Spacing = 8 };
         void Add(InfoBarSeverity severity, string message) =>
             panel.Children.Add(new InfoBar { Severity = severity, Message = message, IsOpen = true, IsClosable = false });
-        if (editor is { Blocked: true }) Add(InfoBarSeverity.Warning, S.PlanUnreadable);
+        if (Editor is { Blocked: true }) Add(InfoBarSeverity.Warning, S.PlanUnreadable);
         if (openState?.State == CardOpenState.Interrupted) Add(InfoBarSeverity.Warning, S.Interrupted);
         else if (openState?.State == CardOpenState.Errors) Add(InfoBarSeverity.Error, S.FsErrors);
         else if (openState is { Writable: false }) Add(InfoBarSeverity.Warning, S.WriteProtected);
         else if (!open.Disk.Boot.Manageable) Add(InfoBarSeverity.Informational, S.OldCard);
-        if (Manageable && editor?.Existing is not null && info?.Results?.Plan != editor.Existing.Id) Add(InfoBarSeverity.Informational, S.PendingOnCard);
+        if (Manageable && Editor?.Existing is not null && info?.Results?.Plan != Editor.Existing.Id) Add(InfoBarSeverity.Informational, S.PendingOnCard);
         return panel;
     }
 
@@ -255,46 +257,53 @@ sealed partial class CardPage
         var image = ImageFor(open.Disk);
         var systemDir = image is { } i ? Launcher.Flash.Images.CachedSystem(i.Board, i.Image.Tag!) : null;
         var newer = image is { } found && (current is null || GizletVersion.Compare(found.Image.Tag!, current) > 0);
+        // A system update the card's plan holds, whether or not this PC has that release: shown, undone, and
+        // put back as it is, kept in the inbox.
+        var onCard = open.Disk.Boot.Manageable ? Editor?.CardSystem : null;
+        // This PC's release goes on the card instead only when it is newer than that one.
+        var local = newer && systemDir is not null && (onCard is null || GizletVersion.Compare(image!.Value.Image.Tag!, onCard.Tag) > 0);
         string title, detail;
         UIElement? action = null;
         Border? tag = null;
-        if (image is null)
+        if (newer && !open.Disk.Boot.Manageable)
+        {
+            title = S.SystemUpgrade(current ?? S.NotKnown, image!.Value.Image.Tag!);
+            detail = S.SystemKeeps;
+            // An older system: updated at once, then its apps can be changed in this same opening.
+            var update = Ui.Button(S.UpdateSystemEllipsis, () => _ = UpdateOldCardAsync(), accent: true);
+            update.IsEnabled = running is null && Writable && !open.Session.Busy;
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(update, "CardSystem");
+            action = update;
+        }
+        // A pending update always shows, with Undo, even when the image it came from cannot be found now.
+        else if (open.Disk.Boot.Manageable && (newer || onCard is not null || Editor?.System is not null))
+        {
+            var pending = Editor?.System;
+            var to = pending?.Tag ?? (local || onCard is null ? image!.Value.Image.Tag! : onCard.Tag);
+            title = S.SystemUpgrade(current ?? S.NotKnown, to);
+            detail = (pending is not null ? pending.Directory is null : !local && onCard is not null) ? S.SystemOnCard : S.SystemKeeps;
+            if (pending is not null) tag = Ui.Badge(S.WillUpdateSystem, accent: true);
+            var toggle = Ui.Button(pending is not null ? S.Undo : S.UpdateSystem, () =>
+            {
+                if (Editor is not { } edit) return;
+                if (edit.System is not null) edit.SetSystem(null);
+                else if (local) edit.SetSystem(new SystemSource(image!.Value.Image.Tag!, systemDir, OsImages.FolderBytes(systemDir!)));
+                else if (edit.CardSystem is { } kept) edit.SetSystem(kept);
+                Build();
+            });
+            toggle.IsEnabled = running is null && Manageable && (pending is not null || local || onCard is not null);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(toggle, "CardSystem");
+            action = toggle;
+        }
+        else if (image is null)
         {
             title = $"{S.BoardName("")} {current ?? ""}".TrimEnd();
             detail = S.SystemNoImage;
         }
-        else if (!newer)
+        else
         {
             title = $"{S.BoardName("")} {current}";
             detail = S.SystemCurrent;
-        }
-        else
-        {
-            title = S.SystemUpgrade(current ?? S.NotKnown, image.Value.Image.Tag!);
-            detail = S.SystemKeeps;
-            if (!open.Disk.Boot.Manageable)
-            {
-                // An older system: updated at once, then its apps can be changed in this same opening.
-                var update = Ui.Button(S.UpdateSystemEllipsis, () => _ = UpdateOldCardAsync(), accent: true);
-                update.IsEnabled = running is null && Writable && !open.Session.Busy;
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(update, "CardSystem");
-                action = update;
-            }
-            else
-            {
-                var pending = editor?.System is not null;
-                if (pending) tag = Ui.Badge(S.WillUpdateSystem, accent: true);
-                var toggle = Ui.Button(pending ? S.Undo : S.UpdateSystem, () =>
-                {
-                    if (editor is null) return;
-                    if (editor.System is not null) editor.SetSystem(null);
-                    else if (systemDir is not null) editor.SetSystem(new SystemSource(image.Value.Image.Tag!, systemDir, OsImages.FolderBytes(systemDir)));
-                    Build();
-                });
-                toggle.IsEnabled = running is null && Manageable && (pending || systemDir is not null);
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(toggle, "CardSystem");
-                action = toggle;
-            }
         }
         var row = Item(Ui.AppIcon(null, "#1D1D1F", "g", 40), title, detail, tag, action is null ? [] : [action]);
         var content = Ui.Stack(12, row);
@@ -314,12 +323,12 @@ sealed partial class CardPage
         var combo = new ComboBox { ItemsSource = options, DisplayMemberPath = "Name", SelectedValuePath = "Board", PlaceholderText = S.ChooseBoard, MinWidth = 240 };
         Ui.AutomationName(combo, S.ChooseBoard);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(combo, "CardBoard");
-        combo.SelectedItem = chosenBoard is { } chosen && chosen.Card.SameCard(open.Disk) ? options.FirstOrDefault(option => option.Board == chosen.Board) : null;
-        combo.IsEnabled = running is null && editor?.System is null;
+        combo.SelectedItem = ChosenBoard is { } chosen && chosen.Card.SameCard(open.Disk) ? options.FirstOrDefault(option => option.Board == chosen.Board) : null;
+        combo.IsEnabled = running is null && Editor?.System is null;
         combo.SelectionChanged += (_, _) =>
         {
             if (combo.SelectedValue is not string board) return;
-            chosenBoard = (open.Disk, board);
+            ChosenBoard = (open.Disk, board);
             DispatcherQueue.TryEnqueue(Build);
         };
         return Ui.Stack(4, Ui.Secondary(S.ChooseBoardHint), combo);
@@ -361,13 +370,13 @@ sealed partial class CardPage
             var name = package.NameIn(S.Language);
             var origin = info!.Origins.GetValueOrDefault(package.Id);
             var update = UpdateFor(package);
-            var pending = editor?.PendingFor(package.Id) ?? Pending.None;
+            var pending = Editor?.PendingFor(package.Id) ?? Pending.None;
             var parts = new List<string> { package.Version, Kind(package.Kind, package.Category), origin is null ? S.FromFile : RepoName(origin.Repo) };
             if (update is { } u && pending != Pending.Update) parts.Add(S.NewVersion(u.Version));
             Border? tag = pending switch
             {
                 Pending.Uninstall => Ui.Badge(S.WillUninstall, accent: true),
-                Pending.Update => Ui.Badge(S.WillUpdate(editor!.InstallOf(package.Id)!.Change.Version!), accent: true),
+                Pending.Update => Ui.Badge(S.WillUpdate(Editor!.InstallOf(package.Id)!.Change.Version!), accent: true),
                 Pending.Install => Ui.Badge(S.WillInstall, accent: true),
                 _ => null,
             };
@@ -399,13 +408,13 @@ sealed partial class CardPage
 
     void Undo(string id)
     {
-        editor?.Undo(id);
+        Editor?.Undo(id);
         Build();
     }
 
     void Uninstall(string id)
     {
-        editor?.Uninstall(id);
+        Editor?.Uninstall(id);
         Build();
     }
 
@@ -435,7 +444,7 @@ sealed partial class CardPage
         {
             if (!favorite.Handheld) continue;
             var (state, error, cached) = Launcher.Handhelds.For(favorite.Id);
-            var pending = editor?.PendingFor(favorite.Id) ?? Pending.None;
+            var pending = Editor?.PendingFor(favorite.Id) ?? Pending.None;
             // Its row shows its install only with a package of this PC it can take; otherwise it is listed below.
             if (pending == Pending.Install && (cached is null || !target.Runs(cached.Target) || !target.RunsTier(cached.Tier))) continue;
             shown.Add(favorite.Id);
@@ -483,7 +492,7 @@ sealed partial class CardPage
         }
         // Every other new install pending: added from a file, staged on an earlier visit, by another profile
         // or another PC. Each can be undone.
-        foreach (var install in editor?.Installs.Where(i => !shown.Contains(i.Id) && !(info?.Packages.Any(p => p.Id == i.Id) ?? false)) ?? [])
+        foreach (var install in Editor?.Installs.Where(i => !shown.Contains(i.Id) && !(info?.Packages.Any(p => p.Id == i.Id) ?? false)) ?? [])
         {
             var name = install.InInbox ? NameOf(install.Id) : install.Name;
             var source = install.InInbox ? S.OnTheCard : install.Change.IsStore ? null : S.FromFile;
@@ -501,11 +510,11 @@ sealed partial class CardPage
     /// <summary>Adds an install; a service is confirmed first, as in the Store, so the handheld does not ask again.</summary>
     async Task AddAsync(InstallSource install, bool service)
     {
-        if (editor is not { } edit) return;
+        if (Editor is not { } edit) return;
         if (service && !await ConfirmServiceAsync(install.Name)) return;
-        if (service) consent.Confirm(install.Change.Sha256!);
+        if (service) Launcher.Flash.Consent.Confirm(install.Change.Sha256!);
         // The card may have been ejected, or another opened, while the dialog was up.
-        if (editor != edit) return;
+        if (Editor != edit) return;
         edit.Install(install);
         Build();
     }
@@ -517,11 +526,11 @@ sealed partial class CardPage
     /// </summary>
     async Task ConsentAsync<T>(IReadOnlyList<T> items, Func<T, string> path, HandheldTarget target, Action<T> drop, CancellationToken token)
     {
-        var unconfirmed = await Task.Run(() => consent.Unconfirmed(items, path, target, token), token);
+        var unconfirmed = await Task.Run(() => Launcher.Flash.Consent.Unconfirmed(items, path, target, token), token);
         foreach (var (item, package) in unconfirmed)
         {
             App.Log($"Card: {package.Id} {package.Version} is a service that was not confirmed as one.");
-            if (await ConfirmServiceAsync(package.NameIn(S.Language))) consent.Confirm(package.Sha256);
+            if (await ConfirmServiceAsync(package.NameIn(S.Language))) Launcher.Flash.Consent.Confirm(package.Sha256);
             else drop(item);
         }
     }
@@ -576,7 +585,7 @@ sealed partial class CardPage
     /// </remarks>
     async Task UpdateAsync(CardPackage package, (string Version, CachedPackage? Cached, StoreUpdate? Update) offer)
     {
-        if (card is not { } open || editor is null || info is null || !info.Origins.TryGetValue(package.Id, out var origin)) return;
+        if (card is not { } open || Editor is null || info is null || !info.Origins.TryGetValue(package.Id, out var origin)) return;
         var channel = origin.UpdateChannel.Name();
         var wasService = package.Kind == "service";
         if (offer.Cached is { } cached)
@@ -596,11 +605,11 @@ sealed partial class CardPage
             file = await Launcher.Store.DownloadAsync(storePackage, folder);
             var checkedPackage = await Task.Run(() => HandheldPackage.Read(file, target));
             if (checkedPackage.Id != package.Id) throw new GizletException(GizletError.HandheldBadId, checkedPackage.Id);
-            if (card != open || editor is not { } edit) return;
+            if (card != open || Editor is not { } edit) return;
             if (checkedPackage.Kind == "service" && !wasService)
             {
-                if (!await ConfirmServiceAsync(package.NameIn(S.Language)) || card != open || editor != edit) return;
-                consent.Confirm(checkedPackage.Sha256);
+                if (!await ConfirmServiceAsync(package.NameIn(S.Language)) || card != open || Editor != edit) return;
+                Launcher.Flash.Consent.Confirm(checkedPackage.Sha256);
             }
             var change = new PlanChange
             {
@@ -617,7 +626,7 @@ sealed partial class CardPage
             };
             edit.Install(new InstallSource(change, file, Math.Max(checkedPackage.UnpackedBytes, checkedPackage.Size), package.NameIn(S.Language)));
             // Removed once no pending change names it (undone, written, or the card closed).
-            downloads.Add(Path.GetFullPath(file));
+            Launcher.Flash.CardDownloads.Add(Path.GetFullPath(file));
             kept = true;
         }
         catch (Exception e)
@@ -651,7 +660,7 @@ sealed partial class CardPage
         string summary, space;
         var write = Ui.Button(S.WriteChanges, () => _ = WriteAsync(), accent: true);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(write, "CardWrite");
-        if (editor is null || !Manageable)
+        if (Editor is null || !Manageable)
         {
             summary = S.NoChanges;
             space = S.SpaceFree(info?.FreeBytes ?? 0);
@@ -659,11 +668,11 @@ sealed partial class CardPage
         }
         else
         {
-            var (uninstall, install, update, system) = editor.Counts;
-            summary = editor.Any ? S.ChangesSummary(uninstall, install, update, system) : S.NoChanges;
-            var check = editor.Space();
+            var (uninstall, install, update, system) = Editor.Counts;
+            summary = Editor.Any ? S.ChangesSummary(uninstall, install, update, system) : S.NoChanges;
+            var check = Editor.Space();
             space = !check.Fits ? S.SpaceShort(check.Missing) : check.Adding > 0 ? S.SpaceNeeded(check.Adding, check.Free) : S.SpaceFree(check.Free);
-            write.IsEnabled = running is null && card?.Session.Busy != true && !editor.Blocked && editor.Changed && check.Fits;
+            write.IsEnabled = running is null && card?.Session.Busy != true && !Editor.Blocked && Editor.Changed && check.Fits;
         }
         var text = Ui.Stack(2, Ui.Strong(summary), Ui.Secondary(space));
         text.VerticalAlignment = VerticalAlignment.Center;
