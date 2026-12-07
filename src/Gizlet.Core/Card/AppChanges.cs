@@ -32,8 +32,10 @@ public static class AppChanges
     /// <summary>
     /// Makes <paramref name="changes"/> on the card one at a time, in order, each with its progress.
     /// The first that fails stops the rest: <see cref="AppsStoppedException"/> says which were made.
+    /// Every await resumes on the caller's context, so <paramref name="starting"/> is called on the UI
+    /// thread for every change, not only the first.
     /// </summary>
-    /// <param name="starting">Called before each change, with its index.</param>
+    /// <param name="starting">Called before each change, with its index, on the caller's context.</param>
     public static async Task<IReadOnlyList<AppDone>> MakeAsync(CardClient client, IReadOnlyList<AppChange> changes, Action<int, AppChange>? starting = null,
         IProgress<CardProgress>? progress = null, CancellationToken cancellationToken = default)
     {
@@ -49,13 +51,13 @@ public static class AppChanges
                 starting?.Invoke(i, change);
                 if (change.Install is { } install)
                 {
-                    var installed = await client.InstallAsync(InstallRequest.For(install), progress, cancellationToken).ConfigureAwait(false);
+                    var installed = await client.InstallAsync(InstallRequest.For(install), progress, cancellationToken).ConfigureAwait(true);
                     done.Add(new AppDone(change, installed.Version, installed.Replaced));
                 }
                 else
                 {
                     // Not there any more is as good as uninstalled.
-                    await client.UninstallAsync(change.Id, cancellationToken).ConfigureAwait(false);
+                    await client.UninstallAsync(change.Id, cancellationToken).ConfigureAwait(true);
                     done.Add(new AppDone(change, null, null));
                 }
             }

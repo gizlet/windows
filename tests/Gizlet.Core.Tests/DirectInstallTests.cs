@@ -295,6 +295,61 @@ public class DirectInstallTests
         Assert.DoesNotContain((await fake.Client.InfoAsync(Ct)).Packages, p => p.Id == "io.gizlet.b");
     }
 
+    /// <summary>A UI thread, as the Launcher's: everything posted to it runs on its one thread, in order.</summary>
+    sealed class OneThread : SynchronizationContext, IDisposable
+    {
+        readonly System.Collections.Concurrent.BlockingCollection<(SendOrPostCallback Run, object? State)> queue = [];
+        readonly Thread thread;
+
+        public OneThread()
+        {
+            thread = new Thread(() =>
+            {
+                SetSynchronizationContext(this);
+                foreach (var (run, state) in queue.GetConsumingEnumerable()) run(state);
+            }) { IsBackground = true };
+            thread.Start();
+        }
+
+        public int ThreadId => thread.ManagedThreadId;
+
+        public override void Post(SendOrPostCallback d, object? state) => queue.Add((d, state));
+
+        public void Dispose() => queue.CompleteAdding();
+    }
+
+    [Fact]
+    public async Task EachAppIsAnnouncedOnTheCallersThread()
+    {
+        // The page moves its steps on: every change, not only the first, is announced on the UI thread.
+        using var temp = new TempDirectory();
+        using var fake = new FakeCard();
+        using var ui = new OneThread();
+        var editor = new CardEditor(await fake.Client.InfoAsync(Ct));
+        editor.Uninstall("io.gizlet.hello");
+        editor.Install(Package(temp, "io.gizlet.a", "1.0.0"));
+        editor.Install(Package(temp, "io.gizlet.b", "1.0.0"));
+        var threads = new List<int>();
+        var finished = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task RunAsync()
+        {
+            try
+            {
+                await AppChanges.MakeAsync(fake.Client, editor.Apps, (_, _) => threads.Add(Environment.CurrentManagedThreadId), cancellationToken: Ct);
+                finished.SetResult(Environment.CurrentManagedThreadId);
+            }
+            catch (Exception e)
+            {
+                finished.SetException(e);
+            }
+        }
+        ui.Post(_ => _ = RunAsync(), null);
+        var after = await finished.Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        Assert.Equal(3, threads.Count);
+        Assert.All(threads, thread => Assert.Equal(ui.ThreadId, thread));
+        Assert.Equal(ui.ThreadId, after);
+    }
+
     [Fact]
     public async Task ANewCardsFavoritesAreStarredForItsFirstProfile()
     {
