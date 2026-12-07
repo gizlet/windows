@@ -43,13 +43,32 @@ sealed partial class CardPage
     CardImage? CachedImage => EraseBoard() is { } board && Launcher.Flash.Cached.TryGetValue(board, out var image) ? image : null;
 
     /// <summary>
-    /// Whether an image is chosen and may be written: a downloaded one that is not being replaced by a
-    /// newer one now (the newest is looked for or downloading), or a file on this PC.
+    /// Whether an image is chosen and may be written: a downloaded one while the newest is not being looked
+    /// for or downloaded, its Runtime and Launcher included (<see cref="EraseCheck"/>), or a file on this PC.
     /// </summary>
-    bool ImageReady => useOfficial ? CachedImage is not null && EraseWait() is null : localImage is not null;
+    bool ImageReady => useOfficial ? EraseCheck.Check(true, Launcher.Flash.CardImages.Work(EraseBoard()), CachedImage is not null) is null : localImage is not null;
 
     /// <summary>Why Erase and write waits for its image now; null when it does not.</summary>
-    string? EraseWait() => useOfficial && Launcher.Flash.CardImages.Work(EraseBoard()) is { HoldsErase: true } work ? S.EraseWaits(work) : null;
+    string? EraseWait() => EraseCheck.Check(useOfficial, Launcher.Flash.CardImages.Work(EraseBoard()), hasImage: true) is EraseRefusal.ImageComing
+        ? S.EraseWaits(Launcher.Flash.CardImages.Work(EraseBoard())!)
+        : null;
+
+    /// <summary>
+    /// After the confirmation, right before writing: why the downloaded <paramref name="image"/> chosen before
+    /// it is not written (the newest is still coming, or another is ready now); null when it is still the one.
+    /// A file chosen on this PC is written as chosen.
+    /// </summary>
+    string? EraseImageChange(CardImage image)
+    {
+        if (!image.Official) return null;
+        var work = Launcher.Flash.CardImages.Work(EraseBoard());
+        return CardImagePlan.AfterConfirmation(image.Tag, CachedImage?.Tag, work) switch
+        {
+            CardImageChange.Coming => S.EraseWaits(work!),
+            CardImageChange.Changed => S.EraseImageChanged(CachedImage?.Tag),
+            _ => null,
+        };
+    }
 
     void GoNew()
     {
@@ -307,8 +326,8 @@ sealed partial class CardPage
             }
             if (DiskRules.Refusal(now.Disk, image.Size) is not null && source is ReaderCards) throw new GizletException(GizletError.ImageTooLarge, $"{image.Size} bytes");
             if (!await ConfirmEraseAsync(now, keepData: false)) throw new OperationCanceledException(S.NothingWritten);
-            // A newer image may have started downloading while the dialog was up: the older one is not written then.
-            if (EraseWait() is { } waits) throw new OperationCanceledException(waits);
+            // Right before writing: a newer image may have come, or started coming, while the dialog was up.
+            if (EraseImageChange(image) is { } changed) throw new OperationCanceledException(changed);
             var after = (await source.ListAsync()).FirstOrDefault(d => d.Disk.Number == now.Disk.Number);
             if (after is null || !after.SameCard(now))
             {
@@ -387,8 +406,8 @@ sealed partial class CardPage
             ?? throw new GizletException(GizletError.DiskChanged, "before confirmation");
         if (DiskRules.Refusal(now, image.Size) is not null) throw new GizletException(GizletError.ImageTooLarge, $"{image.Size} bytes");
         if (!await ConfirmEraseAsync(disk with { Disk = now }, keepData: false)) throw new OperationCanceledException(S.NothingWritten);
-        // A newer image may have started downloading while the dialog was up: the older one is not written then.
-        if (EraseWait() is { } waits) throw new OperationCanceledException(waits);
+        // Right before writing: a newer image may have come, or started coming, while the dialog was up.
+        if (EraseImageChange(image) is { } changed) throw new OperationCanceledException(changed);
         var identity = DiskIdentity.Of(now);
         var after = (await FlashSession.CardsAsync()).FirstOrDefault(d => d.Number == now.Number);
         if (after is null || !DiskIdentity.Of(after).SameAs(identity))

@@ -463,7 +463,12 @@ static class S
             $"Gizlet OS {work.Tag}のRuntimeとLauncherをダウンロード中です。システムと一緒にカードに入ります。ダウンロードが終わるとシステムを更新できます。何も書き込んでいません。",
             $"質子 OS {work.Tag} 的 Runtime 和 Launcher 正在下載，它們會和系統一起寫入卡裡。下載完成後就能更新系統。沒有寫入任何內容。"),
     };
-    public static string EraseWaits(Core.Flash.CardImageWork work) => work.Kind == Core.Flash.CardImageWorkKind.Checking
+    public static string EraseWaits(Core.Flash.CardImageWork work) => work.Kind == Core.Flash.CardImageWorkKind.System
+        ? T($"The Runtime and Launcher of Gizlet OS {work.Tag}, the newest, are downloading; the image is ready once they are. Erase and write can start then; nothing was written.",
+            $"最新的质子 OS {work.Tag} 的 Runtime 和 Launcher 正在下载，下载完成后镜像才算准备好，才能清空并写入。没有写入任何内容。",
+            $"最新のGizlet OS {work.Tag}のRuntimeとLauncherをダウンロード中です。終わるとイメージの準備ができ、消去して書き込めます。何も書き込んでいません。",
+            $"最新的質子 OS {work.Tag} 的 Runtime 和 Launcher 正在下載，下載完成後映像檔才算準備好，才能清空並寫入。沒有寫入任何內容。")
+        : work.Kind == Core.Flash.CardImageWorkKind.Checking
         ? T("Checking the Gizlet site for the newest Gizlet OS. Erase and write can start once that is done; nothing was written.",
             "正在向 Gizlet 网站查询最新的质子 OS，完成后才能清空并写入。没有写入任何内容。",
             "Gizletサイトで最新のGizlet OSを確認しています。終わると消去して書き込めます。何も書き込んでいません。",
@@ -472,6 +477,24 @@ static class S
             $"最新的质子 OS {work.Tag} 正在下载，下载完成后才能清空并写入。没有写入任何内容。",
             $"最新のGizlet OS {work.Tag}をダウンロード中です。ダウンロードが終わると消去して書き込めます。何も書き込んでいません。",
             $"最新的質子 OS {work.Tag} 正在下載，下載完成後才能清空並寫入。沒有寫入任何內容。");
+    public static string EraseImageChanged(string? tag) => tag is null
+        ? T("The Gizlet OS image changed while you were confirming. Nothing was written; choose Erase and write again.",
+            "确认期间质子 OS 镜像发生了变化。没有写入任何内容；请重新选择「清空并写入」。",
+            "確認しているあいだにGizlet OSイメージが変わりました。何も書き込んでいません。もう一度「消去して書き込む」を選んでください。",
+            "確認期間質子 OS 映像檔發生了變化。沒有寫入任何內容；請重新選擇「清空並寫入」。")
+        : T($"Gizlet OS {tag}, the newest, is ready now: it finished downloading while you were confirming. Nothing was written; choose Erase and write again to write it.",
+            $"最新的质子 OS {tag} 已在确认期间下载完成。没有写入任何内容；请重新选择「清空并写入」来写入它。",
+            $"最新のGizlet OS {tag}が、確認しているあいだにダウンロードを終えました。何も書き込んでいません。書き込むにはもう一度「消去して書き込む」を選んでください。",
+            $"最新的質子 OS {tag} 已在確認期間下載完成。沒有寫入任何內容；請重新選擇「清空並寫入」來寫入它。");
+    public static string UpdateImageChanged(string? tag) => tag is null
+        ? T("The Gizlet OS image changed while you were confirming. Nothing was written; choose Update system again.",
+            "确认期间质子 OS 镜像发生了变化。没有写入任何内容；请重新选择「更新系统」。",
+            "確認しているあいだにGizlet OSイメージが変わりました。何も書き込んでいません。もう一度「システムを更新」を選んでください。",
+            "確認期間質子 OS 映像檔發生了變化。沒有寫入任何內容；請重新選擇「更新系統」。")
+        : T($"Gizlet OS {tag}, the newest, is ready now: it finished downloading while you were confirming. Nothing was written; choose Update system again to write it.",
+            $"最新的质子 OS {tag} 已在确认期间下载完成。没有写入任何内容；请重新选择「更新系统」来写入它。",
+            $"最新のGizlet OS {tag}が、確認しているあいだにダウンロードを終えました。何も書き込んでいません。書き込むにはもう一度「システムを更新」を選んでください。",
+            $"最新的質子 OS {tag} 已在確認期間下載完成。沒有寫入任何內容；請重新選擇「更新系統」來寫入它。");
     public static string UpdateNoImage(string? reason) => reason is null
         ? T("No Gizlet OS image for this handheld is on this PC yet. This page downloads the newest one by itself while this PC is online; try again then.",
             "这台电脑上还没有这台掌机的质子 OS 镜像。联网时，这个页面会自动下载最新的镜像，之后再试。",

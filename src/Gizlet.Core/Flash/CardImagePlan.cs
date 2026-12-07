@@ -58,6 +58,18 @@ public sealed record CardImagePlan(CardImageAction Action, string? Tag)
     }
 
     /// <summary>
+    /// After a confirmation, right before writing: null when the downloaded image chosen before it
+    /// (<paramref name="chosen"/>, its release) is still the one to write; otherwise why not, so an older
+    /// image is never written once a newer one is here or coming. <paramref name="now"/> is the image to
+    /// write now, and <paramref name="work"/> what the page is doing about it.
+    /// </summary>
+    public static CardImageChange? AfterConfirmation(string? chosen, string? now, CardImageWork? work)
+    {
+        if (work is not null) return CardImageChange.Coming;
+        return string.Equals(chosen, now, StringComparison.Ordinal) && now is not null ? null : CardImageChange.Changed;
+    }
+
+    /// <summary>
     /// The board whose image Erase and write uses: the one picked, while there is an image of it here or
     /// in the newest release; else the newest release's first board; else the first image on this PC.
     /// </summary>
@@ -80,11 +92,41 @@ public enum CardImageWorkKind
     System,
 }
 
-/// <summary>What the TF card page is doing about its image now, which writes wait for.</summary>
-public sealed record CardImageWork(CardImageWorkKind Kind, string? Tag = null)
+/// <summary>
+/// What the TF card page is doing about its image now. Update system and Erase and write both wait for all
+/// of it, the release's Runtime and Launcher included: the image is the newest one here only once they are in.
+/// </summary>
+public sealed record CardImageWork(CardImageWorkKind Kind, string? Tag = null);
+
+/// <summary>Why the image chosen before a confirmation is not written after it.</summary>
+public enum CardImageChange
 {
-    /// <summary>Erase and write waits for the newest release and its image, not for its system update.</summary>
-    public bool HoldsErase => Kind is not CardImageWorkKind.System;
+    /// <summary>The newest is being looked for or downloaded now.</summary>
+    Coming,
+    /// <summary>Another image is the one to write now: a newer one finished downloading meanwhile.</summary>
+    Changed,
+}
+
+public enum EraseRefusal
+{
+    /// <summary>The newest image is being looked for or downloaded, its Runtime and Launcher included.</summary>
+    ImageComing,
+    /// <summary>No Gizlet OS image is on this PC.</summary>
+    NoImage,
+}
+
+public static class EraseCheck
+{
+    /// <summary>
+    /// Why Erase and write with the downloaded image (<paramref name="official"/>) cannot start now; null when
+    /// it can, or when it writes a file chosen on this PC.
+    /// </summary>
+    public static EraseRefusal? Check(bool official, CardImageWork? work, bool hasImage)
+    {
+        if (!official) return null;
+        if (work is not null) return EraseRefusal.ImageComing;
+        return hasImage ? null : EraseRefusal.NoImage;
+    }
 }
 
 /// <summary>A download of a board's image or its release's system update, as far as it has come.</summary>

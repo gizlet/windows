@@ -179,6 +179,12 @@ sealed partial class CardPage
         CardImage? image = null;
         if (edit.System is { Directory: not null } requested)
         {
+            // The newest still coming is waited for; the image must be the release staged with it.
+            if (Launcher.Flash.CardImages.Work(BoardFor(open.Disk)) is { } work)
+            {
+                Show(InfoBarSeverity.Informational, S.UpdateWaits(work));
+                return;
+            }
             if (ImageFor(open.Disk) is not { } found || found.Image.Tag != requested.Tag)
             {
                 Show(InfoBarSeverity.Warning, S.SystemImageChanged);
@@ -249,6 +255,23 @@ sealed partial class CardPage
     }
 
     /// <summary>
+    /// After an update's confirmation, right before writing: why <paramref name="chosen"/>, the image it was
+    /// confirmed with, is not written (the newest is still coming, or another is ready now); null when it is
+    /// still the one.
+    /// </summary>
+    string? UpdateImageChange(CardDisk disk, CardImage chosen)
+    {
+        var work = Launcher.Flash.CardImages.Work(BoardFor(disk));
+        var now = ImageFor(disk)?.Image.Tag;
+        return CardImagePlan.AfterConfirmation(chosen.Tag, now, work) switch
+        {
+            CardImageChange.Coming => S.UpdateWaits(work!),
+            CardImageChange.Changed => S.UpdateImageChanged(now),
+            _ => null,
+        };
+    }
+
+    /// <summary>
     /// An older system: updates it at once and puts the same release's Runtime and Launcher in the
     /// inbox, after which, its image having card-inbox, the card's apps can be changed in this same
     /// opening.
@@ -289,9 +312,10 @@ sealed partial class CardPage
             Refuse(late, open.Disk);
             return;
         }
-        if (ImageFor(open.Disk)?.Image.Tag != found.Image.Tag)
+        if (UpdateImageChange(open.Disk, found.Image) is { } changed)
         {
-            Show(InfoBarSeverity.Warning, S.SystemImageChanged);
+            App.Log($"Card: the update of disk {open.Disk.Disk.Number} is not written: the image changed while it was confirmed.");
+            Show(InfoBarSeverity.Warning, changed);
             return;
         }
         running = new CancellationTokenSource();
@@ -388,6 +412,13 @@ sealed partial class CardPage
             var found = ImageFor(open.Disk)!.Value;
             var dir = Launcher.Flash.Images.CachedSystem(found.Board, found.Image.Tag!)!;
             if (!await Ui.ConfirmAsync(XamlRoot, S.UpdateCard, S.UpdateCardBody, S.Update) || Editor != edit || card != open) return;
+            // Right before writing: a newer image may have come, or started coming, while the dialog was up.
+            if (UpdateImageChange(open.Disk, found.Image) is { } changed)
+            {
+                App.Log($"Card: the update of disk {open.Disk.Disk.Number} is not written: the image changed while it was confirmed.");
+                Show(InfoBarSeverity.Warning, changed);
+                return;
+            }
             edit.SetSystem(new SystemSource(found.Image.Tag!, dir, OsImages.FolderBytes(dir)));
             await WriteAsync();
         });

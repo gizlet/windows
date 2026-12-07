@@ -20,6 +20,7 @@ sealed class FakeImageSource : ICardImageSource
     public List<string> Downloads { get; } = [];
     public TaskCompletionSource? HoldCheck { get; set; }
     public TaskCompletionSource? HoldDownload { get; set; }
+    public TaskCompletionSource? HoldSystem { get; set; }
     public Func<DateTimeOffset> Now { get; set; } = () => DateTimeOffset.UnixEpoch;
 
     public async Task CheckReleaseAsync()
@@ -57,6 +58,9 @@ sealed class FakeImageSource : ICardImageSource
                 Failures[board] = failure;
                 return false;
             }
+            // Its Runtime and Launcher next; the image here changes only once they are done, as on Windows.
+            Transfers[board] = new CardImageTransfer(tag, true, 0.3);
+            if (HoldSystem is { } holdSystem) await holdSystem.Task;
             Images[board] = tag;
             if (FailSystem is { } systemFailure)
             {
@@ -72,17 +76,26 @@ sealed class FakeImageSource : ICardImageSource
         }
     }
 
-    public Task<bool> DownloadSystemAsync(string board)
+    public async Task<bool> DownloadSystemAsync(string board)
     {
         var tag = Images[board];
         Downloads.Add($"system {board} {tag}");
-        if (FailSystem is { } failure)
+        Transfers[board] = new CardImageTransfer(tag, true, 0.3);
+        try
         {
-            Failures[board] = failure;
-            return Task.FromResult(false);
+            if (HoldSystem is { } hold) await hold.Task;
+            if (FailSystem is { } failure)
+            {
+                Failures[board] = failure;
+                return false;
+            }
+            Systems.Add($"{board}@{tag}");
+            return true;
         }
-        Systems.Add($"{board}@{tag}");
-        return Task.FromResult(true);
+        finally
+        {
+            Transfers.Remove(board);
+        }
     }
 }
 
@@ -172,10 +185,63 @@ public class CardImageTests
         Assert.Equal(SystemUpdateRefusal.NoSystemFiles, SystemUpdateCheck.Check(false, null, false, true, false, true, true, false));
         Assert.Null(SystemUpdateCheck.Check(false, null, false, true, false, true, true, true));
         Assert.Null(SystemUpdateCheck.Check(false, null, false, true, false, true, false, false));
-        // Erase and write waits for the image, not for its Runtime and Launcher.
-        Assert.True(checking.HoldsErase);
-        Assert.True(new CardImageWork(CardImageWorkKind.Image, "v0.5.1").HoldsErase);
-        Assert.False(new CardImageWork(CardImageWorkKind.System, "v0.5.1").HoldsErase);
+    }
+
+    [Fact]
+    public void EraseAndWriteWaitsForTheWholeImage()
+    {
+        // The check, the image and its Runtime and Launcher: the image here is the newest only once all are in.
+        foreach (var kind in new[] { CardImageWorkKind.Checking, CardImageWorkKind.Image, CardImageWorkKind.System })
+        {
+            Assert.Equal(EraseRefusal.ImageComing, EraseCheck.Check(true, new CardImageWork(kind, "v0.5.1"), true));
+        }
+        Assert.Equal(EraseRefusal.NoImage, EraseCheck.Check(true, null, false));
+        Assert.Null(EraseCheck.Check(true, null, true));
+        // A file chosen on this PC is written as chosen.
+        Assert.Null(EraseCheck.Check(false, new CardImageWork(CardImageWorkKind.Image, "v0.5.1"), false));
+    }
+
+    [Fact]
+    public void AfterAConfirmationOnlyTheImageConfirmedIsWritten()
+    {
+        Assert.Null(CardImagePlan.AfterConfirmation("v0.5.1", "v0.5.1", null));
+        // A newer image finished downloading while the dialog was up: the older one is not written.
+        Assert.Equal(CardImageChange.Changed, CardImagePlan.AfterConfirmation("v0.5.0", "v0.5.1", null));
+        // The image went: nothing is written either.
+        Assert.Equal(CardImageChange.Changed, CardImagePlan.AfterConfirmation("v0.5.0", null, null));
+        // The newest started coming meanwhile, its Runtime and Launcher included.
+        Assert.Equal(CardImageChange.Coming, CardImagePlan.AfterConfirmation("v0.5.0", "v0.5.0", new CardImageWork(CardImageWorkKind.Checking)));
+        Assert.Equal(CardImageChange.Coming, CardImagePlan.AfterConfirmation("v0.5.1", "v0.5.1", new CardImageWork(CardImageWorkKind.System, "v0.5.1")));
+    }
+
+    [Fact]
+    public async Task WritesWaitWhileTheNewestsRuntimeAndLauncherDownload()
+    {
+        var source = new FakeImageSource { HoldSystem = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        source.Images[R36] = "v0.5.0";
+        using var images = new CardImages(source, () => source.Now());
+        // Offline, the image here was chosen and an erase confirmed with it.
+        source.Site = null;
+        await images.RefreshAsync(() => R36, "offline");
+        var chosen = source.Cached(R36);
+        Assert.Null(EraseCheck.Check(true, images.Work(R36), chosen is not null));
+        // The site answers: the newest image downloads, then its Runtime and Launcher.
+        source.Site = new() { [R36] = "v0.5.1" };
+        var refresh = images.RefreshAsync(() => R36, "the Gizlet site answered again");
+        for (var i = 0; i < 100 && images.Work(R36)?.Kind != CardImageWorkKind.System; i++) await Task.Delay(10, TestContext.Current.CancellationToken);
+        var work = images.Work(R36)!;
+        Assert.Equal(new CardImageWork(CardImageWorkKind.System, "v0.5.1"), work);
+        // Neither Erase and write nor Update system starts now, and the erase confirmed before does not write v0.5.0.
+        Assert.Equal(EraseRefusal.ImageComing, EraseCheck.Check(true, work, true));
+        Assert.Equal(SystemUpdateRefusal.ImageComing, SystemUpdateCheck.Check(false, work, false, true, false, true, true, false));
+        Assert.Equal(CardImageChange.Coming, CardImagePlan.AfterConfirmation(chosen, source.Cached(R36), work));
+        source.HoldSystem.SetResult();
+        await refresh;
+        Assert.Null(images.Work(R36));
+        // Done: the erase confirmed with v0.5.0 still does not write it; v0.5.1 is ready, confirmed again.
+        Assert.Equal(CardImageChange.Changed, CardImagePlan.AfterConfirmation(chosen, source.Cached(R36), images.Work(R36)));
+        Assert.Null(CardImagePlan.AfterConfirmation(source.Cached(R36), source.Cached(R36), images.Work(R36)));
+        Assert.Null(EraseCheck.Check(true, images.Work(R36), true));
     }
 
     [Fact]
@@ -309,7 +375,7 @@ public class CardImageTests
         for (var i = 0; i < 100 && images.Work(R36)?.Kind != CardImageWorkKind.Image; i++) await Task.Delay(10, TestContext.Current.CancellationToken);
         var work = images.Work(R36)!;
         Assert.Equal(new CardImageWork(CardImageWorkKind.Image, "v0.5.1"), work);
-        Assert.True(work.HoldsErase);
+        Assert.Equal(EraseRefusal.ImageComing, EraseCheck.Check(true, work, true));
         var downloading = images.Status(R36)!;
         Assert.Equal(CardImageState.Downloading, downloading.State);
         Assert.Equal(0.5, downloading.Transfer!.Fraction);

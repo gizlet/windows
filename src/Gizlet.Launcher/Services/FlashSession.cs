@@ -212,7 +212,6 @@ sealed class FlashSession : ICardImageSource
             else
             {
                 await images.DownloadAsync(release, progress);
-                cached = Images.CachedImages();
             }
         }
         catch (Exception error)
@@ -222,6 +221,8 @@ sealed class FlashSession : ICardImageSource
         }
         finally
         {
+            // The image is read again even when its Runtime and Launcher failed after it: it is here and checked.
+            if (!system) cached = Images.CachedImages();
             Downloading.Remove(board);
             transfers.Remove(board);
             downloads.Remove(board);
