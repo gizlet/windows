@@ -539,7 +539,8 @@ sealed class CardHost : IDisposable
                 try
                 {
                     lock (gate) HoldVolumes();
-                    ejected = disk.Eject();
+                    // A reader busy for a moment refuses the eject: tried again for about two seconds.
+                    for (var attempt = 0; !(ejected = disk.Eject()) && attempt < 4 && !diskChanged; attempt++) Thread.Sleep(500);
                 }
                 catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or CardToolException)
                 {

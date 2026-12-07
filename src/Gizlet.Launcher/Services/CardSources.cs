@@ -151,6 +151,8 @@ sealed class DemoCards : ICardSource
         switch (number)
         {
             case 4:
+                // Busy once, as a reader can be for a moment: the first eject is tried again.
+                card.EjectFailures = 1;
                 card.AddPackage("app", "io.gizlet.overeaten", "Overeaten", "1.4.2", "game", "github.com/gizlet/overeaten", 11);
                 card.Packages[^1].Manifest["names"] = new System.Text.Json.Nodes.JsonObject { ["zh-CN"] = "吃吃吃", ["zh-TW"] = "吃吃吃" };
                 card.AddPackage("app", "io.gizlet.emulation-center", "Emulation Center", "0.3.1", "app", "github.com/gizlet/emulation-center", 12);

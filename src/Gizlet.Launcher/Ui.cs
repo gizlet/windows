@@ -181,6 +181,30 @@ static class Ui
         return badge;
     }
 
+    /// <summary>
+    /// A tag for something already on the card, waiting for the handheld: outlined in the accent colour with a
+    /// card glyph, unlike the filled tags of the changes made on this PC.
+    /// </summary>
+    public static Border OutlinedBadge(string text, string glyph = "\uE88E")
+    {
+        var icon = Themed<FontIcon>("FontIcon", "Foreground=\"{ThemeResource AccentTextFillColorPrimaryBrush}\"");
+        icon.Glyph = glyph;
+        icon.FontSize = 12;
+        var label = Themed<TextBlock>("TextBlock", "Foreground=\"{ThemeResource AccentTextFillColorPrimaryBrush}\"");
+        label.Text = text;
+        label.FontSize = 12;
+        label.TextWrapping = TextWrapping.WrapWholeWords;
+        var badge = Themed<Border>("Border", "BorderBrush=\"{ThemeResource AccentFillColorDefaultBrush}\" Background=\"{ThemeResource SubtleFillColorTransparentBrush}\"");
+        badge.Child = Row(6, icon, label);
+        badge.BorderThickness = new Thickness(1);
+        badge.Padding = new Thickness(8, 1, 8, 2);
+        badge.CornerRadius = new CornerRadius(10);
+        badge.HorizontalAlignment = HorizontalAlignment.Left;
+        badge.VerticalAlignment = VerticalAlignment.Center;
+        AutomationName(badge, text);
+        return badge;
+    }
+
     public static ScrollViewer Scroll(UIElement content) => new()
     {
         Content = content,

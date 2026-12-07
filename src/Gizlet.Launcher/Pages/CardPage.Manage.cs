@@ -281,6 +281,7 @@ sealed partial class CardPage
         string title, detail;
         UIElement? action = null;
         Border? tag = null;
+        Border? systemOnCard = null;
         if ((newer || coming is not null) && !open.Disk.Boot.Manageable)
         {
             title = S.SystemUpgrade(current ?? S.NotKnown, coming ?? image!.Value.Image.Tag!);
@@ -297,11 +298,18 @@ sealed partial class CardPage
             var pending = Editor?.System;
             var to = pending?.Tag ?? coming ?? (local || onCard is null ? image!.Value.Image.Tag! : onCard.Tag);
             title = S.SystemUpgrade(current ?? S.NotKnown, to);
-            detail = pending is not null ? (pending.Directory is null ? S.SystemOnCard : S.SystemKeeps)
+            detail = pending is not null ? (pending.Directory is null ? S.KeepsData : S.SystemKeeps)
                 : coming is not null ? S.Downloading
                 : !local && onCard is not null ? S.SystemOnCard : S.SystemKeeps;
-            if (pending is not null) tag = Ui.Badge(S.WillUpdateSystem, accent: true);
+            // Written to the card already, waiting for the handheld: outlined, not as a change made here.
+            if (pending is { Directory: null })
+            {
+                systemOnCard = Ui.OutlinedBadge(S.OnCardSystem);
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(systemOnCard, "CardOnCard:system");
+            }
+            else if (pending is not null) tag = Ui.Badge(S.WillUpdateSystem, accent: true);
             var toggle = Ui.Button(pending is not null ? S.Undo : S.UpdateSystem, () => _ = ToggleSystemAsync(open));
+            if (pending is { Directory: null }) ToolTipService.SetToolTip(toggle, S.UndoOnCardTip);
             // Offered whenever there is a system to go to: asked when it cannot start, it says why.
             toggle.IsEnabled = running is null && Manageable;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(toggle, "CardSystem");
@@ -317,7 +325,7 @@ sealed partial class CardPage
             title = $"{S.BoardName("")} {current}";
             detail = S.SystemCurrent;
         }
-        var row = Item(Ui.AppIcon(null, "#1D1D1F", "g", 40), title, detail, tag, action is null ? [] : [action]);
+        var row = Item(Ui.AppIcon(null, "#1D1D1F", "g", 40), title, detail, tag, action is null ? [] : [action], onCard: systemOnCard);
         var content = Ui.Stack(12, row);
         // The newest being looked for or downloaded, with its progress, or why it could not be had, with Try again.
         if (ImageStatusView(board, showCurrent: false) is { } imageStatus) content.Children.Add(imageStatus);
@@ -402,7 +410,8 @@ sealed partial class CardPage
     }
 
     /// <summary>One row: an icon, a name and what it is, a pending-change tag and its buttons.</summary>
-    static Grid Item(FrameworkElement icon, string title, string detail, Border? tag, UIElement[] actions, bool dim = false)
+    /// <param name="onCard">A change already written to the card, waiting for the handheld: under the name and detail.</param>
+    static Grid Item(FrameworkElement icon, string title, string detail, Border? tag, UIElement[] actions, bool dim = false, Border? onCard = null)
     {
         var grid = new Grid { ColumnSpacing = 16, Opacity = dim ? 0.55 : 1 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -413,6 +422,11 @@ sealed partial class CardPage
         var name = Ui.Row(8, Ui.Strong(title, wrap: false));
         if (tag is not null) name.Children.Add(tag);
         var text = Ui.Stack(2, name, Ui.Secondary(detail, wrap: false));
+        if (onCard is not null)
+        {
+            onCard.Margin = new Thickness(0, 4, 0, 0);
+            text.Children.Add(onCard);
+        }
         text.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(text, 1);
         grid.Children.Add(text);
@@ -440,19 +454,12 @@ sealed partial class CardPage
             var pending = Editor?.PendingFor(package.Id) ?? Pending.None;
             var parts = new List<string> { package.Version, Kind(package.Kind, package.Category), origin is null ? S.FromFile : RepoName(origin.Repo) };
             if (update is { } u && pending != Pending.Update) parts.Add(S.NewVersion(u.Version));
-            Border? tag = pending switch
-            {
-                Pending.Uninstall => Ui.Badge(S.WillUninstall, accent: true),
-                Pending.Update => Ui.Badge(S.WillUpdate(Editor!.InstallOf(package.Id)!.Change.Version!), accent: true),
-                Pending.Install => Ui.Badge(S.WillInstall, accent: true),
-                _ => null,
-            };
+            var (tag, onCard) = PendingTags(package.Id, pending);
             var actions = new List<UIElement>();
             if (Manageable)
             {
                 if (fetching.Contains(package.Id)) actions.Add(new ProgressRing { IsActive = true, Width = 20, Height = 20 });
-                if (pending is Pending.Update or Pending.Install) actions.Add(Action(S.Undo, $"CardUndo:{package.Id}", () => Undo(package.Id)));
-                else if (pending == Pending.Uninstall) actions.Add(Action(S.Undo, $"CardUndo:{package.Id}", () => Undo(package.Id)));
+                if (pending != Pending.None) actions.Add(UndoAction(package.Id));
                 else
                 {
                     if (update is { } offer && !fetching.Contains(package.Id)) actions.Add(Action(S.Update, $"CardUpdate:{package.Id}", () => _ = UpdateAsync(package, offer)));
@@ -460,9 +467,40 @@ sealed partial class CardPage
                 }
             }
             var icon = Ui.DevMarked(Ui.AppIcon(null, package.Color, name, 40), origin?.UpdateChannel == ReleaseChannel.Dev);
-            list.Children.Add(Ui.Card(Item(icon, name, string.Join(" · ", parts), tag, [.. actions], dim: !Manageable), 12));
+            list.Children.Add(Ui.Card(Item(icon, name, string.Join(" · ", parts), tag, [.. actions], dim: !Manageable, onCard), 12));
         }
         return Ui.Stack(8, Ui.Subtitle(S.CardApps), list);
+    }
+
+    /// <summary>
+    /// The tags of the change pending for <paramref name="id"/>: a change made on this PC is filled, in the
+    /// accent colour, beside the name; one already written to the card, waiting for the handheld, is outlined
+    /// under the row (<see cref="CardEditor.OnCard"/>).
+    /// </summary>
+    (Border? Tag, Border? OnCard) PendingTags(string id, Pending pending)
+    {
+        if (pending == Pending.None || Editor is not { } edit) return (null, null);
+        var version = edit.InstallOf(id)?.Change.Version ?? "";
+        if (edit.OnCard(id))
+        {
+            var badge = Ui.OutlinedBadge(pending switch { Pending.Uninstall => S.OnCardUninstall, Pending.Update => S.OnCardUpdate(version), _ => S.OnCardInstall });
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(badge, $"CardOnCard:{id}");
+            return (null, badge);
+        }
+        return (pending switch
+        {
+            Pending.Uninstall => Ui.Badge(S.WillUninstall, accent: true),
+            Pending.Update => Ui.Badge(S.WillUpdate(version), accent: true),
+            _ => Ui.Badge(S.WillInstall, accent: true),
+        }, null);
+    }
+
+    /// <summary>Undo for a pending change; for one already on the card, it says the change goes off the card when changes are written.</summary>
+    Button UndoAction(string id)
+    {
+        var undo = Action(S.Undo, $"CardUndo:{id}", () => Undo(id));
+        if (Editor?.OnCard(id) == true) ToolTipService.SetToolTip(undo, S.UndoOnCardTip);
+        return undo;
     }
 
     Button Action(string text, string id, Action click)
@@ -517,7 +555,7 @@ sealed partial class CardPage
             shown.Add(favorite.Id);
             var icon = Ui.AppIcon(null, cached?.Color ?? favorite.Color, favorite.Name, 40);
             string detail;
-            Border? tag = pending == Pending.Install ? Ui.Badge(S.WillInstall, accent: true) : null;
+            var (tag, onCard) = PendingTags(favorite.Id, pending);
             var actions = new List<UIElement>();
             var dim = false;
             if (cached is not null && !target.Runs(cached.Target))
@@ -536,7 +574,7 @@ sealed partial class CardPage
             {
                 detail = string.Join(" · ", cached.Version, Kind(cached.Kind, cached.Category), S.Size(cached.Size));
                 actions.Add(pending == Pending.Install
-                    ? Action(S.Undo, $"CardUndo:{favorite.Id}", () => Undo(favorite.Id))
+                    ? UndoAction(favorite.Id)
                     : Action(S.Get, $"CardInstall:{favorite.Id}", () => _ = AddAsync(new InstallSource(cached.Change(favorite: true), cached.Path, Math.Max(cached.UnpackedBytes, cached.Size), cached.NameIn(S.Language)), cached.IsService)));
             }
             else if (state == Handhelds.Status.Downloading)
@@ -555,17 +593,19 @@ sealed partial class CardPage
                 tag = Ui.Badge(S.DownloadsWhenOnline);
                 dim = true;
             }
-            list.Children.Add(Ui.Card(Item(icon, cached?.NameIn(S.Language) ?? favorite.Name, detail, tag, [.. actions], dim), 12));
+            list.Children.Add(Ui.Card(Item(icon, cached?.NameIn(S.Language) ?? favorite.Name, detail, tag, [.. actions], dim, onCard), 12));
         }
         // Every other new install pending: added from a file, staged on an earlier visit, by another profile
         // or another PC. Each can be undone.
         foreach (var install in Editor?.Installs.Where(i => !shown.Contains(i.Id) && !(info?.Packages.Any(p => p.Id == i.Id) ?? false)) ?? [])
         {
             var name = install.InInbox ? NameOf(install.Id) : install.Name;
-            var source = install.InInbox ? S.OnTheCard : install.Change.IsStore ? null : S.FromFile;
+            // One already on the card says so under its row.
+            var source = install.InInbox || install.Change.IsStore ? null : S.FromFile;
+            var (installTag, installOnCard) = PendingTags(install.Id, Editor!.PendingFor(install.Id));
             var detail = string.Join(" · ", new[] { install.Change.Version, install.Change.Kind == "service" ? S.Service : S.App, S.Size(install.Change.Size), source }.OfType<string>());
             list.Children.Add(Ui.Card(Item(Ui.AppIcon(null, null, name, 40), name, detail,
-                Ui.Badge(S.WillInstall, accent: true), [Action(S.Undo, $"CardUndo:{install.Id}", () => Undo(install.Id))]), 12));
+                installTag, [UndoAction(install.Id)], onCard: installOnCard), 12));
         }
         if (list.Children.Count == 0) list.Children.Add(Ui.Card(Ui.Secondary(S.NoFavoritesForCard, "BodyTextBlockStyle"), 16));
         var openFile = Ui.Button(S.OpenGzl, () => _ = OpenPackageAsync(), "\uE8E5");
@@ -735,13 +775,15 @@ sealed partial class CardPage
         }
         else
         {
-            var (uninstall, install, update, system) = Editor.Counts;
-            summary = Editor.Any ? S.ChangesSummary(uninstall, install, update, system) : S.NoChanges;
+            // Changes made here apart from those already on the card; with none made, how many wait on it.
+            summary = S.ChangesBar(Editor.Summary, Editor.Changed);
             var check = Editor.Space();
             space = !check.Fits ? S.SpaceShort(check.Missing) : check.Adding > 0 ? S.SpaceNeeded(check.Adding, check.Free) : S.SpaceFree(check.Free);
             write.IsEnabled = running is null && card?.Session.Busy != true && !Editor.Blocked && Editor.Changed && check.Fits;
         }
-        var text = Ui.Stack(2, Ui.Strong(summary), Ui.Secondary(space));
+        var summaryText = Ui.Strong(summary);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(summaryText, "CardChangesSummary");
+        var text = Ui.Stack(2, summaryText, Ui.Secondary(space));
         text.VerticalAlignment = VerticalAlignment.Center;
         bar.Children.Add(text);
         var buttons = Ui.Row(8, write, eject);

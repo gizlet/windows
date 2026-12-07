@@ -16,6 +16,16 @@ public sealed record SystemSource(string Tag, string? Directory, long Bytes)
 /// <summary>What a pending change does to one app or service.</summary>
 public enum Pending { None, Install, Update, Uninstall }
 
+/// <summary>
+/// What writing the changes does: the changes made on this PC (<see cref="Uninstall"/>, <see cref="Install"/>,
+/// <see cref="Update"/>, <see cref="System"/>), the changes already written to the card and kept
+/// (<see cref="OnCard"/>), and those of the card's plan taken off it (<see cref="TakenOff"/>).
+/// </summary>
+public sealed record ChangeSummary(int Uninstall, int Install, int Update, bool System, int OnCard, int TakenOff)
+{
+    public bool AnyNew => Uninstall + Install + Update > 0 || System;
+}
+
 /// <summary>Whether the changes fit: <see cref="Missing"/> is how many more bytes they need, 0 when they fit.</summary>
 public sealed record SpaceCheck(long Adding, long Free, long Missing)
 {
@@ -85,6 +95,34 @@ public sealed class CardEditor
         : Pending.None;
 
     public InstallSource? InstallOf(string id) => installs.FirstOrDefault(i => i.Id == id);
+
+    /// <summary>
+    /// Whether the change pending for <paramref name="id"/> is the one the card's plan already holds: written to
+    /// the card, waiting for the handheld's next start, not made on this PC. A change replaced here is not.
+    /// </summary>
+    public bool OnCard(string id) => installs.FirstOrDefault(i => i.Id == id) is { } install
+        ? install.InInbox
+        : uninstalls.Any(c => c.Id == id) && (Existing?.Changes.Any(c => c.Op == PlanChange.Uninstall && c.Id == id) ?? false);
+
+    /// <summary>The system update pending is the one the card's plan holds, its files kept in the inbox.</summary>
+    public bool SystemOnCard => System is { Directory: null };
+
+    /// <summary>What writing the changes does, telling the changes made here from those already on the card.</summary>
+    public ChangeSummary Summary
+    {
+        get
+        {
+            var onCard = uninstalls.Count(c => OnCard(c.Id!)) + installs.Count(i => i.InInbox) + (SystemOnCard ? 1 : 0);
+            var takenOff = (Existing?.Changes ?? []).Count(c => c.Op == PlanChange.System ? System is null : PendingFor(c.Id!) == Pending.None);
+            return new ChangeSummary(
+                uninstalls.Count(c => !OnCard(c.Id!)),
+                installs.Count(i => !i.InInbox && !IsInstalled(i.Id)),
+                installs.Count(i => !i.InInbox && IsInstalled(i.Id)),
+                System is { Directory: not null },
+                onCard,
+                takenOff);
+        }
+    }
 
     /// <summary>Uninstalls an installed app or service, instead of anything else pending for it.</summary>
     public void Uninstall(string id)
