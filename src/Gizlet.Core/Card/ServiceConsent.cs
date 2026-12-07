@@ -30,16 +30,19 @@ public sealed class ServiceConsent
     /// trusted: the kind and the SHA-256 come from the file itself. A file that cannot be read throws, so
     /// nothing is written.
     /// </summary>
-    public IReadOnlyList<(T Item, HandheldPackageInfo Package)> Unconfirmed<T>(IEnumerable<T> items, Func<T, string> path, HandheldTarget target, CancellationToken cancellationToken = default)
+    public IReadOnlyList<(T Item, HandheldPackageInfo Package)> Unconfirmed<T>(IEnumerable<T> items, Func<T, string> path, HandheldTarget target, CancellationToken cancellationToken = default) =>
+        Read(items, path, target, cancellationToken).Where(found => found.Package.Kind == "service" && !IsConfirmed(found.Package.Sha256)).ToList();
+
+    /// <summary>
+    /// Every item's package file, read now and checked as the handheld checks it: its kind decides whether
+    /// it goes through the card's inbox (a service) or is installed on the card by this PC (an app), so it
+    /// is taken from the file, not from what was recorded when it was chosen. A file that cannot be read
+    /// throws, so nothing is written.
+    /// </summary>
+    public static IReadOnlyList<(T Item, HandheldPackageInfo Package)> Read<T>(IEnumerable<T> items, Func<T, string> path, HandheldTarget target, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(items);
         ArgumentNullException.ThrowIfNull(path);
-        var found = new List<(T, HandheldPackageInfo)>();
-        foreach (var item in items)
-        {
-            var package = HandheldPackage.Read(path(item), target, cancellationToken);
-            if (package.Kind == "service" && !IsConfirmed(package.Sha256)) found.Add((item, package));
-        }
-        return found;
+        return items.Select(item => (item, HandheldPackage.Read(path(item), target, cancellationToken))).ToList();
     }
 }

@@ -259,8 +259,10 @@ sealed partial class CardPage
     }
 
     /// <summary>
-    /// Erases the chosen card and writes the image, then, with favorites chosen, puts them in its
-    /// inbox in the same helper session. <see cref="running"/> is set for the whole flow and always reset.
+    /// Erases the chosen card and writes the image, then, with favorites chosen, installs the apps on it
+    /// and puts the services in its inbox, in the same helper session; with an image whose system predates
+    /// <see cref="BootInfo.CardInstall"/>, the apps go in its inbox too, starred at its first start. <see cref="running"/> is set for the
+    /// whole flow and always reset.
     /// </summary>
     async Task EraseAsync()
     {
@@ -297,13 +299,14 @@ sealed partial class CardPage
                 EndReport();
             }
             // Read again from their own files right before anything is erased: a service not confirmed as
-            // one (a refresh turned a chosen app into a service) is confirmed now, or left out.
-            await ConsentAsync(chosen.ToList(), p => p.Path, HandheldTarget.R36, p =>
+            // one (a refresh turned a chosen app into a service) is confirmed now, or left out. Each goes the
+            // way its own manifest says: an app onto the card, a service into its inbox.
+            var kinds = (await ConsentAsync(chosen.ToList(), p => p.Path, HandheldTarget.R36, p =>
             {
                 chosen.Remove(p);
                 shipped.Remove(p.Id);
                 declined.Add(p.Id);
-            }, token);
+            }, token)).ToDictionary(read => read.Item.Id, read => read.Package.Kind, StringComparer.Ordinal);
             if (chosen.Count == 0)
             {
                 // No apps to put in: the helper's write mode, as before.
@@ -336,9 +339,20 @@ sealed partial class CardPage
             }
 
             Launcher.Flash.CardWriting = true;
-            BeginSteps(S.WritingCard(now.Name), [S.StepImage, S.StepCheck, S.StepPackages(chosen.Count), S.StepPlan, S.StepCheckAgain, S.StepEject]);
+            var sources = chosen.Select(p => new InstallSource(p.Change(favorite: true) with { Kind = kinds.GetValueOrDefault(p.Id, p.Kind) }, p.Path,
+                Math.Max(p.UnpackedBytes, p.Size), p.NameIn(S.Language))).ToList();
+            // An image whose system takes the stars of apps installed before its first start gets its apps
+            // installed now; an older one (v0.5.0, v0.5.1) gets them in its inbox, starred at its first start.
+            CardEditor Changes(CardInfo info)
+            {
+                var edit = CardEditor.For(info, imageFeatures);
+                foreach (var source in sources) edit.Install(source);
+                return edit;
+            }
+            List<string> names = [S.StepImage, S.StepCheck, .. WriteSteps(Changes(new CardInfo())), S.StepCheckAgain, S.StepEject];
+            BeginSteps(S.WritingCard(now.Name), names);
             Report(S.AskingCardPermission, null);
-            App.Log($"Card: erasing disk {now.Disk.Number} with {chosen.Count} favorite apps.");
+            App.Log($"Card: erasing disk {now.Disk.Number} with {chosen.Count} favorite apps, {(imageFeatures.Contains(BootInfo.CardInstall) ? "installed on the card" : "through the inbox")}.");
             open = await source.OpenAsync(now, () => { }, token);
             card = open;
             Launcher.Flash.Card = open;
@@ -351,31 +365,54 @@ sealed partial class CardPage
             var check = await open.Client.CheckAsync(CancellationToken.None);
             if (!check.Ok) throw new CardToolException(CardToolException.FsErrors, string.Join("; ", check.Problems));
             StepTo(2);
-            var edit = new CardEditor(fresh);
-            foreach (var package in chosen) edit.Install(new InstallSource(package.Change(favorite: true), package.Path, Math.Max(package.UnpackedBytes, package.Size), package.NameIn(S.Language)));
+            var edit = Changes(fresh);
             var space = edit.Space();
             if (!space.Fits) throw new CardToolException(CardToolException.NoSpace, "") { Needed = space.Missing + space.Free, Free = space.Free };
-            await open.Client.StageAsync(edit.Stage(edit.Plan(From, DateTimeOffset.UtcNow)), StepProgress(p =>
-            {
-                if (p.Name == "plan.json" && stepAt < 3) StepTo(3);
-            }), CancellationToken.None);
-            StepTo(4);
+            // Starred in the profile the handheld makes at its first start (device/inbox-stars on a new card).
+            var made = await CardWrite.RunAsync(open.Client, edit, From, (step, i) => StepTo(2 + WriteStepAt(edit, step, i)), StepProgress(), CancellationToken.None);
+            var at = 2 + WriteSteps(edit).Count;
+            StepTo(at);
+            doneApps = made.Select(d => (d.Change.Id, AppLine(d))).ToList();
             var closed = await open.Session.CloseAsync();
             if (!closed.Ok) throw new CardToolException(CardToolException.FsErrors, string.Join("; ", closed.Problems));
-            StepTo(5);
+            StepTo(++at);
             // Written and checked: whatever the eject does now, the write ends as written.
             card = null;
             var written = open;
             open = null;
             var ejected = await EjectAfterWriteAsync(written);
-            App.Log($"Card: written, favorites staged, checked{(ejected ? " and ejected" : ", not ejected")}.");
+            App.Log($"Card: written, {made.Count} favorite apps installed, {edit.InboxChanges.Count} changes staged for the handheld, checked{(ejected ? " and ejected" : ", not ejected")}.");
             doneTitle = S.ChangesWritten(now.Name);
-            doneText = S.ChangesWill(0, chosen.Count, false);
+            doneText = HandheldText(edit.InboxChanges);
             view = View.Done;
+        }
+        catch (AppsStoppedException stopped) when (open is not null)
+        {
+            // The image and the apps before it were written: the card is closed as checked, so it is not left half-written.
+            App.Log(new InvalidOperationException($"Installing the favorites on the new card stopped at {stopped.Failed.Id}.", stopped));
+            var written = open;
+            open = null;
+            if (!written.Client.IsClosed)
+            {
+                try
+                {
+                    await written.Session.CloseAsync();
+                }
+                catch (Exception e) when (e is CardToolException or OperationCanceledException)
+                {
+                    App.Log(e);
+                }
+            }
+            card = null;
+            CloseOpen(written);
+            doneApps = [];
+            view = View.New;
+            Show(InfoBarSeverity.Error, S.AppsStopped(StepName(stopped.Failed), S.CardError(stopped.InnerException!), stopped.Done.Select(AppLine).ToList(), listed: false));
         }
         catch (Exception e)
         {
             App.Log(new InvalidOperationException("Erasing and writing the card failed.", e));
+            doneApps = [];
             if (open is not null)
             {
                 card = null;

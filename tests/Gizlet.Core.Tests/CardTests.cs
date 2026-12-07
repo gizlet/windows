@@ -93,10 +93,12 @@ public class CardTests
         fake.Card.Inbox[".io.gizlet.x-1.gzl.part"] = 10;
         var info = await fake.Client.InfoAsync(TestContext.Current.CancellationToken);
         var editor = new CardEditor(info);
-        editor.Uninstall("io.gizlet.hello");
-        editor.Install(new InstallSource(Install("io.gizlet.live", "0.9.1", favorite: true), temp.Combine("live.gzl"), 3000, "Gizlet Live"));
-        editor.Install(new InstallSource(Install("io.gizlet.emulation-center", "0.3.2"), temp.Combine("ec.gzl"), 3000, "Emulation Center"));
+        // Services and the system go through the inbox, for the handheld.
+        editor.Uninstall("io.gizlet.tailscale");
+        editor.Install(new InstallSource(Install("io.gizlet.share", "1.0.3", favorite: true, kind: "service"), temp.Combine("share.gzl"), 3000, "File Share"));
+        editor.Install(new InstallSource(Install("io.gizlet.sync", "0.3.2", kind: "service"), temp.Combine("sync.gzl"), 3000, "Sync"));
         editor.SetSystem(new SystemSource("v0.5.1", temp.Combine("system"), 72_000_000));
+        Assert.Empty(editor.Apps);
         var plan = editor.Plan("Gizlet Launcher for Windows 0.2.0", new DateTimeOffset(2026, 12, 7, 9, 30, 12, TimeSpan.Zero))!;
         Assert.Matches(@"^20261207T093012Z-[0-9a-f]{4}$", plan.Id);
         Assert.Equal([PlanChange.Uninstall, PlanChange.Install, PlanChange.Install, PlanChange.System], plan.Changes.Select(c => c.Op));
@@ -107,15 +109,15 @@ public class CardTests
         Assert.Equal("2026-12-07T09:30:12Z", written.Created);
         Assert.True(written.Changes[1].Favorite);
         Assert.Equal("system-v0.5.1", written.Changes[3].Dir);
-        Assert.Equal(new HashSet<string> { "io.gizlet.live-0.9.1-aarch64-unknown-linux-gnu-lite.gzl", "io.gizlet.emulation-center-0.3.2-aarch64-unknown-linux-gnu-lite.gzl", "system-v0.5.1" },
+        Assert.Equal(new HashSet<string> { "io.gizlet.share-1.0.3-aarch64-unknown-linux-gnu-lite.gzl", "io.gizlet.sync-0.3.2-aarch64-unknown-linux-gnu-lite.gzl", "system-v0.5.1" },
             fake.Card.Inbox.Keys.ToHashSet());
         Assert.NotEmpty(progress);
 
         // Read back: what is pending shows, and undoing everything removes the plan.
         var again = new CardEditor(await fake.Client.InfoAsync(TestContext.Current.CancellationToken));
-        Assert.Equal(Pending.Uninstall, again.PendingFor("io.gizlet.hello"));
-        Assert.Equal(Pending.Update, again.PendingFor("io.gizlet.emulation-center"));
-        Assert.Equal(Pending.Install, again.PendingFor("io.gizlet.live"));
+        Assert.Equal(Pending.Uninstall, again.PendingFor("io.gizlet.tailscale"));
+        Assert.Equal(Pending.Install, again.PendingFor("io.gizlet.sync"));
+        Assert.Equal(Pending.Install, again.PendingFor("io.gizlet.share"));
         Assert.Equal("v0.5.1", again.System?.Tag);
         Assert.False(again.Changed);
         // Re-staged as they are: kept from the inbox, nothing copied.
@@ -128,15 +130,14 @@ public class CardTests
         Assert.All(json["files"]!.AsArray(), f => Assert.False(f!.AsObject().ContainsKey("src")));
         Assert.Equal(["name"], json["dirs"]![0]!.AsObject().Select(p => p.Key));
         // Another change on top: the pending ones are kept, the new one copied.
-        again.Install(new InstallSource(Install("io.gizlet.overeaten", "1.5.0"), temp.Combine("overeaten.gzl"), 3000, "Overeaten"));
+        again.Install(new InstallSource(Install("io.gizlet.vpn", "1.5.0", kind: "service"), temp.Combine("vpn.gzl"), 3000, "VPN"));
         var added = again.Stage(again.Plan("x", DateTimeOffset.UtcNow));
         Assert.Equal([true, true, false], added.Files.Select(f => f.Kept));
         await fake.Client.StageAsync(added, cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal(4, fake.Card.Inbox.Count);
         Assert.Equal(3, fake.Card.PlanRead!.Changes.Count(c => c.Op == PlanChange.Install));
         again = new CardEditor(await fake.Client.InfoAsync(TestContext.Current.CancellationToken));
-        again.Undo("io.gizlet.overeaten");
-        foreach (var id in new[] { "io.gizlet.hello", "io.gizlet.emulation-center", "io.gizlet.live", "io.gizlet.overeaten" }) again.Undo(id);
+        foreach (var id in new[] { "io.gizlet.tailscale", "io.gizlet.sync", "io.gizlet.share", "io.gizlet.vpn" }) again.Undo(id);
         again.SetSystem(null);
         Assert.True(again.Changed);
         Assert.Null(again.Plan("x", DateTimeOffset.UtcNow));
@@ -171,13 +172,14 @@ public class CardTests
         using var fake = new FakeCard();
         fake.Card.Plan = MemoryCard.Json("""
             {"schema":1,"id":"20261207T093012Z-7f3a","from":"Gizlet for macOS 0.2.0","created":"2026-12-07T09:30:12Z","changes":[
-              {"op":"install","file":"io.gizlet.live-0.9.1-aarch64-unknown-linux-gnu-lite.gzl","id":"io.gizlet.live","version":"0.9.1","kind":"app",
-               "size":43201856,"sha256":"5c1e00000000000000000000000000000000000000000000000000000000b07a","repo":"github.com/gizlet/live","repository_id":901234567,"channel":"stable","favorite":true,"note":"kept"}]}
+              {"op":"install","file":"io.gizlet.share-0.9.1-aarch64-unknown-linux-gnu-lite.gzl","id":"io.gizlet.share","version":"0.9.1","kind":"service",
+               "size":43201856,"sha256":"5c1e00000000000000000000000000000000000000000000000000000000b07a","repo":"github.com/gizlet/share","repository_id":901234567,"channel":"stable","favorite":true,"note":"kept"}]}
             """);
-        fake.Card.Inbox["io.gizlet.live-0.9.1-aarch64-unknown-linux-gnu-lite.gzl"] = 43201856;
+        fake.Card.Inbox["io.gizlet.share-0.9.1-aarch64-unknown-linux-gnu-lite.gzl"] = 43201856;
         var editor = new CardEditor(await fake.Client.InfoAsync(TestContext.Current.CancellationToken));
-        Assert.Equal(Pending.Install, editor.PendingFor("io.gizlet.live"));
-        editor.Uninstall("io.gizlet.hello");
+        Assert.Equal(Pending.Install, editor.PendingFor("io.gizlet.share"));
+        Assert.True(editor.OnCard("io.gizlet.share"));
+        editor.Uninstall("io.gizlet.tailscale");
         var plan = editor.Plan("Gizlet Launcher for Windows 0.2.0", DateTimeOffset.UtcNow)!;
         Assert.Equal("kept", plan.ToJson()["changes"]![1]!["note"]!.GetValue<string>());
         Assert.NotEqual("20261207T093012Z-7f3a", plan.Id);
@@ -193,16 +195,16 @@ public class CardTests
             Inbox = [new InboxEntry("leftover.gzl", 20_000_000), new InboxEntry("results.json", 1000), new InboxEntry("plan.json", 3000)],
         };
         var editor = new CardEditor(card);
-        // 50 MB in the inbox fits; unpacked to 60 MB while it is still there, it does not.
-        editor.Install(new InstallSource(Install("io.gizlet.a", "1.0.0", 50_000_000), @"C:\a.gzl", 60_000_000, "A"));
+        // A service: 50 MB in the inbox fits; unpacked to 60 MB while it is still there, it does not.
+        editor.Install(new InstallSource(Install("io.gizlet.a", "1.0.0", 50_000_000, kind: "service"), @"C:\a.gzl", 60_000_000, "A"));
         var space = editor.Space();
         Assert.Equal(50_000_000, space.Adding);
         // 100 + 20 (leftover deleted) - 50 - 60 = 10 MB left, under the 16 MiB margin.
         Assert.False(space.Fits);
         Assert.Equal(CardEditor.Margin - 10_000_000, space.Missing);
         editor.Undo("io.gizlet.a");
-        editor.Install(new InstallSource(Install("io.gizlet.a", "1.0.0", 30_000_000), @"C:\a.gzl", 40_000_000, "A"));
-        editor.Install(new InstallSource(Install("io.gizlet.b", "1.0.0", 20_000_000), @"C:\b.gzl", 35_000_000, "B"));
+        editor.Install(new InstallSource(Install("io.gizlet.a", "1.0.0", 30_000_000, kind: "service"), @"C:\a.gzl", 40_000_000, "A"));
+        editor.Install(new InstallSource(Install("io.gizlet.b", "1.0.0", 20_000_000, kind: "service"), @"C:\b.gzl", 35_000_000, "B"));
         // 120 - 50 = 70; A: 70 - 40 = 30, +30 = 60; B: 60 - 35 = 25.
         Assert.True(editor.Space().Fits);
         editor.SetSystem(new SystemSource("v0.5.1", @"C:\sys", 20_000_000));
@@ -229,9 +231,10 @@ public class CardTests
         Assert.Equal(95_000_000, editor.InstallOf("io.gizlet.big")!.UnpackedBytes);
         // Without it, the package's own size stands in.
         Assert.Equal(1_000_000, editor.InstallOf("io.gizlet.small")!.UnpackedBytes);
-        // 100 MB free: unpacking 95 MB leaves 5 MB, under the margin.
+        // 100 MB free: unpacking 95 MB leaves 5 MB, and the small one 1 MB less (their packages stay in the
+        // inbox while they are installed from it), under the margin.
         Assert.False(editor.Space().Fits);
-        Assert.Equal(CardEditor.Margin - 5_000_000, editor.Space().Missing);
+        Assert.Equal(CardEditor.Margin - 4_000_000, editor.Space().Missing);
         // A gizlet-card that does not report it: the compressed size, and the estimate is low.
         var older = new CardEditor(CardInfo.Parse(JsonNode.Parse(Card(""))));
         Assert.Equal(10_000_000, older.InstallOf("io.gizlet.big")!.UnpackedBytes);
@@ -276,14 +279,23 @@ public class CardTests
         // would fit once the old one is deleted, but stage copies it while the old one is still there.
         var card = new CardInfo { FreeBytes = 100_000_000, Inbox = [new InboxEntry("old.gzl", 500_000_000)] };
         var editor = new CardEditor(card);
-        editor.Install(new InstallSource(Install("io.gizlet.a", "1.0.0", 200_000_000), @"C:\a.gzl", 300_000_000, "A"));
+        editor.Install(new InstallSource(Install("io.gizlet.a", "1.0.0", 200_000_000, kind: "service"), @"C:\a.gzl", 300_000_000, "A"));
         var space = editor.Space();
         Assert.False(space.Fits);
         Assert.Equal(CardEditor.Margin + 100_000_000, space.Missing);
         // Kept in the inbox, it adds nothing to copy.
         var kept = new CardEditor(new CardInfo { FreeBytes = 100_000_000, Inbox = [new InboxEntry("old.gzl", 500_000_000)] });
-        kept.Install(new InstallSource(Install("io.gizlet.a", "1.0.0", 20_000_000), @"C:\a.gzl", 30_000_000, "A"));
+        kept.Install(new InstallSource(Install("io.gizlet.a", "1.0.0", 20_000_000, kind: "service"), @"C:\a.gzl", 30_000_000, "A"));
         Assert.True(kept.Space().Fits);
+        // An app goes onto the card itself. A write that changes only apps does not stage, so what the inbox no
+        // longer names stays until the handheld deletes it at its next start, and frees nothing now.
+        var app = new CardEditor(new CardInfo { FreeBytes = 100_000_000, Inbox = [new InboxEntry("old.gzl", 500_000_000)] });
+        app.Install(new InstallSource(Install("io.gizlet.a", "1.0.0", 200_000_000), @"C:\a.gzl", 300_000_000, "A"));
+        Assert.False(app.InboxChanged);
+        Assert.Equal(CardEditor.Margin + 200_000_000, app.Space().Missing);
+        // With a system update the write stages first, which deletes it before the app is installed.
+        app.SetSystem(new SystemSource("v0.5.1", @"C:\system", 10_000_000));
+        Assert.True(app.Space().Fits);
     }
 
     [Fact]
@@ -391,15 +403,18 @@ public class CardTests
             editor.Install(new InstallSource(share, temp.Combine("share.gzl"), 20_000_000, "Share"));
             Assert.True((await first.Client.CheckAsync()).Ok);
             await first.Client.StageAsync(editor.Stage(editor.Plan("test", DateTimeOffset.UtcNow)));
+            await AppChanges.MakeAsync(first.Client, editor.Apps);
             Assert.True((await first.Client.CloseAsync()).Ok);
             await first.Client.EjectAsync();
         }
         using var second = new FakeCard(card);
         await second.Client.OpenAsync();
         var again = new CardEditor(await second.Client.InfoAsync());
-        Assert.Equal(Pending.Uninstall, again.PendingFor("io.gizlet.hello"));
-        Assert.Equal(Pending.Install, again.PendingFor("io.gizlet.live"));
-        again.Undo("io.gizlet.hello");
+        Assert.Equal(Pending.None, again.PendingFor("io.gizlet.hello"));
+        Assert.False(again.IsInstalled("io.gizlet.hello"));
+        Assert.True(again.IsInstalled("io.gizlet.live"));
+        Assert.Equal(Pending.Install, again.PendingFor("io.gizlet.share"));
+        again.Uninstall("io.gizlet.tailscale");
         Assert.True(again.Changed);
         Assert.True(again.Space().Fits);
         Assert.True((await second.Client.CheckAsync()).Ok);

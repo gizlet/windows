@@ -1,12 +1,228 @@
 gizlet-card.exe
 
 Gizlet Launcher for Windows ships gizlet-card.exe, which reads and writes the ext4 data partition
-of a Gizlet OS card for the TF card page. It is gizlet-card-windows-x64.exe from the v0.1.2 release
-of gizlet/card-tool, unmodified, checked against the SHA-256 pinned in this release's build.
+of a Gizlet OS card for the TF card page and installs apps on it. It is gizlet-card-windows-x64.exe
+from the v0.2.0 release of gizlet/card-tool, unmodified, checked against the SHA-256 pinned in this
+release's build.
 
 It is free software under the GNU General Public License, version 2 (gizlet-card-LICENSE.txt),
 built from e2fsprogs 1.47.3 sources (libext2fs, libe2p, libcom_err, libuuid and e2fsck's journal
-recovery), whose notices its source keeps.
+recovery), whose notices its source keeps, with cJSON, utf8proc and miniz under the MIT licences
+below. gizlet-card's own notice and those licences follow.
 
-Source code: https://github.com/gizlet/card-tool/tree/v0.1.2
-Release:     https://github.com/gizlet/card-tool/releases/tag/v0.1.2
+Source code: https://github.com/gizlet/card-tool/tree/v0.2.0
+Release:     https://github.com/gizlet/card-tool/releases/tag/v0.2.0
+
+========================================================================
+gizlet/card-tool v0.2.0: NOTICE
+========================================================================
+
+gizlet-card
+Copyright (C) 2026 Gizlet contributors
+
+gizlet-card as a whole is licensed under the GNU General Public License,
+version 2 (LICENSE), because it includes code from e2fsck and debugfs that
+is available under the GPL only. It contains the third-party code listed
+below, each part under its own license, all compatible with the GPL v2.
+The files are copied unmodified except where noted; their copyright
+headers are kept.
+
+e2fsprogs 1.47.3 (https://e2fsprogs.sourceforge.net/)
+  Source: https://mirrors.edge.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v1.47.3/e2fsprogs-1.47.3.tar.gz
+  SHA-256 7d4612f4e4f7ca6c2f669679028bcb02763e3b6280c9c19b2cf168eaf65e88af
+  (matches kernel.org's signed sha256sums.asc). scripts/vendor-e2fsprogs.sh
+  copies the files below from it; e2fsprogs' own NOTICE is in
+  third_party/e2fsprogs/NOTICE.
+
+  third_party/e2fsprogs/lib/ext2fs/   libext2fs: GNU Library General Public
+                                      License, version 2 (see each file).
+      Also ext2_err.c, ext2_err.h, crc32c_table.h and ext2_types.h, which
+      the upstream build generates (compile_et's awk scripts, the
+      gen_crc32ctable program, configure's substitutions for 32-bit int
+      and 64-bit long long); the vendoring script regenerates them and
+      they are byte-identical to what upstream's configure produces.
+  third_party/e2fsprogs/lib/et/       libcom_err: MIT-style license
+                                      (Copyright 1987, 1988 MIT Student
+                                      Information Processing Board).
+  third_party/e2fsprogs/lib/e2p/e2p.h libe2p header (only its declarations
+                                      are used): GNU LGPL v2.
+  third_party/e2fsprogs/e2fsck/recovery.c, revoke.c
+                                      Journal recovery from the Linux
+                                      kernel (Stephen C. Tweedie, Red Hat):
+                                      GPL-2.0+.
+  third_party/e2fsprogs/e2fsck/jfs_user.h
+                                      GPL v2 or later.
+
+src/journal.c
+  Derived from e2fsprogs 1.47.3 debugfs/journal.c (Copyright (C) 2000
+  Andreas Dilger, Theodore Ts'o; parts Copyright (C) 1999 Red Hat
+  Software), GPL v2 or later. Changes are described at the top of the file.
+
+cJSON 1.7.19 (https://github.com/DaveGamble/cJSON)
+  third_party/cjson/: MIT license (third_party/cjson/LICENSE),
+  Copyright (c) 2009-2017 Dave Gamble and cJSON contributors.
+
+utf8proc 2.12.0 (https://github.com/JuliaStrings/utf8proc)
+  third_party/utf8proc/: MIT "expat" license and the Unicode data license
+  (third_party/utf8proc/LICENSE.md).
+
+miniz 3.1.2 (https://github.com/richgel999/miniz)
+  third_party/miniz/miniz.c, miniz.h: MIT license (third_party/miniz/LICENSE),
+  Copyright 2013-2014 RAD Game Tools and Valve Software, Copyright 2010-2014
+  Rich Geldreich and Tenacious Software LLC. The amalgamated files from the
+  release archive miniz-3.1.2.zip (SHA-256
+  f0446d863f9c19926ad9483c523fdc42e42b8d4a6a431d27e09d49c79a140d9a),
+  unmodified; only its inflate (tinfl) is built.
+
+The ext2fs Windows-port shim headers in config/ (config.h, blkid/blkid.h,
+mingw/arpa/inet.h) are gizlet-card's own, GPL v2.
+
+========================================================================
+cJSON 1.7.19: license
+========================================================================
+
+Copyright (c) 2009-2017 Dave Gamble and cJSON contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+
+========================================================================
+utf8proc 2.12.0: license
+========================================================================
+
+## utf8proc license ##
+
+**utf8proc** is a software package originally developed
+by Jan Behrens and the rest of the Public Software Group, who
+deserve nearly all of the credit for this library, that is now maintained by the Julia-language developers.  Like the original utf8proc,
+whose copyright and license statements are reproduced below, all new
+work on the utf8proc library is licensed under the [MIT "expat"
+license](http://opensource.org/licenses/MIT):
+
+*Copyright &copy; 2014-2021 by Steven G. Johnson, Jiahao Chen, Tony Kelman, Jonas Fonseca, and other contributors listed in the git history.*
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+## Original utf8proc license ##
+
+*Copyright (c) 2009, 2013 Public Software Group e. V., Berlin, Germany*
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+## Unicode data license ##
+
+This software contains data (`utf8proc_data.c`) derived from processing
+the Unicode data files. The following license applies to that data:
+
+**COPYRIGHT AND PERMISSION NOTICE**
+
+*Copyright (c) 1991-2007 Unicode, Inc. All rights reserved. Distributed
+under the Terms of Use in http://www.unicode.org/copyright.html.*
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of the Unicode data files and any associated documentation (the "Data
+Files") or Unicode software and any associated documentation (the
+"Software") to deal in the Data Files or Software without restriction,
+including without limitation the rights to use, copy, modify, merge,
+publish, distribute, and/or sell copies of the Data Files or Software, and
+to permit persons to whom the Data Files or Software are furnished to do
+so, provided that (a) the above copyright notice(s) and this permission
+notice appear with all copies of the Data Files or Software, (b) both the
+above copyright notice(s) and this permission notice appear in associated
+documentation, and (c) there is clear notice in each modified Data File or
+in the Software as well as in the documentation associated with the Data
+File(s) or Software that the data or software has been modified.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS
+INCLUDED IN THIS NOTICE BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR
+CONSEQUENTIAL DAMAGES, OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF
+USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THE DATA FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
+
+Unicode and the Unicode logo are trademarks of Unicode, Inc., and may be
+registered in some jurisdictions. All other trademarks and registered
+trademarks mentioned herein are the property of their respective owners.
+
+========================================================================
+miniz 3.1.2: license
+========================================================================
+
+Copyright 2013-2014 RAD Game Tools and Valve Software
+Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
+
+All Rights Reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.

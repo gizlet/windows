@@ -18,6 +18,12 @@ public sealed class CardToolException(string code, string message, Exception? in
     public const string Checksum = "checksum";
     public const string Invalid = "invalid";
     public const string Io = "io";
+    /// <summary><c>install</c>: the package is not for the card's handheld.</summary>
+    public const string Target = "target";
+    /// <summary><c>install</c>: the package needs a full-tier device and the card's is lite.</summary>
+    public const string Tier = "tier";
+    /// <summary><c>install</c>: the app installed under that ID came from another repository, or from a file.</summary>
+    public const string Origin = "origin";
     /// <summary>The helper's own: the card was taken out, put back or swapped while open.</summary>
     public const string DiskChanged = "disk_changed";
     /// <summary>The helper's own: it stopped, or the connection to it ended.</summary>
@@ -93,6 +99,8 @@ public sealed record CardPackage
     public string? Color { get; init; }
     public string? Target { get; init; }
     public string? Tier { get; init; }
+    /// <summary>What its installed folder takes, from gizlet-card 0.2.0; null before.</summary>
+    public long? Bytes { get; init; }
 
     public bool IsService => Kind == "service";
     public string NameIn(string language) => Names.TryGetValue(language, out var name) ? name : Name;
@@ -180,6 +188,14 @@ public sealed record CardInfo
     /// <summary>Every entry of <c>device/inbox/</c>, <c>plan.json</c> and <c>results.json</c> included.</summary>
     public IReadOnlyList<InboxEntry> Inbox { get; init; } = [];
     public IReadOnlyList<CardProfile> Profiles { get; init; } = [];
+    /// <summary>
+    /// The profile the handheld starts next (<c>device/boot-profile</c>, else the oldest), which a favorite
+    /// installed from this PC is starred in; null with no profile yet. From gizlet-card 0.2.0.
+    /// </summary>
+    public string? BootProfile { get; init; }
+
+    /// <summary>The installed folder's size of <paramref name="id"/>, 0 when it is not installed or not told.</summary>
+    public long InstalledBytes(string id) => Packages.FirstOrDefault(p => p.Id == id)?.Bytes ?? 0;
 
     /// <summary>The inbox's packages and system folders: everything but the plan and the results.</summary>
     public IEnumerable<InboxEntry> Staged => Inbox.Where(e => e.Name is not ("plan.json" or "plan.json.new" or "results.json"));
@@ -237,6 +253,7 @@ public sealed record CardInfo
             Results = CardResults.Parse(node?["results"]),
             Inbox = inbox,
             Profiles = profiles,
+            BootProfile = Nodes.Text(node?["boot_profile"]) is { } boot && CardPaths.IsProfileId(boot) ? boot : null,
         };
     }
 
@@ -265,6 +282,7 @@ public sealed record CardInfo
             Color = Nodes.Text(manifest?["color"]),
             Target = Nodes.Text(manifest?["target"]),
             Tier = Nodes.Text(manifest?["tier"]),
+            Bytes = Nodes.Number(item["bytes"]),
         };
     }
 

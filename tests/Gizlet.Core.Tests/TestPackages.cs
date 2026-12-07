@@ -13,6 +13,7 @@ sealed class TestPackage
     public string Version { get; set; } = "1.0.0";
     public string Target { get; set; } = "x86_64-pc-windows-msvc";
     public string Kind { get; set; } = "app";
+    public string Tier { get; set; } = "full";
     public string Entry { get; set; } = "bin/test.exe";
     public ushort Machine { get; set; } = WindowsTarget.MachineAmd64;
     public Dictionary<string, byte[]> Files { get; } = [];
@@ -34,7 +35,7 @@ sealed class TestPackage
     }
 
     public string Manifest() =>
-        $$"""{"schema":2,"kind":"{{Kind}}","id":"{{Id}}","name":"Test","names":{"zh-CN":"测试"},"version":"{{Version}}","runtime":1,"target":"{{Target}}","tier":"full","entry":"{{Entry}}","icon":"icon.png"}""";
+        $$"""{"schema":2,"kind":"{{Kind}}","id":"{{Id}}","name":"Test","names":{"zh-CN":"测试"},"version":"{{Version}}","runtime":1,"target":"{{Target}}","tier":"{{Tier}}","entry":"{{Entry}}","icon":"icon.png"}""";
 
     public byte[] Build()
     {

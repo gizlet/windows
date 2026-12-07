@@ -681,6 +681,7 @@ sealed partial class CardPage : LauncherPage
             CloseOpen(open);
         }
         doneWarning = null;
+        doneApps = [];
         view = View.Pick;
         Build();
         _ = ListAsync(force: true);

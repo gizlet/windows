@@ -49,13 +49,26 @@ public sealed class MemoryCard
     public bool EjectFails { get; set; }
     /// <summary>Eject fails this many more times, as when a volume is busy for a moment, then works.</summary>
     public int EjectFailures { get; set; }
+    /// <summary>What each installed package's folder takes, by ID: <c>info</c>'s <c>bytes</c>, and taken from the free space.</summary>
+    public Dictionary<string, long> PackageBytes { get; } = new(StringComparer.Ordinal);
+    /// <summary>The manifest of a package waiting in the inbox, for <c>install</c> from it; without one, it is made from the file's name.</summary>
+    public Dictionary<string, JsonObject> InboxManifests { get; } = new(StringComparer.Ordinal);
+    /// <summary>The profile the handheld starts next (<c>device/boot-profile</c>); the first profile when null.</summary>
+    public string? BootProfile { get; set; }
+    /// <summary>The apps installs starred, by profile, or under <c>device</c> on a card without one.</summary>
+    public Dictionary<string, List<string>> Stars { get; } = new(StringComparer.Ordinal);
+    /// <summary>Installs of these IDs are refused with the code given, as gizlet-card refuses a package.</summary>
+    public Dictionary<string, string> InstallFails { get; } = new(StringComparer.Ordinal);
 
-    public long FreeBytes => Capacity - Baseline - Inbox.Values.Sum() - homes.Values.Sum(h => h.Bytes);
+    public long FreeBytes => Capacity - Baseline - Inbox.Values.Sum() - homes.Values.Sum(h => h.Bytes) - PackageBytes.Values.Sum();
 
-    public void AddPackage(string kind, string id, string name, string version, string? category = null, string? repo = null, long repositoryId = 0, string channel = "stable")
+    string? BootProfileId => BootProfile ?? Profiles.FirstOrDefault()?.Id;
+
+    public void AddPackage(string kind, string id, string name, string version, string? category = null, string? repo = null, long repositoryId = 0, string channel = "stable", long bytes = 0)
     {
         Packages.Add((kind, new JsonObject { ["schema"] = 2, ["kind"] = kind, ["id"] = id, ["name"] = name, ["version"] = version, ["category"] = category }));
         if (repo is not null) Origins[id] = new JsonObject { ["repo"] = repo, ["repository_id"] = repositoryId, ["tag"] = "v" + version, ["channel"] = channel };
+        PackageBytes[id] = bytes;
     }
 
     public void AddProfile(string id, string name)
@@ -124,7 +137,7 @@ public sealed class MemoryCard
 
     async Task<JsonNode?> AnswerAsync(CardRelay.Request request, Func<long, long, string, Task> progress)
     {
-        bool Writes() => request.Op is "stage" or "put" or "rm";
+        bool Writes() => request.Op is "stage" or "install" or "uninstall" or "put" or "rm";
         if (Writes() && !Writable) throw new CardToolException(CardToolException.Forbidden, "read-only");
         switch (request.Op)
         {
@@ -134,7 +147,13 @@ public sealed class MemoryCard
                 return new JsonObject
                 {
                     ["free_bytes"] = FreeBytes,
-                    ["packages"] = new JsonArray(Packages.Select(p => (JsonNode)new JsonObject { ["kind"] = p.Kind, ["id"] = p.Manifest["id"]!.DeepClone(), ["manifest"] = p.Manifest.DeepClone() }).ToArray()),
+                    ["packages"] = new JsonArray(Packages.Select(p => (JsonNode)new JsonObject
+                    {
+                        ["kind"] = p.Kind,
+                        ["id"] = p.Manifest["id"]!.DeepClone(),
+                        ["manifest"] = p.Manifest.DeepClone(),
+                        ["bytes"] = PackageBytes.GetValueOrDefault(Nodes.Text(p.Manifest["id"]) ?? ""),
+                    }).ToArray()),
                     ["origins"] = Origins.DeepClone(),
                     ["info"] = Info?.DeepClone(),
                     ["plan"] = Plan?.DeepClone(),
@@ -143,12 +162,24 @@ public sealed class MemoryCard
                         .Concat(Plan is null ? [] : [new JsonObject { ["name"] = "plan.json", ["bytes"] = Plan.ToJsonString().Length }])
                         .Concat(Results is null ? [] : [new JsonObject { ["name"] = "results.json", ["bytes"] = Results.ToJsonString().Length }]).ToArray()),
                     ["profiles"] = new JsonArray(Profiles.Select(p => (JsonNode)new JsonObject { ["id"] = p.Id, ["name"] = p.Name }).ToArray()),
+                    ["boot_profile"] = BootProfileId,
                 };
             case "check" or "close":
                 var check = new JsonObject { ["ok"] = CheckOk, ["problems"] = new JsonArray(CheckOk ? [] : [(JsonNode)"block bitmap differences"]) };
                 return request.Op == "check" ? check : new JsonObject { ["check"] = check };
             case "stage":
                 return await StageAsync(request.Body, progress).ConfigureAwait(false);
+            case "install":
+                return await InstallAsync(request.Body, progress).ConfigureAwait(false);
+            case "uninstall":
+                var app = request.Text(InstallRequest.AppKey)!;
+                var removing = Packages.FindIndex(p => Nodes.Text(p.Manifest["id"]) == app);
+                if (removing < 0) return new JsonObject { ["removed"] = false };
+                if (Packages[removing].Kind == "service") throw new CardToolException(CardToolException.Unsupported, "a service is uninstalled by the handheld");
+                Packages.RemoveAt(removing);
+                PackageBytes.Remove(app);
+                Origins.Remove(app);
+                return new JsonObject { ["removed"] = true };
             case "ls":
                 var folder = Find(request.Text("path")!);
                 if (!folder.IsDirectory) throw new CardToolException(CardToolException.Invalid, "not a folder");
@@ -183,9 +214,17 @@ public sealed class MemoryCard
             case "write":
                 foreach (var stage in new[] { "checking", "writing", "verifying" }) await progress(1, 1, stage).ConfigureAwait(false);
                 ImageWritten = true;
+                // A new card: no apps, no inbox, no profiles until the handheld first starts.
                 Packages.Clear();
+                PackageBytes.Clear();
                 Origins.Clear();
                 Inbox.Clear();
+                InboxSha.Clear();
+                InboxManifests.Clear();
+                Stars.Clear();
+                Profiles.Clear();
+                homes.Clear();
+                BootProfile = null;
                 Plan = Results = Info = null;
                 return new JsonObject();
             case "eject":
@@ -268,6 +307,125 @@ public sealed class MemoryCard
     }
 
     static long OsBytes(string folder) => Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Sum(f => new FileInfo(f).Length);
+
+    /// <summary>
+    /// As gizlet-card installs an app: the source checked (size and SHA-256), the package read as the
+    /// handheld reads it (a file of this PC that is there; else its manifest is made from its name), a
+    /// service refused, the origin rule, then the space it takes unpacked beside the version it replaces.
+    /// </summary>
+    async Task<JsonNode> InstallAsync(JsonObject body, Func<long, long, string, Task> progress)
+    {
+        var id = Nodes.Text(body[InstallRequest.AppKey])!;
+        var size = Nodes.Number(body["size"]) ?? 0;
+        var sha = Nodes.Text(body["sha256"])!;
+        JsonObject manifest;
+        long unpacked;
+        string name;
+        if (Nodes.Text(body["inbox"]) is { } inboxName)
+        {
+            if (!Inbox.TryGetValue(inboxName, out var bytes)) throw new CardToolException(CardToolException.NotFound, inboxName);
+            if (bytes != size || InboxSha.GetValueOrDefault(inboxName) is { } known && known != sha) throw new CardToolException(CardToolException.Checksum, inboxName);
+            manifest = InboxManifests.GetValueOrDefault(inboxName)?.DeepClone() as JsonObject ?? ManifestFromName(id, inboxName);
+            unpacked = bytes * 2;
+            name = inboxName;
+        }
+        else
+        {
+            var src = Nodes.Text(body["src"])!;
+            name = Path.GetFileName(src);
+            if (VerifyHostFiles)
+            {
+                if (!File.Exists(src) || new FileInfo(src).Length != size) throw new CardToolException(CardToolException.Checksum, src);
+                await using var stream = File.OpenRead(src);
+                if (Convert.ToHexStringLower(await SHA256.HashDataAsync(stream).ConfigureAwait(false)) != sha) throw new CardToolException(CardToolException.Checksum, src);
+            }
+            if (File.Exists(src))
+            {
+                HandheldPackageInfo package;
+                try
+                {
+                    package = HandheldPackage.Read(src, HandheldTarget.Of(Info is null ? null : CardInfo.Parse(new JsonObject { ["info"] = Info.DeepClone() }).Device));
+                }
+                catch (GizletException e)
+                {
+                    throw new CardToolException(e.Error switch
+                    {
+                        GizletError.HandheldWrongTarget => CardToolException.Target,
+                        GizletError.HandheldNeedsFull => CardToolException.Tier,
+                        _ => CardToolException.Invalid,
+                    }, e.Message);
+                }
+                if (package.Id != id) throw new CardToolException(CardToolException.Invalid, $"the package is {package.Id}");
+                manifest = new JsonObject
+                {
+                    ["schema"] = 2, ["kind"] = package.Kind, ["id"] = package.Id, ["name"] = package.Name,
+                    ["names"] = new JsonObject(package.Names.Select(n => KeyValuePair.Create(n.Key, (JsonNode?)n.Value))),
+                    ["version"] = package.Version, ["category"] = package.Category, ["color"] = package.Color, ["target"] = package.Target, ["tier"] = package.Tier,
+                };
+                unpacked = package.UnpackedBytes;
+            }
+            else
+            {
+                manifest = ManifestFromName(id, name);
+                unpacked = size * 2;
+            }
+        }
+        if (Nodes.Text(manifest["kind"]) == "service") throw new CardToolException(CardToolException.Unsupported, "a service is installed by the handheld");
+        var installed = Packages.FindIndex(p => Nodes.Text(p.Manifest["id"]) == id);
+        if (installed >= 0 && Packages[installed].Kind == "service") throw new CardToolException(CardToolException.Invalid, $"{id} is installed as a service");
+        if (InstallFails.TryGetValue(id, out var refused)) throw new CardToolException(refused, $"{id} was refused");
+        var origin = body["origin"] as JsonObject;
+        if (origin is not null && installed >= 0
+            && (Origins[id] is not JsonObject had || Nodes.Text(had["repo"]) != Nodes.Text(origin["repo"])
+                || Nodes.Number(had["repository_id"]) is { } recorded && recorded != 0 && recorded != Nodes.Number(origin["repository_id"])))
+        {
+            throw new CardToolException(CardToolException.Origin, $"{id} is installed from another repository");
+        }
+        if (unpacked > FreeBytes) throw new CardToolException(CardToolException.NoSpace, "no space") { Needed = unpacked, Free = FreeBytes };
+        await progress(0, unpacked, name).ConfigureAwait(false);
+        await progress(unpacked / 2, unpacked, name).ConfigureAwait(false);
+        await progress(unpacked, unpacked, name).ConfigureAwait(false);
+        var version = Nodes.Text(manifest["version"]) ?? "?";
+        var replaced = installed >= 0 ? Nodes.Text(Packages[installed].Manifest["version"]) : null;
+        if (installed >= 0) Packages[installed] = ("app", manifest);
+        else Packages.Add(("app", manifest));
+        PackageBytes[id] = unpacked;
+        if (origin is not null)
+        {
+            Origins[id] = new JsonObject
+            {
+                ["repo"] = Nodes.Text(origin["repo"]), ["repository_id"] = Nodes.Number(origin["repository_id"]), ["version"] = version,
+                ["tag"] = "v" + version, ["sha256"] = sha, ["channel"] = Nodes.Text(origin["channel"]), ["category"] = Nodes.Text(manifest["category"]),
+            };
+        }
+        else
+        {
+            Origins.Remove(id);
+        }
+        var starred = Nodes.Bool(body["favorite"]);
+        if (starred)
+        {
+            var key = BootProfileId ?? "device";
+            if (!Stars.TryGetValue(key, out var stars)) Stars[key] = stars = [];
+            if (!stars.Contains(id)) stars.Add(id);
+        }
+        return new JsonObject { ["id"] = id, ["version"] = version, ["files"] = 3, ["bytes"] = unpacked, ["replaced"] = replaced, ["starred"] = starred };
+    }
+
+    /// <summary>An app's manifest from its Store file name, <c>&lt;id&gt;-&lt;version&gt;-&lt;target&gt;-&lt;tier&gt;.gzl</c>.</summary>
+    static JsonObject ManifestFromName(string id, string file)
+    {
+        var version = "1.0.0";
+        if (file.StartsWith(id + "-", StringComparison.Ordinal) && file.EndsWith(".gzl", StringComparison.Ordinal))
+        {
+            var rest = file[(id.Length + 1)..^4];
+            foreach (var suffix in new[] { HandheldTarget.Gnu, HandheldTarget.Musl }.SelectMany(t => new[] { $"-{t}-lite", $"-{t}-full" }))
+            {
+                if (rest.EndsWith(suffix, StringComparison.Ordinal) && rest.Length > suffix.Length) version = rest[..^suffix.Length];
+            }
+        }
+        return new JsonObject { ["schema"] = 2, ["kind"] = "app", ["id"] = id, ["name"] = id, ["version"] = version };
+    }
 
     async Task<JsonNode> PutAsync(string source, string path, Func<long, long, string, Task> progress)
     {
@@ -360,7 +518,7 @@ public sealed class MemoryCard
     }
 
     /// <summary>The <c>plan.json</c> the card holds now, as the handheld would read it.</summary>
-    public InboxPlan? PlanRead => Plan is null ? null : InboxPlan.Parse(Plan);
+    public InboxPlan? PlanRead => Plan is null ? null : InboxPlan.Parse(Json(Plan.ToJsonString()));
 
     public static JsonObject Json(string text) => JsonNode.Parse(text) as JsonObject ?? throw new JsonException("not an object");
 }
