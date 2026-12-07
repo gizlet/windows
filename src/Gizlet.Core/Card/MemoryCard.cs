@@ -409,7 +409,7 @@ public sealed class MemoryCard
             if (!Stars.TryGetValue(key, out var stars)) Stars[key] = stars = [];
             if (!stars.Contains(id)) stars.Add(id);
         }
-        return new JsonObject { [InstallRequest.AppKey] = id, ["version"] = version, ["files"] = 3, ["bytes"] = unpacked, ["replaced"] = replaced, ["starred"] = starred };
+        return new JsonObject { ["id"] = id, ["version"] = version, ["files"] = 3, ["bytes"] = unpacked, ["replaced"] = replaced, ["starred"] = starred };
     }
 
     /// <summary>An app's manifest from its Store file name, <c>&lt;id&gt;-&lt;version&gt;-&lt;target&gt;-&lt;tier&gt;.gzl</c>.</summary>

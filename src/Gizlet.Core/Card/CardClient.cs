@@ -347,7 +347,7 @@ public sealed record InstallOrigin(string Repo, long RepositoryId, string Channe
 /// </summary>
 public sealed record InstallRequest(string Id, string? Source, string? Inbox, long Size, string Sha256, InstallOrigin? Origin, bool Favorite)
 {
-    /// <summary>The field naming the app in <c>install</c> and <c>uninstall</c>: a request's own <c>id</c> is its number.</summary>
+    /// <summary>The field naming the app in <c>install</c> and <c>uninstall</c> requests (contract §6, correction 9): a request's own <c>id</c> is its number. Results name it <c>id</c>.</summary>
     public const string AppKey = "app";
 
     /// <summary>The request for an install change: its package of this PC, or the inbox's when it has none.</summary>
@@ -375,7 +375,7 @@ public sealed record InstallRequest(string Id, string? Source, string? Inbox, lo
 public sealed record CardInstall(string Id, string Version, long Files, long Bytes, string? Replaced, bool Starred)
 {
     internal static CardInstall Parse(string id, JsonNode? result) => new(
-        Nodes.Text(result?[InstallRequest.AppKey]) ?? Nodes.Text(result?["id"]) ?? id,
+        Nodes.Text(result?["id"]) ?? id,
         Nodes.Text(result?["version"]) ?? "?",
         Nodes.Number(result?["files"]) ?? 0,
         Nodes.Number(result?["bytes"]) ?? 0,
