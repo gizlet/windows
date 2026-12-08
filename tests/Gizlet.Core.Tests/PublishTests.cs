@@ -557,15 +557,27 @@ public class PublishTests
         Assert.Equal("C:\\old", read.Project(RepoKey.Parse("gizlet.io/idy/old"))!.Folder);
         Assert.Null(read.Project(RepoKey.Parse("github.com/a/b")));
 
-        store.UpdateProject(Key, p => p with { Folder = temp.Combine("rocket-snail"), Uploaded = new UploadedBuild(4, "abc") });
+        store.UpdateProject(Key, p => p with { Folder = temp.Combine("rocket-snail"), Uploaded = new UploadedBuild(4, "abc", "0.2.0") });
         store.Update(s => s with { Selected = Key.ToString() });
         var again = store.Read();
         Assert.Equal(Key.ToString(), again.Selected);
-        Assert.Equal(new UploadedBuild(4, "abc"), again.Project(Key)!.Uploaded);
+        Assert.Equal(new UploadedBuild(4, "abc", "0.2.0"), again.Project(Key)!.Uploaded);
         Assert.Equal(["v0.1.0-dev.3"], again.Project(RepoKey.Parse("gizlet.io/idy/old"))!.Dismissed);
         var text = File.ReadAllText(layout.PublishSettings);
         Assert.Contains("\"later\": 1", text, StringComparison.Ordinal);
         Assert.Contains("\"pinned\": true", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheSameFilesMakeANewBuildOnceTheVersionChanges()
+    {
+        var uploaded = new UploadedBuild(4, "abc", "0.2.0");
+        Assert.True(uploaded.Same("abc", "0.2.0"));
+        // New version… or a stable release: the same files are a new build.
+        Assert.False(uploaded.Same("abc", "0.3.0"));
+        Assert.False(uploaded.Same("abd", "0.2.0"));
+        // A record without its version never blocks an upload.
+        Assert.False(new UploadedBuild(4, "abc").Same("abc", "0.2.0"));
     }
 
     // --- Versions ------------------------------------------------------------------------------------

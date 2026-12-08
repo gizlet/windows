@@ -460,7 +460,7 @@ sealed class Publishing
             }),
             Submitted = opened => OnUi(() =>
             {
-                settings = settingsStore.UpdateProject(key, p => p with { Uploaded = new UploadedBuild(opened.Build, fingerprint) });
+                settings = settingsStore.UpdateProject(key, p => p with { Uploaded = new UploadedBuild(opened.Build, fingerprint, opened.Version.Split('-', 2)[0]) });
                 Raise();
                 _ = RefreshStateAsync(key);
             }),
@@ -571,24 +571,33 @@ sealed class Publishing
         Raise();
     }
 
-    /// <summary>Installs the newest dev build on this PC through the Store, on the dev channel.</summary>
-    public async Task<string> InstallDevAsync(RepoKey key, HostedBuild build)
+    /// <summary>
+    /// Installs the newest dev build on this PC through the Store, on the dev channel. When the dev
+    /// channel offers another build than the one shown, nothing is installed and the list is read
+    /// again; what is said names the release actually installed. Empty when cancelled.
+    /// </summary>
+    public async Task<(string Text, bool Installed)> InstallDevAsync(RepoKey key, HostedBuild build)
     {
-        if (!selection.Shows(key, build)) return "";
+        if (!selection.Shows(key, build)) return ("", false);
         try
         {
             var gizlet = await launcher.Store.GizletAsync(key.ToString());
+            if (gizlet.Channels?.Dev is { } dev && dev.Tag is { Length: > 0 } offered && offered != build.Tag)
+            {
+                _ = RefreshStateAsync(key);
+                return (S.NotNewestDev(build.Build), false);
+            }
             var app = await launcher.InstallFromStoreAsync(gizlet, ReleaseChannel.Dev);
             if (app.Origin is { UpdateChannel: not ReleaseChannel.Dev }) await launcher.SetChannelAsync(app.Id, ReleaseChannel.Dev);
-            return S.InstalledDev(build.Tag);
+            return (S.InstalledDev(app.Origin?.Tag is { Length: > 0 } tag ? tag : build.Tag), true);
         }
         catch (OperationCanceledException)
         {
-            return "";
+            return ("", false);
         }
         catch (Exception e) when (e is GizletException or IOException or UnauthorizedAccessException or HttpRequestException)
         {
-            return S.Error(e);
+            return (S.Error(e), false);
         }
     }
 

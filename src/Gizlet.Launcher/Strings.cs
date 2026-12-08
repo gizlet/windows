@@ -860,6 +860,10 @@ static class S
     public static string InstallHere => T("Install on this PC", "在这台电脑上安装", "この PC にインストール", "在這台電腦上安裝");
     public static string InstalledDev(string tag) => T($"{tag} is installed on this PC from the dev channel.", $"已按 dev 通道在这台电脑上安装 {tag}。",
         $"{tag} を dev チャンネルでこの PC にインストールしました。", $"已按 dev 通道在這台電腦上安裝 {tag}。");
+    public static string NotNewestDev(int build) => T($"Build #{build} is no longer the newest dev build, so nothing was installed. The list is up to date again; install from the newest build's row.",
+        $"build #{build} 已经不是最新的开发版，没有安装。列表已经刷新，请在最新 build 那一行安装。",
+        $"ビルド #{build} はもう最新の開発版ではないため、インストールしませんでした。一覧を更新したので、最新のビルドの行からインストールしてください。",
+        $"build #{build} 已經不是最新的開發版，沒有安裝。列表已經重新整理，請在最新 build 那一行安裝。");
     public static string GotIt => T("Got it", "知道了", "OK", "知道了");
     public static string BuildFailed(int build, string? error) => T(
         $"Build #{build} did not pass its checks: {error ?? "see its page"}. Fix it, package again and upload; build number #{build} is not used again.",

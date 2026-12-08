@@ -418,7 +418,7 @@ sealed class PublishPage : LauncherPage
             stack.Children.Add(Warning(S.IdMismatch(scan.Toml.Id, state.Name, state.Id)));
             return Ui.Card(stack);
         }
-        if (publishing.Uploaded is { } uploaded && uploaded.Fingerprint == scan.Fingerprint)
+        if (publishing.Uploaded is { } uploaded && uploaded.Same(scan.Fingerprint, state.Version))
         {
             var failed = state.Builds.Any(b => !b.IsStable && b.Build == uploaded.Build && b.Status == HostedBuild.Failed);
             stack.Children.Add(Ui.Text(failed ? S.SameAsFailedBuild(uploaded.Build) : S.SameAsBuild(uploaded.Build)));
@@ -582,9 +582,9 @@ sealed class PublishPage : LauncherPage
                 install = Ui.Button(S.InstallHere, async () =>
                 {
                     install!.IsEnabled = false;
-                    var said = await publishing.InstallDevAsync(key, build);
+                    var (said, installed) = await publishing.InstallDevAsync(key, build);
                     install.IsEnabled = true;
-                    if (said.Length > 0) Say(said, said == S.InstalledDev(build.Tag) ? InfoBarSeverity.Success : InfoBarSeverity.Error);
+                    if (said.Length > 0) Say(said, installed ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
                 }, "\uE896");
                 actions.Children.Add(install);
             }

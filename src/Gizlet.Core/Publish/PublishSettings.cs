@@ -40,7 +40,16 @@ public sealed record PublishProject
 
 /// <param name="Build">Its build number.</param>
 /// <param name="Fingerprint">The <see cref="ProjectScan.Fingerprint"/> of what it uploaded.</param>
-public sealed record UploadedBuild(int Build, string Fingerprint);
+/// <param name="Version">The next stable version it was uploaded under, <c>X.Y.Z</c>.</param>
+public sealed record UploadedBuild(int Build, string Fingerprint, string? Version = null)
+{
+    /// <summary>
+    /// Whether uploading <paramref name="fingerprint"/> now would make the same build again: the
+    /// same files under the same next version. Once the version changes (New version…, or a stable
+    /// release), the same files make a new build.
+    /// </summary>
+    public bool Same(string fingerprint, string nextVersion) => Fingerprint == fingerprint && Version == nextVersion;
+}
 
 /// <summary>Reads and writes <see cref="PublishSettings"/>, whole, one change at a time.</summary>
 public sealed class PublishSettingsStore(string path)
