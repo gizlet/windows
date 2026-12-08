@@ -128,6 +128,10 @@ public class PublishTests
         Package(temp.Combine("dist"), "x86_64-pc-windows-msvc", "full", t0.AddDays(1), id: "io.gizlet.other");
         Package(temp.Combine("dist"), "aarch64-apple-darwin", "full", t0);
         File.WriteAllText(temp.Combine("dist", "broken.gzl"), "not a zip");
+        // A manifest with a schema that is not a number is skipped too, not the end of the scan.
+        var odd = new TestPackage { Id = "io.gizlet.rocket-snail", Target = "wasm32-unknown-emscripten" };
+        odd.Files["manifest.json"] = Encoding.UTF8.GetBytes("""{"schema":"bad","kind":"app","id":"io.gizlet.rocket-snail","name":"R","version":"1.0.0","target":"wasm32-unknown-emscripten","tier":"full","entry":"bin/test.exe"}""");
+        File.WriteAllBytes(temp.Combine("dist", "odd.gzl"), odd.Build());
         // Packages in the project folder are not looked at while there is a dist folder.
         Package(temp.Path, "wasm32-unknown-emscripten", "full", t0);
 
@@ -143,8 +147,8 @@ public class PublishTests
         Assert.Equal("web", scan.MissingPackages.Single().Platform);
         Assert.Empty(scan.MissingFiles);
         Assert.False(scan.Complete);
-        // Another gizlet's package and one that is not a package; the macOS one is simply not asked for.
-        Assert.Equal(2, scan.Skipped.Count);
+        // Another gizlet's package, one that is not a package and one whose manifest is wrong; the macOS one is simply not asked for.
+        Assert.Equal(3, scan.Skipped.Count);
         Assert.Equal(1, progress[^1]);
         var (found, missing) = scan.Platform("web");
         Assert.Empty(found);
@@ -203,6 +207,13 @@ public class PublishTests
         Assert.Equal(("io.gizlet.rocket-snail", "wasm32-unknown-emscripten", "full"), (manifest.Id, manifest.Target, manifest.Tier));
         File.WriteAllText(temp.Combine("bad.gzl"), "nope");
         Assert.Equal(GizletError.PackageUnreadable, Assert.Throws<GizletException>(() => PackageReader.ReadManifest(temp.Combine("bad.gzl"))).Error);
+        foreach (var field in new[] { "\"schema\":\"2\"", "\"runtime\":\"1\"", "\"runtime\":[1]" })
+        {
+            var wrong = new TestPackage();
+            wrong.Files["manifest.json"] = Encoding.UTF8.GetBytes($$"""{{{field}},"kind":"app","id":"io.gizlet.test","name":"T","version":"1.0.0","target":"x86_64-pc-windows-msvc","tier":"full","entry":"bin/test.exe"}""");
+            File.WriteAllBytes(temp.Combine("wrong.gzl"), wrong.Build());
+            Assert.Equal(GizletError.PackageBadManifest, Assert.Throws<GizletException>(() => PackageReader.ReadManifest(temp.Combine("wrong.gzl"))).Error);
+        }
         var none = new TestPackage();
         none.Files["manifest.json"] = new byte[PackageReader.MaxManifestBytes + 10];
         File.WriteAllBytes(temp.Combine("big.gzl"), none.Build());

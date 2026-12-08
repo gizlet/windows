@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using Gizlet.Core;
+using Gizlet.Core.Library;
 using Gizlet.Core.Publish;
 using Gizlet.Core.Store;
 using Gizlet.Windows;
@@ -581,15 +582,19 @@ sealed class Publishing
         if (!selection.Shows(key, build)) return ("", false);
         try
         {
+            // The package the dev channel would install now, checked to be this row's before anything is installed.
             var gizlet = await launcher.Store.GizletAsync(key.ToString());
-            if (gizlet.Channels?.Dev is { } dev && dev.Tag is { Length: > 0 } offered && offered != build.Tag)
+            var install = await launcher.Store.InstallAsync(gizlet, ReleaseChannel.Dev);
+            if (install.Tag != build.Tag || install.Package is null)
             {
                 _ = RefreshStateAsync(key);
                 return (S.NotNewestDev(build.Build), false);
             }
-            var app = await launcher.InstallFromStoreAsync(gizlet, ReleaseChannel.Dev);
+            launcher.AppUpdates.Remember(gizlet);
+            var app = await launcher.InstallFromStoreAsync(install.Package, new AppOrigin(install.Repo, install.RepositoryId, install.Tag),
+                gizlet.NameIn(S.Language), ReleaseChannel.Dev);
             if (app.Origin is { UpdateChannel: not ReleaseChannel.Dev }) await launcher.SetChannelAsync(app.Id, ReleaseChannel.Dev);
-            return (S.InstalledDev(app.Origin?.Tag is { Length: > 0 } tag ? tag : build.Tag), true);
+            return (S.InstalledDev(install.Tag), true);
         }
         catch (OperationCanceledException)
         {
