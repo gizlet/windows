@@ -78,7 +78,6 @@ sealed class SettingsPage : LauncherPage
             grid.Children.Add(Ui.Stack(2, Ui.Strong(S.SignedInAs(who)), Ui.Secondary(publishing.Host)));
             action = Ui.Button(S.SignOut, () => publishing.SignOut(), "\uF3B1");
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(action, "AccountSignOut");
-            if (publishing.Account is null) _ = publishing.OpenedAsync();
         }
         else
         {
@@ -121,6 +120,7 @@ sealed class SettingsPage : LauncherPage
         Launcher.Publishing.Changed -= OnAccountChanged;
         Launcher.Publishing.Changed += OnAccountChanged;
         ShowAccount();
+        _ = Launcher.Publishing.LoadAccountAsync();
         BuildProfiles();
         ShowSite();
         ShowDownloads();

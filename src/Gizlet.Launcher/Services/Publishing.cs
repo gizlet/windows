@@ -110,8 +110,9 @@ sealed class Publishing
             tokens.Write(got);
             token = got;
             Pending = null;
-            Account = await Client().MeAsync(cancel.Token);
-            App.Log($"Signed in to {launcher.Site.Host} as {Account.Handle}.");
+            Account = null;
+            App.Log($"Signed in to {launcher.Site.Host}.");
+            // Reads the account and its hosted gizlets; a failure there shows with Try again.
             _ = RefreshAsync();
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
@@ -142,6 +143,28 @@ sealed class Publishing
     }
 
     public void CancelSignIn() => signIn?.Cancel();
+
+    bool accountLoading;
+
+    /// <summary>Reads the signed-in account when it is not known yet, once at a time; quiet when it fails.</summary>
+    public async Task LoadAccountAsync()
+    {
+        if (token is null || Account is not null || accountLoading) return;
+        accountLoading = true;
+        try
+        {
+            Account = await Client().MeAsync();
+            Raise();
+        }
+        catch (PublishException e)
+        {
+            Expired(e);
+        }
+        finally
+        {
+            accountLoading = false;
+        }
+    }
 
     /// <summary>Forgets the token; an upload running stops.</summary>
     public void SignOut(string? why = null)
