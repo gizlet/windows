@@ -36,8 +36,13 @@ public static class AppChanges
     /// thread for every change, not only the first.
     /// </summary>
     /// <param name="starting">Called before each change, with its index, on the caller's context.</param>
-    public static async Task<IReadOnlyList<AppDone>> MakeAsync(CardClient client, IReadOnlyList<AppChange> changes, Action<int, AppChange>? starting = null,
-        IProgress<CardProgress>? progress = null, CancellationToken cancellationToken = default)
+    public static Task<IReadOnlyList<AppDone>> MakeAsync(CardClient client, IReadOnlyList<AppChange> changes, Action<int, AppChange>? starting = null,
+        IProgress<CardProgress>? progress = null, CancellationToken cancellationToken = default) =>
+        MakeAsync(client, changes, starting, progress, made: null, cancellationToken);
+
+    /// <param name="made">Told of each change as soon as it is made, whatever happens after.</param>
+    internal static async Task<IReadOnlyList<AppDone>> MakeAsync(CardClient client, IReadOnlyList<AppChange> changes, Action<int, AppChange>? starting,
+        IProgress<CardProgress>? progress, Action<AppDone>? made, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(changes);
@@ -53,12 +58,14 @@ public static class AppChanges
                 {
                     var installed = await client.InstallAsync(InstallRequest.For(install), progress, cancellationToken).ConfigureAwait(true);
                     done.Add(new AppDone(change, installed.Version, installed.Replaced));
+                    made?.Invoke(done[^1]);
                 }
                 else
                 {
                     // Not there any more is as good as uninstalled.
                     await client.UninstallAsync(change.Id, cancellationToken).ConfigureAwait(true);
                     done.Add(new AppDone(change, null, null));
+                    made?.Invoke(done[^1]);
                 }
             }
             catch (Exception e) when (e is CardToolException or OperationCanceledException)
@@ -68,6 +75,24 @@ public static class AppChanges
         }
         return done;
     }
+}
+
+/// <summary>
+/// How far a write got, kept by the page through a failure at any step so that what the write did not make
+/// stays pending (<see cref="CardEditor.AfterFailedWrite"/>): whether the inbox holds what the write put
+/// there, and each app change made, in order.
+/// </summary>
+public sealed class CardWriteState
+{
+    readonly List<AppDone> made = [];
+
+    /// <summary>The write's first <c>stage</c> finished, or it had none to run: the inbox holds its services, system and plan.</summary>
+    public bool InboxWritten { get; internal set; }
+
+    /// <summary>The app changes made, which stay made whatever fails after them.</summary>
+    public IReadOnlyList<AppDone> Made => made;
+
+    internal void Add(AppDone done) => made.Add(done);
 }
 
 /// <summary>A step of <see cref="CardWrite.RunAsync"/>, announced as it begins.</summary>
@@ -94,22 +119,25 @@ public enum CardWriteStep
 public static class CardWrite
 {
     /// <param name="starting">Called as each step begins, on the caller's context: the step and, for an app, its index.</param>
+    /// <param name="state">Kept up to date as the write goes, so a caller that catches a failure knows what was made.</param>
     /// <exception cref="AppsStoppedException">An app change failed or the write was stopped: what was made stays, and while
     /// the card still answers, its plan is written again keeping only the older desktop's app changes not made.</exception>
     public static async Task<IReadOnlyList<AppDone>> RunAsync(CardClient client, CardEditor edit, string from, Action<CardWriteStep, int>? starting = null,
-        IProgress<CardProgress>? progress = null, CancellationToken cancellationToken = default)
+        IProgress<CardProgress>? progress = null, CardWriteState? state = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(edit);
+        state ??= new CardWriteState();
         if (edit.InboxChanged)
         {
             starting?.Invoke(CardWriteStep.Inbox, 0);
             await client.StageAsync(edit.Stage(edit.WritingPlan(from, DateTimeOffset.UtcNow)), progress, cancellationToken).ConfigureAwait(true);
         }
+        state.InboxWritten = true;
         IReadOnlyList<AppDone> made;
         try
         {
-            made = await AppChanges.MakeAsync(client, edit.Apps, (i, _) => starting?.Invoke(CardWriteStep.App, i), progress, cancellationToken).ConfigureAwait(true);
+            made = await AppChanges.MakeAsync(client, edit.Apps, (i, _) => starting?.Invoke(CardWriteStep.App, i), progress, state.Add, cancellationToken).ConfigureAwait(true);
         }
         catch (AppsStoppedException stopped) when (stopped.Done.Any(d => edit.Waiting(d.Change.Id)) && !client.IsClosed)
         {

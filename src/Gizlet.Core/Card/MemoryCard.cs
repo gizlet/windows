@@ -57,6 +57,12 @@ public sealed class MemoryCard
     public string? BootProfile { get; set; }
     /// <summary>The apps installs starred, by profile, or under <c>device</c> on a card without one.</summary>
     public Dictionary<string, List<string>> Stars { get; } = new(StringComparer.Ordinal);
+    /// <summary>
+    /// The <c>stage</c> request of this number (1 for the first) fails once it has changed the inbox, as when
+    /// reading it back finds a file that differs; 0 for none.
+    /// </summary>
+    public int StageFailsAt { get; set; }
+    int stages;
     /// <summary>Installs of these IDs are refused with the code given, as gizlet-card refuses a package.</summary>
     public Dictionary<string, string> InstallFails { get; } = new(StringComparer.Ordinal);
 
@@ -244,6 +250,7 @@ public sealed class MemoryCard
     /// </summary>
     async Task<JsonNode> StageAsync(JsonObject body, Func<long, long, string, Task> progress)
     {
+        var number = ++stages;
         var files = body["files"]!.AsArray().OfType<JsonObject>().ToList();
         var dirs = body["dirs"]!.AsArray().OfType<JsonObject>().ToList();
         var plan = body["plan"] as JsonObject;
@@ -303,6 +310,7 @@ public sealed class MemoryCard
             InboxSha.Remove(name);
         }
         await progress(adding, adding, "plan.json").ConfigureAwait(false);
+        if (number == StageFailsAt) throw new CardToolException(CardToolException.Io, "reading the inbox back failed");
         return new JsonObject { ["written"] = adding, ["verified"] = true };
     }
 
