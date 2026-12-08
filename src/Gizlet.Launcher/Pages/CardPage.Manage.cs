@@ -433,7 +433,8 @@ sealed partial class CardPage
 
     static string Kind(string kind, string? category) => kind == "service" ? S.Service : category == "game" ? S.Game : S.App;
 
-    static string RepoName(string repo) => repo.StartsWith("github.com/", StringComparison.Ordinal) ? repo["github.com/".Length..] : repo;
+    /// <summary><c>owner/repo</c> for a GitHub gizlet; a hosted one's whole <c>gizlet.io/…</c> key.</summary>
+    static string RepoName(string repo) => RepoKey.TryParse(repo, out var key) ? key.Display : repo;
 
     StackPanel AppsSection()
     {
