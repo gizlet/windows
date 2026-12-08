@@ -279,6 +279,7 @@ sealed partial class CardPage
         var useOfficial = Official;
         var localPath = localImage;
         OpenCard? open = null;
+        var state = new CardWriteState();
         try
         {
             var chosen = shipFavorites ? ShipChoices().Where(c => c.Package is not null && shipped.Contains(c.Id)).Select(c => c.Package!).ToList() : [];
@@ -369,7 +370,7 @@ sealed partial class CardPage
             var space = edit.Space();
             if (!space.Fits) throw new CardToolException(CardToolException.NoSpace, "") { Needed = space.Missing + space.Free, Free = space.Free };
             // Starred in the profile the handheld makes at its first start (device/inbox-stars on a new card).
-            var made = await CardWrite.RunAsync(open.Client, edit, From, (step, i) => StepTo(2 + WriteStepAt(edit, step, i)), StepProgress(), CancellationToken.None);
+            var made = await CardWrite.RunAsync(open.Client, edit, From, (step, i) => StepTo(2 + WriteStepAt(edit, step, i)), StepProgress(), state, CancellationToken.None);
             var at = 2 + WriteSteps(edit).Count;
             StepTo(at);
             doneApps = made.Select(d => (d.Change.Id, AppLine(d))).ToList();
@@ -386,10 +387,10 @@ sealed partial class CardPage
             doneText = HandheldText(edit.InboxChanges);
             view = View.Done;
         }
-        catch (AppsStoppedException stopped) when (open is not null)
+        catch (Exception e) when (open is not null && (e is AppsStoppedException || state.Made.Count > 0))
         {
             // The image and the apps before it were written: the card is closed as checked, so it is not left half-written.
-            App.Log(new InvalidOperationException($"Installing the favorites on the new card stopped at {stopped.Failed.Id}.", stopped));
+            App.Log(new InvalidOperationException($"Installing the favorites on the new card stopped after {state.Made.Count}.", e));
             var written = open;
             open = null;
             if (!written.Client.IsClosed)
@@ -398,16 +399,16 @@ sealed partial class CardPage
                 {
                     await written.Session.CloseAsync();
                 }
-                catch (Exception e) when (e is CardToolException or OperationCanceledException)
+                catch (Exception closing) when (closing is CardToolException or OperationCanceledException)
                 {
-                    App.Log(e);
+                    App.Log(closing);
                 }
             }
             card = null;
             CloseOpen(written);
             doneApps = [];
             view = View.New;
-            Show(InfoBarSeverity.Error, S.AppsStopped(StepName(stopped.Failed), S.CardError(stopped.InnerException!), stopped.Done.Select(AppLine).ToList(), listed: false));
+            Show(InfoBarSeverity.Error, WriteFailed(e, state, listed: false, S.FlashFailed));
         }
         catch (Exception e)
         {

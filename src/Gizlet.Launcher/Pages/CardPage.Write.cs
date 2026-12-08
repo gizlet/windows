@@ -186,6 +186,20 @@ sealed partial class CardPage
         };
     }
 
+    /// <summary>
+    /// Why a write failed, for the page: with app changes made before the failure (or a stop among the apps),
+    /// the step it stopped at, why, and the apps made, which stay made; otherwise <paramref name="otherwise"/>.
+    /// </summary>
+    /// <param name="listed">The card is still open, with what was not made pending on it again.</param>
+    string WriteFailed(Exception e, CardWriteState state, bool listed, Func<string, string> otherwise)
+    {
+        var stopped = e as AppsStoppedException;
+        var why = S.CardError(stopped?.InnerException ?? e);
+        if (stopped is null && state.Made.Count == 0) return otherwise(why);
+        var at = stopped is not null ? StepName(stopped.Failed) : steps.Count > 0 ? steps[Math.Clamp(stepAt, 0, steps.Count - 1)] : "";
+        return S.AppsStopped(at, why, state.Made.Select(AppLine).ToList(), listed);
+    }
+
     /// <summary>What the done view says is left for the handheld: the services and the system update in its inbox, or that the card is ready.</summary>
     static string HandheldText(IReadOnlyList<PlanChange> inbox) => inbox.Count == 0 ? S.CardReady
         : S.ChangesWill(inbox.Count(c => c.Op == PlanChange.Uninstall), inbox.Count(c => c.Op == PlanChange.Install), inbox.Any(c => c.Op == PlanChange.System));
@@ -279,7 +293,8 @@ sealed partial class CardPage
         running = new CancellationTokenSource();
         var token = running.Token;
         Launcher.Flash.CardWriting = true;
-        IReadOnlyList<AppChange>? resume = null;
+        var state = new CardWriteState();
+        CardWriteState? failed = null;
         var at = 0;
         try
         {
@@ -298,7 +313,7 @@ sealed partial class CardPage
             // leave the plan only once they are made.
             var handheld = edit.InboxChanges;
             var first = at;
-            var made = await CardWrite.RunAsync(open.Client, edit, From, (step, i) => StepTo(first + WriteStepAt(edit, step, i)), StepProgress(), token);
+            var made = await CardWrite.RunAsync(open.Client, edit, From, (step, i) => StepTo(first + WriteStepAt(edit, step, i)), StepProgress(), state, token);
             at = first + WriteSteps(edit).Count;
             StepTo(at);
             // Said by name while the card's info is still here.
@@ -318,38 +333,32 @@ sealed partial class CardPage
             doneText = HandheldText(handheld);
             view = View.Done;
         }
-        catch (AppsStoppedException stopped)
+        catch (Exception e)
         {
-            // The inbox and the apps before it were written and stay; the rest is pending again while the card is open.
-            App.Log(new InvalidOperationException($"Writing the card's apps stopped at {stopped.Failed.Id}, after {stopped.Done.Count}.", stopped));
+            // At whatever step: what was made stays made and is said; while the card is open, it is read again
+            // with everything not made still pending (CardEditor.AfterFailedWrite).
+            App.Log(new InvalidOperationException(e is AppsStoppedException stopped
+                ? $"Writing the card's apps stopped at {stopped.Failed.Id}, after {stopped.Done.Count}."
+                : $"Writing the card's changes failed, after {state.Made.Count} app changes{(state.InboxWritten ? " and the inbox" : "")}.", e));
+            doneApps = [];
             view = View.Manage;
             var alive = !open.Client.IsClosed;
-            var cancelled = stopped.InnerException is OperationCanceledException or CardToolException { Code: CardToolException.Interrupted };
-            Show(cancelled ? InfoBarSeverity.Warning : InfoBarSeverity.Error,
-                S.AppsStopped(StepName(stopped.Failed), S.CardError(stopped.InnerException!), stopped.Done.Select(AppLine).ToList(), alive));
-            doneApps = [];
-            if (alive) resume = stopped.NotMade;
+            var why = e is AppsStoppedException { InnerException: { } inner } ? inner : e;
+            Show(why is OperationCanceledException or CardToolException { Code: CardToolException.Interrupted } ? InfoBarSeverity.Warning : InfoBarSeverity.Error,
+                WriteFailed(e, state, alive, S.ChangesNotWritten));
+            if (alive) failed = state;
             else
             {
                 card = null;
                 CloseOpen(open);
             }
         }
-        catch (Exception e)
-        {
-            App.Log(new InvalidOperationException("Writing the card's changes failed.", e));
-            doneApps = [];
-            view = View.Manage;
-            Show(e is OperationCanceledException or CardToolException { Code: CardToolException.Interrupted } ? InfoBarSeverity.Warning : InfoBarSeverity.Error, S.ChangesNotWritten(S.CardError(e)));
-            if (open.Client.IsClosed) card = null;
-            if (card is null) CloseOpen(open);
-        }
         finally
         {
             Launcher.Flash.CardWriting = false;
             running.Dispose();
             running = null;
-            if (view == View.Manage && card is not null) await ReloadAsync(resume);
+            if (view == View.Manage && card is not null) await ReloadAsync(failed is null ? null : (edit, failed));
             if (card is null && view == View.Manage) view = View.Pick;
             Build();
         }
@@ -422,6 +431,9 @@ sealed partial class CardPage
         running = new CancellationTokenSource();
         var token = running.Token;
         Launcher.Flash.CardWriting = true;
+        var state = new CardWriteState();
+        CardEditor? fresh = null;
+        var reload = false;
         try
         {
             BeginSteps(S.WritingCard(open.Disk.Name), [S.StepSystem, S.StepCheck, S.StepInbox, S.StepCheckAgain]);
@@ -433,7 +445,7 @@ sealed partial class CardPage
             }, CancellationToken.None);
             open.Disk = open.Disk with { Boot = open.Disk.Boot with { Features = features } };
             StepTo(1);
-            var fresh = open.Disk.Boot.Manageable && systemDir is not null ? CardEditor.For(await open.Client.InfoAsync(CancellationToken.None), open.Disk.Boot.Features) : null;
+            fresh = open.Disk.Boot.Manageable && systemDir is not null ? CardEditor.For(await open.Client.InfoAsync(CancellationToken.None), open.Disk.Boot.Features) : null;
             // A plan this version cannot read whole is left for the handheld.
             if (fresh is { Blocked: false })
             {
@@ -446,7 +458,7 @@ sealed partial class CardPage
                 steps.RemoveAt(2);
                 steps.InsertRange(2, written);
                 PaintSteps();
-                await CardWrite.RunAsync(open.Client, fresh, From, (step, i) => StepTo(2 + WriteStepAt(fresh, step, i)), StepProgress(), CancellationToken.None);
+                await CardWrite.RunAsync(open.Client, fresh, From, (step, i) => StepTo(2 + WriteStepAt(fresh, step, i)), StepProgress(), state, CancellationToken.None);
                 StepTo(2 + written.Count);
                 var closed = await open.Session.CloseAsync();
                 if (!closed.Ok) throw new CardToolException(CardToolException.FsErrors, string.Join("; ", closed.Problems));
@@ -458,8 +470,10 @@ sealed partial class CardPage
         catch (Exception e)
         {
             App.Log(new InvalidOperationException("Updating the card's system failed.", e));
-            Show(InfoBarSeverity.Error, S.CardUpdateFailed(S.CardError(e)));
-            if (open.Client.IsClosed)
+            var alive = !open.Client.IsClosed;
+            Show(InfoBarSeverity.Error, WriteFailed(e, state, alive, S.CardUpdateFailed));
+            if (alive) reload = true;
+            else
             {
                 card = null;
                 CloseOpen(open);
@@ -471,6 +485,8 @@ sealed partial class CardPage
             running.Dispose();
             running = null;
             view = card is null ? View.Pick : View.Manage;
+            // Its system may be written by now: read again, with what the inbox did not get still pending.
+            if (reload && card == open) await ReloadAsync(fresh is null ? null : (fresh, state));
             Build();
         }
     }

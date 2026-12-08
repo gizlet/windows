@@ -45,8 +45,8 @@ sealed partial class CardPage
         _ = CheckUpdatesAsync(open, info);
     }
 
-    /// <param name="resume">After a write that stopped at an app: the app changes not made, pending again on the card as it is now.</param>
-    async Task ReloadAsync(IReadOnlyList<AppChange>? resume = null)
+    /// <param name="failed">After a write that failed or was stopped: its changes and how far it got, so everything it did not make stays pending.</param>
+    async Task ReloadAsync((CardEditor Written, CardWriteState State)? failed = null)
     {
         if (card is not { } open) return;
         try
@@ -55,7 +55,7 @@ sealed partial class CardPage
             // Changes not written yet stay; the card's own pending ones come from it again otherwise.
             var keep = open.Session.Editor;
             var features = open.Disk.Boot.Features;
-            open.Session.Editor = resume is not null ? CardEditor.Resume(info, features, resume)
+            open.Session.Editor = failed is { } write ? CardEditor.AfterFailedWrite(write.Written, info, features, write.State)
                 : keep is not null && keep.Changed ? CardEditor.Rebase(keep, info, features)
                 : CardEditor.For(info, features);
             _ = CheckUpdatesAsync(open, info);

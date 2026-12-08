@@ -256,11 +256,14 @@ public class DirectInstallTests
         Assert.Equal([(Pending.Uninstall, "io.gizlet.hello"), (Pending.Install, "io.gizlet.live"), (Pending.Install, "io.gizlet.bud-office")], editor.Apps.Select(a => (a.Op, a.Id)));
         // Stopped as Bud Office begins: hello and Live are made.
         using var stop = new CancellationTokenSource();
+        var state = new CardWriteState();
         var stopped = await Assert.ThrowsAsync<AppsStoppedException>(() => CardWrite.RunAsync(fake.Client, editor, "test", (step, i) =>
         {
             if (step == CardWriteStep.App && i == 2) stop.Cancel();
-        }, cancellationToken: stop.Token));
+        }, state: state, cancellationToken: stop.Token));
         Assert.Equal(["io.gizlet.hello", "io.gizlet.live"], stopped.Done.Select(d => d.Change.Id));
+        Assert.Equal(stopped.Done, state.Made);
+        Assert.True(state.InboxWritten);
         Assert.Equal("io.gizlet.bud-office", stopped.Failed.Id);
         // The plan keeps only what was not made: Bud Office, beside the service; Live's package goes, Bud Office's stays.
         var plan = card.PlanRead!;
@@ -270,8 +273,9 @@ public class DirectInstallTests
         Assert.Contains(info.Packages, p => p.Id == "io.gizlet.live");
         Assert.DoesNotContain(info.Packages, p => p.Id is "io.gizlet.hello" or "io.gizlet.bud-office");
 
-        // Opened again: Bud Office still waits, and the next write makes it from the inbox.
-        var again = CardEditor.Resume(info, OlderSystem, stopped.NotMade);
+        // Read again as the page reads it: Bud Office still waits, and the next write makes it from the inbox.
+        var again = CardEditor.AfterFailedWrite(editor, info, OlderSystem, state);
+        Assert.Equal(stopped.NotMade.Select(c => (c.Op, c.Id)), again.Apps.Select(a => (a.Op, a.Id)));
         Assert.True(again.Waiting("io.gizlet.bud-office"));
         Assert.Equal(new ChangeSummary(0, 0, 0, false, 1, 0, 1), again.Summary);
         Assert.Equal(["io.gizlet.bud-office"], again.Apps.Select(a => a.Id));
@@ -314,6 +318,84 @@ public class DirectInstallTests
         await fake.Client.StageAsync(editor.Stage(editor.Plan("test", DateTimeOffset.UtcNow)), cancellationToken: Ct);
         Assert.Equal(["io.gizlet.share-1.0.3-aarch64-unknown-linux-gnu-lite.gzl"], fake.Card.Inbox.Keys);
         Assert.Contains(fake.Card.Packages, p => Nodes.Text(p.Manifest["id"]) == "io.gizlet.hello");
+    }
+
+    [Fact]
+    public async Task AFirstStageThatFailsAfterChangingTheInboxKeepsEveryChange()
+    {
+        using var temp = new TempDirectory();
+        var card = OlderPlan();
+        card.StageFailsAt = 1;
+        using var fake = new FakeCard(card);
+        var editor = CardEditor.For(await fake.Client.InfoAsync(Ct), NewerSystem);
+        // Chosen here: Overeaten updated and Emulation Center uninstalled on the card, a service from this PC, and
+        // the older desktop's uninstall of hello taken off; its install of Live is made with them.
+        editor.Install(Package(temp, "io.gizlet.overeaten", "1.5.0", repo: "github.com/gizlet/overeaten", repositoryId: 11));
+        editor.Uninstall("io.gizlet.emulation-center");
+        var vpn = Package(temp, "io.gizlet.vpn", "1.0.0", "service");
+        editor.Install(vpn);
+        editor.Undo("io.gizlet.hello");
+        Assert.True(editor.InboxChanged);
+        var chosen = editor.Apps.Select(a => (a.Op, a.Id)).ToList();
+        Assert.Equal([(Pending.Uninstall, "io.gizlet.emulation-center"), (Pending.Install, "io.gizlet.live"), (Pending.Update, "io.gizlet.overeaten")], chosen);
+
+        var state = new CardWriteState();
+        var error = await Assert.ThrowsAsync<CardToolException>(() => CardWrite.RunAsync(fake.Client, editor, "test", state: state, cancellationToken: Ct));
+        Assert.Equal(CardToolException.Io, error.Code);
+        Assert.False(state.InboxWritten);
+        Assert.Empty(state.Made);
+        // The stage had changed the inbox: a new plan, the service's package copied, hello's uninstall taken off. No app was made.
+        Assert.Equal(["io.gizlet.live", "io.gizlet.share", "io.gizlet.vpn"], card.PlanRead!.Changes.Select(c => c.Id));
+        Assert.Contains(vpn.Change.File!, card.Inbox.Keys);
+        Assert.DoesNotContain(Ops(card), op => op is "install" or "uninstall");
+
+        // Read again as the page reads it: every change chosen is still pending, as it was chosen.
+        var info = await fake.Client.InfoAsync(Ct);
+        var again = CardEditor.AfterFailedWrite(editor, info, NewerSystem, state);
+        Assert.Equal(chosen, again.Apps.Select(a => (a.Op, a.Id)));
+        Assert.Equal(vpn.Path, again.InstallOf("io.gizlet.vpn")!.Path);
+        Assert.Equal(Pending.None, again.PendingFor("io.gizlet.hello"));
+        Assert.True(again.OnCard("io.gizlet.share"));
+        Assert.True(again.Changed);
+
+        // Written again, it all goes through.
+        var done = await CardWrite.RunAsync(fake.Client, again, "test", cancellationToken: Ct);
+        Assert.Equal(chosen, done.Select(d => (d.Change.Op, d.Change.Id)));
+        Assert.Equal(["io.gizlet.share", "io.gizlet.vpn"], card.PlanRead!.Changes.Select(c => c.Id));
+        info = await fake.Client.InfoAsync(Ct);
+        Assert.Equal("1.5.0", info.Packages.Single(p => p.Id == "io.gizlet.overeaten").Version);
+        Assert.Contains(info.Packages, p => p.Id is "io.gizlet.live");
+        Assert.Contains(info.Packages, p => p.Id is "io.gizlet.hello");
+        Assert.DoesNotContain(info.Packages, p => p.Id is "io.gizlet.emulation-center");
+    }
+
+    [Fact]
+    public async Task ALastStageThatFailsLeavesWhatWasMadeMade()
+    {
+        // The older desktop's apps and an app from this PC are made; the stage that then drops the older ones from
+        // the plan fails, once it has written it.
+        using var temp = new TempDirectory();
+        var card = OlderPlan();
+        using var fake = new FakeCard(card);
+        var editor = CardEditor.For(await fake.Client.InfoAsync(Ct), NewerSystem);
+        editor.Install(Package(temp, "io.gizlet.bud-office", "1.2.0"));
+        Assert.False(editor.InboxChanged);
+        Assert.True(editor.DropsWaiting);
+        card.StageFailsAt = 1;
+        var state = new CardWriteState();
+        await Assert.ThrowsAsync<CardToolException>(() => CardWrite.RunAsync(fake.Client, editor, "test", state: state, cancellationToken: Ct));
+        Assert.True(state.InboxWritten);
+        Assert.Equal(["io.gizlet.hello", "io.gizlet.live", "io.gizlet.bud-office"], state.Made.Select(d => d.Change.Id));
+
+        // Read again as the page reads it: nothing made is pending again; the service still waits for the handheld.
+        var info = await fake.Client.InfoAsync(Ct);
+        var again = CardEditor.AfterFailedWrite(editor, info, NewerSystem, state);
+        Assert.Empty(again.Apps);
+        Assert.False(again.Changed);
+        Assert.True(again.IsInstalled("io.gizlet.bud-office"));
+        Assert.True(again.OnCard("io.gizlet.share"));
+        // The editor as written, rebased on the card, would list the apps made as updates still to make.
+        Assert.NotEmpty(CardEditor.Rebase(editor, info, NewerSystem).Apps);
     }
 
     [Fact]
@@ -653,6 +735,47 @@ public class DirectInstallTests
         // Freed by this PC before the handheld unpacks it: 60 + 70 - 50 = 80.
         service.Uninstall("io.gizlet.big");
         Assert.True(service.Space().Fits);
+    }
+
+    [Fact]
+    public void AnInboxAppsPackageIsFreedBeforeTheHandheldUnpacksItsServices()
+    {
+        // Codex's example: 150 MiB free, an app an older desktop left in the inbox (80 MiB, 100 MiB unpacked) and
+        // a service queued for the handheld that unpacks to 100 MiB. The app is installed first (50 MiB left), the
+        // stage after it deletes its package (130), then the handheld unpacks the service (30): it fits. Without
+        // that package freed it would be 50 MiB short, and Install now disabled.
+        const long MiB = 1 << 20;
+        var app = InboxChange("io.gizlet.live", "0.9.1", 80 * MiB);
+        var service = InboxChange("io.gizlet.share", "1.0.3", 10 * MiB, "service");
+        CardInfo Card(params PlanChange[] changes) => new()
+        {
+            FreeBytes = 150 * MiB,
+            Plan = new InboxPlan { Id = "20261205T081500Z-9c4e", Changes = changes },
+            Inbox = [new InboxEntry(app.File!, 80 * MiB, 100 * MiB), new InboxEntry(service.File!, 10 * MiB, 100 * MiB), new InboxEntry("plan.json", 500)],
+            BootProfile = "a1b2c3d4e5f6a7b8",
+        };
+        // Both on the card from an older desktop: nothing changed here, Install now.
+        var editor = CardEditor.For(Card(app, service), NewerSystem);
+        Assert.True(editor.Summary.OnlyWaiting);
+        Assert.False(editor.InboxChanged);
+        Assert.True(editor.DropsWaiting);
+        var space = editor.Space();
+        Assert.True(space.Fits, $"{space.Missing / MiB} MiB missing");
+        // 30 MiB is left at the lowest: a service needing 15 MiB more leaves 15, 1 MiB under the 16 MiB margin.
+        var tight = CardEditor.For(Card(app, service) with
+        {
+            Inbox = [new InboxEntry(app.File!, 80 * MiB, 100 * MiB), new InboxEntry(service.File!, 10 * MiB, 115 * MiB)],
+        }, NewerSystem);
+        Assert.Equal(CardEditor.Margin - 15 * MiB, tight.Space().Missing);
+
+        // The service queued on this PC instead, with the app waiting on the card: its package is copied first
+        // (140 left), the app installed (40), its package freed (120), the service unpacked (20).
+        var queued = CardEditor.For(Card(app), NewerSystem);
+        queued.Install(new InstallSource(service, @"C:\share.gzl", 100 * MiB, "File Share"));
+        Assert.True(queued.InboxChanged);
+        Assert.True(queued.DropsWaiting);
+        space = queued.Space();
+        Assert.True(space.Fits, $"{space.Missing / MiB} MiB missing");
     }
 
     [Fact]

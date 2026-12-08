@@ -118,6 +118,23 @@ public sealed class CardEditor
     }
 
     /// <summary>
+    /// After a write of <paramref name="written"/> that failed or was stopped at any step: the editor for
+    /// <paramref name="card"/>, read again, with every change the write did not make still pending, so nothing
+    /// chosen disappears and writing again goes on. Before its first <c>stage</c> finished nothing was made, and
+    /// that <c>stage</c> may have changed the inbox part-way, so every change is put back as it was chosen
+    /// (<see cref="Rebase"/>). After it, the inbox holds the write's services, system and plan, which the card
+    /// now shows, and the app changes not made are pending again (<see cref="Resume"/>); those made are not.
+    /// </summary>
+    public static CardEditor AfterFailedWrite(CardEditor written, CardInfo card, IReadOnlySet<string> features, CardWriteState state)
+    {
+        ArgumentNullException.ThrowIfNull(written);
+        ArgumentNullException.ThrowIfNull(state);
+        if (!state.InboxWritten) return Rebase(written, card, features);
+        var made = state.Made.Select(d => d.Change.Id).ToHashSet(StringComparer.Ordinal);
+        return Resume(card, features, written.Apps.Where(change => !made.Contains(change.Id)));
+    }
+
+    /// <summary>
     /// The changes of <paramref name="old"/> not written yet, on <paramref name="card"/> read again: what the
     /// card's plan has pending comes first, new installs included, so what was undone stays undone; then the
     /// changes made here. Routed as <see cref="For"/> routes them.
