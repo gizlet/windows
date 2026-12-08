@@ -53,6 +53,7 @@ sealed class Publishing
     readonly AccountTokenStore tokens;
     readonly PublishSettingsStore settingsStore;
     readonly ProjectScanner scanner = new();
+    readonly HostedSelection selection = new();
     PublishSettings settings;
     string? token;
     CancellationTokenSource? signIn;
@@ -111,6 +112,7 @@ sealed class Publishing
             token = got;
             Pending = null;
             Account = null;
+            selection.Reset();
             App.Log($"Signed in to {launcher.Site.Host}.");
             // Reads the account and its hosted gizlets; a failure there shows with Try again.
             _ = RefreshAsync();
@@ -182,8 +184,7 @@ sealed class Publishing
         token = null;
         Account = null;
         Gizlets = null;
-        Selected = null;
-        State = null;
+        selection.Reset();
         Scan = null;
         ScanMessage = null;
         LoadError = null;
@@ -204,8 +205,9 @@ sealed class Publishing
 
     /// <summary>The account's hosted gizlets; null until read.</summary>
     public IReadOnlyList<HostedSummary>? Gizlets { get; private set; }
-    public RepoKey? Selected { get; private set; }
-    public HostedState? State { get; private set; }
+    /// <summary>The hosted gizlet shown; answers about another, or from before signing in again, are dropped.</summary>
+    public RepoKey? Selected => selection.Key;
+    public HostedState? State => selection.State;
     public bool Loading { get; private set; }
     public string? LoadError { get; private set; }
 
@@ -223,12 +225,19 @@ sealed class Publishing
         if (token is null || Loading) return;
         Loading = true;
         Raise();
+        var session = selection.Session;
+        var stale = false;
         try
         {
             var client = Client();
-            Account ??= await client.MeAsync();
-            Gizlets = await client.ListAsync();
-            var keys = Gizlets.Select(g => g.Repo).ToList();
+            var account = Account ?? await client.MeAsync();
+            var gizlets = await client.ListAsync();
+            // Signed out, or in again, meanwhile: this answer is the old sign-in's.
+            stale = session != selection.Session;
+            if (stale) return;
+            Account = account;
+            Gizlets = gizlets;
+            var keys = gizlets.Select(g => g.Repo).ToList();
             var pick = Selected?.ToString() is { } shown && keys.Contains(shown) ? shown
                 : settings.Selected is { } remembered && keys.Contains(remembered) ? remembered
                 : keys.FirstOrDefault();
@@ -238,18 +247,27 @@ sealed class Publishing
                 Scan = null;
                 ScanMessage = null;
             }
-            Selected = key;
-            State = key is null ? null : await client.BuildsAsync(key);
+            selection.Select(key);
+            if (key is not null)
+            {
+                var ticket = selection.Ask(key);
+                selection.Apply(ticket, await client.BuildsAsync(key));
+            }
             LoadError = null;
         }
         catch (PublishException e)
         {
-            if (!Expired(e)) LoadError = S.PublishError(e, host: Host);
+            if (!Expired(e) && session == selection.Session) LoadError = S.PublishError(e, host: Host);
         }
         finally
         {
             Loading = false;
             Raise();
+        }
+        if (stale)
+        {
+            _ = RefreshAsync();
+            return;
         }
         if (Selected is not null && Scan is null && !Scanning && ScanMessage is null) _ = RescanAsync();
     }
@@ -257,8 +275,7 @@ sealed class Publishing
     public async Task SelectAsync(RepoKey key)
     {
         if (key == Selected) return;
-        Selected = key;
-        State = null;
+        selection.Select(key);
         Scan = null;
         ScanMessage = null;
         Notice = null;
@@ -273,15 +290,14 @@ sealed class Publishing
     {
         key ??= Selected;
         if (key is null || token is null) return;
+        var ticket = selection.Ask(key);
         try
         {
-            var state = await Client().BuildsAsync(key);
-            if (key == Selected) State = state;
-            LoadError = null;
+            if (selection.Apply(ticket, await Client().BuildsAsync(key))) LoadError = null;
         }
         catch (PublishException e)
         {
-            if (!Expired(e) && key == Selected) LoadError = S.PublishError(e, host: Host);
+            if (!Expired(e) && key == Selected && ticket.Session == selection.Session) LoadError = S.PublishError(e, host: Host);
         }
         Raise();
     }
@@ -385,8 +401,8 @@ sealed class Publishing
             App.Log(e);
             message = S.HostedNotWritten(key.ToString(), e.Message);
         }
-        Selected = key;
-        State = created;
+        selection.Select(key);
+        selection.Apply(selection.Ask(key), created);
         Scan = null;
         ScanMessage = null;
         Tab = "builds";
@@ -444,7 +460,7 @@ sealed class Publishing
         try
         {
             var result = await job.Uploader.RunAsync(scan, new Callback<UploadProgress>(progress => OnProgress(job, progress)), job.Cancellation.Token);
-            if (key == Selected) State = result.State;
+            selection.Apply(selection.Ask(key), result.State);
             var ready = result.Build.Status == HostedBuild.Ready;
             Notify(new PublishNotice(ready ? S.BuildReady(result.Build.Build, result.Build.Tag) : S.BuildFailedShort(result.Build.Build), !ready, key, ready));
         }
@@ -470,10 +486,13 @@ sealed class Publishing
 
     public void StopUpload() => Job?.Cancellation.Cancel();
 
-    /// <summary>Publishes a kept dev build as the next stable version, then waits for its checks.</summary>
-    public async Task PromoteAsync(HostedBuild build)
+    /// <summary>
+    /// Publishes a kept dev build of <paramref name="key"/> as the next stable version, then waits for
+    /// its checks. Only a build shown for that gizlet now is sent.
+    /// </summary>
+    public async Task PromoteAsync(RepoKey key, HostedBuild build)
     {
-        if (Job is not null || Selected is not { } key || State is not { } state) return;
+        if (Job is not null || !selection.Shows(key, build) || State is not { } state) return;
         var job = new PublishJob(PublishJobKind.Stable, key, state.Name) { Build = build.Build, Tag = "v" + build.BaseVersion };
         Job = job;
         JobMessage = null;
@@ -488,10 +507,9 @@ sealed class Publishing
             var (entry, after) = await HostedPolling.WaitAsync(client, key, s => s.Builds.FirstOrDefault(b => b.IsStable && b.Tag == release.Tag),
                 Task.Delay, TimeSpan.FromSeconds(3), TimeSpan.FromMinutes(30), s => OnUi(() =>
                 {
-                    if (key == Selected) State = s;
-                    Raise();
+                    if (selection.Apply(selection.Ask(key), s)) Raise();
                 }), job.Cancellation.Token);
-            if (key == Selected) State = after;
+            selection.Apply(selection.Ask(key), after);
             var ready = entry.Status == HostedBuild.Ready;
             Notify(new PublishNotice(ready ? S.StableLive(entry.Version, after.Version) : S.StableFailedShort(entry.Version), !ready, key, ready));
         }
@@ -518,7 +536,7 @@ sealed class Publishing
         try
         {
             var changed = await Client().SetVersionAsync(key, version);
-            if (key == Selected && State is not null) State = State with { Version = changed.Version, NextBuild = changed.NextBuild };
+            selection.Update(key, s => s with { Version = changed.Version, NextBuild = changed.NextBuild });
             Notice = new PublishNotice(S.VersionChanged(changed.Version), false, key, false);
             Raise();
             return null;
@@ -540,9 +558,9 @@ sealed class Publishing
     }
 
     /// <summary>Installs the newest dev build on this PC through the Store, on the dev channel.</summary>
-    public async Task<string> InstallDevAsync(HostedBuild build)
+    public async Task<string> InstallDevAsync(RepoKey key, HostedBuild build)
     {
-        if (Selected is not { } key) return "";
+        if (!selection.Shows(key, build)) return "";
         try
         {
             var gizlet = await launcher.Store.GizletAsync(key.ToString());
@@ -568,7 +586,7 @@ sealed class Publishing
     {
         if (Selected is not { } key) return;
         var bound = await Signed(() => Client().BindAsync(key, repo));
-        if (key == Selected && State is not null) State = State with { Github = bound };
+        selection.Update(key, s => s with { Github = bound });
         Raise();
     }
 
@@ -580,7 +598,7 @@ sealed class Publishing
             await Client().UnbindAsync(key);
             return true;
         });
-        if (key == Selected && State is not null) State = State with { Github = null };
+        selection.Update(key, s => s with { Github = null });
         Raise();
     }
 
@@ -599,8 +617,7 @@ sealed class Publishing
             Projects = s.Projects.Where(p => p.Key != key.ToString()).ToDictionary(StringComparer.Ordinal),
         });
         Gizlets = Gizlets?.Where(g => g.Repo != key.ToString()).ToList();
-        Selected = null;
-        State = null;
+        selection.Select(null);
         Scan = null;
         Tab = "builds";
         Notice = new PublishNotice(S.Deleted(key.ToString()), false, key, false);

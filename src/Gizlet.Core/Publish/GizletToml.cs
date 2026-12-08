@@ -58,7 +58,8 @@ public static partial class GizletToml
 
     /// <summary>
     /// <paramref name="toml"/> with <c>hosted = "&lt;key&gt;"</c> as a top-level key: an existing
-    /// top-level <c>hosted</c> line is replaced; otherwise the line goes after the last top-level
+    /// top-level <c>hosted</c> value is replaced whole, a multi-line string with every line of it;
+    /// otherwise the line goes after the last top-level
     /// line before the first table (blank lines and comments just above the table stay with it), or
     /// at the end when there is no table. The file's line endings are kept.
     /// </summary>
@@ -77,12 +78,17 @@ public static partial class GizletToml
         {
             if (kinds[i] == LineKind.KeyValue && HostedKey().IsMatch(lines[i].Text))
             {
-                // Its value is a one-line string; a comment after it stays.
-                var comment = TrailingComment(lines[i].Text);
+                // The value's own lines: a multi-line string goes on until its closing quotes.
+                var end = i + 1;
+                while (end < kinds.Count && kinds[end] == LineKind.Continuation) end++;
                 var indent = lines[i].Text[..(lines[i].Text.Length - lines[i].Text.TrimStart().Length)];
+                // A comment after a one-line value stays.
+                var comment = end == i + 1 ? TrailingComment(lines[i].Text) : null;
                 var replaced = indent + line + (comment is null ? "" : " " + comment);
-                if (replaced == lines[i].Text) return toml;
-                lines[i] = lines[i] with { Text = replaced };
+                if (end == i + 1 && replaced == lines[i].Text) return toml;
+                var ending = lines[end - 1].Ending;
+                lines.RemoveRange(i, end - i);
+                lines.Insert(i, new TomlLine(replaced, ending));
                 return Join(lines);
             }
         }

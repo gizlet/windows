@@ -512,7 +512,7 @@ sealed class PublishPage : LauncherPage
         if (publishing.Job is { Checking: true } job && job.Key == publishing.Selected && (job.Kind == PublishJobKind.Stable) != dev
             && job.Tag is { } jobTag && !builds.Any(b => b.Tag == jobTag))
         {
-            stack.Children.Add(Row(new HostedBuild
+            stack.Children.Add(Row(RepoKey.Parse(state.Repo), new HostedBuild
             {
                 Build = job.Build ?? 0,
                 Tag = jobTag,
@@ -523,12 +523,14 @@ sealed class PublishPage : LauncherPage
                 Source = dev ? new BuildSource { Kind = "windows" } : null,
             }, latest));
         }
-        foreach (var build in builds) stack.Children.Add(Row(build, latest));
+        var key = RepoKey.Parse(state.Repo);
+        foreach (var build in builds) stack.Children.Add(Row(key, build, latest));
         if (stack.Children.Count == 1) stack.Children.Add(Ui.Secondary(dev ? S.NoDevBuilds : S.NoStable, "BodyTextBlockStyle"));
         return stack;
     }
 
-    Border Row(HostedBuild build, HostedBuild? latest)
+    /// <param name="key">The gizlet the build was shown for: what its buttons act on.</param>
+    Border Row(RepoKey key, HostedBuild build, HostedBuild? latest)
     {
         var grid = new Grid { ColumnSpacing = 16 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
@@ -569,7 +571,7 @@ sealed class PublishPage : LauncherPage
         {
             if (build.Promotable)
             {
-                var promote = Ui.Button(S.PublishStable(build.BaseVersion), () => _ = PromoteAsync(build, latest), accent: true);
+                var promote = Ui.Button(S.PublishStable(build.BaseVersion), () => _ = PromoteAsync(key, build, latest), accent: true);
                 promote.IsEnabled = publishing.Job is not { Kind: PublishJobKind.Stable };
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(promote, $"PublishStable:{build.Build}");
                 actions.Children.Add(promote);
@@ -580,7 +582,7 @@ sealed class PublishPage : LauncherPage
                 install = Ui.Button(S.InstallHere, async () =>
                 {
                     install!.IsEnabled = false;
-                    var said = await publishing.InstallDevAsync(build);
+                    var said = await publishing.InstallDevAsync(key, build);
                     install.IsEnabled = true;
                     if (said.Length > 0) Say(said, said == S.InstalledDev(build.Tag) ? InfoBarSeverity.Success : InfoBarSeverity.Error);
                 }, "\uE896");
@@ -602,13 +604,13 @@ sealed class PublishPage : LauncherPage
         _ => platform,
     };
 
-    async Task PromoteAsync(HostedBuild build, HostedBuild? latest)
+    async Task PromoteAsync(RepoKey key, HostedBuild build, HostedBuild? latest)
     {
         var next = HostedVersion.TryParse(build.BaseVersion, out var version) ? version.NextPatch.ToString() : "";
         var text = S.PromoteBody(build.Build, build.Tag, build.BaseVersion, next);
         if (latest is not null && latest.Build != build.Build) text += "\n\n" + S.PromoteSpare(latest.Build);
         if (!await Ui.ConfirmAsync(XamlRoot, S.PublishStable(build.BaseVersion), text, S.PublishStable(build.BaseVersion))) return;
-        await publishing.PromoteAsync(build);
+        await publishing.PromoteAsync(key, build);
     }
 
     async Task NewVersionAsync(HostedState state)
