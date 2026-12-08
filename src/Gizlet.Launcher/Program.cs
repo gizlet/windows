@@ -48,6 +48,9 @@ static class Program
             if (!File.Exists(Path.Combine(AppContext.BaseDirectory, Services.FlashSession.HelperName))) return 3;
             if (!File.Exists(Path.Combine(AppContext.BaseDirectory, Core.Card.CardTool.FileName))) return 4;
             _ = new Core.Card.HandheldCache(layout).List();
+            // The publish console's settings and its DPAPI-protected sign-in.
+            _ = new Core.Publish.PublishSettingsStore(layout.PublishSettings).Read();
+            _ = new Core.Publish.AccountTokenStore(layout.AccountToken, new Gizlet.Windows.Dpapi()).Read();
             return 0;
         }
         catch (Exception e)

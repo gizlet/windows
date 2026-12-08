@@ -728,6 +728,357 @@ static class S
     public static string DeleteCannotUndo => T("This cannot be undone.", "删除后无法恢复。", "この操作は取り消せません。", "刪除後無法恢復。");
     public static string FilesReadOnly => T("Files can be viewed but not changed on this card.", "这张卡上的文件只能查看，不能修改。", "このカードのファイルは表示のみで、変更できません。", "這張卡上的檔案只能查看，不能修改。");
 
+    // Publish: the publish console for hosted gizlets (gizlet.io/<owner>/<slug>), and the gizlet.io account.
+    public static string Publish => T("Publish", "发布", "公開", "發佈");
+    public static string GizletAccount => T("gizlet.io account", "gizlet.io 账号", "gizlet.io アカウント", "gizlet.io 帳號");
+    public static string SignInGizlet => T("Sign in to gizlet.io", "登录 gizlet.io", "gizlet.io にサインイン", "登入 gizlet.io");
+    public static string SignOut => T("Sign out", "退出", "サインアウト", "登出");
+    public static string NotSignedIn => T("Not signed in", "未登录", "未サインイン", "未登入");
+    public static string SignedInAs(string name) => T($"Signed in as {name}", $"已登录 {name}", $"{name} としてサインイン中", $"已登入 {name}");
+    public static string AccountHelp => T("Sign in to upload your own gizlets from the Publish page. You sign in in the browser; the Launcher never sees your password.",
+        "登录后可以在「发布」页上传你自己的 gizlet。登录在浏览器里完成，启动器不会看到你的密码。",
+        "サインインすると、「公開」ページから自分の gizlet をアップロードできます。サインインはブラウザーで行い、ランチャーがパスワードを見ることはありません。",
+        "登入後可以在「發佈」頁上傳你自己的 gizlet。登入在瀏覽器裡完成，啟動器不會看到你的密碼。");
+    public static string SignInTitle => T("Sign in to gizlet.io to publish", "登录 gizlet.io 后才能发布", "公開するには gizlet.io にサインインしてください", "登入 gizlet.io 後才能發佈");
+    public static string SignInBody => T("The publish console uploads builds with your Gizlet account. You sign in in the browser; the Launcher never sees your password.",
+        "发布台用你的 Gizlet 账号上传 build。登录在浏览器里完成，启动器不会看到你的密码。",
+        "公開コンソールは Gizlet アカウントでビルドをアップロードします。サインインはブラウザーで行い、ランチャーがパスワードを見ることはありません。",
+        "發佈台用你的 Gizlet 帳號上傳 build。登入在瀏覽器裡完成，啟動器不會看到你的密碼。");
+    public static string ConfirmCodeTitle => T("Confirm this code in the browser", "在浏览器里确认这个代码", "ブラウザーでこのコードを確認してください", "在瀏覽器裡確認這個代碼");
+    public static string ConfirmCodeBody(string page) => T($"The browser opened {page}. If the code matches, choose Allow.", $"浏览器已经打开 {page}。代码一致就点「允许」。",
+        $"ブラウザーで {page} を開きました。コードが一致したら「許可」を選んでください。", $"瀏覽器已經開啟 {page}。代碼一致就點「允許」。");
+    public static string WaitingForConfirm => T("Waiting for confirmation…", "等待确认…", "確認を待っています…", "等待確認…");
+    public static string OpenBrowserAgain => T("Open the browser again", "重新打开浏览器", "ブラウザーをもう一度開く", "重新開啟瀏覽器");
+    public static string SignedIn(string name) => T($"Signed in as {name}.", $"已登录 {name}。", $"{name} としてサインインしました。", $"已登入 {name}。");
+    public static string SignInDenied => T("The sign-in was refused in the browser.", "登录在浏览器里被拒绝了。", "ブラウザーでサインインが拒否されました。", "登入在瀏覽器裡被拒絕了。");
+    public static string SignInCodeExpired => T("The code expired before it was confirmed. Sign in again.", "代码在确认前过期了，请重新登录。", "確認される前にコードの有効期限が切れました。もう一度サインインしてください。", "代碼在確認前過期了，請重新登入。");
+    public static string SessionExpired => T("Your gizlet.io sign-in is no longer valid. Sign in again.", "gizlet.io 的登录已失效，请重新登录。", "gizlet.io のサインインが無効になりました。もう一度サインインしてください。", "gizlet.io 的登入已失效，請重新登入。");
+    public static string TokenNotSaved(string why) => T($"The sign-in could not be kept on this PC: {why}", $"无法在这台电脑上保存登录：{why}", $"この PC にサインインを保存できませんでした：{why}", $"無法在這台電腦上保存登入：{why}");
+
+    public static string NoHostedTitle => T("No hosted gizlets yet", "还没有托管 gizlet", "ホスト型 gizlet はまだありません", "還沒有託管 gizlet");
+    public static string NoHostedBody => T("A hosted gizlet needs no GitHub repository: package it on this PC and upload it from here. You can bind a GitHub repository later.",
+        "托管 gizlet 不需要 GitHub 仓库：在这台电脑上打包，从这里上传。以后也可以绑定一个 GitHub 仓库。",
+        "ホスト型 gizlet には GitHub リポジトリは要りません。この PC でパッケージを作り、ここからアップロードします。あとから GitHub リポジトリを紐付けることもできます。",
+        "託管 gizlet 不需要 GitHub 倉庫：在這台電腦上打包，從這裡上傳。以後也可以綁定一個 GitHub 倉庫。");
+    public static string GithubGizletsElsewhere => T("Gizlets published with GitHub Actions keep publishing from GitHub and are not managed here.",
+        "用 GitHub Actions 发布的 gizlet 继续由 GitHub 发布，不在这里管理。",
+        "GitHub Actions で公開している gizlet は引き続き GitHub から公開され、ここでは管理しません。",
+        "用 GitHub Actions 發佈的 gizlet 繼續由 GitHub 發佈，不在這裡管理。");
+    public static string NewGizlet => T("New gizlet", "新建 gizlet", "新しい gizlet", "新增 gizlet");
+    public static string NewGizletMenu => T("+ New gizlet", "＋ 新建 gizlet", "＋ 新しい gizlet", "＋ 新增 gizlet");
+    public static string ChooseGizlet => T("Choose a hosted gizlet", "选择托管 gizlet", "ホスト型 gizlet を選択", "選擇託管 gizlet");
+    public static string VisibilityNoBuild => T("No installable build yet", "还没有可安装的 build", "インストールできるビルドはまだありません", "還沒有可安裝的 build");
+    public static string VisibilityAwaiting => T("Published, awaiting editorial listing", "已发布，等待编辑上架", "公開済み・編集部の掲載待ち", "已發佈，等待編輯上架");
+    public static string VisibilityPublished => T("Published", "已发布", "公開済み", "已發佈");
+    public static string VisibilityListed => T("Listed in the Store", "已上架", "ストアに掲載中", "已上架");
+    public static string OpenPage => T("Open page", "打开页面", "ページを開く", "開啟頁面");
+    public static string CopyShortLink => T("Copy short link", "复制短链", "短縮リンクをコピー", "複製短鏈");
+    public static string CopyInstallLink => T("Copy install link", "复制安装链接", "インストールリンクをコピー", "複製安裝連結");
+    public static string Copied => T("Copied.", "已复制。", "コピーしました。", "已複製。");
+    public static string Copy => T("Copy", "复制", "コピー", "複製");
+    public static string TabBuilds => T("Build", "Build", "ビルド", "Build");
+    public static string TabGithub => T("GitHub repository", "GitHub 仓库", "GitHub リポジトリ", "GitHub 倉庫");
+
+    // Publish: the Build tab.
+    public static string NextStable(string version) => T($"Next stable {version}", $"下一正式版 {version}", $"次の安定版 {version}", $"下一正式版 {version}");
+    public static string NextBuild(int build) => T($"Next build #{build}", $"下一个 build #{build}", $"次のビルド #{build}", $"下一個 build #{build}");
+    public static string NewVersionButton => T("New version…", "新版本…", "新しいバージョン…", "新版本…");
+    public static string ProjectFolder(string folder) => T($"Project folder {folder}", $"项目文件夹 {folder}", $"プロジェクトフォルダー {folder}", $"專案資料夾 {folder}");
+    public static string Rescan => T("Scan again", "重新扫描", "再スキャン", "重新掃描");
+    public static string ChangeFolder => T("Change folder…", "换文件夹…", "フォルダーを変更…", "換資料夾…");
+    public static string ChooseProjectFolder => T("Choose project folder…", "选择项目文件夹…", "プロジェクトフォルダーを選択…", "選擇專案資料夾…");
+    public static string ChooseFolderHelp => T("Choose this gizlet's project folder on this PC, the one with its gizlet.toml. The publish console remembers it and scans it each time it opens.",
+        "选择这个 gizlet 在这台电脑上的项目文件夹，也就是 gizlet.toml 所在的文件夹。发布台会记住它，每次打开时自动扫描。",
+        "この gizlet の、この PC 上のプロジェクトフォルダー（gizlet.toml のあるフォルダー）を選んでください。公開コンソールはそれを覚えて、開くたびにスキャンします。",
+        "選擇這個 gizlet 在這台電腦上的專案資料夾，也就是 gizlet.toml 所在的資料夾。發佈台會記住它，每次開啟時自動掃描。");
+    public static string Scanning => T("Scanning…", "正在扫描…", "スキャン中…", "正在掃描…");
+    public static string Platform(string platform) => platform switch
+    {
+        "gizlet-os" => T("Gizlet OS", "质子 OS", "Gizlet OS", "質子 OS"),
+        "windows" => "Windows",
+        "macos" => "macOS",
+        "web" => T("Web", "网页", "Web", "網頁"),
+        _ => platform,
+    };
+    public static string PackageNotFound => T("Not found", "没找到", "見つかりません", "沒找到");
+    public static string UploadWhat(int packages, int files, string size) => T(
+        $"{packages} {(packages == 1 ? "package" : "packages")} and {files} store {(files == 1 ? "file" : "files")}, {size}; only what gizlet.io does not have yet is sent",
+        $"{packages} 个包和 {files} 个商店文件，共 {size}；只传服务器上还没有的",
+        $"パッケージ {packages} 個とストア用ファイル {files} 個、合計 {size}。サーバーにまだないものだけを送信します",
+        $"{packages} 個包和 {files} 個商店檔案，共 {size}；只傳伺服器上還沒有的");
+    public static string UploadAs(int build, string version) => T($"Upload as build #{build} (v{version}-dev.{build})", $"上传为 build #{build}（v{version}-dev.{build}）",
+        $"ビルド #{build} としてアップロード（v{version}-dev.{build}）", $"上傳為 build #{build}（v{version}-dev.{build}）");
+    public static string UploadingBuild(int? build, string sent, string total) => build is { } n
+        ? T($"Uploading build #{n}: {sent} / {total}", $"上传 build #{n}：{sent} / {total}", $"ビルド #{n} をアップロード中：{sent} / {total}", $"上傳 build #{n}：{sent} / {total}")
+        : T("Opening a build…", "正在开始一个 build…", "ビルドを準備中…", "正在開始一個 build…");
+    public static string SubmittingBuild(int build) => T($"Submitting build #{build}…", $"正在提交 build #{build}…", $"ビルド #{build} を送信中…", $"正在提交 build #{build}…");
+    public static string KeepsUploading => T("Closing the window does not stop the upload.", "关掉窗口也会继续上传。", "ウィンドウを閉じてもアップロードは続きます。", "關掉視窗也會繼續上傳。");
+    public static string UploadInterrupted => T("The upload was interrupted; what was sent is kept for 24 hours. It goes on by itself when the network is back.",
+        "上传中断了，已传的部分保留 24 小时。网络恢复后自动继续。",
+        "アップロードが中断されました。送信済みの部分は 24 時間保持されます。ネットワークが戻ると自動的に再開します。",
+        "上傳中斷了，已傳的部分保留 24 小時。網路恢復後自動繼續。");
+    public static string ContinueUpload => T("Continue upload", "继续上传", "アップロードを再開", "繼續上傳");
+    public static string StopUpload => T("Stop upload", "停止上传", "アップロードを中止", "停止上傳");
+    public static string SameAsBuild(int build) => T($"Same as build #{build}. Package again, then choose Scan again: only what changed is uploaded.",
+        $"和 build #{build} 相同。重新打包后点「重新扫描」，只上传有变化的文件。",
+        $"ビルド #{build} と同じです。パッケージを作り直してから「再スキャン」を選ぶと、変わったファイルだけがアップロードされます。",
+        $"和 build #{build} 相同。重新打包後點「重新掃描」，只上傳有變化的檔案。");
+    public static string SameAsFailedBuild(int build) => T($"Build #{build} did not pass its checks. Fix it, package again, then choose Scan again.",
+        $"build #{build} 没通过检查。修好后重新打包，再点「重新扫描」。",
+        $"ビルド #{build} はチェックに通りませんでした。直してパッケージを作り直し、「再スキャン」を選んでください。",
+        $"build #{build} 沒通過檢查。修好後重新打包，再點「重新掃描」。");
+    public static string MissingPackage(string platform) => T($"gizlet.toml lists a {platform} package, but the folder has none. Package it, then choose Scan again.",
+        $"gizlet.toml 列了 {platform} 包，文件夹里没找到。打包后点「重新扫描」。",
+        $"gizlet.toml に {platform} のパッケージがありますが、フォルダーに見つかりません。パッケージを作ってから「再スキャン」を選んでください。",
+        $"gizlet.toml 列了 {platform} 包，資料夾裡沒找到。打包後點「重新掃描」。");
+    public static string MissingStoreFile(string path) => T($"gizlet.toml names {path}, but the folder does not have it.", $"gizlet.toml 引用了 {path}，文件夹里没有。",
+        $"gizlet.toml が参照する {path} がフォルダーにありません。", $"gizlet.toml 引用了 {path}，資料夾裡沒有。");
+    public static string IdMismatch(string tomlId, string name, string id) => T($"This folder's gizlet.toml is {tomlId}, not {name}'s {id}.", $"这个文件夹的 gizlet.toml 是 {tomlId}，不是 {name} 的 {id}。",
+        $"このフォルダーの gizlet.toml は {tomlId} で、{name} の {id} ではありません。", $"這個資料夾的 gizlet.toml 是 {tomlId}，不是 {name} 的 {id}。");
+    public static string NoToml(string folder) => T($"{folder} has no gizlet.toml.", $"{folder} 里没有 gizlet.toml。", $"{folder} に gizlet.toml がありません。", $"{folder} 裡沒有 gizlet.toml。");
+    public static string BadToml(string? message) => T($"gizlet.toml is not valid: {message}", $"gizlet.toml 无效：{message}", $"gizlet.toml が無効です：{message}", $"gizlet.toml 無效：{message}");
+
+    public static string DevBuilds => T("Dev builds", "开发版", "開発版", "開發版");
+    public static string DevBuildsHelp => T("The newest 2 are kept: the newest for the dev channel, the one before as a spare", "保留最新 2 个：最新的给 dev 通道，上一个备用",
+        "最新の 2 つを保持します。最新のものは dev チャンネル用、その前のものは予備です", "保留最新 2 個：最新的給 dev 通道，上一個備用");
+    public static string StableReleases => T("Stable releases", "正式版", "安定版", "正式版");
+    public static string StableHelp => T("The newest 2 are kept", "保留最新 2 个", "最新の 2 つを保持します", "保留最新 2 個");
+    public static string NoDevBuilds => T("Your first build shows up here once it is uploaded.", "上传第一个 build 后显示在这里。", "最初のビルドをアップロードするとここに表示されます。", "上傳第一個 build 後顯示在這裡。");
+    public static string NoStable => T("No stable release yet. Choose Publish stable on a dev build's row.", "还没有正式版。在开发版那一行点「发布正式版」。",
+        "安定版はまだありません。開発版の行で「安定版を公開」を選んでください。", "還沒有正式版。在開發版那一行點「發佈正式版」。");
+    public static string Role(string role) => role switch
+    {
+        "latest" => T("Newest dev build", "最新开发版", "最新の開発版", "最新開發版"),
+        "spare" => T("Spare", "备用", "予備", "備用"),
+        "stable" => T("Current stable", "当前正式版", "現在の安定版", "目前正式版"),
+        "previous_stable" => T("Previous stable", "上一个正式版", "以前の安定版", "上一個正式版"),
+        "failed" => T("Failed its checks", "没通过检查", "チェック不合格", "沒通過檢查"),
+        "uploading" => T("Uploading", "上传中", "アップロード中", "上傳中"),
+        _ => T("Checking", "检查中", "チェック中", "檢查中"),
+    };
+    public static string PublishStable(string version) => T($"Publish stable {version}", $"发布正式版 {version}", $"安定版 {version} を公開", $"發佈正式版 {version}");
+    public static string InstallHere => T("Install on this PC", "在这台电脑上安装", "この PC にインストール", "在這台電腦上安裝");
+    public static string InstalledDev(string tag) => T($"{tag} is installed on this PC from the dev channel.", $"已按 dev 通道在这台电脑上安装 {tag}。",
+        $"{tag} を dev チャンネルでこの PC にインストールしました。", $"已按 dev 通道在這台電腦上安裝 {tag}。");
+    public static string GotIt => T("Got it", "知道了", "OK", "知道了");
+    public static string BuildFailed(int build, string? error) => T(
+        $"Build #{build} did not pass its checks: {error ?? "see its page"}. Fix it, package again and upload; build number #{build} is not used again.",
+        $"build #{build} 没通过检查：{error ?? "详见页面"}。修好后重新打包再上传；build 号 #{build} 不会再用。",
+        $"ビルド #{build} はチェックに通りませんでした：{error ?? "ページを参照"}。直してパッケージを作り直し、もう一度アップロードしてください。ビルド番号 #{build} は再利用されません。",
+        $"build #{build} 沒通過檢查：{error ?? "詳見頁面"}。修好後重新打包再上傳；build 號 #{build} 不會再用。");
+    public static string StableFailed(string version) => T($"Stable {version} did not pass its checks; the next stable is still {version}. You can publish another dev build.",
+        $"正式版 {version} 没通过检查，下一正式版还是 {version}。可以换一个开发版再发。",
+        $"安定版 {version} はチェックに通りませんでした。次の安定版は {version} のままです。別の開発版を公開できます。",
+        $"正式版 {version} 沒通過檢查，下一正式版還是 {version}。可以換一個開發版再發。");
+    public static string PublishedFrom(int build) => T($"Published from build #{build}", $"由 build #{build} 发布", $"ビルド #{build} から公開", $"由 build #{build} 發佈");
+    public static string BuildSource(string kind) => kind switch
+    {
+        "web" => T("Web", "网页", "Web", "網頁"),
+        "macos" => T("macOS Launcher", "macOS 启动器", "macOS ランチャー", "macOS 啟動器"),
+        "windows" => T("Windows Launcher", "Windows 启动器", "Windows ランチャー", "Windows 啟動器"),
+        "script" => T("Script", "脚本", "スクリプト", "腳本"),
+        "api-key" => T("API key", "API key", "API キー", "API key"),
+        "github-actions" => "GitHub Actions",
+        _ => kind,
+    };
+
+    public static string PromoteBody(int build, string tag, string version, string next) => T(
+        $"Build #{build} ({tag}) is published as stable {version}, as it is:\n• Handhelds, Macs and PCs on the stable channel get this version.\n• Only the version in the packages changes; every other byte is build #{build}'s.\n• Once it is live, the next stable becomes {next}.",
+        $"把 build #{build}（{tag}）原样发布为正式版 {version}：\n• stable 通道的掌机、Mac、Windows 会收到这个版本。\n• 包里只改版本号，其他字节和 build #{build} 一样。\n• 上线后下一正式版变成 {next}。",
+        $"ビルド #{build}（{tag}）をそのまま安定版 {version} として公開します：\n• stable チャンネルの携帯ゲーム機、Mac、Windows にこのバージョンが届きます。\n• パッケージで変わるのはバージョン番号だけで、ほかのバイトはビルド #{build} と同じです。\n• 公開されると、次の安定版は {next} になります。",
+        $"把 build #{build}（{tag}）原樣發佈為正式版 {version}：\n• stable 通道的掌機、Mac、Windows 會收到這個版本。\n• 包裡只改版本號，其他位元組和 build #{build} 一樣。\n• 上線後下一正式版變成 {next}。");
+    public static string PromoteSpare(int latest) => T($"This is the spare build. The newest, build #{latest}, is not affected and stays a dev build.",
+        $"这是备用的 build。最新的 build #{latest} 不受影响，继续留在开发版里。",
+        $"これは予備のビルドです。最新のビルド #{latest} には影響せず、開発版のまま残ります。",
+        $"這是備用的 build。最新的 build #{latest} 不受影響，繼續留在開發版裡。");
+
+    public static string NewVersionTitle => T("New version", "新版本", "新しいバージョン", "新版本");
+    public static string NewVersionBody(string version) => T($"The next stable is {version}; it goes up by a patch after each stable release. To move to a new minor or major version, change it here.",
+        $"现在的下一正式版是 {version}，每次发布正式版后会自动 +1 patch。要跳到新的 minor 或 major，在这里改。",
+        $"現在の次の安定版は {version} です。安定版を公開するたびに patch が 1 つ上がります。新しい minor や major に進むときはここで変更します。",
+        $"現在的下一正式版是 {version}，每次發佈正式版後會自動 +1 patch。要跳到新的 minor 或 major，在這裡改。");
+    public static string VersionMinor(string version) => T($"{version}  New features (minor)", $"{version}  新功能（minor）", $"{version}  新機能（minor）", $"{version}  新功能（minor）");
+    public static string VersionMajor(string version) => T($"{version}  Major version (major)", $"{version}  大版本（major）", $"{version}  メジャーバージョン（major）", $"{version}  大版本（major）");
+    public static string VersionCustom => T("Your own", "自己填", "自分で入力", "自己填");
+    public static string VersionFormat => T("Enter X.Y.Z, such as 0.4.0.", "填 X.Y.Z，比如 0.4.0。", "X.Y.Z の形で入力してください（例：0.4.0）。", "填 X.Y.Z，比如 0.4.0。");
+    public static string VersionMustBeHigher(string version) => T($"It must be higher than {version}.", $"要比现在的 {version} 高。", $"現在の {version} より大きくしてください。", $"要比現在的 {version} 高。");
+    public static string VersionNextBuild(string version, int build) => T($"The next build is v{version}-dev.{build}. Builds already made do not change.",
+        $"下一个 build 是 v{version}-dev.{build}。已有的 build 不变。", $"次のビルドは v{version}-dev.{build} です。既存のビルドは変わりません。", $"下一個 build 是 v{version}-dev.{build}。已有的 build 不變。");
+    public static string ChangeVersionTo(string version) => T($"Change to {version}", $"改为 {version}", $"{version} に変更", $"改為 {version}");
+    public static string ChangeVersion => T("Change version", "改版本", "バージョンを変更", "改版本");
+    public static string VersionChanged(string version) => T($"The next stable is now {version}.", $"下一正式版改成 {version}。", $"次の安定版を {version} に変更しました。", $"下一正式版改成 {version}。");
+
+    public static string BuildReady(int build, string tag) => T($"Build #{build} is ready: {tag}.", $"build #{build} 已就绪：{tag}。", $"ビルド #{build} の準備ができました：{tag}。", $"build #{build} 已就緒：{tag}。");
+    public static string BuildFailedShort(int build) => T($"Build #{build} did not pass its checks.", $"build #{build} 没通过检查。", $"ビルド #{build} はチェックに通りませんでした。", $"build #{build} 沒通過檢查。");
+    public static string StableLive(string version, string next) => T($"Stable {version} is live. The next stable is {next}.", $"正式版 {version} 已上线。下一正式版是 {next}。",
+        $"安定版 {version} を公開しました。次の安定版は {next} です。", $"正式版 {version} 已上線。下一正式版是 {next}。");
+    public static string StableFailedShort(string version) => T($"Stable {version} did not pass its checks.", $"正式版 {version} 没通过检查。", $"安定版 {version} はチェックに通りませんでした。", $"正式版 {version} 沒通過檢查。");
+    public static string StillChecking => T("The checks have not finished after 30 minutes. Choose Refresh (F5) later to see how they ended.",
+        "检查了 30 分钟还没完成。稍后按 F5 刷新，看看结果。",
+        "30 分経ってもチェックが終わっていません。あとで F5 で更新して結果を確認してください。",
+        "檢查了 30 分鐘還沒完成。稍後按 F5 重新整理，看看結果。");
+    public static string TrayUploading(string name, int? build, double fraction) => build is { } n
+        ? T($"Uploading {name} build #{n}: {fraction:P0}", $"正在上传 {name} build #{n}：{fraction:P0}", $"{name} のビルド #{n} をアップロード中：{fraction:P0}", $"正在上傳 {name} build #{n}：{fraction:P0}")
+        : T($"Uploading {name}", $"正在上传 {name}", $"{name} をアップロード中", $"正在上傳 {name}");
+    public static string TrayChecking(string name, string tag) => T($"Checking {name} {tag}", $"正在检查 {name} {tag}", $"{name} {tag} をチェック中", $"正在檢查 {name} {tag}");
+    public static string TrayInterrupted(string name) => T($"Upload of {name} interrupted; it goes on when the network is back", $"{name} 上传中断，网络恢复后继续",
+        $"{name} のアップロードが中断されました。ネットワークが戻ると再開します", $"{name} 上傳中斷，網路恢復後繼續");
+
+    // Publish: a new hosted gizlet.
+    public static string NewHostedTitle => T("New hosted gizlet", "新建托管 gizlet", "新しいホスト型 gizlet", "新增託管 gizlet");
+    public static string NewHostedPick => T("Choose the project folder; the publish console reads the id, name and version from its gizlet.toml.",
+        "选择项目文件夹，发布台从里面的 gizlet.toml 读出 id、名称和版本。",
+        "プロジェクトフォルダーを選んでください。公開コンソールがその gizlet.toml から id、名前、バージョンを読み取ります。",
+        "選擇專案資料夾，發佈台從裡面的 gizlet.toml 讀出 id、名稱和版本。");
+    public static string ChangeEllipsis => T("Change…", "更换…", "変更…", "更換…");
+    public static string TomlRead(string name, string id, string? version, int platforms) => T(
+        $"gizlet.toml: {name} · {id} · version {version ?? "0.1.0"} · {platforms} {(platforms == 1 ? "platform" : "platforms")}",
+        $"gizlet.toml：{name} · {id} · version {version ?? "0.1.0"} · {platforms} 个平台",
+        $"gizlet.toml：{name} · {id} · version {version ?? "0.1.0"} · {platforms} プラットフォーム",
+        $"gizlet.toml：{name} · {id} · version {version ?? "0.1.0"} · {platforms} 個平台");
+    public static string Address => T("Address", "地址", "アドレス", "位址");
+    public static string AddressFixed => T("The address and the id cannot be changed once it is created.", "地址和 id 建立后都不能改。", "アドレスと id は作成後に変更できません。", "位址和 id 建立後都不能改。");
+    public static string SlugRule => T("Use only letters, digits and . _ -, and do not leave it empty.", "只能用字母、数字和 . _ -，不能空着。", "英数字と . _ - だけを使い、空にしないでください。", "只能用字母、數字和 . _ -，不能空著。");
+    public static string WriteHosted(string key) => T($"Write hosted = \"{key}\" into gizlet.toml", $"把 hosted = \"{key}\" 写进 gizlet.toml", $"hosted = \"{key}\" を gizlet.toml に書き込む", $"把 hosted = \"{key}\" 寫進 gizlet.toml");
+    public static string Create => T("Create", "建立", "作成", "建立");
+    public static string Created(string key, bool wroteHosted) => wroteHosted
+        ? T($"Created {key}, and wrote hosted into gizlet.toml.", $"已建立 {key}，并把 hosted 写进了 gizlet.toml。", $"{key} を作成し、gizlet.toml に hosted を書き込みました。", $"已建立 {key}，並把 hosted 寫進了 gizlet.toml。")
+        : T($"Created {key}.", $"已建立 {key}。", $"{key} を作成しました。", $"已建立 {key}。");
+    public static string HostedNotWritten(string key, string why) => T($"Created {key}, but gizlet.toml could not be changed ({why}). Add hosted = \"{key}\" to it yourself.",
+        $"已建立 {key}，但改不了 gizlet.toml（{why}）。请自己把 hosted = \"{key}\" 加进去。",
+        $"{key} を作成しましたが、gizlet.toml を変更できませんでした（{why}）。hosted = \"{key}\" を自分で追加してください。",
+        $"已建立 {key}，但改不了 gizlet.toml（{why}）。請自己把 hosted = \"{key}\" 加進去。");
+
+    // Publish: the GitHub repository tab.
+    public static string GithubLead(string name) => T($"With a GitHub repository bound, {name}'s page shows its source, and GitHub Actions on the repository's default branch can upload builds too. Stable releases and versions are still made only here.",
+        $"绑定一个 GitHub 仓库后，{name} 的页面显示源码地址；仓库默认分支上的 GitHub Actions 也能上传 build。发布正式版和改版本仍然只在这里做。",
+        $"GitHub リポジトリを紐付けると、{name} のページにソースの場所が表示され、リポジトリのデフォルトブランチの GitHub Actions からもビルドをアップロードできます。安定版の公開とバージョンの変更は引き続きここでだけ行います。",
+        $"綁定一個 GitHub 倉庫後，{name} 的頁面顯示原始碼位址；倉庫預設分支上的 GitHub Actions 也能上傳 build。發佈正式版和改版本仍然只在這裡做。");
+    public static string ConnectGithub => T("Connect GitHub", "连接 GitHub", "GitHub を接続", "連接 GitHub");
+    public static string SearchRepos => T("Search repositories, or type owner/repo", "搜索仓库，或者输入 owner/repo", "リポジトリを検索、または owner/repo を入力", "搜尋倉庫，或者輸入 owner/repo");
+    public static string Bind => T("Bind", "绑定", "紐付け", "綁定");
+    public static string InstallApp => T("Install App", "安装 App", "App をインストール", "安裝 App");
+    public static string RepoVisibility(bool isPrivate) => isPrivate ? T("Private", "私有", "非公開", "私有") : T("Public", "公开", "公開", "公開");
+    public static string ReposFootnote(string? login) => T($"Lists the repositories of your GitHub account {login} and its organizations. A repository can be bound to one gizlet; one already published to the Store with GitHub Actions cannot be bound.",
+        $"列出你的 GitHub 账号 {login} 和所在组织的仓库。一个仓库只能绑定一个 gizlet；已经用 GitHub Actions 发布到 Store 的仓库不能绑定。",
+        $"GitHub アカウント {login} とその所属組織のリポジトリを表示します。1 つのリポジトリは 1 つの gizlet にだけ紐付けられます。GitHub Actions ですでにストアに公開しているリポジトリは紐付けできません。",
+        $"列出你的 GitHub 帳號 {login} 和所在組織的倉庫。一個倉庫只能綁定一個 gizlet；已經用 GitHub Actions 發佈到 Store 的倉庫不能綁定。");
+    public static string NoRepos => T("No repositories found.", "没有找到仓库。", "リポジトリが見つかりません。", "沒有找到倉庫。");
+    public static string RepoReason(string? reason, string? boundTo) => reason switch
+    {
+        "app_not_installed" => T("Install the Gizlet GitHub App on a private repository first.", "私有仓库要先安装 gizlet GitHub App。", "非公開リポジトリには先に Gizlet GitHub App をインストールしてください。", "私有倉庫要先安裝 gizlet GitHub App。"),
+        "taken" => T($"Already bound to {boundTo}.", $"已经绑给了 {boundTo}。", $"すでに {boundTo} に紐付けられています。", $"已經綁給了 {boundTo}。"),
+        "store_gizlet" => T("Already published to the Store with GitHub Actions; it cannot be bound.", "已经用 GitHub Actions 发布到 Store，不能绑定。", "すでに GitHub Actions でストアに公開しているため、紐付けできません。", "已經用 GitHub Actions 發佈到 Store，不能綁定。"),
+        _ => T("Needs admin or maintain permission.", "需要 admin 或 maintain 权限。", "admin または maintain 権限が必要です。", "需要 admin 或 maintain 權限。"),
+    };
+    public static string BindTitle(string repo) => T($"Bind {repo}?", $"绑定 {repo}？", $"{repo} を紐付けますか？", $"綁定 {repo}？");
+    public static string BindBody(string name, string repo) => T(
+        $"• {name}'s page shows its source, github.com/{repo}.\n• GitHub Actions run by a push to the repository's default branch can upload builds, as dev builds only.\n• Anyone with write access to the repository can change its workflows, and so upload builds. Stable releases and versions are still yours alone.",
+        $"• {name} 的页面显示源码地址 github.com/{repo}。\n• 这个仓库默认分支上 push 触发的 GitHub Actions 可以上传 build，只出开发版。\n• 仓库里有写权限的人都能改工作流，也就都能上传 build。发布正式版和改版本仍然只有你能做。",
+        $"• {name} のページにソースの場所 github.com/{repo} が表示されます。\n• リポジトリのデフォルトブランチへの push で動く GitHub Actions がビルドをアップロードできます（開発版のみ）。\n• リポジトリに書き込み権限がある人は誰でもワークフローを変更でき、ビルドをアップロードできます。安定版の公開とバージョンの変更は引き続きあなただけが行えます。",
+        $"• {name} 的頁面顯示原始碼位址 github.com/{repo}。\n• 這個倉庫預設分支上 push 觸發的 GitHub Actions 可以上傳 build，只出開發版。\n• 倉庫裡有寫入權限的人都能改工作流程，也就都能上傳 build。發佈正式版和改版本仍然只有你能做。");
+    public static string BindButton(string repo) => T($"Bind {repo}", $"绑定 {repo}", $"{repo} を紐付け", $"綁定 {repo}");
+    public static string Bound(string repo) => T($"Bound {repo}.", $"已绑定 {repo}。", $"{repo} を紐付けました。", $"已綁定 {repo}。");
+    public static string BoundBy(string? by, string when) => T($"{by} bound it on {when} · the page shows a Source link", $"{by} 在 {when} 绑定 · 页面显示「源码」链接",
+        $"{by} が {when} に紐付け · ページに「ソース」リンクを表示", $"{by} 在 {when} 綁定 · 頁面顯示「原始碼」連結");
+    public static string Unbind => T("Unbind", "解除绑定", "紐付けを解除", "解除綁定");
+    public static string UnbindTitle(string repo) => T($"Unbind {repo}?", $"解除和 {repo} 的绑定？", $"{repo} との紐付けを解除しますか？", $"解除和 {repo} 的綁定？");
+    public static string UnbindBody => T("The page no longer shows the source, and the repository's Actions are refused when they upload. Builds already made stay, and you can bind it again later.",
+        "页面上不再显示源码地址，这个仓库的 Actions 再上传会被拒绝。已有的 build 不受影响，以后可以重新绑定。",
+        "ページにソースの場所が表示されなくなり、リポジトリの Actions からのアップロードは拒否されます。既存のビルドはそのままで、あとから紐付け直せます。",
+        "頁面上不再顯示原始碼位址，這個倉庫的 Actions 再上傳會被拒絕。已有的 build 不受影響，以後可以重新綁定。");
+    public static string Unbound(string repo) => T($"Unbound {repo}.", $"已解除和 {repo} 的绑定。", $"{repo} との紐付けを解除しました。", $"已解除和 {repo} 的綁定。");
+    public static string WorkflowHelp => T("To upload a build on every push, add this job to the repository's workflow. The skill's assets/hosted-ci.yml is the whole template, packaging for all four platforms included.",
+        "让推送也上传 build：在仓库的工作流里加上这个 job。skill 的 assets/hosted-ci.yml 是完整模板，包括四个平台的打包。",
+        "push のたびにビルドをアップロードするには、リポジトリのワークフローにこの job を追加します。skill の assets/hosted-ci.yml が 4 プラットフォームのパッケージ作成を含む完全なテンプレートです。",
+        "讓推送也上傳 build：在倉庫的工作流程裡加上這個 job。skill 的 assets/hosted-ci.yml 是完整範本，包括四個平台的打包。");
+    public static string WorkflowNeedsComment => T("the job that makes the gizlet-packages artifact", "产出 gizlet-packages artifact 的 job", "gizlet-packages artifact を作る job", "產出 gizlet-packages artifact 的 job");
+    public static string LastCiBuild(int build) => T($"Latest: build #{build}, from GitHub Actions.", $"最近一次：build #{build}，来自 GitHub Actions。", $"最新：ビルド #{build}（GitHub Actions から）。", $"最近一次：build #{build}，來自 GitHub Actions。");
+    public static string NoCiBuild => T("No build from GitHub yet.", "还没有来自 GitHub 的 build。", "GitHub からのビルドはまだありません。", "還沒有來自 GitHub 的 build。");
+
+    // Publish: the settings tab.
+    public static string FixedOnceCreated => T("Cannot be changed once created", "建立后不能改", "作成後は変更できません", "建立後不能改");
+    public static string IdFixed => T("Cannot be changed once created; an uploaded gizlet.toml's id must be the same", "建立后不能改；上传的 gizlet.toml 的 id 必须和它一样",
+        "作成後は変更できません。アップロードする gizlet.toml の id はこれと同じでなければなりません", "建立後不能改；上傳的 gizlet.toml 的 id 必須和它一樣");
+    public static string ShortLink => T("Short link", "短链", "短縮リンク", "短鏈");
+    public static string ShortLinkLater => T("Given once the first build is ready", "第一个 build 就绪后分配", "最初のビルドの準備ができると割り当てられます", "第一個 build 就緒後分配");
+    public static string DeleteGizletTitle => T("Delete this gizlet", "删除这个 gizlet", "この gizlet を削除", "刪除這個 gizlet");
+    public static string DeleteGizletBody(string key) => T($"Its page, installs and updates stop. The address {key} is never given to anyone again. Type the slug to confirm.",
+        $"页面、安装和更新都会停止。地址 {key} 以后不会再给任何人用。删除前要输入 slug 确认。",
+        $"ページ、インストール、アップデートがすべて止まります。アドレス {key} は二度と誰にも割り当てられません。削除するには slug を入力して確認します。",
+        $"頁面、安裝和更新都會停止。位址 {key} 以後不會再給任何人用。刪除前要輸入 slug 確認。");
+    public static string DeleteEllipsis => T("Delete…", "删除…", "削除…", "刪除…");
+    public static string DeleteGizletConfirm(string name) => T($"Delete {name}?", $"删除 {name}？", $"{name} を削除しますか？", $"刪除 {name}？");
+    public static string TypeSlug(string slug) => T($"Type {slug} to confirm", $"输入 {slug} 确认", $"確認のため {slug} と入力", $"輸入 {slug} 確認");
+    public static string Deleted(string key) => T($"Deleted {key}.", $"已删除 {key}。", $"{key} を削除しました。", $"已刪除 {key}。");
+
+    /// <summary>A size as the publish console shows it: one decimal from 1 MB.</summary>
+    public static string PublishSize(long bytes) => bytes < 1_000_000 ? FileSize(bytes)
+        : bytes < 1_000_000_000 ? string.Create(CultureInfo.CurrentCulture, $"{bytes / 1e6:0.0} MB") : string.Create(CultureInfo.CurrentCulture, $"{bytes / 1e9:0.00} GB");
+
+    /// <summary>
+    /// What a hosted publishing error means and what to do, as section 08's table words it. The
+    /// context fills in names: <paramref name="slug"/> for a new gizlet's address, <paramref name="id"/>
+    /// for gizlet.toml's id, <paramref name="version"/> for the next stable version.
+    /// </summary>
+    public static string PublishError(Core.Publish.PublishException e, string? slug = null, string? id = null, string? version = null, string? host = null) => e.Code switch
+    {
+        "access_denied" => SignInDenied,
+        "expired_token" => SignInCodeExpired,
+        "unauthorized" => SessionExpired,
+        "bad_toml" => BadToml(e.Detail),
+        "bad_slug" => SlugRule,
+        "bad_id" => T("The id in gizlet.toml is not valid.", "gizlet.toml 里的 id 无效。", "gizlet.toml の id が無効です。", "gizlet.toml 裡的 id 無效。"),
+        "bad_version" => version is null
+            ? T("The version in gizlet.toml is not X.Y.Z.", "gizlet.toml 里的 version 不是 X.Y.Z。", "gizlet.toml の version が X.Y.Z の形ではありません。", "gizlet.toml 裡的 version 不是 X.Y.Z。")
+            : VersionFormat,
+        "unverified" => T("To create a hosted gizlet, verify your email on gizlet.io or link a GitHub, X or Discord sign-in first.",
+            "建立托管 gizlet 之前，先在 gizlet.io 验证邮箱，或者绑定 GitHub、X 或 Discord 登录。",
+            "ホスト型 gizlet を作成する前に、gizlet.io でメールアドレスを確認するか、GitHub、X、Discord のサインインを連携してください。",
+            "建立託管 gizlet 之前，先在 gizlet.io 驗證信箱，或者綁定 GitHub、X 或 Discord 登入。"),
+        "exists" => T($"You already have a gizlet called {slug}.", $"你已经有一个叫 {slug} 的 gizlet。", $"{slug} という gizlet はすでにあります。", $"你已經有一個叫 {slug} 的 gizlet。"),
+        "id_taken" => T($"{id} is already another gizlet's id. Change the id in gizlet.toml and try again.", $"{id} 已经是另一个 gizlet 的 id。改掉 gizlet.toml 里的 id 再来。",
+            $"{id} はすでに別の gizlet の id です。gizlet.toml の id を変えてからもう一度お試しください。", $"{id} 已經是另一個 gizlet 的 id。改掉 gizlet.toml 裡的 id 再來。"),
+        "too_many_gizlets" => T("An account has at most 20 hosted gizlets.", "每个账号最多 20 个托管 gizlet。", "1 つのアカウントで作れるホスト型 gizlet は 20 個までです。", "每個帳號最多 20 個託管 gizlet。"),
+        "id_mismatch" => T("This folder's gizlet.toml has another gizlet's id. Choose this gizlet's folder.", "这个文件夹的 gizlet.toml 是另一个 gizlet 的 id。换成这个 gizlet 的文件夹。",
+            "このフォルダーの gizlet.toml は別の gizlet の id です。この gizlet のフォルダーを選んでください。", "這個資料夾的 gizlet.toml 是另一個 gizlet 的 id。換成這個 gizlet 的資料夾。"),
+        "hosted_mismatch" => T("This folder's gizlet.toml names another hosted gizlet in hosted. Fix that line or choose this gizlet's folder.",
+            "这个文件夹的 gizlet.toml 里 hosted 写的是另一个托管 gizlet。改掉这一行，或者换成这个 gizlet 的文件夹。",
+            "このフォルダーの gizlet.toml の hosted は別のホスト型 gizlet を指しています。その行を直すか、この gizlet のフォルダーを選んでください。",
+            "這個資料夾的 gizlet.toml 裡 hosted 寫的是另一個託管 gizlet。改掉這一行，或者換成這個 gizlet 的資料夾。"),
+        "missing_package" or "extra_package" or "missing_file" or "extra_file" or "bad_file" or "source_changed" =>
+            T("The files no longer match what gizlet.toml asks for. Choose Scan again, then upload.", "文件和 gizlet.toml 要的对不上了。点「重新扫描」后再上传。",
+                "ファイルが gizlet.toml の内容と合わなくなりました。「再スキャン」を選んでからアップロードしてください。", "檔案和 gizlet.toml 要的對不上了。點「重新掃描」後再上傳。"),
+        "too_many_builds" => T("This gizlet has had 50 builds today. Upload again tomorrow.", "这个 gizlet 今天已经上传了 50 个 build，明天再来。",
+            "この gizlet は今日すでに 50 個のビルドをアップロードしました。明日またお試しください。", "這個 gizlet 今天已經上傳了 50 個 build，明天再來。"),
+        "scope" or "browser_required" => T("This sign-in may not do that. Sign out and sign in again on this page.", "这个登录不能做这件事。退出后在这里重新登录。",
+            "このサインインではその操作はできません。サインアウトして、ここでもう一度サインインしてください。", "這個登入不能做這件事。登出後在這裡重新登入。"),
+        "not_owner" => T("Only the gizlet's owner can do that.", "只有这个 gizlet 的 owner 能做这件事。", "この操作は gizlet の所有者だけができます。", "只有這個 gizlet 的 owner 能做這件事。"),
+        "not_bound" => T("That repository is not bound to this gizlet.", "这个仓库没有绑定这个 gizlet。", "そのリポジトリはこの gizlet に紐付けられていません。", "這個倉庫沒有綁定這個 gizlet。"),
+        "bad_part" or "unknown_blob" or "incomplete" => T("The upload no longer matches the open build. Upload again.", "上传和打开的 build 对不上了，请重新上传。",
+            "アップロードが開いたビルドと合わなくなりました。もう一度アップロードしてください。", "上傳和開啟的 build 對不上了，請重新上傳。"),
+        "build_expired" => T("The build was not submitted within 24 hours and was dropped. Upload again.", "这个 build 超过 24 小时没有提交，已经作废。请重新上传。",
+            "24 時間以内に送信されなかったため、このビルドは破棄されました。もう一度アップロードしてください。", "這個 build 超過 24 小時沒有提交，已經作廢。請重新上傳。"),
+        "not_promotable" => T($"That build can no longer be published as stable: only a kept, ready dev build of {version} can.", $"这个 build 不能发布成正式版了：只有保留着的、已就绪的 {version} 开发版可以。",
+            $"そのビルドはもう安定版として公開できません。公開できるのは、保持されていて準備のできた {version} の開発版だけです。", $"這個 build 不能發佈成正式版了：只有保留著的、已就緒的 {version} 開發版可以。"),
+        "stable_in_progress" => T("A stable release is being checked; wait for it to finish.", "有一个正式版正在检查，等它完成。", "安定版をチェック中です。終わるまでお待ちください。", "有一個正式版正在檢查，等它完成。"),
+        "version_not_higher" => VersionMustBeHigher(version ?? ""),
+        "github_not_linked" => T("Your Gizlet account is not connected to GitHub yet. Connect it so your permission on the repository can be checked.",
+            "你的 Gizlet 账号还没有连接 GitHub。连接后才能确认你对仓库的权限。",
+            "Gizlet アカウントがまだ GitHub に接続されていません。接続すると、リポジトリへの権限を確認できます。",
+            "你的 Gizlet 帳號還沒有連接 GitHub。連接後才能確認你對倉庫的權限。"),
+        "forbidden" => RepoReason("permission", null),
+        "app_not_installed" => RepoReason("app_not_installed", null),
+        "repo_taken" => T("That repository is bound to another gizlet, or already published to the Store with GitHub Actions.", "这个仓库已经绑给了别的 gizlet，或者已经用 GitHub Actions 发布到 Store。",
+            "そのリポジトリは別の gizlet に紐付けられているか、GitHub Actions ですでにストアに公開されています。", "這個倉庫已經綁給了別的 gizlet，或者已經用 GitHub Actions 發佈到 Store。"),
+        "not_found" => T("gizlet.io has no such gizlet or repository.", "gizlet.io 上没有这个 gizlet 或仓库。", "gizlet.io にその gizlet またはリポジトリはありません。", "gizlet.io 上沒有這個 gizlet 或倉庫。"),
+        "check_timeout" => StillChecking,
+        "network" => T($"{host ?? "gizlet.io"} cannot be reached. Check the internet connection and try again.", $"连不上 {host ?? "gizlet.io"}。检查网络后再试。",
+            $"{host ?? "gizlet.io"} に接続できません。インターネット接続を確認してもう一度お試しください。", $"連不上 {host ?? "gizlet.io"}。檢查網路後再試。"),
+        "server" => T($"gizlet.io had a problem ({e.Status}). Try again later.", $"gizlet.io 出错了（{e.Status}）。稍后再试。", $"gizlet.io で問題が起きました（{e.Status}）。しばらくしてからもう一度お試しください。", $"gizlet.io 出錯了（{e.Status}）。稍後再試。"),
+        _ => T($"gizlet.io answered: {e.Detail ?? e.Code}", $"gizlet.io 返回：{e.Detail ?? e.Code}", $"gizlet.io の応答：{e.Detail ?? e.Code}", $"gizlet.io 回應：{e.Detail ?? e.Code}"),
+    };
+
     public static string Day(DateTimeOffset when)
     {
         var local = when.ToLocalTime();

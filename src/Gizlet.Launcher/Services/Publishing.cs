@@ -1,0 +1,665 @@
+using System.Security.Cryptography;
+using System.Text;
+using Gizlet.Core;
+using Gizlet.Core.Publish;
+using Gizlet.Core.Store;
+using Gizlet.Windows;
+using Microsoft.UI.Dispatching;
+
+namespace Gizlet.Launcher.Services;
+
+enum PublishJobKind
+{
+    Upload,
+    Stable,
+}
+
+/// <summary>An upload and its checks, or a stable release and its checks: one at a time.</summary>
+sealed class PublishJob(PublishJobKind kind, RepoKey key, string name)
+{
+    public PublishJobKind Kind { get; } = kind;
+    public RepoKey Key { get; } = key;
+    public string Name { get; } = name;
+
+    /// <summary>The build uploaded, or the dev build a stable release is made from.</summary>
+    public int? Build { get; set; }
+
+    /// <summary>The tag it makes: <c>v0.2.0-dev.9</c>, or <c>v0.2.0</c>.</summary>
+    public string? Tag { get; set; }
+
+    /// <summary>An upload's latest progress, set from any thread.</summary>
+    public volatile UploadProgress? Progress;
+
+    public BuildUploader? Uploader { get; set; }
+    public CancellationTokenSource Cancellation { get; } = new();
+
+    public bool Checking => Kind == PublishJobKind.Stable || Progress?.Stage is UploadStage.Checking;
+}
+
+/// <summary>A message for the publish page and, when the window is away, a Windows notification.</summary>
+sealed record PublishNotice(string Text, bool Failed, RepoKey Key, bool Ready);
+
+/// <summary>
+/// The publish console's state, kept while pages are built again: the gizlet.io sign-in (device flow,
+/// <c>gizlet-desktop</c>, its token DPAPI-encrypted in <c>device/account.token</c>), the account's
+/// hosted gizlets and the one shown, its project folder on this PC and what was found there, and the
+/// upload or stable release running, which goes on while the window is closed. Requests go to the
+/// active site, as the Store's do.
+/// </summary>
+sealed class Publishing
+{
+    readonly Launcher launcher;
+    readonly DispatcherQueue dispatcher = DispatcherQueue.GetForCurrentThread();
+    readonly AccountTokenStore tokens;
+    readonly PublishSettingsStore settingsStore;
+    readonly ProjectScanner scanner = new();
+    PublishSettings settings;
+    string? token;
+    CancellationTokenSource? signIn;
+    CancellationTokenSource? scanCancel;
+    int progressQueued;
+
+    public Publishing(Launcher launcher)
+    {
+        this.launcher = launcher;
+        tokens = new AccountTokenStore(launcher.Layout.AccountToken, new Dpapi());
+        settingsStore = new PublishSettingsStore(launcher.Layout.PublishSettings);
+        settings = settingsStore.Read();
+        token = tokens.Read();
+    }
+
+    /// <summary>Anything shown changed: the page builds itself again.</summary>
+    public event EventHandler? Changed;
+
+    /// <summary>Only the running upload's progress changed.</summary>
+    public event EventHandler? Progressed;
+
+    /// <summary>A build is ready or failed, or a stable release is live or failed.</summary>
+    public event EventHandler<PublishNotice>? Noticed;
+
+    // --- The account ---------------------------------------------------------------------------
+
+    public bool SignedIn => token is not null;
+    public GizletAccount? Account { get; private set; }
+
+    /// <summary>The code to confirm in the browser while signing in.</summary>
+    public DeviceAuthorization? Pending { get; private set; }
+
+    /// <summary>Why the last sign-in ended without one, or the sign-in was dropped.</summary>
+    public string? AccountMessage { get; private set; }
+
+    public string Host => launcher.Site.Host;
+
+    PublishClient Client() => new(launcher.Http, launcher.Site, token);
+
+    public async Task SignInAsync()
+    {
+        if (signIn is not null || token is not null) return;
+        var cancel = new CancellationTokenSource();
+        signIn = cancel;
+        AccountMessage = null;
+        Raise();
+        try
+        {
+            var got = await DeviceSignIn.RunAsync(new PublishClient(launcher.Http, launcher.Site), authorization => OnUi(() =>
+            {
+                Pending = authorization;
+                OpenVerification();
+                Raise();
+            }), cancellationToken: cancel.Token);
+            tokens.Write(got);
+            token = got;
+            Pending = null;
+            Account = await Client().MeAsync(cancel.Token);
+            App.Log($"Signed in to {launcher.Site.Host} as {Account.Handle}.");
+            _ = RefreshAsync();
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+        }
+        catch (PublishException e)
+        {
+            if (!Expired(e)) AccountMessage = S.PublishError(e, host: Host);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or CryptographicException)
+        {
+            App.Log(e);
+            AccountMessage = S.TokenNotSaved(e.Message);
+        }
+        finally
+        {
+            Pending = null;
+            if (signIn == cancel) signIn = null;
+            cancel.Dispose();
+            Raise();
+        }
+    }
+
+    /// <summary>The page to confirm the code on, in the default browser: the active site's own.</summary>
+    public void OpenVerification()
+    {
+        if ((Pending?.VerificationUriComplete ?? Pending?.VerificationUri) is { } url) OpenSiteUrl(url);
+    }
+
+    public void CancelSignIn() => signIn?.Cancel();
+
+    /// <summary>Forgets the token; an upload running stops.</summary>
+    public void SignOut(string? why = null)
+    {
+        signIn?.Cancel();
+        Job?.Cancellation.Cancel();
+        try
+        {
+            tokens.Delete();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            App.Log(e);
+        }
+        token = null;
+        Account = null;
+        Gizlets = null;
+        Selected = null;
+        State = null;
+        Scan = null;
+        ScanMessage = null;
+        LoadError = null;
+        Notice = null;
+        AccountMessage = why;
+        Raise();
+    }
+
+    /// <summary>An answer that the token is no longer good signs out, saying so.</summary>
+    bool Expired(PublishException e)
+    {
+        if (e.Code != PublishErrors.Unauthorized && e.Status != 401) return false;
+        if (token is not null) SignOut(S.SessionExpired);
+        return true;
+    }
+
+    // --- The hosted gizlets --------------------------------------------------------------------
+
+    /// <summary>The account's hosted gizlets; null until read.</summary>
+    public IReadOnlyList<HostedSummary>? Gizlets { get; private set; }
+    public RepoKey? Selected { get; private set; }
+    public HostedState? State { get; private set; }
+    public bool Loading { get; private set; }
+    public string? LoadError { get; private set; }
+
+    /// <summary>The tab shown: <c>builds</c>, <c>github</c> or <c>settings</c>.</summary>
+    public string Tab { get; set; } = "builds";
+
+    public HostedSummary? Summary => Selected is null ? null : Gizlets?.FirstOrDefault(g => g.Repo == Selected.ToString());
+
+    /// <summary>The page was opened: read what has not been read yet.</summary>
+    public Task OpenedAsync() => token is not null && (Gizlets is null || Account is null) && !Loading ? RefreshAsync() : Task.CompletedTask;
+
+    /// <summary>Reads the account, its hosted gizlets and the shown one's state again.</summary>
+    public async Task RefreshAsync()
+    {
+        if (token is null || Loading) return;
+        Loading = true;
+        Raise();
+        try
+        {
+            var client = Client();
+            Account ??= await client.MeAsync();
+            Gizlets = await client.ListAsync();
+            var keys = Gizlets.Select(g => g.Repo).ToList();
+            var pick = Selected?.ToString() is { } shown && keys.Contains(shown) ? shown
+                : settings.Selected is { } remembered && keys.Contains(remembered) ? remembered
+                : keys.FirstOrDefault();
+            var key = RepoKey.TryParse(pick, out var parsed) && parsed.IsHosted ? parsed : null;
+            if (key != Selected)
+            {
+                Scan = null;
+                ScanMessage = null;
+            }
+            Selected = key;
+            State = key is null ? null : await client.BuildsAsync(key);
+            LoadError = null;
+        }
+        catch (PublishException e)
+        {
+            if (!Expired(e)) LoadError = S.PublishError(e, host: Host);
+        }
+        finally
+        {
+            Loading = false;
+            Raise();
+        }
+        if (Selected is not null && Scan is null && !Scanning && ScanMessage is null) _ = RescanAsync();
+    }
+
+    public async Task SelectAsync(RepoKey key)
+    {
+        if (key == Selected) return;
+        Selected = key;
+        State = null;
+        Scan = null;
+        ScanMessage = null;
+        Notice = null;
+        settings = settingsStore.Update(s => s with { Selected = key.ToString() });
+        Raise();
+        await RefreshStateAsync(key);
+        _ = RescanAsync();
+    }
+
+    /// <summary>The shown gizlet's state, read again.</summary>
+    public async Task RefreshStateAsync(RepoKey? key = null)
+    {
+        key ??= Selected;
+        if (key is null || token is null) return;
+        try
+        {
+            var state = await Client().BuildsAsync(key);
+            if (key == Selected) State = state;
+            LoadError = null;
+        }
+        catch (PublishException e)
+        {
+            if (!Expired(e) && key == Selected) LoadError = S.PublishError(e, host: Host);
+        }
+        Raise();
+    }
+
+    // --- The project folder --------------------------------------------------------------------
+
+    public string? Folder => Selected is null ? null : settings.Project(Selected)?.Folder is { Length: > 0 } folder ? folder : null;
+    public ProjectScan? Scan { get; private set; }
+
+    /// <summary>Why the folder could not be scanned.</summary>
+    public string? ScanMessage { get; private set; }
+    public bool Scanning { get; private set; }
+
+    /// <summary>The last build uploaded from this PC for the shown gizlet, and what it held.</summary>
+    public UploadedBuild? Uploaded => Selected is null ? null : settings.Project(Selected)?.Uploaded;
+
+    public void SetFolder(string folder)
+    {
+        if (Selected is not { } key) return;
+        settings = settingsStore.UpdateProject(key, p => p with { Folder = folder });
+        Scan = null;
+        ScanMessage = null;
+        _ = RescanAsync();
+    }
+
+    /// <summary>Scans the shown gizlet's folder: gizlet.toml as the server reads it, its store files and the newest packages.</summary>
+    public async Task RescanAsync()
+    {
+        var key = Selected;
+        var folder = Folder;
+        if (key is null || folder is null || Job is { Kind: PublishJobKind.Upload, Checking: false } && Job.Key == key) return;
+        scanCancel?.Cancel();
+        var cancel = new CancellationTokenSource();
+        scanCancel = cancel;
+        Scanning = true;
+        ScanMessage = null;
+        Raise();
+        try
+        {
+            var text = await Task.Run(() => GizletToml.Read(folder), cancel.Token);
+            var toml = await Client().InspectAsync(text, cancel.Token);
+            var scan = await scanner.ScanAsync(folder, text, toml, cancellationToken: cancel.Token);
+            if (!cancel.IsCancellationRequested && key == Selected) Scan = scan;
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        {
+            Scan = null;
+            ScanMessage = S.NoToml(folder);
+        }
+        catch (PublishException e)
+        {
+            Scan = null;
+            ScanMessage = e.Code == PublishErrors.BadToml ? S.BadToml(e.Detail) : S.PublishError(e, host: Host);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or DecoderFallbackException)
+        {
+            Scan = null;
+            ScanMessage = S.FolderUnreadable(e.Message);
+        }
+        finally
+        {
+            if (scanCancel == cancel)
+            {
+                scanCancel = null;
+                Scanning = false;
+            }
+            cancel.Dispose();
+            Raise();
+        }
+    }
+
+    /// <summary>Reads a folder's gizlet.toml as the server reads it, for a new gizlet.</summary>
+    public async Task<(string Text, TomlInspection Toml)> InspectAsync(string folder)
+    {
+        var text = await Task.Run(() => GizletToml.Read(folder));
+        return (text, await Client().InspectAsync(text));
+    }
+
+    /// <summary>
+    /// Creates a hosted gizlet from a project, remembers its folder and shows it; with
+    /// <paramref name="writeHosted"/>, writes its key into the project's gizlet.toml. Returns what to
+    /// say: created, or created but gizlet.toml left as it was.
+    /// </summary>
+    public async Task<string> CreateAsync(string folder, TomlInspection toml, string slug, bool writeHosted)
+    {
+        var created = await Client().CreateAsync(slug, toml.Id, toml.Name, toml.Version);
+        var key = RepoKey.TryParse(created.Repo, out var parsed) && parsed.IsHosted ? parsed : RepoKey.Hosted(Account?.Handle ?? created.Owner, slug);
+        settings = settingsStore.UpdateProject(key, p => p with { Folder = folder });
+        settings = settingsStore.Update(s => s with { Selected = key.ToString() });
+        string message;
+        try
+        {
+            if (writeHosted) await Task.Run(() => GizletToml.WriteHosted(folder, key));
+            message = S.Created(key.ToString(), writeHosted);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or DecoderFallbackException)
+        {
+            App.Log(e);
+            message = S.HostedNotWritten(key.ToString(), e.Message);
+        }
+        Selected = key;
+        State = created;
+        Scan = null;
+        ScanMessage = null;
+        Tab = "builds";
+        Gizlets = [.. Gizlets ?? [], new HostedSummary { Repo = key.ToString(), Owner = key.Owner, Slug = key.Name, Id = created.Id, Name = created.Name, Version = created.Version, NextBuild = created.NextBuild }];
+        Raise();
+        _ = RefreshAsync();
+        return message;
+    }
+
+    // --- Builds, stable releases and versions --------------------------------------------------
+
+    public PublishJob? Job { get; private set; }
+
+    /// <summary>An upload or a check runs: closing the window only hides it.</summary>
+    public bool Busy => Job is not null;
+
+    /// <summary>Why the last upload or stable release stopped.</summary>
+    public string? JobMessage { get; private set; }
+
+    /// <summary>The last build ready or failed, or stable release live or failed, until put away.</summary>
+    public PublishNotice? Notice { get; private set; }
+
+    public void DismissNotice()
+    {
+        Notice = null;
+        JobMessage = null;
+        Raise();
+    }
+
+    /// <summary>Uploads the scanned folder as a new build, then waits for its checks.</summary>
+    public async Task UploadAsync()
+    {
+        if (Job is not null || Selected is not { } key || Scan is not { Complete: true } scan || State is not { } state || scan.Toml.Id != state.Id) return;
+        var job = new PublishJob(PublishJobKind.Upload, key, state.Name);
+        var fingerprint = scan.Fingerprint;
+        job.Uploader = new BuildUploader(Client(), key)
+        {
+            Opened = opened => OnUi(() =>
+            {
+                job.Build = opened.Build;
+                job.Tag = opened.Tag;
+                Raise();
+            }),
+            Submitted = opened => OnUi(() =>
+            {
+                settings = settingsStore.UpdateProject(key, p => p with { Uploaded = new UploadedBuild(opened.Build, fingerprint) });
+                Raise();
+                _ = RefreshStateAsync(key);
+            }),
+        };
+        Job = job;
+        JobMessage = null;
+        Notice = null;
+        Raise();
+        try
+        {
+            var result = await job.Uploader.RunAsync(scan, new Callback<UploadProgress>(progress => OnProgress(job, progress)), job.Cancellation.Token);
+            if (key == Selected) State = result.State;
+            var ready = result.Build.Status == HostedBuild.Ready;
+            Notify(new PublishNotice(ready ? S.BuildReady(result.Build.Build, result.Build.Tag) : S.BuildFailedShort(result.Build.Build), !ready, key, ready));
+        }
+        catch (OperationCanceledException) when (job.Cancellation.IsCancellationRequested)
+        {
+        }
+        catch (PublishException e)
+        {
+            App.Log($"Upload of {key} stopped: {e.Message}");
+            if (!Expired(e)) JobMessage = S.PublishError(e, host: Host);
+        }
+        finally
+        {
+            if (Job == job) Job = null;
+            job.Cancellation.Dispose();
+            Raise();
+        }
+        if (key == Selected && token is not null) await RefreshStateAsync(key);
+    }
+
+    /// <summary>An interrupted upload tries again now.</summary>
+    public void ResumeUpload() => Job?.Uploader?.ResumeNow();
+
+    public void StopUpload() => Job?.Cancellation.Cancel();
+
+    /// <summary>Publishes a kept dev build as the next stable version, then waits for its checks.</summary>
+    public async Task PromoteAsync(HostedBuild build)
+    {
+        if (Job is not null || Selected is not { } key || State is not { } state) return;
+        var job = new PublishJob(PublishJobKind.Stable, key, state.Name) { Build = build.Build, Tag = "v" + build.BaseVersion };
+        Job = job;
+        JobMessage = null;
+        Notice = null;
+        Raise();
+        try
+        {
+            var client = Client();
+            var release = await client.PublishStableAsync(key, build.Build, job.Cancellation.Token);
+            job.Tag = release.Tag;
+            Raise();
+            var (entry, after) = await HostedPolling.WaitAsync(client, key, s => s.Builds.FirstOrDefault(b => b.IsStable && b.Tag == release.Tag),
+                Task.Delay, TimeSpan.FromSeconds(3), TimeSpan.FromMinutes(30), s => OnUi(() =>
+                {
+                    if (key == Selected) State = s;
+                    Raise();
+                }), job.Cancellation.Token);
+            if (key == Selected) State = after;
+            var ready = entry.Status == HostedBuild.Ready;
+            Notify(new PublishNotice(ready ? S.StableLive(entry.Version, after.Version) : S.StableFailedShort(entry.Version), !ready, key, ready));
+        }
+        catch (OperationCanceledException) when (job.Cancellation.IsCancellationRequested)
+        {
+        }
+        catch (PublishException e)
+        {
+            if (!Expired(e)) JobMessage = S.PublishError(e, version: state.Version, host: Host);
+        }
+        finally
+        {
+            if (Job == job) Job = null;
+            job.Cancellation.Dispose();
+            Raise();
+        }
+        if (key == Selected && token is not null) await RefreshStateAsync(key);
+    }
+
+    /// <summary>Raises the next stable version; null when done, else what went wrong.</summary>
+    public async Task<string?> SetVersionAsync(string version)
+    {
+        if (Selected is not { } key || State is not { } state) return null;
+        try
+        {
+            var changed = await Client().SetVersionAsync(key, version);
+            if (key == Selected && State is not null) State = State with { Version = changed.Version, NextBuild = changed.NextBuild };
+            Notice = new PublishNotice(S.VersionChanged(changed.Version), false, key, false);
+            Raise();
+            return null;
+        }
+        catch (PublishException e)
+        {
+            return Expired(e) ? S.SessionExpired : S.PublishError(e, version: state.Version, host: Host);
+        }
+    }
+
+    /// <summary>Failed builds and releases put away with Got it.</summary>
+    public bool IsDismissed(HostedBuild build) => Selected is not null && settings.Project(Selected)?.Dismissed.Contains(build.Tag) == true;
+
+    public void Dismiss(HostedBuild build)
+    {
+        if (Selected is not { } key) return;
+        settings = settingsStore.UpdateProject(key, p => p with { Dismissed = [.. p.Dismissed.Where(t => t != build.Tag).TakeLast(19), build.Tag] });
+        Raise();
+    }
+
+    /// <summary>Installs the newest dev build on this PC through the Store, on the dev channel.</summary>
+    public async Task<string> InstallDevAsync(HostedBuild build)
+    {
+        if (Selected is not { } key) return "";
+        try
+        {
+            var gizlet = await launcher.Store.GizletAsync(key.ToString());
+            var app = await launcher.InstallFromStoreAsync(gizlet, ReleaseChannel.Dev);
+            if (app.Origin is { UpdateChannel: not ReleaseChannel.Dev }) await launcher.SetChannelAsync(app.Id, ReleaseChannel.Dev);
+            return S.InstalledDev(build.Tag);
+        }
+        catch (OperationCanceledException)
+        {
+            return "";
+        }
+        catch (Exception e) when (e is GizletException or IOException or UnauthorizedAccessException or HttpRequestException)
+        {
+            return S.Error(e);
+        }
+    }
+
+    // --- GitHub and deleting -------------------------------------------------------------------
+
+    public Task<GithubRepos> GithubReposAsync(string? query) => Signed(() => Client().GithubReposAsync(query));
+
+    public async Task BindAsync(string repo)
+    {
+        if (Selected is not { } key) return;
+        var bound = await Signed(() => Client().BindAsync(key, repo));
+        if (key == Selected && State is not null) State = State with { Github = bound };
+        Raise();
+    }
+
+    public async Task UnbindAsync()
+    {
+        if (Selected is not { } key) return;
+        await Signed(async () =>
+        {
+            await Client().UnbindAsync(key);
+            return true;
+        });
+        if (key == Selected && State is not null) State = State with { Github = null };
+        Raise();
+    }
+
+    /// <summary>Deletes the shown gizlet for good and forgets its folder.</summary>
+    public async Task DeleteAsync(string confirm)
+    {
+        if (Selected is not { } key) return;
+        await Signed(async () =>
+        {
+            await Client().DeleteAsync(key, confirm);
+            return true;
+        });
+        settings = settingsStore.Update(s => s with
+        {
+            Selected = null,
+            Projects = s.Projects.Where(p => p.Key != key.ToString()).ToDictionary(StringComparer.Ordinal),
+        });
+        Gizlets = Gizlets?.Where(g => g.Repo != key.ToString()).ToList();
+        Selected = null;
+        State = null;
+        Scan = null;
+        Tab = "builds";
+        Notice = new PublishNotice(S.Deleted(key.ToString()), false, key, false);
+        Raise();
+        await RefreshAsync();
+    }
+
+    // --- Links -----------------------------------------------------------------------------------
+
+    /// <summary>The short link on the active site, else the page: what <c>Copy short link</c> and <c>Copy install link</c> copy.</summary>
+    public string? ShortLinkText => State is not { } state ? null
+        : state.ShortLink is { Length: > 0 } link && link.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') ? $"{launcher.Site.OriginText}/{link}"
+        : state.ShareUrl?.ToString();
+
+    /// <summary>
+    /// Opens a page of the active site, or of an official site, in the default browser: the page
+    /// links in answers start with https and are rewritten to the mirror in use.
+    /// </summary>
+    public void OpenSiteUrl(Uri url)
+    {
+        if (launcher.Site.IsSameOrigin(url) || url.Scheme == Uri.UriSchemeHttps && url.IsDefaultPort && launcher.Site.Mirrors.IsOfficial(url.Host))
+        {
+            Launcher.OpenUrl(url);
+        }
+    }
+
+    /// <summary>The active site's page for linking a GitHub sign-in to the account.</summary>
+    public void OpenAccountProfile() => Launcher.OpenUrl(new Uri($"{launcher.Site.OriginText}/account#profile"));
+
+    /// <summary>The tray icon's tooltip while something runs.</summary>
+    public string? TrayText => Job switch
+    {
+        null => null,
+        { Kind: PublishJobKind.Upload, Progress.Stage: UploadStage.Interrupted } job => S.TrayInterrupted(job.Name),
+        { Checking: true } job => S.TrayChecking(job.Name, job.Tag ?? ""),
+        { } job => S.TrayUploading(job.Name, job.Build, job.Progress?.Fraction ?? 0),
+    };
+
+    // --- Plumbing ----------------------------------------------------------------------------------
+
+    /// <summary>Runs a request for the page, which shows its error; a token no longer good signs out first.</summary>
+    async Task<T> Signed<T>(Func<Task<T>> request)
+    {
+        try
+        {
+            return await request();
+        }
+        catch (PublishException e)
+        {
+            Expired(e);
+            throw;
+        }
+    }
+
+    void Notify(PublishNotice notice)
+    {
+        Notice = notice;
+        Noticed?.Invoke(this, notice);
+    }
+
+    void OnProgress(PublishJob job, UploadProgress progress)
+    {
+        var stageChanged = job.Progress?.Stage != progress.Stage;
+        job.Progress = progress;
+        if (stageChanged)
+        {
+            OnUi(Raise);
+            return;
+        }
+        if (Interlocked.Exchange(ref progressQueued, 1) == 1) return;
+        dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            Volatile.Write(ref progressQueued, 0);
+            Progressed?.Invoke(this, EventArgs.Empty);
+        });
+    }
+
+    void Raise() => OnUi(() => Changed?.Invoke(this, EventArgs.Empty));
+
+    void OnUi(Action action)
+    {
+        if (dispatcher.HasThreadAccess) action();
+        else dispatcher.TryEnqueue(() => action());
+    }
+}

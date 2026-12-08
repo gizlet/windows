@@ -54,6 +54,7 @@ sealed class Launcher : IDisposable
         Flash = new FlashSession(this);
         Handhelds = new Handhelds(this);
         Updates = new LauncherUpdates(this);
+        Publishing = new Publishing(this);
         Sites.SiteChanged += (_, _) => OnUiThread(OnSiteChanged);
         Sites.StateChanged += (_, _) => OnUiThread(OnSiteStateChanged);
         Profile = Profiles.Current(S.DefaultProfileName);
@@ -101,6 +102,9 @@ sealed class Launcher : IDisposable
     /// <summary>Favorites' handheld packages, kept on this PC for TF cards.</summary>
     public Handhelds Handhelds { get; }
     public LauncherUpdates Updates { get; }
+
+    /// <summary>The publish console: the gizlet.io sign-in, hosted gizlets and the upload running.</summary>
+    public Publishing Publishing { get; }
 
     public Profile Profile { get; private set; }
     public ProfileSettings Settings { get; private set; }
