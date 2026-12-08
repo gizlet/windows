@@ -334,6 +334,12 @@ public class PublishClientTests
             new PublishClient(new HttpClient(new Throwing()), GizletSite.OfficialDefault, "t").ListAsync(Ct));
         Assert.Equal(PublishErrors.Network, offline.Code);
         Assert.True(offline.Transient);
+        // Whether it reached the server is not known.
+        Assert.False(offline.Unsent);
+        var refused = await Assert.ThrowsAsync<PublishException>(() =>
+            new PublishClient(new HttpClient(new Throwing(HttpRequestError.ConnectionError)), GizletSite.OfficialDefault, "t").ListAsync(Ct));
+        Assert.True(refused.Unsent);
+        Assert.False(refused.Refused);
         var down = await Assert.ThrowsAsync<PublishException>(() =>
             new PublishServer(_ => new HttpResponseMessage(HttpStatusCode.BadGateway) { Content = new StringContent("<html>") }).Client().ListAsync(Ct));
         Assert.Equal((502, PublishErrors.Server, true), (down.Status, down.Code, down.Transient));
@@ -343,12 +349,17 @@ public class PublishClientTests
         var limited = await Assert.ThrowsAsync<PublishException>(() =>
             new PublishServer(_ => PublishServer.Error(HttpStatusCode.TooManyRequests, "rate_limited")).Client().ListAsync(Ct));
         Assert.True(limited.Transient);
+        Assert.True(limited.Refused);
+        var quota = await Assert.ThrowsAsync<PublishException>(() =>
+            new PublishServer(_ => PublishServer.Error(HttpStatusCode.TooManyRequests, "too_many_builds")).Client().ListAsync(Ct));
+        Assert.False(quota.Refused);
+        Assert.False(quota.Transient);
     }
 
-    sealed class Throwing : HttpMessageHandler
+    sealed class Throwing(HttpRequestError error = HttpRequestError.Unknown) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            throw new HttpRequestException("no route to host");
+            throw new HttpRequestException(error, "no route to host");
     }
 
     sealed class Recorder(HttpMessageHandler inner, Action<Uri> seen) : DelegatingHandler(inner)

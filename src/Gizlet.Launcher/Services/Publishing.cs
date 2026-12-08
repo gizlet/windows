@@ -122,7 +122,7 @@ sealed class Publishing
         }
         catch (PublishException e)
         {
-            if (!Expired(e)) AccountMessage = S.PublishError(e, host: Host);
+            if (!Expired(e, selection.Session)) AccountMessage = S.PublishError(e, host: Host);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or CryptographicException)
         {
@@ -153,19 +153,24 @@ sealed class Publishing
     {
         if (token is null || Account is not null || accountLoading) return;
         accountLoading = true;
+        var session = selection.Session;
         try
         {
-            Account = await Client().MeAsync();
+            var account = await Client().MeAsync();
+            if (session != selection.Session) return;
+            Account = account;
             Raise();
         }
         catch (PublishException e)
         {
-            Expired(e);
+            Expired(e, session);
         }
         finally
         {
             accountLoading = false;
         }
+        // Signed out and in again while it was asked: the new sign-in's account, then.
+        if (session != selection.Session && token is not null && Account is null) _ = LoadAccountAsync();
     }
 
     /// <summary>Forgets the token; an upload running stops.</summary>
@@ -193,11 +198,15 @@ sealed class Publishing
         Raise();
     }
 
-    /// <summary>An answer that the token is no longer good signs out, saying so.</summary>
-    bool Expired(PublishException e)
+    /// <summary>
+    /// An answer that the token is no longer good signs out, saying so, when it is about the sign-in
+    /// in use: one asked for before signing out, or before signing in again, changes nothing.
+    /// </summary>
+    /// <param name="session">The <see cref="HostedSelection.Session"/> the request was made in.</param>
+    bool Expired(PublishException e, long session)
     {
         if (e.Code != PublishErrors.Unauthorized && e.Status != 401) return false;
-        if (token is not null) SignOut(S.SessionExpired);
+        if (token is not null && session == selection.Session) SignOut(S.SessionExpired);
         return true;
     }
 
@@ -226,15 +235,13 @@ sealed class Publishing
         Loading = true;
         Raise();
         var session = selection.Session;
-        var stale = false;
         try
         {
             var client = Client();
             var account = Account ?? await client.MeAsync();
             var gizlets = await client.ListAsync();
-            // Signed out, or in again, meanwhile: this answer is the old sign-in's.
-            stale = session != selection.Session;
-            if (stale) return;
+            // Signed out, or in again, meanwhile: this answer is the old sign-in's, and is dropped below.
+            if (session != selection.Session) throw new OperationCanceledException();
             Account = account;
             Gizlets = gizlets;
             var keys = gizlets.Select(g => g.Repo).ToList();
@@ -255,18 +262,22 @@ sealed class Publishing
             }
             LoadError = null;
         }
+        catch (OperationCanceledException) when (session != selection.Session)
+        {
+        }
         catch (PublishException e)
         {
-            if (!Expired(e) && session == selection.Session) LoadError = S.PublishError(e, host: Host);
+            if (!Expired(e, session) && session == selection.Session) LoadError = S.PublishError(e, host: Host);
         }
         finally
         {
             Loading = false;
             Raise();
         }
-        if (stale)
+        // A refresh the new sign-in asked for meanwhile found this one running and returned: run it now.
+        if (session != selection.Session)
         {
-            _ = RefreshAsync();
+            if (token is not null) _ = RefreshAsync();
             return;
         }
         if (Selected is not null && Scan is null && !Scanning && ScanMessage is null) _ = RescanAsync();
@@ -297,7 +308,7 @@ sealed class Publishing
         }
         catch (PublishException e)
         {
-            if (!Expired(e) && key == Selected && ticket.Session == selection.Session) LoadError = S.PublishError(e, host: Host);
+            if (!Expired(e, ticket.Session) && key == Selected && ticket.Session == selection.Session) LoadError = S.PublishError(e, host: Host);
         }
         Raise();
     }
@@ -438,6 +449,7 @@ sealed class Publishing
         if (Job is not null || Selected is not { } key || Scan is not { Complete: true } scan || State is not { } state || scan.Toml.Id != state.Id) return;
         var job = new PublishJob(PublishJobKind.Upload, key, state.Name);
         var fingerprint = scan.Fingerprint;
+        var session = selection.Session;
         job.Uploader = new BuildUploader(Client(), key)
         {
             Opened = opened => OnUi(() =>
@@ -470,7 +482,7 @@ sealed class Publishing
         catch (PublishException e)
         {
             App.Log($"Upload of {key} stopped: {e.Message}");
-            if (!Expired(e)) JobMessage = S.PublishError(e, host: Host);
+            if (!Expired(e, session) && session == selection.Session) JobMessage = S.PublishError(e, host: Host);
         }
         finally
         {
@@ -494,6 +506,7 @@ sealed class Publishing
     {
         if (Job is not null || !selection.Shows(key, build) || State is not { } state) return;
         var job = new PublishJob(PublishJobKind.Stable, key, state.Name) { Build = build.Build, Tag = "v" + build.BaseVersion };
+        var session = selection.Session;
         Job = job;
         JobMessage = null;
         Notice = null;
@@ -518,7 +531,7 @@ sealed class Publishing
         }
         catch (PublishException e)
         {
-            if (!Expired(e)) JobMessage = S.PublishError(e, version: state.Version, host: Host);
+            if (!Expired(e, session) && session == selection.Session) JobMessage = S.PublishError(e, version: state.Version, host: Host);
         }
         finally
         {
@@ -533,6 +546,7 @@ sealed class Publishing
     public async Task<string?> SetVersionAsync(string version)
     {
         if (Selected is not { } key || State is not { } state) return null;
+        var session = selection.Session;
         try
         {
             var changed = await Client().SetVersionAsync(key, version);
@@ -543,7 +557,7 @@ sealed class Publishing
         }
         catch (PublishException e)
         {
-            return Expired(e) ? S.SessionExpired : S.PublishError(e, version: state.Version, host: Host);
+            return Expired(e, session) ? S.SessionExpired : S.PublishError(e, version: state.Version, host: Host);
         }
     }
 
@@ -661,13 +675,14 @@ sealed class Publishing
     /// <summary>Runs a request for the page, which shows its error; a token no longer good signs out first.</summary>
     async Task<T> Signed<T>(Func<Task<T>> request)
     {
+        var session = selection.Session;
         try
         {
             return await request();
         }
         catch (PublishException e)
         {
-            Expired(e);
+            Expired(e, session);
             throw;
         }
     }

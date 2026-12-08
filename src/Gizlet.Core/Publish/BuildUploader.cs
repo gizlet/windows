@@ -44,7 +44,9 @@ public sealed record UploadResult(OpenedBuild Opened, HostedBuild Build, HostedS
 /// blobs the gizlet has not stored (each in the server's <c>part_size</c> parts), submits it and
 /// waits for its checks. A part that fails is sent again; when the site stops answering the
 /// upload waits and goes on by itself (or at <see cref="ResumeNow"/>), as the parts already sent
-/// are kept for 24 hours.
+/// are kept for 24 hours. Parts and the submit may be sent twice, as the API answers them the
+/// same; opening a build may not, as each one opened takes a build number and a turn of the daily
+/// quota, so it is sent again only when it never reached the server.
 /// </summary>
 public sealed class BuildUploader(PublishClient client, RepoKey key)
 {
@@ -94,8 +96,11 @@ public sealed class BuildUploader(PublishClient client, RepoKey key)
         };
 
         report.Report(Snapshot(UploadStage.Opening, null, 0, 0));
+        // An open whose answer was lost may have made a build whose missing blobs only that answer
+        // lists: it is not sent again blindly, and the upload stops so it can be started afresh.
         var opened = await PersistAsync(() => client.OpenBuildAsync(key, scan.Request(), cancellationToken),
-            e => report.Report(Snapshot(UploadStage.Interrupted, null, 0, 0, e)), cancellationToken).ConfigureAwait(false);
+            e => report.Report(Snapshot(UploadStage.Interrupted, null, 0, 0, e)), cancellationToken,
+            retry: e => e.Unsent || e.Refused).ConfigureAwait(false);
         Opened?.Invoke(opened);
         if (opened.PartSize <= 0 && opened.Missing.Count > 0) throw new PublishException(201, PublishErrors.Server, "no part_size");
 
@@ -175,11 +180,13 @@ public sealed class BuildUploader(PublishClient client, RepoKey key)
     }
 
     /// <summary>
-    /// Runs <paramref name="step"/> until it works: a failure that may pass is tried again after the
-    /// <see cref="RetryDelays"/>, then every <see cref="ResumeEvery"/> (reported through
-    /// <paramref name="interrupted"/>) until it answers; any other failure ends the upload.
+    /// Runs <paramref name="step"/> until it works: a failure that may pass (and that
+    /// <paramref name="retry"/> allows, when given) is tried again after the <see cref="RetryDelays"/>,
+    /// then every <see cref="ResumeEvery"/> (reported through <paramref name="interrupted"/>) until it
+    /// answers; any other failure ends the upload.
     /// </summary>
-    async Task<T> PersistAsync<T>(Func<Task<T>> step, Action<PublishException> interrupted, CancellationToken cancellationToken)
+    async Task<T> PersistAsync<T>(Func<Task<T>> step, Action<PublishException> interrupted, CancellationToken cancellationToken,
+        Func<PublishException, bool>? retry = null)
     {
         var attempt = 0;
         while (true)
@@ -188,7 +195,7 @@ public sealed class BuildUploader(PublishClient client, RepoKey key)
             {
                 return await step().ConfigureAwait(false);
             }
-            catch (PublishException e) when (e.Transient)
+            catch (PublishException e) when (e.Transient && (retry is null || retry(e)))
             {
                 if (attempt < RetryDelays.Count)
                 {

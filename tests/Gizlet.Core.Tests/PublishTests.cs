@@ -398,6 +398,50 @@ public class PublishTests
     }
 
     [Fact]
+    public async Task AnOpenThatNeverReachedTheServerIsSentAgain()
+    {
+        using var temp = Project();
+        var scan = await CompleteScan(temp);
+        var opens = 0;
+        var server = new PublishServer(asked => (asked.Method.Method, asked.Path) switch
+        {
+            ("POST", PublishServer.H + "/builds") when ++opens == 1 => throw new HttpRequestException(HttpRequestError.ConnectionError, "connection refused"),
+            ("POST", PublishServer.H + "/builds") when opens == 2 => PublishServer.Error(HttpStatusCode.TooManyRequests, "rate_limited"),
+            ("POST", PublishServer.H + "/builds") => PublishServer.Json("""{"build":6,"tag":"v0.2.0-dev.6","part_size":67108864,"missing":[]}""", HttpStatusCode.Created),
+            ("POST", _) => PublishServer.Json("""{"build":6,"tag":"v0.2.0-dev.6","status":"checking"}""", HttpStatusCode.Accepted),
+            _ => PublishServer.Json(Builds(6, "ready")),
+        });
+        var result = await new BuildUploader(server.Client(), Key) { Delay = NoWait }.RunAsync(scan, cancellationToken: Ct);
+        Assert.Equal((6, "ready"), (result.Build.Build, result.Build.Status));
+        Assert.Equal(3, opens);
+    }
+
+    public static TheoryData<string> LostOpens => ["bad_gateway", "response_ended", "timeout"];
+
+    /// <summary>The server may have opened a build whose answer never came: it is not opened again, so no build is made twice.</summary>
+    [Theory]
+    [MemberData(nameof(LostOpens))]
+    public async Task AnOpenWhoseAnswerWasLostIsNotSentAgain(string how)
+    {
+        using var temp = Project();
+        var scan = await CompleteScan(temp);
+        var server = new PublishServer(asked => (asked.Method.Method, asked.Path, how) switch
+        {
+            ("POST", PublishServer.H + "/builds", "bad_gateway") => new HttpResponseMessage(HttpStatusCode.BadGateway),
+            ("POST", PublishServer.H + "/builds", "response_ended") => throw new HttpRequestException(HttpRequestError.ResponseEnded, "the response ended prematurely"),
+            ("POST", PublishServer.H + "/builds", _) => throw new HttpRequestException("timed out"),
+            _ => new HttpResponseMessage(HttpStatusCode.NotFound),
+        });
+        var stages = new List<UploadProgress>();
+        var error = await Assert.ThrowsAsync<PublishException>(() =>
+            new BuildUploader(server.Client(), Key) { Delay = NoWait }.RunAsync(scan, new Callback<UploadProgress>(stages.Add), Ct));
+        Assert.True(error.Transient);
+        Assert.False(error.Unsent);
+        Assert.Single(server.Requests);
+        Assert.DoesNotContain(stages, s => s.Stage == UploadStage.Interrupted);
+    }
+
+    [Fact]
     public async Task AFileChangedDuringTheUploadStopsIt()
     {
         using var temp = Project();

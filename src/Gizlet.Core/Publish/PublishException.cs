@@ -118,6 +118,19 @@ public sealed class PublishException : Exception
     /// <summary>Where to install the Gizlet GitHub App, for <see cref="PublishErrors.AppNotInstalled"/>.</summary>
     public Uri? InstallUrl { get; }
 
+    /// <summary>
+    /// The request never reached the server: the name, the connection or its TLS could not be set
+    /// up. Sending it again cannot do what it asked for twice.
+    /// </summary>
+    public bool Unsent => InnerException is HttpRequestException
+    {
+        HttpRequestError: HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError
+            or HttpRequestError.SecureConnectionError or HttpRequestError.ProxyTunnelError,
+    };
+
+    /// <summary>The server refused the request without doing it: a rate limit that is not the daily build quota.</summary>
+    public bool Refused => Status == (int)HttpStatusCode.TooManyRequests && Code != PublishErrors.TooManyBuilds;
+
     /// <summary>Whether trying the same request again later may work: nothing answered, or the server failed.</summary>
     public bool Transient =>
         Code is PublishErrors.Network or PublishErrors.Server
