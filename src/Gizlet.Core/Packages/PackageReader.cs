@@ -22,6 +22,49 @@ public static class PackageReader
     const string ManifestName = "manifest.json";
     const string ChecksumsName = "CHECKSUMS";
 
+    /// <summary>The largest <c>manifest.json</c> <see cref="ReadManifest"/> reads.</summary>
+    public const int MaxManifestBytes = 64 * 1024;
+
+    /// <summary>
+    /// A package's <c>manifest.json</c>, for any target, without unpacking anything else: the entry
+    /// names are checked as <see cref="Unpack(string, string, WindowsTarget, CancellationToken)"/>
+    /// checks them, the files are not. The publish console reads each <c>.gzl</c>'s target and tier
+    /// with it.
+    /// </summary>
+    public static PackageManifest ReadManifest(string packagePath)
+    {
+        using var file = new FileStream(packagePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
+        if (file.Length > MaxPackageBytes) throw new GizletException(GizletError.PackageTooLarge, $"{file.Length} bytes");
+        ZipArchive archive;
+        try
+        {
+            archive = new ZipArchive(file, ZipArchiveMode.Read, leaveOpen: true, Encoding.UTF8);
+        }
+        catch (InvalidDataException e)
+        {
+            throw new GizletException(GizletError.PackageUnreadable, e.Message, e);
+        }
+        using (archive)
+        {
+            var files = CheckEntries(archive);
+            if (!files.TryGetValue(ManifestName, out var entry)) throw new GizletException(GizletError.PackageNoManifest, ManifestName);
+            if (entry.Length > MaxManifestBytes) throw new GizletException(GizletError.PackageBadManifest, $"{ManifestName} is larger than {MaxManifestBytes} bytes");
+            try
+            {
+                using var input = entry.Open();
+                // Never more than the limit, whatever the entry's header claims.
+                var buffer = new byte[MaxManifestBytes + 1];
+                var read = input.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
+                if (read > MaxManifestBytes) throw new GizletException(GizletError.PackageBadManifest, $"{ManifestName} is larger than {MaxManifestBytes} bytes");
+                return PackageManifest.Parse(buffer.AsSpan(0, read));
+            }
+            catch (InvalidDataException e)
+            {
+                throw new GizletException(GizletError.PackageUnreadable, e.Message, e);
+            }
+        }
+    }
+
     public static UnpackedPackage Unpack(string packagePath, string directory, WindowsTarget target, CancellationToken cancellationToken = default)
     {
         using var file = new FileStream(packagePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);

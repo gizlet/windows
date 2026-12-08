@@ -27,6 +27,12 @@ public sealed class DataLayout(string root)
     public string SiteLocation => Path.Combine(Settings, "site-location.json");
     public string SitePreferences => Path.Combine(Settings, "site.json");
     public string DeviceSettings => Path.Combine(Device, "settings.json");
+
+    /// <summary>The gizlet.io sign-in's token, encrypted for this Windows user (DPAPI); gone when signed out.</summary>
+    public string AccountToken => Path.Combine(Device, "account.token");
+
+    /// <summary>The publish console's settings on this PC: each hosted gizlet's project folder.</summary>
+    public string PublishSettings => Path.Combine(Settings, "publish.json");
     public string Origins => Path.Combine(Store, "origins.json");
     public string Profiles => Path.Combine(Root, "profiles");
 
