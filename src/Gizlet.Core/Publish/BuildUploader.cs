@@ -48,8 +48,10 @@ public sealed record UploadResult(OpenedBuild Opened, HostedBuild Build, HostedS
 /// same; opening a build may not, as each one opened takes a build number and a turn of the daily
 /// quota, so it is sent again only when it never reached the server.
 /// </summary>
-public sealed class BuildUploader(PublishClient client, RepoKey key)
+public sealed class BuildUploader(Func<PublishClient> clientFactory, RepoKey key)
 {
+    public BuildUploader(PublishClient client, RepoKey key) : this(() => client, key) { }
+
     readonly Lock gate = new();
     TaskCompletionSource resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -98,7 +100,7 @@ public sealed class BuildUploader(PublishClient client, RepoKey key)
         report.Report(Snapshot(UploadStage.Opening, null, 0, 0));
         // An open whose answer was lost may have made a build whose missing blobs only that answer
         // lists: it is not sent again blindly, and the upload stops so it can be started afresh.
-        var opened = await PersistAsync(() => client.OpenBuildAsync(key, scan.Request(), cancellationToken),
+        var opened = await PersistAsync(() => clientFactory().OpenBuildAsync(key, scan.Request(), cancellationToken),
             e => report.Report(Snapshot(UploadStage.Interrupted, null, 0, 0, e)), cancellationToken,
             retry: e => e.Unsent || e.Refused).ConfigureAwait(false);
         Opened?.Invoke(opened);
@@ -146,7 +148,7 @@ public sealed class BuildUploader(PublishClient client, RepoKey key)
                     Count(-partSent);
                     var file = new FileInfo(source.Path);
                     if (!file.Exists || file.Length != blob.Size) throw new PublishException(0, PublishErrors.SourceChanged, $"{source.Path} changed");
-                    return await client.UploadPartAsync(key, blob.Sha256, thisPart, source.Path, offset, length, new Callback<long>(Count), cancellationToken).ConfigureAwait(false);
+                    return await clientFactory().UploadPartAsync(key, blob.Sha256, thisPart, source.Path, offset, length, new Callback<long>(Count), cancellationToken).ConfigureAwait(false);
                 }, e => report.Report(Snapshot(UploadStage.Interrupted, opened, sent, total, e)), cancellationToken).ConfigureAwait(false);
             }
         }
@@ -158,7 +160,7 @@ public sealed class BuildUploader(PublishClient client, RepoKey key)
         {
             try
             {
-                await PersistAsync(() => client.SubmitAsync(key, opened.Build, cancellationToken),
+                await PersistAsync(() => clientFactory().SubmitAsync(key, opened.Build, cancellationToken),
                     e => report.Report(Snapshot(UploadStage.Interrupted, opened, sent, total, e)), cancellationToken).ConfigureAwait(false);
                 break;
             }
@@ -173,7 +175,7 @@ public sealed class BuildUploader(PublishClient client, RepoKey key)
         Submitted?.Invoke(opened);
 
         report.Report(Snapshot(UploadStage.Checking, opened, sent, total));
-        var (build, state) = await HostedPolling.WaitAsync(client, key,
+        var (build, state) = await HostedPolling.WaitAsync(clientFactory, key,
             s => s.Builds.FirstOrDefault(b => !b.IsStable && (b.Build == opened.Build || b.Tag == opened.Tag)),
             Delay, PollEvery, CheckTimeout, cancellationToken: cancellationToken).ConfigureAwait(false);
         return new UploadResult(opened, build, state);
@@ -245,11 +247,19 @@ public static class HostedPolling
     /// ready or failed. A request that fails is asked again at the next turn. Throws
     /// <see cref="PublishErrors.CheckTimeout"/> after <paramref name="timeout"/>.
     /// </summary>
-    public static async Task<(HostedBuild Build, HostedState State)> WaitAsync(PublishClient client, RepoKey key,
+    public static Task<(HostedBuild Build, HostedState State)> WaitAsync(PublishClient client, RepoKey key,
         Func<HostedState, HostedBuild?> pick, Func<TimeSpan, CancellationToken, Task> delay, TimeSpan every, TimeSpan timeout,
         Action<HostedState>? seen = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(client);
+        return WaitAsync(() => client, key, pick, delay, every, timeout, seen, cancellationToken);
+    }
+
+    public static async Task<(HostedBuild Build, HostedState State)> WaitAsync(Func<PublishClient> clientFactory, RepoKey key,
+        Func<HostedState, HostedBuild?> pick, Func<TimeSpan, CancellationToken, Task> delay, TimeSpan every, TimeSpan timeout,
+        Action<HostedState>? seen = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(clientFactory);
         ArgumentNullException.ThrowIfNull(pick);
         ArgumentNullException.ThrowIfNull(delay);
         var waited = TimeSpan.Zero;
@@ -257,7 +267,7 @@ public static class HostedPolling
         {
             try
             {
-                var state = await client.BuildsAsync(key, cancellationToken).ConfigureAwait(false);
+                var state = await clientFactory().BuildsAsync(key, cancellationToken).ConfigureAwait(false);
                 seen?.Invoke(state);
                 if (pick(state) is { IsSettled: true } build) return (build, state);
             }

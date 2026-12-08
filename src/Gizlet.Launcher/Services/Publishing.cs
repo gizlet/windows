@@ -451,7 +451,9 @@ sealed class Publishing
         var job = new PublishJob(PublishJobKind.Upload, key, state.Name);
         var fingerprint = scan.Fingerprint;
         var session = selection.Session;
-        job.Uploader = new BuildUploader(Client(), key)
+        var capturedToken = token;
+        PublishClient ActiveClient() => new(launcher.Http, launcher.Site, capturedToken);
+        job.Uploader = new BuildUploader(ActiveClient, key)
         {
             Opened = opened => OnUi(() =>
             {
@@ -514,11 +516,12 @@ sealed class Publishing
         Raise();
         try
         {
-            var client = Client();
-            var release = await client.PublishStableAsync(key, build.Build, job.Cancellation.Token);
+            var capturedToken = token;
+            PublishClient ActiveClient() => new(launcher.Http, launcher.Site, capturedToken);
+            var release = await ActiveClient().PublishStableAsync(key, build.Build, job.Cancellation.Token);
             job.Tag = release.Tag;
             Raise();
-            var (entry, after) = await HostedPolling.WaitAsync(client, key, s => s.Builds.FirstOrDefault(b => b.IsStable && b.Tag == release.Tag),
+            var (entry, after) = await HostedPolling.WaitAsync(ActiveClient, key, s => s.Builds.FirstOrDefault(b => b.IsStable && b.Tag == release.Tag),
                 Task.Delay, TimeSpan.FromSeconds(3), TimeSpan.FromMinutes(30), s => OnUi(() =>
                 {
                     if (selection.Apply(selection.Ask(key), s)) Raise();

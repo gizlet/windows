@@ -220,6 +220,38 @@ public class PublishTests
         Assert.Equal(GizletError.PackageBadManifest, Assert.Throws<GizletException>(() => PackageReader.ReadManifest(temp.Combine("big.gzl"))).Error);
     }
 
+    [Fact]
+    public async Task HandheldPackageNamesAndMalformedCentralDirectoryAreHandledByScan()
+    {
+        using var temp = Project();
+        var t0 = DateTime.UtcNow.AddMinutes(-5);
+        // A handheld package with names Windows forbids (reserved device name + case-distinct paths).
+        var handheld = new TestPackage { Id = "io.gizlet.rocket-snail", Target = "aarch64-unknown-linux-gnu", Tier = "lite" };
+        handheld.Files["assets/con.txt"] = "ok"u8.ToArray();
+        handheld.Files["assets/Level.dat"] = "upper"u8.ToArray();
+        handheld.Files["assets/level.dat"] = "lower"u8.ToArray();
+        var handheldPath = temp.Combine("dist", "handheld.gzl");
+        Directory.CreateDirectory(temp.Combine("dist"));
+        File.WriteAllBytes(handheldPath, handheld.Build());
+        File.SetLastWriteTimeUtc(handheldPath, t0);
+        Package(temp.Combine("dist"), "x86_64-pc-windows-msvc", "full", t0);
+        Package(temp.Combine("dist"), "wasm32-unknown-emscripten", "full", t0);
+
+        // A valid zip wrapper whose central directory header is corrupted so Archive.Entries throws InvalidDataException.
+        var damaged = new TestPackage { Id = "io.gizlet.rocket-snail", Target = "aarch64-apple-darwin", Tier = "full" }.Build();
+        var cdIndex = damaged.AsSpan().IndexOf((ReadOnlySpan<byte>)[0x50, 0x4b, 0x01, 0x02]);
+        Assert.True(cdIndex > 0);
+        damaged[cdIndex] = 0x00;
+        var damagedPath = temp.Combine("dist", "damaged-cd.gzl");
+        File.WriteAllBytes(damagedPath, damaged);
+        Assert.Equal(GizletError.PackageUnreadable, Assert.Throws<GizletException>(() => PackageReader.ReadManifest(damagedPath)).Error);
+
+        var scan = await new ProjectScanner().ScanAsync(temp.Path, "id = \"io.gizlet.rocket-snail\"\n", Toml, cancellationToken: Ct);
+        Assert.True(scan.Complete);
+        Assert.Equal(3, scan.Packages.Count);
+        Assert.Contains(damagedPath, scan.Skipped);
+    }
+
     // --- Uploading -----------------------------------------------------------------------------------
 
     static async Task<ProjectScan> CompleteScan(TempDirectory temp)
@@ -329,6 +361,51 @@ public class PublishTests
         Assert.Equal(503, interrupted[0].Interruption!.Status);
         Assert.Equal(UploadStage.Checking, stages.Last().Stage);
         Assert.Equal(windows.Size, stages.Last().Sent);
+    }
+
+    [Fact]
+    public async Task AnInterruptedUploadSwitchesToTheActiveMirror()
+    {
+        using var temp = Project();
+        var scan = await CompleteScan(temp);
+        var windows = scan.Packages.Single(p => p.Platform == "windows");
+        var down = true;
+        var failedServer = new PublishServer(asked => (asked.Method.Method, asked.Path) switch
+        {
+            ("POST", PublishServer.H + "/builds") => PublishServer.Json($$"""{"build":4,"tag":"v0.2.0-dev.4","part_size":67108864,"missing":[{"sha256":"{{windows.Sha256}}","size":{{windows.Size}},"parts":1}]}""", HttpStatusCode.Created),
+            ("PUT", _) when down => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable),
+            _ => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable),
+        });
+        var workingCalls = 0;
+        var workingServer = new PublishServer(asked =>
+        {
+            Interlocked.Increment(ref workingCalls);
+            return (asked.Method.Method, asked.Path) switch
+            {
+                ("PUT", _) => new HttpResponseMessage(HttpStatusCode.Created),
+                ("POST", PublishServer.H + "/builds/4/submit") => PublishServer.Json("""{"build":4,"tag":"v0.2.0-dev.4","status":"checking"}""", HttpStatusCode.Accepted),
+                ("GET", PublishServer.H + "/builds") => PublishServer.Json(Builds(4, "ready")),
+                _ => new HttpResponseMessage(HttpStatusCode.NotFound),
+            };
+        });
+        var active = failedServer.Client();
+        BuildUploader? uploader = null;
+        uploader = new BuildUploader(() => active, Key)
+        {
+            Delay = (_, _) => Task.CompletedTask,
+            RetryDelays = [TimeSpan.FromMilliseconds(1)],
+            ResumeEvery = TimeSpan.FromMinutes(1),
+        };
+        var result = await uploader.RunAsync(scan, new Callback<UploadProgress>(p =>
+        {
+            if (p.Stage == UploadStage.Interrupted)
+            {
+                active = workingServer.Client();
+                uploader!.ResumeNow();
+            }
+        }), Ct);
+        Assert.Equal("ready", result.Build.Status);
+        Assert.True(workingCalls >= 3);
     }
 
     [Fact]
