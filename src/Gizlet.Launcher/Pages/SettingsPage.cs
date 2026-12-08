@@ -9,8 +9,8 @@ using Microsoft.UI.Xaml.Controls;
 namespace Gizlet.Launcher.Pages;
 
 /// <summary>
-/// Profiles, the current profile's language and appearance, Gizlet Site selection, Store downloads
-/// and starting with Windows. Language and appearance belong to the profile and apply at once;
+/// Profiles, the current profile's language and appearance, the gizlet.io account, Gizlet Site
+/// selection, Store downloads and starting with Windows. Language and appearance belong to the profile and apply at once;
 /// Gizlet Site is shared across every profile.
 /// </summary>
 sealed class SettingsPage : LauncherPage
@@ -27,6 +27,7 @@ sealed class SettingsPage : LauncherPage
     readonly Dictionary<string, DownloadRow> downloadRows = new(StringComparer.Ordinal);
     readonly TextBlock emptyDownloads = Ui.Secondary(S.NoDownloads);
     readonly TextBlock controlsStatus = Ui.Secondary("");
+    readonly StackPanel account = new() { Spacing = 8 };
     List<SiteChoice> regionOptions = [];
     List<SiteChoice> mirrorOptions = [];
     string[] mirrorHosts = [];
@@ -45,6 +46,7 @@ sealed class SettingsPage : LauncherPage
             LanguageSection(),
             AppearanceSection(),
             ControllersSection(),
+            Ui.Stack(8, Ui.Subtitle(S.GizletAccount), account),
             SiteSection(),
             StoreSection(),
             launcherCard,
@@ -52,9 +54,45 @@ sealed class SettingsPage : LauncherPage
         Content = Ui.Page(page);
         launcher.Profiles.Changed += OnProfilesChanged;
         launcher.SiteStateChanged += OnSiteStateChanged;
+        launcher.Publishing.Changed += OnAccountChanged;
         BuildProfiles();
         ShowSite();
         ShowDownloads();
+        ShowAccount();
+    }
+
+    void OnAccountChanged(object? sender, EventArgs e) => ShowAccount();
+
+    /// <summary>The gizlet.io sign-in the publish console uses: the account and Sign out, or Sign in.</summary>
+    void ShowAccount()
+    {
+        var publishing = Launcher.Publishing;
+        account.Children.Clear();
+        var grid = new Grid { ColumnSpacing = 16 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Button action;
+        if (publishing.SignedIn)
+        {
+            var who = publishing.Account is { } me ? $"{me.Shown} (@{me.Handle})" : publishing.Host;
+            grid.Children.Add(Ui.Stack(2, Ui.Strong(S.SignedInAs(who)), Ui.Secondary(publishing.Host)));
+            action = Ui.Button(S.SignOut, () => publishing.SignOut(), "\uF3B1");
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(action, "AccountSignOut");
+        }
+        else
+        {
+            grid.Children.Add(Ui.Stack(2, Ui.Strong(S.NotSignedIn), Ui.Secondary(publishing.AccountMessage ?? S.AccountHelp)));
+            action = Ui.Button(S.SignInGizlet, () =>
+            {
+                Window.Navigate("publish");
+                _ = publishing.SignInAsync();
+            }, "\uE77B");
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(action, "AccountSignIn");
+        }
+        action.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(action, 1);
+        grid.Children.Add(action);
+        account.Children.Add(Ui.Card(grid));
     }
 
     void OnProfilesChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(BuildProfiles);
@@ -68,6 +106,7 @@ sealed class SettingsPage : LauncherPage
         Launcher.Profiles.Changed -= OnProfilesChanged;
         Launcher.SiteStateChanged -= OnSiteStateChanged;
         Launcher.StoreDownloadsChanged -= OnDownloadsChanged;
+        Launcher.Publishing.Changed -= OnAccountChanged;
     }
 
     public override void Shown()
@@ -78,6 +117,10 @@ sealed class SettingsPage : LauncherPage
         Launcher.SiteStateChanged += OnSiteStateChanged;
         Launcher.StoreDownloadsChanged -= OnDownloadsChanged;
         Launcher.StoreDownloadsChanged += OnDownloadsChanged;
+        Launcher.Publishing.Changed -= OnAccountChanged;
+        Launcher.Publishing.Changed += OnAccountChanged;
+        ShowAccount();
+        _ = Launcher.Publishing.LoadAccountAsync();
         BuildProfiles();
         ShowSite();
         ShowDownloads();

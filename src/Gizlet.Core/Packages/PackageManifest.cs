@@ -58,7 +58,8 @@ public sealed partial record PackageManifest
         {
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object) throw Bad("not a JSON object");
-            var schema = root.TryGetProperty("schema", out var s) ? (s.TryGetInt32(out var n) ? n : throw Bad("schema is not a number")) : 1;
+            // TryGetInt32 throws on anything but a number, so the kind is checked first.
+            var schema = root.TryGetProperty("schema", out var s) ? (s.ValueKind == JsonValueKind.Number && s.TryGetInt32(out var n) ? n : throw Bad("schema is not a number")) : 1;
             string? kind = OptionalString(root, "kind");
             switch (schema)
             {
@@ -81,7 +82,7 @@ public sealed partial record PackageManifest
                 Description = OptionalString(root, "description"),
                 Descriptions = Languages(root, "descriptions"),
                 Color = OptionalString(root, "color"),
-                Runtime = root.TryGetProperty("runtime", out var r) ? (r.TryGetInt32(out var rt) ? rt : throw Bad("runtime is not a number")) : 1,
+                Runtime = root.TryGetProperty("runtime", out var r) ? (r.ValueKind == JsonValueKind.Number && r.TryGetInt32(out var rt) ? rt : throw Bad("runtime is not a number")) : 1,
                 Target = RequiredString(root, "target"),
                 Tier = RequiredString(root, "tier"),
                 Entry = RequiredString(root, "entry"),

@@ -48,9 +48,10 @@ public sealed class StoreClient
 
     /// <summary>
     /// Lists ask for the dev channel, so gizlets with only development releases are shown too; every
-    /// card then carries its <see cref="StoreGizlet.Channels"/>.
+    /// card then carries its <see cref="StoreGizlet.Channels"/>. <c>hosted=1</c> asks for hosted
+    /// gizlets (<c>gizlet.io/…</c>) as well, which the Store lists only to clients that install them.
     /// </summary>
-    const string ListChannel = "channel=dev";
+    const string ListChannel = "channel=dev&hosted=1";
 
     /// <summary>
     /// The whole catalogue, apps, games and services alike, not only what this PC runs: the Store
@@ -239,16 +240,8 @@ public sealed class StoreClient
         }
     }
 
-    /// <summary><c>github.com/owner/repo</c>, checked, as an API path.</summary>
-    internal static string RepoPath(string repo)
-    {
-        var parts = repo.Split('/');
-        if (parts.Length != 3 || parts[0] != "github.com" || parts.Skip(1).Any(p => p.Length == 0 || p is "." or ".." || !p.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.')))
-        {
-            throw new GizletException(GizletError.StoreUnavailable, $"not a repository: {repo}");
-        }
-        return string.Join('/', parts.Select(Uri.EscapeDataString));
-    }
+    /// <summary><c>github.com/owner/repo</c> or <c>gizlet.io/owner/slug</c>, checked, as an API path.</summary>
+    internal static string RepoPath(string repo) => RepoKey.Parse(repo).ApiPath;
 
     async Task<T> GetAsync<T>(string path, CancellationToken cancellationToken)
     {

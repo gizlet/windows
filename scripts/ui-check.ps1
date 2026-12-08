@@ -1,5 +1,6 @@
 # Opens the installed Launcher's real window and walks its pages, as a user would, saving a
-# screenshot of each: Apps, Store, TF card, Logs, Settings and Controllers in English and light, then
+# screenshot of each: Apps, Store, TF card, Logs, Publish (signed out, asking to sign in to gizlet.io),
+# Settings and Controllers in English and light, then
 # Apps again in Simplified Chinese and dark from a profile's settings, with Controllers showing a changed
 # mapping. The Apps page holds a Store install that follows the dev channel (the unlisted
 # gizlet/channels-test), shown with its DEV marker and its Update channel menu open. The TF card page
@@ -496,6 +497,10 @@ try {
     Walk-Card $running '' @('Dark', 'Light')
     Press $running '^4' 4; Snap $running '4-logs'
     Press $running '^5' 4; Snap $running 'updates'
+    # The publish console, signed out: it asks to sign in to gizlet.io and sends no request until asked to.
+    Press $running '^6' 4
+    $null = Wait-Element $running 'PublishSignIn'
+    Snap $running '9-publish-signed-out'
     $log = Join-Path $prefix 'device/launcher.log'
     if (-not (Test-Path $log) -or -not (Select-String -LiteralPath $log -Pattern 'Gizlet Launcher .* on Windows' -Quiet)) {
         throw 'The launcher did not record its startup in launcher.log'
@@ -518,6 +523,9 @@ try {
     Walk-Card $running '-zh-dark' @('浅色', '深色')
     Press $running '^4' 4; Snap $running '8-logs-zh-dark'
     Press $running '^5' 4; Snap $running 'updates-zh-dark'
+    Press $running '^6' 4
+    $null = Wait-Element $running 'PublishSignIn'
+    Snap $running 'publish-signed-out-zh-dark'
     Press $running '^,' 4; Invoke-Button $running 'OpenControllers'; Snap $running 'controllers-zh-dark'
     Stop-Process -Id $running.Id -Force
     foreach ($locale in @('ja', 'zh-TW')) {
@@ -526,6 +534,7 @@ try {
         $running = Open-Launcher
         Press $running '^,' 3; Snap $running "settings-$locale"
         Press $running '^4' 3; Snap $running "logs-$locale"
+        Press $running '^6' 3; Snap $running "publish-$locale"
         Stop-Process -Id $running.Id -Force
     }
     Show-Log

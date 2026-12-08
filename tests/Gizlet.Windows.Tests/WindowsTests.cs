@@ -255,4 +255,30 @@ public class WindowsTests
             File.Delete(path);
         }
     }
+
+    [Fact]
+    public void TheAccountTokenIsProtectedForThisUserOnly()
+    {
+        OnlyOnWindows();
+        var dpapi = new Dpapi();
+        var secret = "gizlet-desktop-token"u8.ToArray();
+        var protectedSecret = dpapi.Protect(secret);
+        Assert.NotEqual(secret, protectedSecret);
+        Assert.Equal(secret, dpapi.Unprotect(protectedSecret));
+        protectedSecret[^1] ^= 0xFF;
+        Assert.ThrowsAny<System.Security.Cryptography.CryptographicException>(() => dpapi.Unprotect(protectedSecret));
+
+        var path = Path.Combine(Path.GetTempPath(), $"gizlet-token-{Guid.NewGuid():N}");
+        try
+        {
+            var store = new Gizlet.Core.Publish.AccountTokenStore(path, dpapi);
+            store.Write("tok-123");
+            Assert.Equal("tok-123", store.Read());
+            Assert.DoesNotContain("tok-123", System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(path)), StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
 }

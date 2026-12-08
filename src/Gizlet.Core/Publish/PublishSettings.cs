@@ -1,0 +1,94 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Gizlet.Core.Store;
+
+namespace Gizlet.Core.Publish;
+
+/// <summary>
+/// The publish console's settings on this PC, <c>device/settings/publish.json</c>: the hosted gizlet
+/// last shown, and for each one the project folder it is uploaded from. Fields this version does
+/// not know are kept when it is written again.
+/// </summary>
+public sealed record PublishSettings
+{
+    /// <summary>The hosted gizlet the console showed last, by key.</summary>
+    public string? Selected { get; init; }
+
+    /// <summary>Each hosted gizlet's project on this PC, by key (<c>gizlet.io/owner/slug</c>).</summary>
+    public Dictionary<string, PublishProject> Projects { get; init; } = new(StringComparer.Ordinal);
+
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? Unknown { get; init; }
+
+    public PublishProject? Project(RepoKey key) => Projects.GetValueOrDefault(key.ToString());
+}
+
+public sealed record PublishProject
+{
+    /// <summary>The folder holding its <c>gizlet.toml</c>.</summary>
+    public string Folder { get; init; } = "";
+
+    /// <summary>The last build uploaded from this PC and what it held, so an unchanged folder is not uploaded again.</summary>
+    public UploadedBuild? Uploaded { get; init; }
+
+    /// <summary>Failed builds and releases put away with Got it, by tag.</summary>
+    public List<string> Dismissed { get; init; } = [];
+
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? Unknown { get; init; }
+}
+
+/// <param name="Build">Its build number.</param>
+/// <param name="Fingerprint">The <see cref="ProjectScan.Fingerprint"/> of what it uploaded.</param>
+/// <param name="Version">The next stable version it was uploaded under, <c>X.Y.Z</c>.</param>
+public sealed record UploadedBuild(int Build, string Fingerprint, string? Version = null)
+{
+    /// <summary>
+    /// Whether uploading <paramref name="fingerprint"/> now would make the same build again: the
+    /// same files under the same next version. Once the version changes (New version…, or a stable
+    /// release), the same files make a new build.
+    /// </summary>
+    public bool Same(string fingerprint, string nextVersion) => Fingerprint == fingerprint && Version == nextVersion;
+}
+
+/// <summary>Reads and writes <see cref="PublishSettings"/>, whole, one change at a time.</summary>
+public sealed class PublishSettingsStore(string path)
+{
+    readonly Lock gate = new();
+
+    public PublishSettings Read()
+    {
+        lock (gate) return JsonFile.Read<PublishSettings>(path) is { } read ? Clean(read) : new PublishSettings();
+    }
+
+    /// <summary>Changes the settings and writes them; returns what was written.</summary>
+    public PublishSettings Update(Func<PublishSettings, PublishSettings> change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        lock (gate)
+        {
+            var current = JsonFile.Read<PublishSettings>(path) is { } read ? Clean(read) : new PublishSettings();
+            var next = change(current);
+            JsonFile.Write(path, next);
+            return next;
+        }
+    }
+
+    /// <summary>Changes one hosted gizlet's project, starting from an empty one.</summary>
+    public PublishSettings UpdateProject(RepoKey key, Func<PublishProject, PublishProject> change) =>
+        Update(settings => settings with
+        {
+            Projects = new Dictionary<string, PublishProject>(settings.Projects, StringComparer.Ordinal)
+            {
+                [key.ToString()] = change(settings.Project(key) ?? new PublishProject()),
+            },
+        });
+
+    /// <summary>Only hosted keys, each with a folder.</summary>
+    static PublishSettings Clean(PublishSettings settings) => settings with
+    {
+        Projects = (settings.Projects ?? [])
+            .Where(pair => RepoKey.TryParse(pair.Key, out var key) && key.IsHosted && pair.Value is not null)
+            .ToDictionary(pair => pair.Key, pair => pair.Value with { Dismissed = pair.Value.Dismissed ?? [] }, StringComparer.Ordinal),
+    };
+}

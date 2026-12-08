@@ -5,6 +5,7 @@ namespace Gizlet.Launcher.Services;
 sealed partial class TrayIcon : IDisposable
 {
     const uint AddIcon = 0;
+    const uint ModifyIcon = 1;
     const uint DeleteIcon = 2;
     const uint SetVersion = 4;
     const uint IconVersion = 4;
@@ -12,6 +13,7 @@ sealed partial class TrayIcon : IDisposable
     const uint CallbackMessage = 0x8075;
     const uint IconSelected = 0x0400;
     const uint IconKeyboardSelected = 0x0401;
+    const uint BalloonClicked = 0x0405;
     const uint ContextMenu = 0x007b;
     const uint CloseWindow = 0x0010;
     const uint MenuSeparator = 0x0800;
@@ -20,6 +22,9 @@ sealed partial class TrayIcon : IDisposable
     const uint OpenCommand = 1;
     const uint QuitCommand = 2;
     const uint NotifyMessageIconAndTip = 0x0001 | 0x0002 | 0x0004 | 0x0080;
+    const uint NotifyTip = 0x0004 | 0x0080;
+    const uint NotifyInfo = 0x0010;
+    const uint InfoIcon = 0x0001;
     const uint ImageIcon = 1;
     const int SmallIconWidth = 49;
     const int SmallIconHeight = 50;
@@ -27,14 +32,18 @@ sealed partial class TrayIcon : IDisposable
 
     readonly nint windowHandle;
     readonly Action activate;
+    readonly Action quit;
     readonly SubclassProc callback;
     readonly uint taskbarCreated = RegisterWindowMessage("TaskbarCreated");
     nint iconHandle;
+    string tip = "Gizlet";
 
-    public TrayIcon(nint windowHandle, Action activate)
+    /// <param name="quit">Quit Gizlet in the menu; closes the window when not given.</param>
+    public TrayIcon(nint windowHandle, Action activate, Action? quit = null)
     {
         this.windowHandle = windowHandle;
         this.activate = activate;
+        this.quit = quit ?? (() => PostMessage(windowHandle, CloseWindow, 0, 0));
         callback = HandleMessage;
         var path = Path.Combine(AppContext.BaseDirectory, "Assets", "tray.ico");
         iconHandle = LoadImage(0, path, ImageIcon, GetSystemMetrics(SmallIconWidth), GetSystemMetrics(SmallIconHeight), LoadFromFile);
@@ -55,7 +64,7 @@ sealed partial class TrayIcon : IDisposable
         data.Flags = NotifyMessageIconAndTip;
         data.CallbackMessage = CallbackMessage;
         data.Icon = iconHandle;
-        "Gizlet".AsSpan().CopyTo(new Span<char>(data.Tooltip, 128));
+        Copy(tip, data.Tooltip, 128);
         if (!ShellNotifyIcon(AddIcon, ref data)) return;
         data.Version = IconVersion;
         ShellNotifyIcon(SetVersion, ref data);
@@ -69,6 +78,7 @@ sealed partial class TrayIcon : IDisposable
             {
                 case IconSelected:
                 case IconKeyboardSelected:
+                case BalloonClicked:
                     activate();
                     return 0;
                 case ContextMenu:
@@ -94,12 +104,45 @@ sealed partial class TrayIcon : IDisposable
             var command = TrackPopupMenu(menu, TrackReturnCommand | TrackRightButton, x, y, 0, windowHandle, 0);
             PostMessage(windowHandle, 0, 0, 0);
             if (command == OpenCommand) activate();
-            if (command == QuitCommand) PostMessage(windowHandle, CloseWindow, 0, 0);
+            if (command == QuitCommand) quit();
         }
         finally
         {
             DestroyMenu(menu);
         }
+    }
+
+    /// <summary>The icon's tooltip: what runs in the background, such as an upload's progress.</summary>
+    public unsafe void SetTip(string? text)
+    {
+        var next = string.IsNullOrEmpty(text) ? "Gizlet" : text;
+        if (next == tip) return;
+        tip = next;
+        if (iconHandle == 0) return;
+        var data = CreateData();
+        data.Flags = NotifyTip;
+        Copy(tip, data.Tooltip, 128);
+        ShellNotifyIcon(ModifyIcon, ref data);
+    }
+
+    /// <summary>A notification from the icon, which Windows shows as a toast; choosing it opens the window.</summary>
+    public unsafe void Notify(string title, string body)
+    {
+        if (iconHandle == 0) return;
+        var data = CreateData();
+        data.Flags = NotifyInfo;
+        data.InfoFlags = InfoIcon;
+        Copy(title, data.InfoTitle, 64);
+        Copy(body.Length > 0 ? body : title, data.Info, 256);
+        ShellNotifyIcon(ModifyIcon, ref data);
+    }
+
+    /// <summary>Copies text into a fixed buffer, cut to fit with its terminating zero.</summary>
+    static unsafe void Copy(string text, char* buffer, int length)
+    {
+        var span = new Span<char>(buffer, length);
+        span.Clear();
+        text.AsSpan(0, Math.Min(text.Length, length - 1)).CopyTo(span);
     }
 
     public void Dispose()

@@ -739,7 +739,9 @@ sealed class StorePage : LauncherPage
             panel.Children.Add(Ui.Stack(8, Ui.Subtitle(S.Controls), Ui.Card(controls)));
         }
         var details = new StackPanel { Spacing = 6 };
-        if (gizlet.Owner is { } owner) details.Children.Add(Ui.Row(8, Ui.Strong(S.Developer), Ui.Text(owner)));
+        // A hosted gizlet's developer is the Gizlet account in its key, which has no GitHub owner.
+        var owner = RepoKey.TryParse(gizlet.Repo, out var key) && key.IsHosted ? key.Owner : gizlet.Owner;
+        if (owner is not null) details.Children.Add(Ui.Row(8, Ui.Strong(S.Developer), Ui.Text(owner)));
         if (gizlet.License is { } license) details.Children.Add(Ui.Row(8, Ui.Strong(S.License), Ui.Text(license)));
         if (gizlet.ShareUrl is { } share) details.Children.Add(new HyperlinkButton { Content = S.ViewOnWeb, NavigateUri = share, Padding = new Thickness(0) });
         panel.Children.Add(Ui.Stack(8, Ui.Subtitle(S.Details), Ui.Card(details)));

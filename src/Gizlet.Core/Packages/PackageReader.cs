@@ -22,6 +22,38 @@ public static class PackageReader
     const string ManifestName = "manifest.json";
     const string ChecksumsName = "CHECKSUMS";
 
+    /// <summary>The largest <c>manifest.json</c> <see cref="ReadManifest"/> reads.</summary>
+    public const int MaxManifestBytes = 64 * 1024;
+
+    /// <summary>
+    /// A package's <c>manifest.json</c>, for any target, without unpacking anything else: entry
+    /// names are checked with target-neutral canonical rules (so handheld packages with names
+    /// Windows forbids are accepted), the files are not unpacked. The publish console reads each
+    /// <c>.gzl</c>'s target and tier with it.
+    /// </summary>
+    public static PackageManifest ReadManifest(string packagePath)
+    {
+        using var file = new FileStream(packagePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
+        if (file.Length > MaxPackageBytes) throw new GizletException(GizletError.PackageTooLarge, $"{file.Length} bytes");
+        try
+        {
+            using var archive = new ZipArchive(file, ZipArchiveMode.Read, leaveOpen: true, Encoding.UTF8);
+            var files = CheckEntries(archive, windowsRules: false);
+            if (!files.TryGetValue(ManifestName, out var entry)) throw new GizletException(GizletError.PackageNoManifest, ManifestName);
+            if (entry.Length > MaxManifestBytes) throw new GizletException(GizletError.PackageBadManifest, $"{ManifestName} is larger than {MaxManifestBytes} bytes");
+            using var input = entry.Open();
+            // Never more than the limit, whatever the entry's header claims.
+            var buffer = new byte[MaxManifestBytes + 1];
+            var read = input.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
+            if (read > MaxManifestBytes) throw new GizletException(GizletError.PackageBadManifest, $"{ManifestName} is larger than {MaxManifestBytes} bytes");
+            return PackageManifest.Parse(buffer.AsSpan(0, read));
+        }
+        catch (InvalidDataException e)
+        {
+            throw new GizletException(GizletError.PackageUnreadable, e.Message, e);
+        }
+    }
+
     public static UnpackedPackage Unpack(string packagePath, string directory, WindowsTarget target, CancellationToken cancellationToken = default)
     {
         using var file = new FileStream(packagePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
@@ -44,7 +76,15 @@ public static class PackageReader
         }
         using (archive)
         {
-            var files = CheckEntries(archive);
+            Dictionary<string, ZipArchiveEntry> files;
+            try
+            {
+                files = CheckEntries(archive, windowsRules: true);
+            }
+            catch (InvalidDataException e)
+            {
+                throw new GizletException(GizletError.PackageUnreadable, e.Message, e);
+            }
             if (!files.ContainsKey(ManifestName)) throw new GizletException(GizletError.PackageNoManifest, ManifestName);
             if (!files.ContainsKey(ChecksumsName)) throw new GizletException(GizletError.PackageChecksums, $"{ChecksumsName} is missing");
             var hashes = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -118,7 +158,7 @@ public static class PackageReader
         name.EndsWith('/') ? (name[..^1], true) : (name, false);
 
     /// <summary>The package's files by path, after checking every entry's name and type.</summary>
-    static Dictionary<string, ZipArchiveEntry> CheckEntries(ZipArchive archive)
+    static Dictionary<string, ZipArchiveEntry> CheckEntries(ZipArchive archive, bool windowsRules = true)
     {
         if (archive.Entries.Count > MaxEntries) throw new GizletException(GizletError.PackageTooLarge, $"{archive.Entries.Count} entries");
         var files = new Dictionary<string, ZipArchiveEntry>(StringComparer.Ordinal);
@@ -127,14 +167,15 @@ public static class PackageReader
         foreach (var entry in archive.Entries)
         {
             var (path, isDirectory) = Split(entry.FullName);
-            if (!PackagePath.IsValid(path)) throw new GizletException(GizletError.PackageBadPath, entry.FullName);
+            var valid = windowsRules ? PackagePath.IsValid(path) : Card.HandheldPackage.IsCanonical(path);
+            if (!valid) throw new GizletException(GizletError.PackageBadPath, entry.FullName);
             if (entry.IsEncrypted) throw new GizletException(GizletError.PackageEncrypted, path);
             // Unix file types in the high half of the external attributes.
             var type = (entry.ExternalAttributes >> 16) & 0xF000;
             if (type == 0xA000) throw new GizletException(GizletError.PackageLink, path);
             if (type != 0 && type != (isDirectory ? 0x4000 : 0x8000)) throw new GizletException(GizletError.PackageBadPath, $"{path} is not a regular file");
             if (isDirectory && entry.Length != 0) throw new GizletException(GizletError.PackageBadPath, entry.FullName);
-            var key = PackagePath.CollisionKey(path);
+            var key = windowsRules ? PackagePath.CollisionKey(path) : path;
             if (keys.TryGetValue(key, out var wasDirectory))
             {
                 if (isDirectory && wasDirectory) continue;
@@ -151,7 +192,8 @@ public static class PackageReader
         {
             for (var slash = path.IndexOf('/', StringComparison.Ordinal); slash > 0; slash = path.IndexOf('/', slash + 1))
             {
-                if (keys.TryGetValue(PackagePath.CollisionKey(path[..slash]), out var isDirectory) && !isDirectory)
+                var parent = windowsRules ? PackagePath.CollisionKey(path[..slash]) : path[..slash];
+                if (keys.TryGetValue(parent, out var isDirectory) && !isDirectory)
                 {
                     throw new GizletException(GizletError.PackageDuplicatePath, path);
                 }

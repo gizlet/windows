@@ -15,7 +15,7 @@ namespace Gizlet.Launcher;
 
 /// <summary>
 /// The window: Mica behind a title bar of its own, a Fluent side bar (Apps, Store, TF card,
-/// the current profile and Settings) and the Launcher update banner.
+/// Publish, the current profile and Settings) and the Launcher update banner.
 /// </summary>
 sealed partial class MainWindow : Window
 {
@@ -28,6 +28,7 @@ sealed partial class MainWindow : Window
     readonly TextBlock titleText = new();
     string current = "apps";
     Core.SemVersion? dismissedUpdate;
+    bool quitting;
 
     public MainWindow(Services.Launcher launcher)
     {
@@ -82,12 +83,21 @@ sealed partial class MainWindow : Window
             ShowUpdate();
         });
         launcher.ProfileChanged += (_, _) => Rebuild();
-        trayIcon = new TrayIcon(Handle, () => App.Current?.BringToFront());
+        // Quit Gizlet in the tray's menu ends an upload, which can go on later; never a card write.
+        trayIcon = new TrayIcon(Handle, () => App.Current?.BringToFront(), () =>
+        {
+            quitting = true;
+            Close();
+        });
+        launcher.Publishing.Changed += (_, _) => trayIcon.SetTip(launcher.Publishing.TrayText);
+        launcher.Publishing.Progressed += (_, _) => trayIcon.SetTip(launcher.Publishing.TrayText);
+        launcher.Publishing.Noticed += (_, notice) => DispatcherQueue.TryEnqueue(() => trayIcon.Notify(S.Publish, notice.Text));
         Closed += (_, e) =>
         {
-            // A card write must finish; the window only hides until then.
-            if (launcher.Flash.Busy)
+            // A card write must finish, and an upload or its checks go on; the window only hides until then.
+            if (launcher.Flash.Busy || launcher.Publishing.Busy && !quitting)
             {
+                quitting = false;
                 e.Handled = true;
                 AppWindow.Hide();
             }
@@ -157,6 +167,7 @@ sealed partial class MainWindow : Window
         navigation.MenuItems.Add(Item("store", S.Store, "\uE719"));
         navigation.MenuItems.Add(Item("updates", S.Updates, "\uE895"));
         navigation.MenuItems.Add(Item("flash", S.Flash, "\uE88E"));
+        navigation.MenuItems.Add(Item("publish", S.Publish, "\uE898"));
         navigation.MenuItems.Add(Item("logs", S.Logs, "\uE9D9"));
         navigation.FooterMenuItems.Clear();
         var profile = Item("profile", launcher.Profile.Name, "\uE77B");
@@ -186,6 +197,7 @@ sealed partial class MainWindow : Window
                 "store" => new StorePage(launcher),
                 "updates" => new UpdatesPage(launcher),
                 "flash" => new CardPage(launcher),
+                "publish" => new PublishPage(launcher),
                 "logs" => new LogsPage(launcher),
                 "settings" => new SettingsPage(launcher),
                 "controllers" => new ControllersPage(launcher),
@@ -224,6 +236,7 @@ sealed partial class MainWindow : Window
         Add(VirtualKey.Number3, VirtualKeyModifiers.Control, () => Navigate("flash"));
         Add(VirtualKey.Number4, VirtualKeyModifiers.Control, () => Navigate("logs"));
         Add(VirtualKey.Number5, VirtualKeyModifiers.Control, () => Navigate("updates"));
+        Add(VirtualKey.Number6, VirtualKeyModifiers.Control, () => Navigate("publish"));
         Add((VirtualKey)188, VirtualKeyModifiers.Control, () => Navigate("settings"));
         Add(VirtualKey.F, VirtualKeyModifiers.Control, () =>
         {
