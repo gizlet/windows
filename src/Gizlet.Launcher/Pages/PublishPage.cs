@@ -647,7 +647,8 @@ sealed class PublishPage : LauncherPage
         }
         Place(grid, info, 1);
 
-        var actions = Ui.Row(8);
+        // Stacked, so a row with two buttons leaves its platform chips the width they need.
+        var actions = Ui.Stack(8);
         if (failed)
         {
             actions.Children.Add(Ui.Button(S.GotIt, () => publishing.Dismiss(build)));
@@ -674,6 +675,7 @@ sealed class PublishPage : LauncherPage
                 actions.Children.Add(install);
             }
         }
+        foreach (var action in actions.Children.OfType<FrameworkElement>()) action.HorizontalAlignment = HorizontalAlignment.Stretch;
         if (actions.Children.Count > 0) Place(grid, actions, 2);
         return grid;
     }
