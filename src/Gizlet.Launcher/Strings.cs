@@ -783,10 +783,12 @@ static class S
     public static string TabGithub => T("GitHub repository", "GitHub 仓库", "GitHub リポジトリ", "GitHub 倉庫");
 
     // Publish: the Build tab.
-    public static string NextStable(string version) => T($"Next stable {version}", $"下一正式版 {version}", $"次の安定版 {version}", $"下一正式版 {version}");
-    public static string NextBuild(int build) => T($"Next build #{build}", $"下一个 build #{build}", $"次のビルド #{build}", $"下一個 build #{build}");
+    public static string NextStableLabel => T("Next stable", "下一正式版", "次の安定版", "下一正式版");
+    public static string NextBuildLabel => T("Next build", "下一个 build", "次のビルド", "下一個 build");
     public static string NewVersionButton => T("New version…", "新版本…", "新しいバージョン…", "新版本…");
-    public static string ProjectFolder(string folder) => T($"Project folder {folder}", $"项目文件夹 {folder}", $"プロジェクトフォルダー {folder}", $"專案資料夾 {folder}");
+    public static string ProjectFolderLabel => T("Project folder", "项目文件夹", "プロジェクトフォルダー", "專案資料夾");
+    public static string NoFolderTitle(string name) => T($"This PC has no project folder for {name} yet.", $"这台电脑上还没有记下 {name} 的项目文件夹。",
+        $"この PC には {name} のプロジェクトフォルダーがまだ登録されていません。", $"這台電腦上還沒有記下 {name} 的專案資料夾。");
     public static string Rescan => T("Scan again", "重新扫描", "再スキャン", "重新掃描");
     public static string ChangeFolder => T("Change folder…", "换文件夹…", "フォルダーを変更…", "換資料夾…");
     public static string ChooseProjectFolder => T("Choose project folder…", "选择项目文件夹…", "プロジェクトフォルダーを選択…", "選擇專案資料夾…");

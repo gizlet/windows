@@ -11,8 +11,9 @@
 # card and the bar saying how many changes wait on it, then a second write, an older card (and its Files tab's notice), an interrupted one, the Files tab and
 # erasing a new card, in both runs; a file is copied in on the Files tab, with Eject held until it is
 # done and the free space read again; the erase view is built again with favorites off and on, an image
-# file is chosen in the real file dialog, and a write that fails gives the page back. Fails when the
-# Launcher does not show a window or exits on its own.
+# file is chosen in the real file dialog, and a write that fails gives the page back. Last, the publish
+# console signed in, its Build and Settings tabs in light and dark, against a gizlet.io on a loopback port.
+# Fails when the Launcher does not show a window or exits on its own.
 # Uses its own GIZLET_PREFIX, so no user data is touched.
 #
 #   scripts/ui-check.ps1 -Launcher <Gizlet.Launcher.exe> -Output <folder for PNGs>
@@ -70,6 +71,95 @@ function Show-Exit($process) {
     Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-20) } -ErrorAction SilentlyContinue |
         Where-Object { $_.ProviderName -in 'Application Error', '.NET Runtime', 'Windows Error Reporting' -and $_.Message -match 'Gizlet' } |
         Select-Object -First 3 | ForEach-Object { Write-Host "--- $($_.ProviderName) $($_.TimeCreated)"; Write-Host $_.Message }
+}
+
+# A gizlet.io on a loopback port: answers "METHOD /path" from $routes with 200 and its JSON, anything else
+# with 404, one request per connection. The Launcher reaches it through GIZLET_MIRROR.
+function Start-FakeSite([hashtable]$routes) {
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    $shell = [powershell]::Create()
+    $null = $shell.AddScript({
+        param($listener, $routes)
+        while ($true) {
+            try { $client = $listener.AcceptTcpClient() } catch { return }
+            try {
+                $stream = $client.GetStream()
+                $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::ASCII, $false, 8192, $true)
+                $request = $reader.ReadLine()
+                $length = 0
+                while ($header = $reader.ReadLine()) {
+                    if ($header -match '^Content-Length:\s*(\d+)') { $length = [int]$Matches[1] }
+                }
+                if ($length -gt 0) { $null = $reader.ReadBlock([char[]]::new($length), 0, $length) }
+                $method, $target, $null = $request -split ' '
+                $body = $routes["$method $(($target -split '\?')[0])"]
+                $status = if ($null -ne $body) { '200 OK' } else { '404 Not Found' }
+                if ($null -eq $body) { $body = '{"error":{"code":"not_found","message":"Not here."}}' }
+                $bytes = [Text.Encoding]::UTF8.GetBytes($body)
+                $head = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 $status`r`nContent-Type: application/json`r`nContent-Length: $($bytes.Length)`r`nConnection: close`r`n`r`n")
+                $stream.Write($head, 0, $head.Length)
+                $stream.Write($bytes, 0, $bytes.Length)
+                $stream.Flush()
+            } catch {
+            } finally {
+                $client.Close()
+            }
+        }
+    }).AddArgument($listener).AddArgument($routes)
+    $null = $shell.BeginInvoke()
+    [pscustomobject]@{ Origin = "http://127.0.0.1:$($listener.LocalEndpoint.Port)"; Listener = $listener; Shell = $shell }
+}
+
+function Stop-FakeSite($site) {
+    $site.Listener.Stop()
+    $null = $site.Shell.BeginStop($null, $null)
+}
+
+# Signs the next Launcher in: the token DPAPI-protected for this user, as Gizlet.Windows.Dpapi keeps it.
+function Save-Token([string]$token) {
+    if (-not ('Gizlet.Dpapi' -as [type])) {
+        Add-Type -Namespace Gizlet -Name Dpapi -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)] public struct Blob { public int Size; public IntPtr Data; }
+[DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+static extern bool CryptProtectData(ref Blob data, string description, ref Blob entropy, IntPtr reserved, IntPtr prompt, int flags, out Blob output);
+[DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr memory);
+public static byte[] Protect(byte[] secret, byte[] salt) {
+    var data = new Blob { Size = secret.Length, Data = Marshal.AllocHGlobal(secret.Length) };
+    var entropy = new Blob { Size = salt.Length, Data = Marshal.AllocHGlobal(salt.Length) };
+    try {
+        Marshal.Copy(secret, 0, data.Data, secret.Length);
+        Marshal.Copy(salt, 0, entropy.Data, salt.Length);
+        Blob output;
+        if (!CryptProtectData(ref data, null, ref entropy, IntPtr.Zero, IntPtr.Zero, 1, out output)) throw new InvalidOperationException("CryptProtectData failed: " + Marshal.GetLastWin32Error());
+        try { var result = new byte[output.Size]; Marshal.Copy(output.Data, result, 0, output.Size); return result; }
+        finally { LocalFree(output.Data); }
+    } finally { Marshal.FreeHGlobal(data.Data); Marshal.FreeHGlobal(entropy.Data); }
+}
+'@
+    }
+    $bytes = [Gizlet.Dpapi]::Protect([Text.Encoding]::UTF8.GetBytes($token), [Text.Encoding]::UTF8.GetBytes('gizlet-launcher-account'))
+    New-Item -ItemType Directory -Force (Join-Path $prefix 'device') | Out-Null
+    [IO.File]::WriteAllBytes((Join-Path $prefix 'device/account.token'), $bytes)
+}
+
+# What the loopback gizlet.io answers for the publish console: the account, its one hosted gizlet and its builds.
+function Publish-Routes {
+    $repo = 'gizlet.io/idy/recettear-rust'
+    $all = '"gizlet-os","windows","macos","web"'
+    $builds = @(
+        '{"build":7,"tag":"v0.1.2-dev.7","version":"0.1.2-dev.7","channel":"dev","status":"failed","role":"failed","promotable":false,"source":{"kind":"windows","commit":"4f2a9c1e"},"platforms":["gizlet-os","windows"],"error":"entry bin/recettear.exe is not executable","created_at":"2026-12-09T07:52:00Z"}',
+        ('{"build":6,"tag":"v0.1.2-dev.6","version":"0.1.2-dev.6","channel":"dev","status":"ready","role":"latest","promotable":true,"source":{"kind":"github-actions","commit":"4f2a9c1e"},"platforms":[' + $all + '],"created_at":"2026-12-09T07:42:00Z"}'),
+        ('{"build":5,"tag":"v0.1.1-dev.5","version":"0.1.1-dev.5","channel":"dev","status":"ready","role":"spare","promotable":false,"source":{"kind":"api-key"},"platforms":[' + $all + '],"created_at":"2026-12-08T02:06:00Z"}'),
+        ('{"build":5,"tag":"v0.1.1","version":"0.1.1","channel":"stable","status":"ready","role":"stable","platforms":[' + $all + '],"created_at":"2026-12-08T03:00:00Z"}'),
+        ('{"build":4,"tag":"v0.1.0","version":"0.1.0","channel":"stable","status":"ready","role":"previous_stable","platforms":[' + $all + '],"created_at":"2026-12-07T03:00:00Z"}')
+    ) -join ','
+    @{
+        'GET /api/v1/me' = '{"user":{"name":"Yan","handle":"idy"}}'
+        'GET /api/v1/hosted' = ('{"gizlets":[{"repo":"' + $repo + '","owner":"idy","slug":"recettear-rust","id":"io.gizlet.recettear","name":"Recettear","version":"0.1.2","next_build":8}]}')
+        "GET /api/v1/gizlets/$repo/builds" = ('{"repo":"' + $repo + '","owner":"idy","slug":"recettear-rust","id":"io.gizlet.recettear","name":"Recettear","repository_id":1000000000042,' +
+            '"version":"0.1.2","next_build":8,"stable":null,"dev":null,"github":null,"short_link":"k3x9","share_url":"https://gizlet.io/idy/recettear-rust","visibility":"listed","builds":[' + $builds + ']}')
+    }
 }
 
 # The window handle, read again from the running process: a cached Process object goes stale.
@@ -166,8 +256,11 @@ function Use-Element($process, [string]$id, [double]$wait = 2) {
 }
 
 # Scrolls the TF card page to its end, where the changes and their buttons are, or to its top.
-function Scroll-CardPage($process, [double]$percent = 100) {
-    $scroll = Wait-Element $process 'CardScroll'
+function Scroll-CardPage($process, [double]$percent = 100) { Scroll-Page $process 'CardScroll' $percent }
+
+# Scrolls the page whose scroll viewer has this automation ID to $percent of its height.
+function Scroll-Page($process, [string]$id, [double]$percent = 100) {
+    $scroll = Wait-Element $process $id
     $pattern = $null
     if ($scroll.TryGetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern, [ref]$pattern) -and $pattern.Current.VerticallyScrollable) {
         $pattern.SetScrollPercent([Windows.Automation.ScrollPattern]::NoScroll, $percent)
@@ -536,6 +629,32 @@ try {
         Press $running '^4' 3; Snap $running "logs-$locale"
         Press $running '^6' 3; Snap $running "publish-$locale"
         Stop-Process -Id $running.Id -Force
+    }
+
+    # The publish console signed in, against a gizlet.io on a loopback port: a hosted gizlet with a failed,
+    # a newest and a spare dev build and two stable releases, in light and then dark.
+    $site = Start-FakeSite (Publish-Routes)
+    try {
+        Save-Token 'ui-check-token'
+        foreach ($theme in @('light', 'dark')) {
+            Start-Sleep -Seconds 2
+            ('{"language":"en","theme":"' + $theme + '"}') | Set-Content -LiteralPath (Join-Path $profile.FullName 'settings.json') -Encoding utf8
+            $env:GIZLET_MIRROR = $site.Origin
+            try { $running = Open-Launcher } finally { Remove-Item Env:GIZLET_MIRROR -ErrorAction SilentlyContinue }
+            Press $running '^6' 4
+            $null = Wait-Element $running 'PublishSwitcher' 20
+            $null = Wait-Element $running 'PublishStable:6'
+            Snap $running "publish-console-$theme"
+            Scroll-Page $running 'PublishScroll' 100
+            Snap $running "publish-console-builds-$theme"
+            Scroll-Page $running 'PublishScroll' 0
+            Use-Element $running 'PublishTab:settings'
+            $null = Wait-Element $running 'PublishDelete'
+            Snap $running "publish-console-settings-$theme"
+            Stop-Process -Id $running.Id -Force
+        }
+    } finally {
+        Stop-FakeSite $site
     }
     Show-Log
     Write-Host 'UI check passed'
