@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Gizlet.Core;
+using Gizlet.Core.Diagnostics;
 using Gizlet.Core.Signing;
 using Gizlet.Core.Updates;
 using Gizlet.Windows;
@@ -24,6 +25,7 @@ sealed class LauncherUpdates
     readonly SshPublicKey trustedKey = SshPublicKey.Parse(UpdateManifest.TrustedKey);
     readonly DispatcherQueue dispatcher = DispatcherQueue.GetForCurrentThread();
     readonly SemaphoreSlim checking = new(1, 1);
+    readonly RepeatErrorGate siteRefreshErrorGate = new();
     UpdateChecker checker;
     CancellationTokenSource? checkCts;
     int generation;
@@ -64,10 +66,12 @@ sealed class LauncherUpdates
         try
         {
             await launcher.Sites.RefreshIfStaleAsync();
+            siteRefreshErrorGate.RecordSuccess();
         }
         catch (Exception e)
         {
-            App.Log(e);
+            var summary = LauncherLogStore.FormatError(e);
+            if (siteRefreshErrorGate.ShouldLogFailure(summary)) App.Log($"Could not refresh Gizlet site: {summary}");
         }
         if (string.Equals(launcher.Site.OriginText, before, StringComparison.Ordinal))
         {
@@ -75,7 +79,7 @@ sealed class LauncherUpdates
         }
     }
 
-    Task CheckInBackgroundAsync() => Task.WhenAll(CheckAsync(), launcher.Flash.CheckReleaseAsync());
+    Task CheckInBackgroundAsync() => Task.WhenAll(CheckAsync(), launcher.Flash.CheckReleaseAsync(manual: false));
 
     public void ResetForSiteChange()
     {

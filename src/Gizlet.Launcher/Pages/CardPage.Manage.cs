@@ -91,7 +91,7 @@ sealed partial class CardPage
         }
         catch (Exception e)
         {
-            App.Log(new InvalidOperationException("Could not check the card's apps for updates.", e));
+            App.Log("Could not check the card's apps for updates", e);
         }
     }
 

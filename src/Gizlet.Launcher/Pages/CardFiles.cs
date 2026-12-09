@@ -245,7 +245,7 @@ sealed class CardFiles : UserControl
         {
             var reason = e is TimeoutException ? S.CardNoAnswer : S.CardError(e);
             if (!where.Fail(token, reason)) return;
-            App.Log(new InvalidOperationException($"Card: listing {from.Home([.. at])} failed.", e));
+            App.Log($"Card: listing {from.Home([.. at])} failed", e);
             empty.Text = S.FolderUnreadable(reason);
             empty.Visibility = Visibility.Visible;
             Update();

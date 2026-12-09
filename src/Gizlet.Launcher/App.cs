@@ -1,3 +1,4 @@
+using Gizlet.Core.Diagnostics;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -9,8 +10,11 @@ namespace Gizlet.Launcher;
 sealed partial class App : Application
 {
     readonly bool autostart;
-    static readonly object LogLock = new();
     static string LogPath => Path.Combine(Core.DataLayout.Default.Device, "launcher.log");
+    static readonly LauncherLogStore LogStore = new(LogPath);
+
+    /// <summary>Raised after a log entry is written or the log is cleared.</summary>
+    public static event EventHandler? LogChanged;
 
     public App(bool autostart)
     {
@@ -19,14 +23,14 @@ sealed partial class App : Application
         InitializeComponent();
         UnhandledException += (_, e) =>
         {
-            Log(e.Exception);
+            LogCrash("Unhandled UI exception", e.Exception);
             e.Handled = true;
         };
         // Off the UI thread an exception ends the process: it is logged first.
-        AppDomain.CurrentDomain.UnhandledException += (_, e) => Log($"Unhandled, ending: {e.ExceptionObject}");
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => LogCrash("Unhandled, ending", e.ExceptionObject);
         TaskScheduler.UnobservedTaskException += (_, e) =>
         {
-            Log(e.Exception);
+            LogCrash("Unobserved task exception", e.Exception);
             e.SetObserved();
         };
     }
@@ -48,41 +52,33 @@ sealed partial class App : Application
 
     public void BringToFront() => Window?.DispatcherQueue.TryEnqueue(() => Window.Show(minimized: false));
 
-    public static void Log(Exception exception) => Log(exception.ToString());
+    public static void Log(Exception exception)
+    {
+        if (LogStore.Write(LauncherLogStore.FormatError(exception))) LogChanged?.Invoke(null, EventArgs.Empty);
+    }
+
+    public static void Log(string message, Exception exception)
+    {
+        if (LogStore.Write(message, exception)) LogChanged?.Invoke(null, EventArgs.Empty);
+    }
 
     public static void Log(string message)
     {
-        lock (LogLock)
-        {
-            try
-            {
-                var path = LogPath;
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                if (File.Exists(path) && new FileInfo(path).Length > 1 << 20) File.Move(path, path + ".old", overwrite: true);
-                File.AppendAllText(path, $"{DateTimeOffset.Now:O} {message}\n");
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-            }
-        }
+        if (LogStore.Write(message)) LogChanged?.Invoke(null, EventArgs.Empty);
     }
 
-    public static string ReadLog()
+    public static void LogCrash(string context, object? exceptionObject)
     {
-        lock (LogLock)
-        {
-            const int maxBytes = 128 * 1024;
-            try
-            {
-                using var stream = new FileStream(LogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                var start = Math.Max(0, stream.Length - maxBytes);
-                stream.Position = start;
-                using var reader = new StreamReader(stream);
-                if (start > 0) reader.ReadLine();
-                return reader.ReadToEnd();
-            }
-            catch (FileNotFoundException) { return ""; }
-            catch (DirectoryNotFoundException) { return ""; }
-        }
+        if (LogStore.WriteCrash(context, exceptionObject)) LogChanged?.Invoke(null, EventArgs.Empty);
+    }
+
+    public static string ReadLog() => LogStore.Read();
+
+    public static Task<string> ReadLogAsync() => Task.Run(LogStore.Read);
+
+    public static async Task ClearLogAsync()
+    {
+        await Task.Run(LogStore.Clear);
+        LogChanged?.Invoke(null, EventArgs.Empty);
     }
 }

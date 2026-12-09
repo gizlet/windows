@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using Gizlet.Core;
+using Gizlet.Core.Diagnostics;
 using Gizlet.Core.Flash;
 using Gizlet.Core.Signing;
 using Gizlet.Windows;
@@ -22,9 +23,11 @@ sealed class FlashSession : ICardImageSource
     readonly Launcher launcher;
     readonly SshPublicKey releaseKey = SshPublicKey.Parse(OsImages.ReleaseKey);
     readonly SemaphoreSlim releaseCheckLock = new(1, 1);
+    readonly RepeatErrorGate releaseErrorGate = new();
     CancellationTokenSource? releaseCheckCts;
     int releaseGeneration;
     bool releaseCheckStarted;
+    bool releaseCheckManual;
 
     public FlashSession(Launcher launcher)
     {
@@ -101,31 +104,42 @@ sealed class FlashSession : ICardImageSource
         releaseGeneration++;
         Images = CreateImages();
         releaseCheckCts?.Cancel();
+        releaseErrorGate.Reset();
         Releases = new Dictionary<string, OsRelease>();
         CheckedAt = null;
         ReleaseCheckFailed = false;
         ReleaseError = null;
         CheckingRelease = false;
         ReleaseChanged?.Invoke(this, EventArgs.Empty);
-        if (releaseCheckStarted) _ = CheckReleaseAsync(wait: true, reuseFresh: false);
+        if (releaseCheckStarted) _ = CheckReleaseAsync(wait: true, reuseFresh: false, manual: false);
     }
 
-    public Task CheckReleaseAsync() => CheckReleaseAsync(wait: false, reuseFresh: false);
+    public Task CheckReleaseAsync(bool manual = false) => CheckReleaseAsync(wait: false, reuseFresh: false, manual: manual);
 
     /// <param name="wait">Waits for a check already running, instead of leaving it to that one.</param>
     /// <param name="reuseFresh">Keeps an answer under a minute old, which a check waited for may have just brought.</param>
-    async Task CheckReleaseAsync(bool wait, bool reuseFresh)
+    /// <param name="manual">Whether the user asked for the check; background checks deduplicate identical failures in the log.</param>
+    async Task CheckReleaseAsync(bool wait, bool reuseFresh, bool manual)
     {
         releaseCheckStarted = true;
         var targetGeneration = releaseGeneration;
-        if (wait) await releaseCheckLock.WaitAsync();
-        else if (!await releaseCheckLock.WaitAsync(0)) return;
+        if (wait)
+        {
+            if (manual) Volatile.Write(ref releaseCheckManual, true);
+            await releaseCheckLock.WaitAsync();
+        }
+        else if (!await releaseCheckLock.WaitAsync(0))
+        {
+            if (manual) Volatile.Write(ref releaseCheckManual, true);
+            return;
+        }
         CancellationTokenSource? timeout = null;
         var answered = false;
         try
         {
             if (targetGeneration != releaseGeneration) return;
             if (reuseFresh && ReleaseError is null && CheckedAt is { } at && DateTimeOffset.Now - at < CardImages.Freshness) return;
+            Volatile.Write(ref releaseCheckManual, manual);
             var images = Images;
             CheckingRelease = true;
             ReleaseChanged?.Invoke(this, EventArgs.Empty);
@@ -137,6 +151,7 @@ sealed class FlashSession : ICardImageSource
             CheckedAt = DateTimeOffset.Now;
             ReleaseCheckFailed = false;
             ReleaseError = null;
+            if (releaseErrorGate.RecordSuccess()) App.Log("Gizlet OS update check recovered.");
             answered = true;
         }
         catch (OperationCanceledException) when (targetGeneration != releaseGeneration)
@@ -147,7 +162,11 @@ sealed class FlashSession : ICardImageSource
             if (targetGeneration != releaseGeneration) return;
             ReleaseCheckFailed = true;
             ReleaseError = S.Error(error);
-            App.Log(new InvalidOperationException("Could not check for Gizlet OS updates.", error));
+            var summary = LauncherLogStore.FormatError(error);
+            if (releaseErrorGate.ShouldLogFailure(summary, manual: Volatile.Read(ref releaseCheckManual)))
+            {
+                App.Log($"Could not check for Gizlet OS updates: {summary}");
+            }
         }
         finally
         {
@@ -156,6 +175,7 @@ sealed class FlashSession : ICardImageSource
                 if (ReferenceEquals(releaseCheckCts, timeout)) releaseCheckCts = null;
                 timeout.Dispose();
             }
+            Volatile.Write(ref releaseCheckManual, false);
             if (targetGeneration == releaseGeneration) CheckingRelease = false;
             ReleaseChanged?.Invoke(this, EventArgs.Empty);
             releaseCheckLock.Release();
@@ -217,7 +237,7 @@ sealed class FlashSession : ICardImageSource
         catch (Exception error)
         {
             Errors[board] = S.Error(error);
-            App.Log(new InvalidOperationException($"Could not download {(system ? "the system update of " : "")}Gizlet OS {release.Tag} for {board}.", error));
+            App.Log($"Could not download {(system ? "the system update of " : "")}Gizlet OS {release.Tag} for {board}", error);
         }
         finally
         {
@@ -255,7 +275,7 @@ sealed class FlashSession : ICardImageSource
 
     // ---------- the TF card page's images (ICardImageSource)
 
-    Task ICardImageSource.CheckReleaseAsync() => CheckReleaseAsync(wait: true, reuseFresh: true);
+    Task ICardImageSource.CheckReleaseAsync() => CheckReleaseAsync(wait: true, reuseFresh: true, manual: false);
 
     string? ICardImageSource.Newest(string board) => Releases.TryGetValue(board, out var release) ? release.Tag : null;
 
@@ -479,7 +499,7 @@ sealed class FlashSession : ICardImageSource
         }
         catch (Exception e)
         {
-            App.Log(new InvalidOperationException("Could not hand the card helper this user's identity.", e));
+            App.Log("Could not hand the card helper this user's identity", e);
         }
     }
 

@@ -46,7 +46,7 @@ sealed class UpdatesPage : LauncherPage
     public override void Refresh()
     {
         _ = Launcher.Updates.CheckAsync();
-        _ = Launcher.Flash.CheckReleaseAsync();
+        _ = Launcher.Flash.CheckReleaseAsync(manual: true);
     }
 
     void OnReleaseChanged(object? sender, EventArgs e) => ShowOsRelease();
@@ -66,7 +66,7 @@ sealed class UpdatesPage : LauncherPage
             detail ??= string.Join(" · ", new[] { available ? local ?? S.NotDownloaded : null, flash.CheckedAt is { } when ? S.LastChecked(when) : null }.Where(part => part is not null));
             var action = available
                 ? Ui.Button(S.DownloadImage, () => _ = flash.DownloadAsync(board))
-                : Ui.Button(S.CheckNow, () => _ = flash.CheckReleaseAsync());
+                : Ui.Button(S.CheckNow, () => _ = flash.CheckReleaseAsync(manual: true));
             action.IsEnabled = !flash.CheckingRelease && !downloading;
             var subtitle = Ui.Secondary(detail, wrap: false);
             ToolTipService.SetToolTip(subtitle, detail);
