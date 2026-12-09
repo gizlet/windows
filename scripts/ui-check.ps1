@@ -256,8 +256,11 @@ function Use-Element($process, [string]$id, [double]$wait = 2) {
 }
 
 # Scrolls the TF card page to its end, where the changes and their buttons are, or to its top.
-function Scroll-CardPage($process, [double]$percent = 100) {
-    $scroll = Wait-Element $process 'CardScroll'
+function Scroll-CardPage($process, [double]$percent = 100) { Scroll-Page $process 'CardScroll' $percent }
+
+# Scrolls the page whose scroll viewer has this automation ID to $percent of its height.
+function Scroll-Page($process, [string]$id, [double]$percent = 100) {
+    $scroll = Wait-Element $process $id
     $pattern = $null
     if ($scroll.TryGetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern, [ref]$pattern) -and $pattern.Current.VerticallyScrollable) {
         $pattern.SetScrollPercent([Windows.Automation.ScrollPattern]::NoScroll, $percent)
@@ -642,6 +645,9 @@ try {
             $null = Wait-Element $running 'PublishSwitcher' 20
             $null = Wait-Element $running 'PublishStable:6'
             Snap $running "publish-console-$theme"
+            Scroll-Page $running 'PublishScroll' 100
+            Snap $running "publish-console-builds-$theme"
+            Scroll-Page $running 'PublishScroll' 0
             Use-Element $running 'PublishTab:settings'
             $null = Wait-Element $running 'PublishDelete'
             Snap $running "publish-console-settings-$theme"

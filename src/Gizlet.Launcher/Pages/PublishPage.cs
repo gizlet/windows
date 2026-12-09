@@ -71,7 +71,9 @@ sealed class PublishPage : LauncherPage
             searchTimer.Stop();
             searchTimer.Start();
         };
-        Content = Ui.Page(Ui.Stack(16, title, message, body));
+        var page = Ui.Page(Ui.Stack(16, title, message, body));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(page, "PublishScroll");
+        Content = page;
     }
 
     public override void Shown()
