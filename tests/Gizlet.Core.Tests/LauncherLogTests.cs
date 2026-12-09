@@ -47,23 +47,28 @@ public class LauncherLogTests
         var logPath = temp.Combine("device", "launcher.log");
         var store = new LauncherLogStore(logPath, retainedBytes: 200, compactThresholdBytes: 360, clock: () => FixedTime);
 
-        for (var i = 1; i <= 4; i++)
+        // Each entry is 65 bytes: 5 entries = 325 bytes (above 200 retained, below 360 threshold).
+        for (var i = 1; i <= 5; i++)
         {
             store.Write($"entry-{i} " + new string('a', 35));
         }
         var sizeBeforeThreshold = new FileInfo(logPath).Length;
         Assert.InRange(sizeBeforeThreshold, 201, 360);
 
-        for (var i = 5; i <= 7; i++)
-        {
-            store.Write($"entry-{i} " + new string('a', 35));
-        }
+        // Entry 6 reaches 390 bytes (> 360) and compacts immediately to <= 200 bytes (195 bytes).
+        store.Write("entry-6 " + new string('a', 35));
         var sizeAfterCompact = new FileInfo(logPath).Length;
         Assert.InRange(sizeAfterCompact, 1, 200);
 
         var text = store.Read();
         Assert.DoesNotContain("entry-1", text, StringComparison.Ordinal);
-        Assert.Contains("entry-7", text, StringComparison.Ordinal);
+        Assert.Contains("entry-6", text, StringComparison.Ordinal);
+
+        // Entry 7 grows back over 200 (260 bytes) without triggering another compaction.
+        store.Write("entry-7 " + new string('a', 35));
+        var sizeAfterNextAppend = new FileInfo(logPath).Length;
+        Assert.InRange(sizeAfterNextAppend, 201, 360);
+        Assert.Contains("entry-7", store.Read(), StringComparison.Ordinal);
     }
 
     [Fact]
