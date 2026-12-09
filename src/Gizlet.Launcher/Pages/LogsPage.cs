@@ -21,6 +21,8 @@ sealed class LogsPage : LauncherPage
     readonly TextBlock status = Ui.Secondary("");
     readonly Button copy;
     readonly Button clear;
+    ScrollViewer? attachedScroller;
+    bool pendingLiveUpdate;
     int visible;
     int refreshQueued;
     int loadGeneration;
@@ -32,8 +34,10 @@ sealed class LogsPage : LauncherPage
         Ui.AutomationName(log, S.Logs);
         log.Loaded += (_, _) =>
         {
+            AttachScroller();
             if (Volatile.Read(ref visible) != 0 && log.Text.Length > 0) ScrollToBottom();
         };
+        log.SelectionChanged += (_, _) => FlushPendingLiveUpdate();
         Unloaded += (_, _) => Detach();
 
         copy = Ui.Button(S.CopyLogs, Copy);
@@ -79,9 +83,10 @@ sealed class LogsPage : LauncherPage
     public override void Shown()
     {
         Volatile.Write(ref visible, 1);
+        AttachScroller();
         App.LogChanged -= OnLogChanged;
         App.LogChanged += OnLogChanged;
-        _ = LoadAsync(scrollToBottom: true);
+        _ = LoadAsync(liveRefresh: false);
     }
 
     public override void Hidden() => Detach();
@@ -89,10 +94,20 @@ sealed class LogsPage : LauncherPage
     void Detach()
     {
         Volatile.Write(ref visible, 0);
+        pendingLiveUpdate = false;
         App.LogChanged -= OnLogChanged;
+        if (attachedScroller is not null)
+        {
+            attachedScroller.ViewChanged -= OnScrollerViewChanged;
+            attachedScroller = null;
+        }
     }
 
-    public override void Refresh() => _ = LoadAsync(scrollToBottom: true);
+    public override void Refresh()
+    {
+        pendingLiveUpdate = false;
+        _ = LoadAsync(liveRefresh: false);
+    }
 
     void OnLogChanged(object? sender, EventArgs e)
     {
@@ -102,14 +117,41 @@ sealed class LogsPage : LauncherPage
         {
             Interlocked.Exchange(ref refreshQueued, 0);
             if (Volatile.Read(ref visible) == 0) return;
-            _ = LoadAsync(scrollToBottom: IsNearBottom());
+            // Defer live updates while the user is reading older lines or holding a selection so
+            // replacing TextBox.Text never jumps the viewport or clears selected text.
+            if (!IsNearBottom() || log.SelectionLength > 0)
+            {
+                pendingLiveUpdate = true;
+                return;
+            }
+            pendingLiveUpdate = false;
+            _ = LoadAsync(liveRefresh: true);
         }))
         {
             Interlocked.Exchange(ref refreshQueued, 0);
         }
     }
 
-    async Task LoadAsync(bool scrollToBottom)
+    void AttachScroller()
+    {
+        if (FindDescendant<ScrollViewer>(log) is not { } scroller) return;
+        if (ReferenceEquals(attachedScroller, scroller)) return;
+        if (attachedScroller is not null) attachedScroller.ViewChanged -= OnScrollerViewChanged;
+        attachedScroller = scroller;
+        attachedScroller.ViewChanged += OnScrollerViewChanged;
+    }
+
+    void OnScrollerViewChanged(object? sender, ScrollViewerViewChangedEventArgs e) => FlushPendingLiveUpdate();
+
+    void FlushPendingLiveUpdate()
+    {
+        if (!pendingLiveUpdate || Volatile.Read(ref visible) == 0) return;
+        if (!IsNearBottom() || log.SelectionLength > 0) return;
+        pendingLiveUpdate = false;
+        _ = LoadAsync(liveRefresh: true);
+    }
+
+    async Task LoadAsync(bool liveRefresh)
     {
         var generation = ++loadGeneration;
         string text;
@@ -126,6 +168,11 @@ sealed class LogsPage : LauncherPage
             return;
         }
         if (generation != loadGeneration) return;
+        if (liveRefresh && (!IsNearBottom() || log.SelectionLength > 0))
+        {
+            pendingLiveUpdate = true;
+            return;
+        }
         if (!string.Equals(log.Text, text, StringComparison.Ordinal))
         {
             log.Text = text;
@@ -139,7 +186,7 @@ sealed class LogsPage : LauncherPage
             status.Text = "";
         }
         UpdateButtons();
-        if (scrollToBottom && text.Length > 0) ScrollToBottom();
+        if (text.Length > 0) ScrollToBottom();
     }
 
     void Copy()
@@ -162,8 +209,9 @@ sealed class LogsPage : LauncherPage
             status.Text = S.LogClearFailed;
             return;
         }
+        pendingLiveUpdate = false;
         status.Text = S.LogsCleared;
-        await LoadAsync(scrollToBottom: true);
+        await LoadAsync(liveRefresh: false);
     }
 
     void UpdateButtons()
@@ -175,8 +223,9 @@ sealed class LogsPage : LauncherPage
 
     bool IsNearBottom()
     {
-        if (FindDescendant<ScrollViewer>(log) is not { } scroller) return true;
-        return scroller.ScrollableHeight <= 0 || scroller.VerticalOffset >= scroller.ScrollableHeight - 24;
+        AttachScroller();
+        if (attachedScroller is null) return true;
+        return attachedScroller.ScrollableHeight <= 0 || attachedScroller.VerticalOffset >= attachedScroller.ScrollableHeight - 24;
     }
 
     void ScrollToBottom()
@@ -185,9 +234,10 @@ sealed class LogsPage : LauncherPage
         {
             if (Volatile.Read(ref visible) == 0) return;
             log.UpdateLayout();
-            if (FindDescendant<ScrollViewer>(log) is { } scroller)
+            AttachScroller();
+            if (attachedScroller is not null)
             {
-                scroller.ChangeView(null, scroller.ScrollableHeight, null, disableAnimation: true);
+                attachedScroller.ChangeView(null, attachedScroller.ScrollableHeight, null, disableAnimation: true);
             }
         });
     }
