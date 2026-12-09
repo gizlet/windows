@@ -241,7 +241,7 @@ sealed partial class CardPage : LauncherPage
         }
         catch (Exception e)
         {
-            App.Log(new InvalidOperationException("Bringing the TF card page's image up to date failed.", e));
+            App.Log("Bringing the TF card page's image up to date failed", e);
         }
     }
 
@@ -417,7 +417,7 @@ sealed partial class CardPage : LauncherPage
         }
         catch (Exception e)
         {
-            App.Log(new InvalidOperationException("Listing the cards failed.", e));
+            App.Log("Listing the cards failed", e);
         }
         finally
         {
@@ -545,7 +545,7 @@ sealed partial class CardPage : LauncherPage
         }
         catch (Exception e)
         {
-            App.Log(new InvalidOperationException("Opening the card failed.", e));
+            App.Log("Opening the card failed", e);
             if (card is not null) CloseCard(null);
             Show(e is OperationCanceledException ? InfoBarSeverity.Warning : InfoBarSeverity.Error, S.CardOpenFailed(S.CardError(e)));
         }
@@ -618,7 +618,7 @@ sealed partial class CardPage : LauncherPage
         }
         catch (Exception e)
         {
-            App.Log(new InvalidOperationException("The card was written and checked, but not ejected.", e));
+            App.Log("The card was written and checked, but not ejected", e);
             NotEjected(open, e);
             return false;
         }
@@ -660,7 +660,7 @@ sealed partial class CardPage : LauncherPage
         }
         catch (Exception e)
         {
-            App.Log(new InvalidOperationException("Ejecting the written card failed again.", e));
+            App.Log("Ejecting the written card failed again", e);
             NotEjected(open, e);
         }
         finally
@@ -707,12 +707,12 @@ sealed partial class CardPage : LauncherPage
         catch (CardToolException e) when (e.Code == CardToolException.NotEjected && !open.Client.IsClosed)
         {
             // Still open, and still the same card: Eject can be tried again.
-            App.Log(new InvalidOperationException("Windows could not eject the card.", e));
+            App.Log("Windows could not eject the card", e);
             Show(InfoBarSeverity.Warning, S.CardError(e));
         }
         catch (Exception e)
         {
-            App.Log(new InvalidOperationException("Ejecting the card failed.", e));
+            App.Log("Ejecting the card failed", e);
             card = null;
             CloseOpen(open);
             Show(InfoBarSeverity.Warning, S.CardError(e));

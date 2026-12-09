@@ -390,7 +390,7 @@ sealed partial class CardPage
         catch (Exception e) when (open is not null && (e is AppsStoppedException || state.Made.Count > 0))
         {
             // The image and the apps before it were written: the card is closed as checked, so it is not left half-written.
-            App.Log(new InvalidOperationException($"Installing the favorites on the new card stopped after {state.Made.Count}.", e));
+            App.Log($"Installing the favorites on the new card stopped after {state.Made.Count}", e);
             var written = open;
             open = null;
             if (!written.Client.IsClosed)
@@ -412,7 +412,7 @@ sealed partial class CardPage
         }
         catch (Exception e)
         {
-            App.Log(new InvalidOperationException("Erasing and writing the card failed.", e));
+            App.Log("Erasing and writing the card failed", e);
             doneApps = [];
             if (open is not null)
             {

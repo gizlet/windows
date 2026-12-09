@@ -252,7 +252,7 @@ sealed partial class CardPage
         }
         catch (Exception e)
         {
-            App.Log(new InvalidOperationException("Reading the packages again before writing failed.", e));
+            App.Log("Reading the packages again before writing failed", e);
             Show(InfoBarSeverity.Error, S.ChangesNotWritten(S.Error(e)));
             Build();
             return;
@@ -337,9 +337,9 @@ sealed partial class CardPage
         {
             // At whatever step: what was made stays made and is said; while the card is open, it is read again
             // with everything not made still pending (CardEditor.AfterFailedWrite).
-            App.Log(new InvalidOperationException(e is AppsStoppedException stopped
-                ? $"Writing the card's apps stopped at {stopped.Failed.Id}, after {stopped.Done.Count}."
-                : $"Writing the card's changes failed, after {state.Made.Count} app changes{(state.InboxWritten ? " and the inbox" : "")}.", e));
+            App.Log(e is AppsStoppedException stopped
+                ? $"Writing the card's apps stopped at {stopped.Failed.Id}, after {stopped.Done.Count}"
+                : $"Writing the card's changes failed, after {state.Made.Count} app changes{(state.InboxWritten ? " and the inbox" : "")}", e);
             doneApps = [];
             view = View.Manage;
             var alive = !open.Client.IsClosed;
@@ -469,7 +469,7 @@ sealed partial class CardPage
         }
         catch (Exception e)
         {
-            App.Log(new InvalidOperationException("Updating the card's system failed.", e));
+            App.Log("Updating the card's system failed", e);
             var alive = !open.Client.IsClosed;
             Show(InfoBarSeverity.Error, WriteFailed(e, state, alive, S.CardUpdateFailed));
             if (alive) reload = true;

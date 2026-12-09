@@ -311,8 +311,11 @@ static class S
     public static string LogsIntro => T("Review the log for private details before pasting it into a GitHub issue.", "将日志粘贴到 GitHub Issue 前，请检查是否包含私人信息。", "GitHubでIssueを作成する前に、ログに個人情報が含まれていないか確認してください。", "將日誌貼上到 GitHub Issue 前，請檢查是否包含私人資訊。");
     public static string NoLogs => T("No launcher logs yet.", "暂无启动器日志。", "ランチャーのログはまだありません。", "暫無啟動器日誌。");
     public static string LogReadFailed => T("Could not read the launcher log.", "无法读取启动器日志。", "ランチャーのログを読み込めません。", "無法讀取啟動器日誌。");
+    public static string LogClearFailed => T("Could not clear the launcher log.", "无法清空启动器日志。", "ランチャーのログを消去できません。", "無法清除啟動器日誌。");
     public static string CopyLogs => T("Copy logs", "复制日志", "ログをコピー", "複製日誌");
+    public static string ClearLogs => T("Clear logs", "清空日志", "ログを消去", "清除日誌");
     public static string LogsCopied => T("Logs copied.", "已复制日志。", "ログをコピーしました。", "已複製日誌。");
+    public static string LogsCleared => T("Logs cleared.", "已清空日志。", "ログを消去しました。", "已清除日誌。");
     public static string OpenGitHubIssue => T("Open GitHub Issue", "打开 GitHub Issue", "GitHubのIssueフォームを開く", "開啟 GitHub Issue");
 
 

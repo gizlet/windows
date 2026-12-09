@@ -144,7 +144,7 @@ sealed class Handhelds(Launcher launcher)
         catch (Exception e)
         {
             states[id] = (Status.Failed, S.Error(e));
-            App.Log(new InvalidOperationException($"Could not download {id}'s handheld package.", e));
+            App.Log($"Could not download {id}'s handheld package", e);
         }
         finally
         {
