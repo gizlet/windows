@@ -2,6 +2,7 @@ using Gizlet.Core.Publish;
 using Gizlet.Core.Store;
 using Gizlet.Launcher.Services;
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -271,14 +272,22 @@ sealed class PublishPage : LauncherPage
         var add = new MenuFlyoutItem { Text = S.NewGizletMenu };
         add.Click += (_, _) => _ = NewGizletAsync();
         menu.Items.Add(add);
-        var switcher = new DropDownButton { Content = Ui.Text(state.Name, "SubtitleTextBlockStyle", wrap: false), Flyout = menu, Padding = new Thickness(8, 2, 8, 2) };
+        // A borderless switcher, so the name reads as the page's title.
+        var switcher = Ui.Themed<DropDownButton>("DropDownButton", "Background=\"{ThemeResource SubtleFillColorTransparentBrush}\" BorderBrush=\"{ThemeResource SubtleFillColorTransparentBrush}\"");
+        switcher.Content = Ui.Text(state.Name, "TitleTextBlockStyle", wrap: false);
+        switcher.Flyout = menu;
+        switcher.Padding = new Thickness(8, 0, 8, 2);
+        switcher.Margin = new Thickness(-9, 0, 0, 0);
         Ui.AutomationName(switcher, S.ChooseGizlet);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(switcher, "PublishSwitcher");
         var key = Ui.Secondary(state.Repo, "BodyTextBlockStyle", wrap: false);
+        key.FontFamily = Mono();
         key.IsTextSelectionEnabled = true;
-        key.Margin = new Thickness(8, 0, 0, 0);
+        var visibility = Ui.Row(8, Dot(VisibilityTone(state)), Ui.Secondary(VisibilityText(state), wrap: false));
+        if (state.VisibilityReason is { Length: > 0 } reason) ToolTipService.SetToolTip(visibility, reason);
+        visibility.Margin = new Thickness(0, 4, 0, 0);
 
-        var actions = Ui.Row(8, Ui.Badge(VisibilityText(state)));
+        var actions = Ui.Row(8);
         if (state.HasRelease)
         {
             if (state.ShareUrl is { } share) actions.Children.Add(Ui.Button(S.OpenPage, () => publishing.OpenSiteUrl(share), "\uE8A7"));
@@ -286,12 +295,14 @@ sealed class PublishPage : LauncherPage
         }
         actions.VerticalAlignment = VerticalAlignment.Center;
 
-        var grid = new Grid { ColumnSpacing = 16 };
+        var grid = new Grid { ColumnSpacing = 18 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.Children.Add(Ui.AppIcon(publishing.Summary?.IconUrl is { } icon && Launcher.Site.AllowsScheme(icon) ? Launcher.Site.AssetUri(icon) : null, null, state.Name, 56));
-        var names = Ui.Stack(2, switcher, key);
+        var art = Ui.AppIcon(publishing.Summary?.IconUrl is { } icon && Launcher.Site.AllowsScheme(icon) ? Launcher.Site.AssetUri(icon) : null, null, state.Name, 68);
+        art.VerticalAlignment = VerticalAlignment.Center;
+        grid.Children.Add(art);
+        var names = Ui.Stack(0, switcher, key, visibility);
         names.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(names, 1);
         grid.Children.Add(names);
@@ -307,12 +318,20 @@ sealed class PublishPage : LauncherPage
         _ => state.VisibilityReason ?? state.Visibility,
     };
 
+    static Tone VisibilityTone(HostedState state) => !state.HasRelease ? Tone.Neutral : state.Visibility switch
+    {
+        "listed" => Tone.Success,
+        "published" or null => state.VisibilityReason is null ? Tone.Success : Tone.Caution,
+        "blocked" => Tone.Critical,
+        _ => Tone.Neutral,
+    };
+
     SelectorBar Tabs()
     {
         var bar = new SelectorBar();
-        foreach (var (tab, label) in new[] { ("builds", S.TabBuilds), ("github", S.TabGithub), ("settings", S.Settings) })
+        foreach (var (tab, label, glyph) in new[] { ("builds", S.TabBuilds, "\uE7B8"), ("github", S.TabGithub, "\uE943"), ("settings", S.Settings, "\uE713") })
         {
-            var item = new SelectorBarItem { Text = label, Tag = tab, IsSelected = publishing.Tab == tab };
+            var item = new SelectorBarItem { Text = label, Tag = tab, IsSelected = publishing.Tab == tab, Icon = new FontIcon { Glyph = glyph } };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(item, $"PublishTab:{tab}");
             bar.Items.Add(item);
         }
@@ -327,64 +346,109 @@ sealed class PublishPage : LauncherPage
 
     // --- The Build tab ---------------------------------------------------------------------------
 
-    Border VersionBar(HostedState state)
+    /// <summary>The next stable version, with New version…, and the next build: two tiles side by side.</summary>
+    Grid VersionBar(HostedState state)
     {
-        var grid = new Grid { ColumnSpacing = 16 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var left = Ui.Row(12, Ui.Strong(S.NextStable(state.Version)), Ui.Secondary("·", "BodyTextBlockStyle"), Ui.Strong(S.NextBuild(state.NextBuild)));
-        left.VerticalAlignment = VerticalAlignment.Center;
-        grid.Children.Add(left);
         var change = Ui.Button(S.NewVersionButton, () => _ = NewVersionAsync(state), "\uE70F");
         change.IsEnabled = publishing.Job is not { Kind: PublishJobKind.Stable };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(change, "PublishNewVersion");
-        Grid.SetColumn(change, 1);
-        grid.Children.Add(change);
-        return Ui.Card(grid, 12);
+        var grid = new Grid { ColumnSpacing = 12 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.Children.Add(Stat("\uE8EC", S.NextStableLabel, state.Version, null, change));
+        var next = Stat("\uE7B8", S.NextBuildLabel, $"#{state.NextBuild}", $"v{state.Version}-dev.{state.NextBuild}", null);
+        Grid.SetColumn(next, 1);
+        grid.Children.Add(next);
+        return grid;
+    }
+
+    /// <summary>A figure on a card: its icon, its name over it, and an action at the end.</summary>
+    static Border Stat(string glyph, string label, string value, string? detail, FrameworkElement? action)
+    {
+        var grid = new Grid { ColumnSpacing = 14 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Place(grid, Tile(glyph, Tone.Accent, 40), 0);
+        var number = Ui.Text(value, "SubtitleTextBlockStyle", wrap: false);
+        number.IsTextSelectionEnabled = true;
+        var line = Ui.Row(10, number);
+        if (detail is not null)
+        {
+            var more = Ui.Secondary(detail, wrap: false);
+            more.FontFamily = Mono();
+            more.Margin = new Thickness(0, 4, 0, 0);
+            line.Children.Add(more);
+        }
+        Place(grid, Ui.Stack(0, Ui.Secondary(label, wrap: false), line), 1);
+        if (action is not null) Place(grid, action, 2);
+        return Ui.Card(grid, 14);
     }
 
     Border UploadCard(HostedState state)
     {
-        var stack = new StackPanel { Spacing = 10 };
+        var stack = new StackPanel { Spacing = 14 };
         if (publishing.Folder is not { } folder)
         {
-            stack.Children.Add(Ui.Text(S.ChooseFolderHelp));
             var choose = Ui.Button(S.ChooseProjectFolder, () => _ = ChooseFolderAsync(), "\uE8DA", accent: true);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(choose, "PublishChooseFolder");
-            stack.Children.Add(choose);
-            return Ui.Card(stack);
+            choose.Margin = new Thickness(0, 6, 0, 0);
+            var help = Ui.Secondary(S.ChooseFolderHelp, "BodyTextBlockStyle");
+            help.MaxWidth = 540;
+            var empty = Ui.Stack(8, Tile("\uE8F4", Tone.Accent, 52), Ui.Text(S.NoFolderTitle(state.Name), "BodyStrongTextBlockStyle"), help, choose);
+            foreach (var child in empty.Children)
+            {
+                if (child is FrameworkElement element) element.HorizontalAlignment = HorizontalAlignment.Center;
+                if (child is TextBlock text) text.TextAlignment = TextAlignment.Center;
+            }
+            empty.HorizontalAlignment = HorizontalAlignment.Center;
+            empty.Padding = new Thickness(0, 12, 0, 12);
+            stack.Children.Add(empty);
+            return Ui.Card(stack, 20);
         }
         var job = publishing.Job is { Kind: PublishJobKind.Upload, Checking: false } running && running.Key == publishing.Selected ? running : null;
 
-        var source = new Grid { ColumnSpacing = 12 };
+        var source = new Grid { ColumnSpacing = 14 };
+        source.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         source.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         source.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var where = Ui.Stack(2, Ui.Secondary(S.ProjectFolder(folder), "BodyTextBlockStyle"));
-        if (publishing.Scan is not null) where.Children.Add(Ui.Secondary("gizlet.toml ✓"));
-        source.Children.Add(where);
+        Place(source, Tile("\uE8B7", Tone.Accent, 40), 0);
+        var label = Ui.Row(8, Ui.Secondary(S.ProjectFolderLabel, wrap: false));
+        if (publishing.Scan is not null) label.Children.Add(Pill("gizlet.toml ✓", Tone.Success));
+        var path = Ui.Text(folder, wrap: false);
+        path.FontFamily = Mono();
+        path.IsTextSelectionEnabled = true;
+        ToolTipService.SetToolTip(path, folder);
+        Place(source, Ui.Stack(2, label, path), 1);
         var rescan = Ui.Button(S.Rescan, () => _ = publishing.RescanAsync(), "\uE72C");
         rescan.IsEnabled = job is null && !publishing.Scanning;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(rescan, "PublishRescan");
-        var change = Ui.Button(S.ChangeFolder, () => _ = ChooseFolderAsync());
+        var change = Ui.Button(S.ChangeFolder, () => _ = ChooseFolderAsync(), "\uE8DA");
         change.IsEnabled = job is null;
-        var buttons = Ui.Row(8, rescan, change);
-        buttons.VerticalAlignment = VerticalAlignment.Top;
-        Grid.SetColumn(buttons, 1);
-        source.Children.Add(buttons);
+        Place(source, Ui.Row(8, rescan, change), 2);
         stack.Children.Add(source);
+        stack.Children.Add(Divider());
 
         if (job is not null)
         {
             var platforms = publishing.Scan?.Packages.Select(p => p.Platform).Distinct() ?? job.Progress?.Platforms.Keys ?? [];
+            var rows = new StackPanel();
             foreach (var platform in HostedPlatforms.All.Where(platforms.Contains))
             {
-                var bar = new ProgressBar { Maximum = 1, Width = 220, VerticalAlignment = VerticalAlignment.Center };
-                var percent = Ui.Secondary("0%");
-                var name = Ui.Text(S.Platform(platform), wrap: false);
-                name.Width = 120;
-                stack.Children.Add(Ui.Row(12, name, bar, percent));
+                if (rows.Children.Count > 0) rows.Children.Add(Divider(52));
+                var bar = new ProgressBar { Maximum = 1 };
+                var percent = Ui.Secondary("0%", "BodyTextBlockStyle", wrap: false);
+                percent.Width = 48;
+                percent.TextAlignment = TextAlignment.Right;
+                var line = PlatformLine(platform, Tone.Accent);
+                line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                Place(line, bar, 2);
+                Place(line, percent, 3);
+                rows.Children.Add(line);
                 platformBars[platform] = (bar, percent);
             }
+            if (rows.Children.Count > 0) stack.Children.Add(Inset(rows));
             uploadLine = Ui.Strong("");
             stack.Children.Add(uploadLine);
             if (job.Progress?.Stage == UploadStage.Interrupted)
@@ -400,49 +464,51 @@ sealed class PublishPage : LauncherPage
             }
             var stop = Ui.Button(S.StopUpload, publishing.StopUpload, "\uE711");
             stack.Children.Add(Ui.Row(12, stop, Ui.Secondary(S.KeepsUploading, "BodyTextBlockStyle")));
-            return Ui.Card(stack);
+            return Ui.Card(stack, 20);
         }
         if (publishing.Scanning)
         {
             stack.Children.Add(Ui.Row(12, new ProgressRing { IsActive = true, Width = 20, Height = 20 }, Ui.Text(S.Scanning)));
-            return Ui.Card(stack);
+            return Ui.Card(stack, 20);
         }
         if (publishing.ScanMessage is { } why)
         {
-            stack.Children.Add(Warning(why));
-            return Ui.Card(stack);
+            stack.Children.Add(Notice(why));
+            return Ui.Card(stack, 20);
         }
-        if (publishing.Scan is not { } scan) return Ui.Card(stack);
+        if (publishing.Scan is not { } scan) return Ui.Card(stack, 20);
         if (scan.Toml.Id != state.Id)
         {
-            stack.Children.Add(Warning(S.IdMismatch(scan.Toml.Id, state.Name, state.Id)));
-            return Ui.Card(stack);
+            stack.Children.Add(Notice(S.IdMismatch(scan.Toml.Id, state.Name, state.Id)));
+            return Ui.Card(stack, 20);
         }
         if (publishing.Uploaded is { } uploaded && uploaded.Same(scan.Fingerprint, state.Version))
         {
             var failed = state.Builds.Any(b => !b.IsStable && b.Build == uploaded.Build && b.Status == HostedBuild.Failed);
-            stack.Children.Add(Ui.Text(failed ? S.SameAsFailedBuild(uploaded.Build) : S.SameAsBuild(uploaded.Build)));
-            return Ui.Card(stack);
+            stack.Children.Add(failed ? Notice(S.SameAsFailedBuild(uploaded.Build)) : Notice(S.SameAsBuild(uploaded.Build), Tone.Neutral, "\uE73E"));
+            return Ui.Card(stack, 20);
         }
 
+        var found = new StackPanel();
         foreach (var platform in HostedPlatforms.All.Where(p => scan.Toml.Packages.Any(e => e.Platform == p)))
         {
             var entries = scan.Toml.Packages.Where(e => e.Platform == platform).ToList();
-            var (found, missing) = scan.Platform(platform);
-            var grid = new Grid { ColumnSpacing = 12 };
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(120) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.Children.Add(Ui.Glyph(missing.Count == 0 ? "\uE73E" : "\uE7BA", 14));
-            Place(grid, Ui.Strong(S.Platform(platform), wrap: false), 1);
-            var targets = string.Join(" · ", entries.Select(e => e.Target).Distinct()) + " · " + string.Join("/", entries.Select(e => e.Tier).Distinct());
-            Place(grid, Ui.Secondary(targets, wrap: false), 2);
-            Place(grid, Ui.Secondary(missing.Count == 0 ? S.PublishSize(found.Sum(p => p.Size)) : S.PackageNotFound, "BodyTextBlockStyle", wrap: false), 3);
-            stack.Children.Add(grid);
+            var (packages, missing) = scan.Platform(platform);
+            if (found.Children.Count > 0) found.Children.Add(Divider(52));
+            var line = PlatformLine(platform, missing.Count == 0 ? Tone.Neutral : Tone.Caution);
+            line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var targets = Ui.Secondary(string.Join(" · ", entries.Select(e => e.Target).Distinct()) + " · " + string.Join("/", entries.Select(e => e.Tier).Distinct()), wrap: false);
+            targets.FontFamily = Mono();
+            Place(line, targets, 2);
+            Place(line, Ui.Secondary(missing.Count == 0 ? S.PublishSize(packages.Sum(p => p.Size)) : S.PackageNotFound, "BodyTextBlockStyle", wrap: false), 3);
+            Place(line, ToneGlyph(missing.Count == 0 ? "\uE73E" : "\uE7BA", missing.Count == 0 ? Tone.Success : Tone.Caution), 4);
+            found.Children.Add(line);
         }
-        foreach (var path in scan.MissingFiles) stack.Children.Add(Warning(S.MissingStoreFile(path)));
-        foreach (var platform in scan.MissingPackages.Select(p => p.Platform).Distinct()) stack.Children.Add(Warning(S.MissingPackage(S.Platform(platform))));
+        if (found.Children.Count > 0) stack.Children.Add(Inset(found));
+        foreach (var file in scan.MissingFiles) stack.Children.Add(Notice(S.MissingStoreFile(file)));
+        foreach (var platform in scan.MissingPackages.Select(p => p.Platform).Distinct()) stack.Children.Add(Notice(S.MissingPackage(S.Platform(platform))));
 
         var footer = new Grid { ColumnSpacing = 12 };
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -456,7 +522,18 @@ sealed class PublishPage : LauncherPage
         Grid.SetColumn(upload, 1);
         footer.Children.Add(upload);
         stack.Children.Add(footer);
-        return Ui.Card(stack);
+        return Ui.Card(stack, 20);
+    }
+
+    /// <summary>A platform's row in the upload card: its icon and name, with the columns after them left to the caller.</summary>
+    static Grid PlatformLine(string platform, Tone tone)
+    {
+        var line = new Grid { ColumnSpacing = 12, Padding = new Thickness(10, 8, 12, 8) };
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(120) });
+        Place(line, Tile(PlatformGlyph(platform), tone, 28), 0);
+        Place(line, Ui.Strong(S.Platform(platform), wrap: false), 1);
+        return line;
     }
 
     static void Place(Grid grid, FrameworkElement element, int column)
@@ -464,15 +541,6 @@ sealed class PublishPage : LauncherPage
         element.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(element, column);
         grid.Children.Add(element);
-    }
-
-    static TextBlock Warning(string text)
-    {
-        var block = Ui.Themed<TextBlock>("TextBlock", "Foreground=\"{ThemeResource SystemFillColorCautionBrush}\"");
-        block.Text = text;
-        block.Style = Ui.Resource<Style>("BodyTextBlockStyle");
-        block.TextWrapping = TextWrapping.WrapWholeWords;
-        return block;
     }
 
     /// <summary>The running upload's bars and line, set in place.</summary>
@@ -505,14 +573,19 @@ sealed class PublishPage : LauncherPage
             .ToList();
         var latest = state.Builds.FirstOrDefault(b => !b.IsStable && b.Role == "latest")
             ?? state.Builds.FirstOrDefault(b => !b.IsStable && b.Status == HostedBuild.Ready);
-        var stack = new StackPanel { Spacing = 8 };
-        var header = Ui.Row(12, Ui.Subtitle(dev ? S.DevBuilds : S.StableReleases), Ui.Secondary(dev ? S.DevBuildsHelp : S.StableHelp));
-        stack.Children.Add(header);
+        var rows = new StackPanel();
+        void Add(UIElement row)
+        {
+            if (rows.Children.Count > 0) rows.Children.Add(Divider(66));
+            rows.Children.Add(row);
+        }
+        var shown = builds.Count;
         // A build being checked or a stable release just asked for, before the state lists it.
         if (publishing.Job is { Checking: true } job && job.Key == publishing.Selected && (job.Kind == PublishJobKind.Stable) != dev
             && job.Tag is { } jobTag && !builds.Any(b => b.Tag == jobTag))
         {
-            stack.Children.Add(Row(RepoKey.Parse(state.Repo), new HostedBuild
+            shown++;
+            Add(Row(RepoKey.Parse(state.Repo), new HostedBuild
             {
                 Build = job.Build ?? 0,
                 Tag = jobTag,
@@ -524,46 +597,56 @@ sealed class PublishPage : LauncherPage
             }, latest));
         }
         var key = RepoKey.Parse(state.Repo);
-        foreach (var build in builds) stack.Children.Add(Row(key, build, latest));
-        if (stack.Children.Count == 1) stack.Children.Add(Ui.Secondary(dev ? S.NoDevBuilds : S.NoStable, "BodyTextBlockStyle"));
-        return stack;
+        foreach (var build in builds) Add(Row(key, build, latest));
+        if (rows.Children.Count == 0) rows.Children.Add(EmptyRow(dev ? "\uE90F" : "\uE930", dev ? S.NoDevBuilds : S.NoStable));
+        return Ui.Stack(10, SectionHeader(dev ? S.DevBuilds : S.StableReleases, shown, dev ? S.DevBuildsHelp : S.StableHelp), Ui.Card(rows, 0));
     }
 
     /// <param name="key">The gizlet the build was shown for: what its buttons act on.</param>
-    Border Row(RepoKey key, HostedBuild build, HostedBuild? latest)
+    Grid Row(RepoKey key, HostedBuild build, HostedBuild? latest)
     {
-        var grid = new Grid { ColumnSpacing = 16 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
+        var failed = build.Status == HostedBuild.Failed;
+        var tone = !build.IsSettled ? Tone.Accent
+            : failed ? Tone.Critical
+            : build.Role switch { "latest" => Tone.Caution, "stable" => Tone.Success, _ => Tone.Neutral };
+        var grid = new Grid { ColumnSpacing = 14, Padding = new Thickness(16, 12, 16, 12) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var number = Ui.Secondary(build.IsStable ? "" : $"#{build.Build}", "BodyStrongTextBlockStyle", wrap: false);
-        number.VerticalAlignment = VerticalAlignment.Top;
-        grid.Children.Add(number);
+        grid.Children.Add(build.IsSettled ? Tile(BuildGlyph(build), tone, 36) : Tile(new ProgressRing { IsActive = true, Width = 18, Height = 18 }, tone, 36));
 
         var tag = Ui.Strong(build.Tag, wrap: false);
-        tag.FontFamily = new FontFamily("Cascadia Mono, Consolas");
+        tag.FontFamily = Mono();
         tag.IsTextSelectionEnabled = true;
-        var title = Ui.Row(8, tag);
+        var status = !build.IsSettled ? S.Role(build.Status == HostedBuild.Uploading ? "uploading" : "checking")
+            : failed ? S.Role("failed") : S.Role(build.Role);
+        var info = Ui.Stack(5, Ui.Row(8, tag, Pill(status, tone)));
+        var meta = build.IsStable ? S.PublishedFrom(build.Build)
+            : string.Join(" · ", new[]
+            {
+                $"#{build.Build}",
+                S.BuildSource(build.Source?.Kind ?? ""),
+                build.Source?.Commit is { Length: > 0 } commit ? commit[..Math.Min(7, commit.Length)] : "",
+                build.CreatedAt is { } at ? S.DayTime(at) : "",
+            }.Where(part => part.Length > 0));
+        if (meta.Length > 0) info.Children.Add(Ui.Secondary(meta));
         if (build.Status == HostedBuild.Ready)
         {
-            foreach (var platform in HostedPlatforms.All.Where(build.Platforms.Contains)) title.Children.Add(Ui.Badge(Chip(platform)));
+            var chips = Ui.Row(6);
+            foreach (var platform in HostedPlatforms.All.Where(build.Platforms.Contains)) chips.Children.Add(Chip(platform));
+            if (chips.Children.Count > 0) info.Children.Add(chips);
         }
-        var info = Ui.Stack(4, title);
-        var meta = build.IsStable ? S.PublishedFrom(build.Build)
-            : S.BuildSource(build.Source?.Kind ?? "") + (build.Source?.Commit is { Length: > 0 } commit ? " · " + commit[..Math.Min(7, commit.Length)] : "");
-        if (meta.Length > 0) info.Children.Add(Ui.Secondary(meta));
         if (!build.IsSettled) info.Children.Add(new ProgressBar { IsIndeterminate = true, MaxWidth = 320, HorizontalAlignment = HorizontalAlignment.Left });
-        if (build.Status == HostedBuild.Failed)
+        if (failed)
         {
-            info.Children.Add(Warning(build.IsStable ? S.StableFailed(build.Version) : S.BuildFailed(build.Build, build.ErrorText)));
+            var why = Notice(build.IsStable ? S.StableFailed(build.Version) : S.BuildFailed(build.Build, build.ErrorText), Tone.Critical, "\uE783");
+            why.Margin = new Thickness(0, 3, 0, 0);
+            info.Children.Add(why);
         }
-        Grid.SetColumn(info, 1);
-        grid.Children.Add(info);
+        Place(grid, info, 1);
 
-        var status = !build.IsSettled ? S.Role(build.Status == HostedBuild.Uploading ? "uploading" : "checking")
-            : build.Status == HostedBuild.Failed ? S.Role("failed") : S.Role(build.Role);
-        var actions = Ui.Row(8, Ui.Badge(status, accent: build.Role is "latest" or "stable" && build.Status == HostedBuild.Ready));
-        if (build.Status == HostedBuild.Failed)
+        var actions = Ui.Row(8);
+        if (failed)
         {
             actions.Children.Add(Ui.Button(S.GotIt, () => publishing.Dismiss(build)));
         }
@@ -571,7 +654,7 @@ sealed class PublishPage : LauncherPage
         {
             if (build.Promotable)
             {
-                var promote = Ui.Button(S.PublishStable(build.BaseVersion), () => _ = PromoteAsync(key, build, latest), accent: true);
+                var promote = Ui.Button(S.PublishStable(build.BaseVersion), () => _ = PromoteAsync(key, build, latest), "\uE930", accent: true);
                 promote.IsEnabled = publishing.Job is not { Kind: PublishJobKind.Stable };
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(promote, $"PublishStable:{build.Build}");
                 actions.Children.Add(promote);
@@ -589,19 +672,16 @@ sealed class PublishPage : LauncherPage
                 actions.Children.Add(install);
             }
         }
-        actions.VerticalAlignment = VerticalAlignment.Top;
-        Grid.SetColumn(actions, 2);
-        grid.Children.Add(actions);
-        return Ui.Card(grid, 12);
+        if (actions.Children.Count > 0) Place(grid, actions, 2);
+        return grid;
     }
 
-    static string Chip(string platform) => platform switch
+    /// <summary>The icon of a build's row: a hammer for dev builds, a seal for the current stable, a clock for the one before.</summary>
+    static string BuildGlyph(HostedBuild build) => build.Status == HostedBuild.Failed ? "\uE783" : build.Role switch
     {
-        "gizlet-os" => "OS",
-        "windows" => "Win",
-        "macos" => "Mac",
-        "web" => "Web",
-        _ => platform,
+        "stable" => "\uE930",
+        "previous_stable" => "\uE81C",
+        _ => build.IsStable ? "\uE930" : "\uE90F",
     };
 
     async Task PromoteAsync(RepoKey key, HostedBuild build, HostedBuild? latest)
@@ -805,14 +885,14 @@ sealed class PublishPage : LauncherPage
 
     StackPanel GithubTab(HostedState state)
     {
-        var stack = Ui.Stack(12, Ui.Secondary(S.GithubLead(state.Name), "BodyTextBlockStyle"));
+        var stack = Ui.Stack(14, Ui.Secondary(S.GithubLead(state.Name), "BodyTextBlockStyle"));
         if (state.Github is { } github)
         {
-            var bound = new Grid { ColumnSpacing = 12 };
+            var bound = new Grid { ColumnSpacing = 14 };
             bound.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             bound.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             bound.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            bound.Children.Add(Ui.Glyph("\uE8F1", 20));
+            Place(bound, Tile("\uE71B", Tone.Success, 40), 0);
             Place(bound, Ui.Stack(2, Ui.Strong("github.com/" + github.Name), Ui.Secondary(S.BoundBy(github.BoundBy, github.BoundAt is { } at ? S.Day(at) : ""))), 1);
             var unbind = Ui.Button(S.Unbind, () => _ = UnbindAsync(github.Name));
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(unbind, "PublishUnbind");
@@ -823,20 +903,21 @@ sealed class PublishPage : LauncherPage
                 IsReadOnly = true,
                 AcceptsReturn = true,
                 TextWrapping = TextWrapping.NoWrap,
-                FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+                FontFamily = Mono(),
+                Padding = new Thickness(12, 10, 12, 10),
             };
             ScrollViewer.SetHorizontalScrollBarVisibility(yaml, ScrollBarVisibility.Auto);
             Ui.AutomationName(yaml, S.WorkflowHelp);
             var ci = state.Builds.FirstOrDefault(b => b.Source?.Kind == "github-actions");
-            stack.Children.Add(Ui.Card(Ui.Stack(12, bound, Ui.Text(S.WorkflowHelp), yaml,
-                Ui.Row(12, Ui.Button(S.Copy, () => Copy(Workflow()), "\uE8C8"), Ui.Secondary(ci is null ? S.NoCiBuild : S.LastCiBuild(ci.Build), "BodyTextBlockStyle")))));
+            stack.Children.Add(Ui.Card(Ui.Stack(14, bound, Divider(), Ui.Text(S.WorkflowHelp), yaml,
+                Ui.Row(12, Ui.Button(S.Copy, () => Copy(Workflow()), "\uE8C8"), Ui.Secondary(ci is null ? S.NoCiBuild : S.LastCiBuild(ci.Build), "BodyTextBlockStyle"))), 20));
             return stack;
         }
 
         if (repos is null && !reposLoading && reposError is null) _ = LoadReposAsync();
         if (reposError is { } error)
         {
-            stack.Children.Add(Ui.Card(Ui.Stack(12, Ui.Text(error), Ui.Button(S.Retry, () => _ = LoadReposAsync(), "\uE72C"))));
+            stack.Children.Add(Ui.Card(Ui.Stack(12, Notice(error), Ui.Button(S.Retry, () => _ = LoadReposAsync(), "\uE72C")), 20));
             return stack;
         }
         if (repos is null)
@@ -852,27 +933,38 @@ sealed class PublishPage : LauncherPage
                 repos = null;
             }, "\uE8A7", accent: true);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(connect, "PublishConnectGithub");
-            stack.Children.Add(Ui.Card(Ui.Stack(12, Ui.Text(S.PublishError(new PublishException(403, PublishErrors.GithubNotLinked))), connect)));
+            var lead = new Grid { ColumnSpacing = 14 };
+            lead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            lead.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            Place(lead, Tile("\uE77B", Tone.Accent, 40), 0);
+            Place(lead, Ui.Text(S.PublishError(new PublishException(403, PublishErrors.GithubNotLinked))), 1);
+            stack.Children.Add(Ui.Card(Ui.Stack(14, lead, connect), 20));
             return stack;
         }
-        var list = new StackPanel { Spacing = 8 };
+        var list = new StackPanel();
         if (repoSearch.Parent is Panel parent) parent.Children.Remove(repoSearch);
+        repoSearch.Margin = new Thickness(14, 14, 14, 14);
         list.Children.Add(repoSearch);
+        list.Children.Add(Divider());
         if (reposLoading) list.Children.Add(new ProgressBar { IsIndeterminate = true });
-        foreach (var repo in repos.Repos) list.Children.Add(RepoRow(repo, state));
-        if (repos.Repos.Count == 0) list.Children.Add(Ui.Secondary(S.NoRepos, "BodyTextBlockStyle"));
-        list.Children.Add(Ui.Secondary(S.ReposFootnote(repos.Login)));
-        stack.Children.Add(Ui.Card(list));
+        foreach (var repo in repos.Repos)
+        {
+            if (list.Children.Count > 2 + (reposLoading ? 1 : 0)) list.Children.Add(Divider(64));
+            list.Children.Add(RepoRow(repo, state));
+        }
+        if (repos.Repos.Count == 0) list.Children.Add(EmptyRow("\uE8F1", S.NoRepos));
+        stack.Children.Add(Ui.Card(list, 0));
+        stack.Children.Add(Ui.Secondary(S.ReposFootnote(repos.Login)));
         return stack;
     }
 
     Grid RepoRow(GithubRepo repo, HostedState state)
     {
-        var grid = new Grid { ColumnSpacing = 12, Opacity = repo.Bindable ? 1 : 0.75 };
+        var grid = new Grid { ColumnSpacing = 14, Padding = new Thickness(16, 10, 16, 10), Opacity = repo.Bindable ? 1 : 0.8 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.Children.Add(Ui.Glyph("\uE8F1", 16));
+        Place(grid, Tile(repo.Private ? "\uE72E" : "\uE8F1", repo.Bindable ? Tone.Accent : Tone.Neutral, 34), 0);
         Place(grid, Ui.Stack(2, Ui.Strong(repo.Repo, wrap: false), Ui.Secondary($"{repo.Permission} · {S.RepoVisibility(repo.Private)}")), 1);
         var right = Ui.Row(8);
         if (repo.Bindable)
@@ -885,6 +977,7 @@ sealed class PublishPage : LauncherPage
         {
             var why = Ui.Secondary(S.RepoReason(repo.Reason, repo.BoundTo));
             why.MaxWidth = 280;
+            why.TextAlignment = TextAlignment.Right;
             why.VerticalAlignment = VerticalAlignment.Center;
             right.Children.Add(why);
             if (repo.Reason == GithubRepo.ReasonAppNotInstalled) right.Children.Add(Ui.Button(S.InstallApp, () => Services.Launcher.OpenUrl(new Uri(AppInstallUrl))));
@@ -958,36 +1051,46 @@ sealed class PublishPage : LauncherPage
 
     StackPanel SettingsTab(HostedState state)
     {
-        var grid = new Grid { ColumnSpacing = 16, RowSpacing = 12 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MinWidth = 100 });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var row = 0;
-        void Add(string label, string value, FrameworkElement note)
+        var rows = new StackPanel();
+        void Add(string glyph, string label, string value, string? note, FrameworkElement? action)
         {
-            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            var name = Ui.Text(label, wrap: false);
+            if (rows.Children.Count > 0) rows.Children.Add(Divider(66));
+            var grid = new Grid { ColumnSpacing = 14, Padding = new Thickness(16, 12, 16, 12) };
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(120) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Place(grid, Tile(glyph, Tone.Neutral, 36), 0);
+            Place(grid, Ui.Secondary(label, "BodyTextBlockStyle", wrap: false), 1);
             var shown = Ui.Strong(value, wrap: false);
-            shown.FontFamily = new FontFamily("Cascadia Mono, Consolas");
+            shown.FontFamily = Mono();
             shown.IsTextSelectionEnabled = true;
-            foreach (var (element, column) in new[] { ((FrameworkElement)name, 0), (shown, 1), (note, 2) })
-            {
-                element.VerticalAlignment = VerticalAlignment.Center;
-                Grid.SetRow(element, row);
-                Grid.SetColumn(element, column);
-                grid.Children.Add(element);
-            }
-            row++;
+            var detail = Ui.Stack(2, shown);
+            if (note is not null) detail.Children.Add(Ui.Secondary(note));
+            Place(grid, detail, 2);
+            if (action is not null) Place(grid, action, 3);
+            rows.Children.Add(grid);
         }
-        Add(S.Address, state.Repo, Ui.Secondary(S.FixedOnceCreated));
-        Add("id", state.Id, Ui.Secondary(S.IdFixed));
+        Add("\uE774", S.Address, state.Repo, S.FixedOnceCreated, null);
+        Add("\uE8EC", "id", state.Id, S.IdFixed, null);
         var link = state.ShortLink is { Length: > 0 } ? publishing.ShortLinkText : null;
-        Add(S.ShortLink, link ?? "—", link is null ? Ui.Secondary(S.ShortLinkLater) : Ui.Button(S.CopyShortLink, () => Copy(link), "\uE71B"));
+        Add("\uE71B", S.ShortLink, link ?? "—", link is null ? S.ShortLinkLater : null, link is null ? null : Ui.Button(S.CopyShortLink, () => Copy(link), "\uE71B"));
 
         var delete = Ui.Button(S.DeleteEllipsis, () => _ = DeleteAsync(state), "\uE74D");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(delete, "PublishDelete");
-        var danger = Ui.Stack(8, Ui.Strong(S.DeleteGizletTitle), Ui.Text(S.DeleteGizletBody(state.Repo)), delete);
-        return Ui.Stack(16, Ui.Card(grid), Ui.Card(danger));
+        var danger = new Grid { ColumnSpacing = 14 };
+        danger.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        danger.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        danger.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Place(danger, Tile("\uE74D", Tone.Critical, 40), 0);
+        Place(danger, Ui.Stack(4, Ui.Strong(S.DeleteGizletTitle), Ui.Secondary(S.DeleteGizletBody(state.Repo), "BodyTextBlockStyle")), 1);
+        Place(danger, delete, 2);
+        var zone = Ui.Themed<Border>("Border", "Background=\"{ThemeResource SystemFillColorCriticalBackgroundBrush}\" BorderBrush=\"{ThemeResource CardStrokeColorDefaultBrush}\"");
+        zone.Child = danger;
+        zone.Padding = new Thickness(16);
+        zone.CornerRadius = new CornerRadius(8);
+        zone.BorderThickness = new Thickness(1);
+        return Ui.Stack(16, Ui.Card(rows, 0), zone);
     }
 
     async Task DeleteAsync(HostedState state)
@@ -1024,6 +1127,171 @@ sealed class PublishPage : LauncherPage
         };
         await dialog.ShowAsync();
     }
+
+    // --- Look ------------------------------------------------------------------------------------
+
+    /// <summary>How something stands, and so its colors: dev builds caution, the stable release success.</summary>
+    enum Tone
+    {
+        Neutral,
+        Accent,
+        Success,
+        Caution,
+        Critical,
+    }
+
+    /// <summary>A tone's fill and its foreground, as theme brushes.</summary>
+    static (string Fill, string Text) Brushes(Tone tone) => tone switch
+    {
+        Tone.Accent => ("AccentFillColorDefaultBrush", "AccentTextFillColorPrimaryBrush"),
+        Tone.Success => ("SystemFillColorSuccessBackgroundBrush", "SystemFillColorSuccessBrush"),
+        Tone.Caution => ("SystemFillColorCautionBackgroundBrush", "SystemFillColorCautionBrush"),
+        Tone.Critical => ("SystemFillColorCriticalBackgroundBrush", "SystemFillColorCriticalBrush"),
+        _ => ("SubtleFillColorSecondaryBrush", "TextFillColorSecondaryBrush"),
+    };
+
+    static FontFamily Mono() => new("Cascadia Mono, Consolas");
+
+    /// <summary>A glyph on a rounded square tinted with its tone.</summary>
+    static Grid Tile(string glyph, Tone tone, double size)
+    {
+        var icon = Ui.Themed<FontIcon>("FontIcon", $"Foreground=\"{{ThemeResource {Brushes(tone).Text}}}\"");
+        icon.Glyph = glyph;
+        icon.FontSize = Math.Round(size * 0.44);
+        return Tile(icon, tone, size);
+    }
+
+    static Grid Tile(UIElement content, Tone tone, double size)
+    {
+        // The accent's fill is the solid accent color; a light wash of it is the tile.
+        var plate = Ui.Themed<Border>("Border", $"Background=\"{{ThemeResource {Brushes(tone).Fill}}}\"");
+        plate.CornerRadius = new CornerRadius(size / 4);
+        if (tone == Tone.Accent) plate.Opacity = 0.14;
+        var tile = new Grid { Width = size, Height = size, VerticalAlignment = VerticalAlignment.Top };
+        tile.Children.Add(plate);
+        tile.Children.Add(content);
+        return tile;
+    }
+
+    /// <summary>A rounded label in its tone's colors.</summary>
+    static Border Pill(string text, Tone tone)
+    {
+        var (fill, foreground) = tone == Tone.Accent ? ("SubtleFillColorSecondaryBrush", "AccentTextFillColorPrimaryBrush") : Brushes(tone);
+        var label = Ui.Themed<TextBlock>("TextBlock", $"Foreground=\"{{ThemeResource {foreground}}}\"");
+        label.Text = text;
+        label.FontSize = 12;
+        label.FontWeight = FontWeights.SemiBold;
+        var pill = Ui.Themed<Border>("Border", $"Background=\"{{ThemeResource {fill}}}\"");
+        pill.Child = label;
+        pill.Padding = new Thickness(8, 1, 8, 2);
+        pill.CornerRadius = new CornerRadius(10);
+        pill.VerticalAlignment = VerticalAlignment.Center;
+        return pill;
+    }
+
+    /// <summary>A small colored dot, for whether the Store shows the gizlet.</summary>
+    static Microsoft.UI.Xaml.Shapes.Ellipse Dot(Tone tone)
+    {
+        var brush = tone == Tone.Neutral ? "TextFillColorTertiaryBrush" : Brushes(tone).Text;
+        var dot = Ui.Themed<Microsoft.UI.Xaml.Shapes.Ellipse>("Ellipse", $"Fill=\"{{ThemeResource {brush}}}\"");
+        dot.Width = 8;
+        dot.Height = 8;
+        dot.VerticalAlignment = VerticalAlignment.Center;
+        return dot;
+    }
+
+    /// <summary>A glyph in its tone's color, such as a check for a package found.</summary>
+    static FontIcon ToneGlyph(string glyph, Tone tone)
+    {
+        var icon = Ui.Themed<FontIcon>("FontIcon", $"Foreground=\"{{ThemeResource {Brushes(tone).Text}}}\"");
+        icon.Glyph = glyph;
+        icon.FontSize = 14;
+        return icon;
+    }
+
+    static string PlatformGlyph(string platform) => platform switch
+    {
+        "gizlet-os" => "\uE7FC",
+        "windows" => "\uE977",
+        "macos" => "\uE7F8",
+        "web" => "\uE774",
+        _ => "\uE8A5",
+    };
+
+    /// <summary>A platform a build has: its glyph and name on a soft capsule.</summary>
+    static Border Chip(string platform)
+    {
+        var icon = Ui.Themed<FontIcon>("FontIcon", "Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\"");
+        icon.Glyph = PlatformGlyph(platform);
+        icon.FontSize = 11;
+        var chip = Ui.Themed<Border>("Border", "Background=\"{ThemeResource SubtleFillColorSecondaryBrush}\"");
+        chip.Child = Ui.Row(5, icon, Ui.Secondary(S.Platform(platform), wrap: false));
+        chip.Padding = new Thickness(8, 2, 9, 3);
+        chip.CornerRadius = new CornerRadius(10);
+        return chip;
+    }
+
+    /// <summary>A hairline between rows, starting <paramref name="indent"/> in.</summary>
+    static Border Divider(double indent = 0)
+    {
+        var line = Ui.Themed<Border>("Border", "Background=\"{ThemeResource DividerStrokeColorDefaultBrush}\"");
+        line.Height = 1;
+        line.Margin = new Thickness(indent, 0, 0, 0);
+        return line;
+    }
+
+    /// <summary>Rows on a faint panel inside a card.</summary>
+    static Border Inset(UIElement child)
+    {
+        var box = Ui.Themed<Border>("Border", "Background=\"{ThemeResource SubtleFillColorTertiaryBrush}\" BorderBrush=\"{ThemeResource CardStrokeColorDefaultBrush}\"");
+        box.Child = child;
+        box.BorderThickness = new Thickness(1);
+        box.CornerRadius = new CornerRadius(6);
+        return box;
+    }
+
+    /// <summary>A warning or failure on a tint of its tone, with its glyph.</summary>
+    static Border Notice(string text, Tone tone = Tone.Caution, string glyph = "\uE7BA")
+    {
+        var grid = new Grid { ColumnSpacing = 10 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var icon = ToneGlyph(glyph, tone);
+        icon.VerticalAlignment = VerticalAlignment.Top;
+        icon.Margin = new Thickness(0, 3, 0, 0);
+        grid.Children.Add(icon);
+        var body = Ui.Text(text);
+        body.IsTextSelectionEnabled = true;
+        Grid.SetColumn(body, 1);
+        grid.Children.Add(body);
+        var box = Ui.Themed<Border>("Border", $"Background=\"{{ThemeResource {Brushes(tone).Fill}}}\"");
+        box.Child = grid;
+        box.Padding = new Thickness(12, 8, 12, 9);
+        box.CornerRadius = new CornerRadius(6);
+        return box;
+    }
+
+    /// <summary>A list's title with how many it holds, over a note on what is kept.</summary>
+    static StackPanel SectionHeader(string title, int count, string help)
+    {
+        var line = Ui.Row(8, Ui.Subtitle(title));
+        if (count > 0) line.Children.Add(Pill($"{count}", Tone.Neutral));
+        var header = Ui.Stack(2, line, Ui.Secondary(help));
+        header.Margin = new Thickness(2, 6, 0, 0);
+        return header;
+    }
+
+    /// <summary>A row saying a list has nothing yet.</summary>
+    static Grid EmptyRow(string glyph, string text)
+    {
+        var grid = new Grid { ColumnSpacing = 14, Padding = new Thickness(16, 12, 16, 12) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Place(grid, Tile(glyph, Tone.Neutral, 36), 0);
+        Place(grid, Ui.Secondary(text, "BodyTextBlockStyle"), 1);
+        return grid;
+    }
+
 
     void Copy(string text)
     {
