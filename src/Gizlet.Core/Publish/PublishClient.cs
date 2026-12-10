@@ -10,7 +10,8 @@ namespace Gizlet.Core.Publish;
 /// <summary>
 /// The hosted publishing API (gizlet/gizlet's docs/hosted-publish.md) on the active site, as the
 /// Launcher's publish console uses it: device sign-in with <c>client_id</c> <c>gizlet-desktop</c>,
-/// the account, and creating, uploading, releasing and binding hosted gizlets. Every request says
+/// the account, and creating, uploading, releasing and binding hosted gizlets; and the account's
+/// handhelds with the tickets that open them over Wi-Fi. Every request says
 /// it comes from Windows (<c>X-Gizlet-Client: windows</c>), so builds record it; requests that need
 /// the account carry the token as <c>Authorization: Bearer</c>. A token works on gizlet.io and every
 /// mirror, so the site may change between requests.
@@ -140,6 +141,24 @@ public sealed class PublishClient
     /// <summary>Deletes a hosted gizlet for good; <paramref name="confirm"/> is its slug.</summary>
     public Task DeleteAsync(RepoKey key, string confirm, CancellationToken cancellationToken = default) =>
         SendNoContentAsync(HttpMethod.Delete, Hosted(key), new { confirm }, cancellationToken);
+
+    // --- Handhelds -----------------------------------------------------------------------------------
+
+    /// <summary>The account's signed-in devices (<c>GET /api/v1/me/devices</c>), handhelds with their Wi-Fi access.</summary>
+    public async Task<IReadOnlyList<Lan.AccountDevice>> DevicesAsync(CancellationToken cancellationToken = default) =>
+        (await SendAsync<DeviceList>(HttpMethod.Get, "v1/me/devices", null, cancellationToken).ConfigureAwait(false)).Devices;
+
+    /// <summary>
+    /// A ticket for the handheld <paramref name="deviceId"/> (its session id) to trade for a session:
+    /// gizlet.io signs it only for the account's own handheld with Wi-Fi access on, for the nonce the
+    /// handheld gave. <paramref name="name"/> is how the handheld lists this PC.
+    /// </summary>
+    public async Task<string> LanTicketAsync(string deviceId, string nonce, string? name, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(deviceId);
+        var answer = await SendAsync<TicketAnswer>(HttpMethod.Post, $"v1/me/devices/{Uri.EscapeDataString(deviceId)}/lan-ticket", new { nonce, name }, cancellationToken).ConfigureAwait(false);
+        return answer.Ticket is { Length: > 0 } ticket ? ticket : throw new PublishException(200, PublishErrors.Server, "no ticket in the answer");
+    }
 
     /// <summary>A sha256 as the API writes it: 64 lower-case hex digits.</summary>
     public static bool IsSha256(string? text) => text is { Length: 64 } && text.All(c => char.IsAsciiDigit(c) || c is >= 'a' and <= 'f');
@@ -271,6 +290,13 @@ public sealed class PublishClient
     {
         public List<HostedSummary> Gizlets { get; init; } = [];
     }
+
+    sealed record DeviceList
+    {
+        public List<Lan.AccountDevice> Devices { get; init; } = [];
+    }
+
+    sealed record TicketAnswer(string? Ticket);
 }
 
 /// <summary>A range of a file as a request body, read as it is sent, reporting each chunk.</summary>

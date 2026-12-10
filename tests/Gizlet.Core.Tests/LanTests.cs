@@ -1,0 +1,608 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json.Nodes;
+using Gizlet.Core.Lan;
+using Gizlet.Core.Publish;
+
+namespace Gizlet.Core.Tests;
+
+/// <summary>A handheld's server in a test: answers by method and path, and records each request.</summary>
+sealed class FakeHandheld(Func<FakeHandheld.Asked, HttpResponseMessage> answer) : HttpMessageHandler
+{
+    public sealed record Asked(HttpMethod Method, string Path, string Query, string? Authorization, string? Client, string? Range, byte[] Body)
+    {
+        public JsonNode? Json => Body.Length == 0 ? null : JsonNode.Parse(Body);
+        public override string ToString() => $"{Method} {Path}";
+    }
+
+    public List<Asked> Requests { get; } = [];
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var body = request.Content is null ? [] : await request.Content.ReadAsByteArrayAsync(cancellationToken);
+        var asked = new Asked(request.Method, request.RequestUri!.AbsolutePath, request.RequestUri.Query, request.Headers.Authorization?.ToString(),
+            request.Headers.TryGetValues(HandheldClient.ClientHeader, out var client) ? client.Single() : null,
+            request.Content?.Headers.ContentRange?.ToString(), body);
+        lock (Requests) Requests.Add(asked);
+        var response = answer(asked);
+        response.RequestMessage ??= request;
+        return response;
+    }
+
+    public static HttpResponseMessage Json(string json, HttpStatusCode status = HttpStatusCode.OK) =>
+        new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+
+    public HandheldClient Client(Func<string, CancellationToken, Task<string>>? tickets = null) =>
+        new(new Uri("https://10.0.8.23/"), LanTests.KeyA, this, tickets);
+}
+
+public class LanTests
+{
+    static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    internal static readonly string KeyA = new('a', 64);
+    internal static readonly string KeyB = new('b', 64);
+    internal static readonly string KeyC = new('c', 64);
+
+    static AccountDevice Handheld(string id, string? key, bool access = true, params string[] addresses) => new()
+    {
+        Id = id,
+        ClientId = AccountDevice.HandheldClient,
+        Name = id,
+        Lan = key is null ? null : new LanInfo { Key = key, Host = id, Addresses = [.. addresses], Access = access },
+    };
+
+    // --- States ----------------------------------------------------------------------------------
+
+    [Fact]
+    public void TheListShowsEachHandheldByWhatItReportedAndWhatWasFound()
+    {
+        var old = Handheld("old", null);
+        var off = Handheld("off", KeyA, access: false);
+        var on = Handheld("on", KeyB);
+        var bad = Handheld("bad", "not-a-key");
+
+        Assert.Equal(HandheldState.NeedsUpdate, HandheldStates.Of(old, null));
+        Assert.Equal(HandheldState.NeedsUpdate, HandheldStates.Of(bad, new HandheldPresence(PresenceKind.Found)));
+        Assert.Equal(HandheldState.AccessOff, HandheldStates.Of(off, new HandheldPresence(PresenceKind.Found)));
+        Assert.Equal(HandheldState.Searching, HandheldStates.Of(on, null));
+        Assert.Equal(HandheldState.OnNetwork, HandheldStates.Of(on, new HandheldPresence(PresenceKind.Found, IPAddress.Loopback)));
+        Assert.Equal(HandheldState.NotOnNetwork, HandheldStates.Of(on, HandheldPresence.Absent));
+        Assert.Equal(HandheldState.Mismatch, HandheldStates.Of(on, new HandheldPresence(PresenceKind.Mismatch, IPAddress.Loopback, KeyC)));
+    }
+
+    [Fact]
+    public void OnlyHandheldsAreListedThoseThatCanBeReachedFirst()
+    {
+        var list = HandheldStates.Handhelds(
+        [
+            Handheld("zeta-old", null),
+            new AccountDevice { Id = "pc", ClientId = "gizlet-desktop", Name = "PC" },
+            Handheld("beta-off", KeyA, access: false),
+            Handheld("alpha-on", KeyB),
+            Handheld("", KeyC),
+        ]);
+        Assert.Equal(["alpha-on", "beta-off", "zeta-old"], list.Select(d => d.Id));
+    }
+
+    [Fact]
+    public void ReportedAddressesLeaveOutLinkLocalAndWhatIsNotAnAddress()
+    {
+        var lan = new LanInfo { Addresses = ["10.0.8.23", "fe80::1", "2001:db8::5", "gizlet-a1b2.local", "10.0.8.23", ""] };
+        Assert.Equal([IPAddress.Parse("10.0.8.23"), IPAddress.Parse("2001:db8::5")], lan.Reachable());
+    }
+
+    // --- Keys --------------------------------------------------------------------------------------
+
+    static X509Certificate2 SelfSigned(out string key)
+    {
+        using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        key = LanKey.OfSpki(ecdsa.ExportSubjectPublicKeyInfo());
+        var request = new CertificateRequest("CN=gizlet-a1b2", ecdsa, HashAlgorithmName.SHA256);
+        return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(10));
+    }
+
+    [Fact]
+    public void ACertificateIsTheHandheldsOnlyWhenItsPublicKeyHashesToTheKeyGizletIoRecorded()
+    {
+        using var certificate = SelfSigned(out var key);
+        Assert.True(LanKey.IsKey(key));
+        Assert.Equal(key, LanKey.Of(certificate));
+        Assert.True(LanKey.Check(certificate, key, out var presented));
+        Assert.Equal(key, presented);
+
+        Assert.False(LanKey.Check(certificate, KeyA, out presented));
+        Assert.Equal(key, presented);
+        Assert.False(LanKey.Check(null, key, out presented));
+        Assert.Null(presented);
+        // Upper case is not the form gizlet.io records.
+        Assert.False(LanKey.Check(certificate, key.ToUpperInvariant(), out _));
+    }
+
+    [Fact]
+    public void ThePinRemembersWhatAnsweredInsteadOfTheHandheld()
+    {
+        using var mine = SelfSigned(out var key);
+        using var other = SelfSigned(out var otherKey);
+        var pin = new LanPin(key);
+        Assert.True(pin.Accept(mine));
+        Assert.Null(pin.Presented);
+        Assert.False(pin.Accept(other));
+        Assert.Equal(otherKey, pin.Presented);
+    }
+
+    [Fact]
+    public void TheMdnsTxtKNamesAKeyByItsFirstSixteenHexDigits()
+    {
+        var key = "0123456789abcdef" + new string('0', 48);
+        Assert.True(LanKey.HasPrefix(key, "0123456789abcdef"));
+        Assert.False(LanKey.HasPrefix(key, "0123456789ABCDEF"));
+        Assert.False(LanKey.HasPrefix(key, "0123456789abcde"));
+        Assert.False(LanKey.HasPrefix(key, null));
+        Assert.False(LanKey.HasPrefix("short", "0123456789abcdef"));
+    }
+
+    // --- gizlet.io -------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task TheAccountsDevicesComeWithTheirWiFiAccess()
+    {
+        var server = new PublishServer(_ => PublishServer.Json($$$"""
+            {"devices":[
+              {"id":"s1","client_id":"gizlet-os","name":"gizlet-a1b2","model":"R36S","os_version":"0.7.0","user_agent":null,
+               "signed_in_at":"2026-12-01T00:00:00Z","last_active_at":"2026-12-10T05:00:00Z",
+               "lan":{"key":"{{{KeyA}}}","host":"gizlet-a1b2","addresses":["10.0.8.23"],"access":true}},
+              {"id":"s2","client_id":"gizlet-os","name":"old","model":"R36S","os_version":"0.6.4","lan":null},
+              {"id":"s3","client_id":"gizlet-desktop","name":"PC"}]}
+            """));
+        var devices = await server.Client().DevicesAsync(Ct);
+
+        Assert.Equal("GET /api/v1/me/devices", server.Requests.Single().ToString());
+        Assert.Equal("Bearer tok", server.Requests.Single().Authorization);
+        Assert.Equal(3, devices.Count);
+        var a1b2 = devices[0];
+        Assert.True(a1b2.IsHandheld);
+        Assert.Equal(KeyA, a1b2.ValidLan!.Key);
+        Assert.Equal(["10.0.8.23"], a1b2.Lan!.Addresses);
+        Assert.Equal(new DateTimeOffset(2026, 12, 10, 5, 0, 0, TimeSpan.Zero), a1b2.LastActiveAt);
+        Assert.Null(devices[1].Lan);
+        Assert.False(devices[2].IsHandheld);
+    }
+
+    [Fact]
+    public async Task ATicketIsAskedForTheHandheldsNonceWithThisPcsName()
+    {
+        var server = new PublishServer(asked => asked.Path == "/api/v1/me/devices/s%201/lan-ticket" || asked.Path == "/api/v1/me/devices/s 1/lan-ticket"
+            ? PublishServer.Json("""{"ticket":"eyJ.t.sig","expires_in":120}""")
+            : PublishServer.Error(HttpStatusCode.NotFound, "not_found"));
+        var ticket = await server.Client().LanTicketAsync("s 1", "nonce-0123456789abcdef", "Yan's PC", Ct);
+
+        var asked = server.Requests.Single();
+        Assert.Equal("eyJ.t.sig", ticket);
+        Assert.Equal(HttpMethod.Post, asked.Method);
+        Assert.Equal("nonce-0123456789abcdef", (string?)asked.Json!["nonce"]);
+        Assert.Equal("Yan's PC", (string?)asked.Json!["name"]);
+
+        var refused = new PublishServer(_ => PublishServer.Error(HttpStatusCode.NotFound, "not_found"));
+        var e = await Assert.ThrowsAsync<PublishException>(() => refused.Client().LanTicketAsync("s2", "nonce-0123456789abcdef", null, Ct));
+        Assert.Equal("not_found", e.Code);
+        Assert.Null(refused.Requests.Single().Json!["name"]);
+    }
+
+    // --- The handheld --------------------------------------------------------------------------
+
+    const string Nonce = "n0nce-0123456789abcdefXYZ";
+
+    static HttpResponseMessage Standard(FakeHandheld.Asked asked) => (asked.Method.Method, asked.Path) switch
+    {
+        ("GET", "/lan/v1/challenge") => FakeHandheld.Json($$"""{"nonce":"{{Nonce}}"}"""),
+        ("POST", "/lan/v1/session") => FakeHandheld.Json("""{"token":"session-1","expires_in":43200}"""),
+        ("GET", "/api/info") => FakeHandheld.Json("""{"device":"gizlet-a1b2","places":[{"id":"home","path":"/home"}],"uploads":"/data/device/remote-uploads","system":{"launcher":"v0.7.0","model":"R36S","gizlet_os":true,"storage":[{"id":"data","path":"/data","fs":"ext4","free":5,"total":9}]}}"""),
+        _ => FakeHandheld.Json("""{"code":"not_found","message":"no such request"}""", HttpStatusCode.NotFound),
+    };
+
+    [Fact]
+    public async Task ASessionIsATicketForTheHandheldsOwnNonceAndTheAccountTokenNeverGoesThere()
+    {
+        var handheld = new FakeHandheld(Standard);
+        var nonces = new List<string>();
+        using var client = handheld.Client((nonce, _) =>
+        {
+            nonces.Add(nonce);
+            return Task.FromResult("ticket-for-" + nonce);
+        });
+        await client.SignInAsync(Ct);
+        var info = await client.InfoAsync(Ct);
+
+        Assert.Equal([Nonce], nonces);
+        Assert.Equal("session-1", client.Token);
+        Assert.Equal(["GET /lan/v1/challenge", "POST /lan/v1/session", "GET /api/info"], handheld.Requests.Select(r => r.ToString()));
+        Assert.Equal("ticket-for-" + Nonce, (string?)handheld.Requests[1].Json!["ticket"]);
+        Assert.Null(handheld.Requests[0].Authorization);
+        Assert.Null(handheld.Requests[1].Authorization);
+        Assert.Equal("Bearer session-1", handheld.Requests[2].Authorization);
+        Assert.All(handheld.Requests, r => Assert.NotNull(r.Client));
+        Assert.Equal("R36S", info.System.Model);
+        Assert.Equal(5, info.System.Storage.Single().Free);
+        Assert.Equal("/home", info.Places.Single().Path);
+    }
+
+    [Fact]
+    public async Task ASessionThatEndedIsGotAgainOnceAndTheRequestSentAgain()
+    {
+        var sessions = 0;
+        var handheld = new FakeHandheld(asked => (asked.Method.Method, asked.Path) switch
+        {
+            ("POST", "/lan/v1/session") => FakeHandheld.Json($$"""{"token":"session-{{++sessions}}","expires_in":43200}"""),
+            ("GET", "/api/apps") when asked.Authorization == "Bearer session-2" => FakeHandheld.Json("""{"programs":[{"id":"io.gizlet.live","name":"Live","version":"1.0.0","kind":"app","source":"github.com/gizlet/live"}]}"""),
+            ("GET", "/api/apps") => FakeHandheld.Json("""{"code":"unauthorized","message":"no session"}""", HttpStatusCode.Unauthorized),
+            _ => Standard(asked),
+        });
+        using var client = handheld.Client((nonce, _) => Task.FromResult("t"));
+        await client.SignInAsync(Ct);
+        var programs = await client.ProgramsAsync(Ct);
+
+        Assert.Equal("io.gizlet.live", programs.Programs.Single().Id);
+        Assert.Equal("github.com/gizlet/live", programs.Programs.Single().Source);
+        Assert.Equal(["GET /lan/v1/challenge", "POST /lan/v1/session", "GET /api/apps", "GET /lan/v1/challenge", "POST /lan/v1/session", "GET /api/apps"],
+            handheld.Requests.Select(r => r.ToString()));
+
+        // Refused again with the new session: said, not tried forever.
+        var refusing = new FakeHandheld(asked => asked.Path == "/api/apps"
+            ? FakeHandheld.Json("""{"code":"unauthorized","message":"no session"}""", HttpStatusCode.Unauthorized)
+            : Standard(asked));
+        using var stubborn = refusing.Client((_, _) => Task.FromResult("t"));
+        var e = await Assert.ThrowsAsync<HandheldException>(() => stubborn.ProgramsAsync(Ct));
+        Assert.True(e.IsUnauthorized);
+        Assert.Equal(2, refusing.Requests.Count(r => r.Path == "/api/apps"));
+    }
+
+    [Fact]
+    public async Task WhatTheHandheldRefusesComesBackWithItsCodeAndMessage()
+    {
+        var handheld = new FakeHandheld(_ => FakeHandheld.Json("""{"code":"failed","message":"io.gizlet.x is not installed"}""", HttpStatusCode.UnprocessableEntity));
+        using var client = handheld.Client();
+        client.Token = "s";
+        var e = await Assert.ThrowsAsync<HandheldException>(() => client.UninstallAsync("io.gizlet.x", Ct));
+        Assert.Equal(422, e.Status);
+        Assert.Equal("failed", e.Code);
+        Assert.Equal("io.gizlet.x is not installed", e.Message);
+        Assert.Equal("POST /api/apps/io.gizlet.x/uninstall", handheld.Requests.Single().ToString());
+
+        var silent = new FakeHandheld(_ => new HttpResponseMessage(HttpStatusCode.NotFound));
+        using var other = silent.Client();
+        Assert.Equal("not_found", (await Assert.ThrowsAsync<HandheldException>(() => other.InfoAsync(Ct))).Code);
+    }
+
+    [Fact]
+    public async Task AFileGoesUpInPiecesGoingOnFromWhereTheHandheldSaysItIs()
+    {
+        var file = Path.Combine(Path.GetTempPath(), $"gizlet-upload-{Guid.NewGuid():N}.gzl");
+        var size = HandheldClient.Chunk * 2 + 1000;
+        await File.WriteAllBytesAsync(file, RandomNumberGenerator.GetBytes(size), Ct);
+        try
+        {
+            var puts = 0;
+            var received = new List<string>();
+            var handheld = new FakeHandheld(asked =>
+            {
+                switch (asked.Method.Method, asked.Path)
+                {
+                    case ("POST", "/api/uploads"):
+                        return FakeHandheld.Json($$"""{"id":"u7","path":"{{(string?)asked.Json!["path"]}}","offset":0}""", HttpStatusCode.Created);
+                    case ("PUT", "/api/uploads/u7"):
+                        received.Add(asked.Range!);
+                        puts++;
+                        // The answer to the first piece was lost: the handheld says where it is.
+                        if (puts == 2) return FakeHandheld.Json($$"""{"code":"offset","message":"the upload is elsewhere","offset":{{HandheldClient.Chunk}}}""", HttpStatusCode.Conflict);
+                        var end = long.Parse(asked.Range!.Split('-', '/')[1], System.Globalization.CultureInfo.InvariantCulture) + 1;
+                        return FakeHandheld.Json(end == size ? $$"""{"offset":{{end}},"done":true}""" : $$"""{"offset":{{(puts == 1 ? 0 : end)}}}""");
+                    case ("POST", "/api/install"):
+                        return FakeHandheld.Json("""{"id":"io.gizlet.live","name":"Live","version":"1.2.0","kind":"app","updated":true}""");
+                    default:
+                        return Standard(asked);
+                }
+            });
+            using var client = handheld.Client();
+            client.Token = "s";
+            long progress = 0;
+            var installed = await client.InstallFileAsync(file, "/data/device/remote-uploads", new SyncProgress(n => progress += n), Ct);
+
+            var start = handheld.Requests[0];
+            var remote = (string)start.Json!["path"]!;
+            Assert.Matches(@"^/data/device/remote-uploads/[0-9a-f]{16}/gizlet-upload-[0-9a-f]{32}\.gzl$", remote);
+            Assert.Equal(size, (long)start.Json!["size"]!);
+            Assert.False((bool)start.Json!["replace"]!);
+            Assert.Equal([$"bytes 0-{HandheldClient.Chunk - 1}/{size}", $"bytes 0-{HandheldClient.Chunk - 1}/{size}",
+                $"bytes {HandheldClient.Chunk}-{HandheldClient.Chunk * 2 - 1}/{size}", $"bytes {HandheldClient.Chunk * 2}-{size - 1}/{size}"], received);
+            var install = handheld.Requests.Last();
+            Assert.Equal("POST /api/install", install.ToString());
+            Assert.Equal(remote, (string?)install.Json!["path"]);
+            Assert.True(installed.Updated);
+            Assert.Equal(size, progress);
+            Assert.DoesNotContain(handheld.Requests, r => r.Method == HttpMethod.Delete);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
+    [Fact]
+    public async Task AnUploadThatFailsIsCancelledOnTheHandheld()
+    {
+        var file = Path.Combine(Path.GetTempPath(), $"gizlet-upload-{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(file, new byte[5000], Ct);
+        try
+        {
+            var handheld = new FakeHandheld(asked => (asked.Method.Method, asked.Path) switch
+            {
+                ("POST", "/api/uploads") => FakeHandheld.Json("""{"id":"u8","path":"/home/a.bin","offset":0}""", HttpStatusCode.Created),
+                ("PUT", "/api/uploads/u8") => FakeHandheld.Json("""{"code":"space","message":"the card is full"}""", HttpStatusCode.InsufficientStorage),
+                ("DELETE", "/api/uploads/u8") => new HttpResponseMessage(HttpStatusCode.NoContent),
+                _ => Standard(asked),
+            });
+            using var client = handheld.Client();
+            client.Token = "s";
+            var e = await Assert.ThrowsAsync<HandheldException>(() => client.UploadAsync(file, "/home/a.bin", replace: false, cancellationToken: Ct));
+            Assert.Equal("space", e.Code);
+            Assert.Equal("DELETE /api/uploads/u8", handheld.Requests.Last().ToString());
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
+    [Fact]
+    public void HandheldPathsArePosixPaths()
+    {
+        Assert.Equal("/home/a", HandheldPaths.Join("/home", "a"));
+        Assert.Equal("/a", HandheldPaths.Join("/", "a"));
+        Assert.Equal("/home", HandheldPaths.Parent("/home/a"));
+        Assert.Equal("/", HandheldPaths.Parent("/home"));
+        Assert.Equal("/", HandheldPaths.Parent("/"));
+        Assert.True(HandheldPaths.IsName("save 1.zip"));
+        Assert.False(HandheldPaths.IsName("a/b"));
+        Assert.False(HandheldPaths.IsName(".."));
+        Assert.False(HandheldPaths.IsName(""));
+    }
+
+    [Fact]
+    public async Task TheDemoHandheldAnswersAsAHandheldDoes()
+    {
+        using var client = new HandheldClient(new Uri("https://10.0.8.23/"), KeyA, DemoHandhelds.Server(), (_, _) => Task.FromResult("t"));
+        await client.SignInAsync(Ct);
+        var before = (await client.ProgramsAsync(Ct)).Programs.Count;
+        await client.UninstallAsync("io.gizlet.lights-on", Ct);
+        var folder = await client.ListAsync("/home", Ct);
+        Assert.Equal(before - 1, (await client.ProgramsAsync(Ct)).Programs.Count);
+        Assert.Contains(folder.Entries, e => e.Dir && e.Name == "Screenshots");
+        Assert.Contains("Wi-Fi access", await client.LogsAsync(cancellationToken: Ct), StringComparison.Ordinal);
+        var devices = DemoHandhelds.Devices(DateTimeOffset.UnixEpoch);
+        HandheldState State(string id) => HandheldStates.Of(devices.Single(d => d.Id == id), DemoHandhelds.Found.Presence.GetValueOrDefault(id));
+        Assert.Equal([HandheldState.OnNetwork, HandheldState.NotOnNetwork, HandheldState.AccessOff, HandheldState.NeedsUpdate],
+            new[] { "demo-a1b2", "demo-max2", "demo-kid", "demo-77c0" }.Select(State));
+        Assert.Equal(4, HandheldStates.Handhelds(devices).Count);
+    }
+
+    [Fact]
+    public void ComputerNamesAreOneLineOfAtMost64Characters()
+    {
+        Assert.Equal("Yan's PC", ComputerName.Clean("  Yan's PC "));
+        Assert.Equal("a b", ComputerName.Clean("a\tb"));
+        Assert.Equal("Windows PC", ComputerName.Clean("\n\t"));
+        Assert.Equal(64, ComputerName.Clean(new string('x', 100)).Length);
+        Assert.False(string.IsNullOrWhiteSpace(ComputerName.Current()));
+    }
+
+    // --- mDNS --------------------------------------------------------------------------------------
+
+    [Fact]
+    public void TheQueryAsksForTheServiceWithAUnicastAnswer()
+    {
+        var query = Mdns.Query(0x1234, (Mdns.GizletService, DnsRecord.PointerRecord));
+        var expected = new List<byte> { 0x12, 0x34, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0 };
+        foreach (var label in new[] { "_gizlet", "_tcp", "local" })
+        {
+            expected.Add((byte)label.Length);
+            expected.AddRange(Encoding.ASCII.GetBytes(label));
+        }
+        expected.AddRange([0, 0, 12, 0x80, 1]);
+        Assert.Equal(expected, query);
+    }
+
+    /// <summary>An answer as a handheld's resolved gives it: PTR, then SRV, TXT and A with compressed names.</summary>
+    static byte[] Answer(string instance, string host, string k, IPAddress? address, ushort port = 443)
+    {
+        var bytes = new List<byte> { 0, 0, 0x84, 0, 0, 0, 0, (byte)(address is null ? 3 : 4), 0, 0, 0, 0 };
+        void U16(int value)
+        {
+            bytes.Add((byte)(value >> 8));
+            bytes.Add((byte)value);
+        }
+        void Labels(params string[] labels)
+        {
+            foreach (var label in labels)
+            {
+                bytes.Add((byte)label.Length);
+                bytes.AddRange(Encoding.UTF8.GetBytes(label));
+            }
+        }
+        void Header(ushort type, int length)
+        {
+            U16(type);
+            U16(0x8001);
+            bytes.AddRange([0, 0, 0x11, 0x94]);
+            U16(length);
+        }
+        // _gizlet._tcp.local, at offset 12.
+        Labels("_gizlet", "_tcp", "local");
+        bytes.Add(0);
+        var instanceAt = bytes.Count + 10;
+        Header(DnsRecord.PointerRecord, 1 + instance.Length + 2);
+        Labels(instance);
+        bytes.AddRange([0xC0, 12]);
+        // The instance's SRV, its name a pointer to the PTR's target.
+        bytes.AddRange([0xC0, (byte)instanceAt]);
+        var hostAt = bytes.Count + 10 + 6;
+        Header(DnsRecord.Srv, 6 + 1 + host.Length + 7);
+        U16(0);
+        U16(0);
+        U16(port);
+        Labels(host, "local");
+        bytes.Add(0);
+        bytes.AddRange([0xC0, (byte)instanceAt]);
+        var text = new[] { "v=1", "k=" + k, "k=ignored" };
+        Header(DnsRecord.Txt, text.Sum(t => t.Length + 1));
+        foreach (var t in text)
+        {
+            bytes.Add((byte)t.Length);
+            bytes.AddRange(Encoding.ASCII.GetBytes(t));
+        }
+        if (address is not null)
+        {
+            bytes.AddRange([0xC0, (byte)hostAt]);
+            Header(DnsRecord.A, 4);
+            bytes.AddRange(address.GetAddressBytes());
+        }
+        return [.. bytes];
+    }
+
+    [Fact]
+    public void AnAnswerGivesTheInstanceItsHostPortTxtAndAddress()
+    {
+        var packet = Answer("gizlet-a1b2", "gizlet-a1b2", "0123456789abcdef", IPAddress.Parse("10.0.8.23"));
+        var records = Mdns.Parse(packet, IPAddress.Parse("10.0.8.99"));
+        var service = Assert.Single(Mdns.Collect(records, Mdns.GizletService));
+
+        Assert.Equal("gizlet-a1b2", service.Instance);
+        Assert.Equal("gizlet-a1b2.local", service.Host);
+        Assert.Equal(443, service.Port);
+        Assert.Equal("1", service["v"]);
+        Assert.Equal("0123456789abcdef", service["k"]);
+        Assert.Equal([IPAddress.Parse("10.0.8.23")], service.Addresses);
+    }
+
+    [Fact]
+    public void AnAnswerWithoutAnAddressGivesTheAddressItCameFrom()
+    {
+        var records = Mdns.Parse(Answer("gizlet-a1b2", "gizlet-a1b2", "0123456789abcdef", null), IPAddress.Parse("10.0.8.23"));
+        Assert.Equal([IPAddress.Parse("10.0.8.23")], Assert.Single(Mdns.Collect(records, Mdns.GizletService)).Addresses);
+    }
+
+    [Fact]
+    public void QueriesAndBrokenPacketsGiveNoRecords()
+    {
+        Assert.Empty(Mdns.Parse(Mdns.Query(1, (Mdns.GizletService, DnsRecord.PointerRecord))));
+        Assert.Empty(Mdns.Parse(new byte[5]));
+        var packet = Answer("gizlet-a1b2", "gizlet-a1b2", "0123456789abcdef", IPAddress.Parse("10.0.8.23"));
+        // Cut in the middle: what came before the cut stays.
+        Assert.Single(Mdns.Parse(packet.AsSpan(0, 60)));
+        // A pointer to itself is not followed forever.
+        var looping = (byte[])packet.Clone();
+        looping[12] = 0xC0;
+        looping[13] = 12;
+        Assert.Empty(Mdns.Parse(looping));
+    }
+
+    // --- Finding ----------------------------------------------------------------------------------
+
+    sealed class Probe(Dictionary<string, string?> keys) : IHandheldProbe
+    {
+        public List<IPAddress> Asked { get; } = [];
+
+        public Task<string?> KeyAtAsync(IPAddress address, CancellationToken cancellationToken)
+        {
+            lock (Asked) Asked.Add(address);
+            return Task.FromResult(keys.GetValueOrDefault(address.ToString()));
+        }
+    }
+
+    static MdnsService Service(string name, string? k, params string[] addresses) =>
+        new(name, name + ".local", 443, k is null ? new Dictionary<string, string>() : new Dictionary<string, string> { ["k"] = k, ["v"] = "1" },
+            addresses.Select(IPAddress.Parse).ToList());
+
+    [Fact]
+    public async Task AHandheldIsFoundWhereItsOwnKeyAnswers()
+    {
+        var probe = new Probe(new() { ["10.0.8.23"] = KeyA, ["10.0.8.50"] = KeyB });
+        var finder = new HandheldFinder(probe, _ => Task.FromResult<IReadOnlyList<MdnsService>>(
+        [
+            Service("b", KeyB[..16], "10.0.8.50"),
+            Service("stranger", "ffffffffffffffff", "10.0.8.77"),
+            Service("stranger", "ffffffffffffffff", "10.0.8.77"),
+            Service("off", KeyC[..16], "10.0.8.60"),
+        ]));
+        var found = await finder.FindAsync(
+        [
+            Handheld("a", KeyA, true, "10.0.8.23"),
+            Handheld("b", KeyB, true, "10.0.8.12"),
+            Handheld("off", KeyC, false, "10.0.8.60"),
+            Handheld("old", null),
+        ], cancellationToken: Ct);
+
+        Assert.Equal(new HandheldPresence(PresenceKind.Found, IPAddress.Parse("10.0.8.23")), found.Presence["a"]);
+        // Moved since it last said where it was: mDNS has it.
+        Assert.Equal(new HandheldPresence(PresenceKind.Found, IPAddress.Parse("10.0.8.50")), found.Presence["b"]);
+        Assert.False(found.Presence.ContainsKey("off"));
+        Assert.False(found.Presence.ContainsKey("old"));
+        // A handheld with access off is still the account's; the stranger counts once.
+        Assert.Equal(1, found.Others);
+        // Each address read once; nothing for the handheld with access off.
+        Assert.Equal(probe.Asked.Distinct().Count(), probe.Asked.Count);
+        Assert.DoesNotContain(IPAddress.Parse("10.0.8.60"), probe.Asked);
+    }
+
+    [Fact]
+    public async Task AnotherOfTheAccountsHandheldsAtAnOldAddressIsNotAMismatchButAStrangersKeyIs()
+    {
+        var finder = new HandheldFinder(new Probe(new() { ["10.0.8.23"] = KeyB, ["10.0.8.24"] = KeyC }), null);
+        var found = await finder.FindAsync(
+        [
+            Handheld("a", KeyA, true, "10.0.8.23"),
+            Handheld("b", KeyB, true),
+            Handheld("c", "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", true, "10.0.8.24"),
+        ], cancellationToken: Ct);
+
+        Assert.Equal(HandheldPresence.Absent, found.Presence["a"]);
+        Assert.Equal(new HandheldPresence(PresenceKind.Mismatch, IPAddress.Parse("10.0.8.24"), KeyC), found.Presence["c"]);
+        Assert.Equal(HandheldPresence.Absent, found.Presence["b"]);
+    }
+
+    [Fact]
+    public async Task ATypedAddressFindsWhicheverHandheldAnswersThereAndBlamesNone()
+    {
+        var finder = new HandheldFinder(new Probe(new() { ["192.168.1.9"] = KeyB, ["192.168.1.10"] = KeyC }), null);
+        var found = await finder.FindAsync([Handheld("a", KeyA), Handheld("b", KeyB)],
+            [IPAddress.Parse("192.168.1.9"), IPAddress.Parse("192.168.1.10")], Ct);
+        Assert.Equal(HandheldPresence.Absent, found.Presence["a"]);
+        Assert.Equal(new HandheldPresence(PresenceKind.Found, IPAddress.Parse("192.168.1.9")), found.Presence["b"]);
+    }
+
+    [Fact]
+    public async Task AnMdnsServiceAdvertisingTheHandheldWithAnotherKeyIsAMismatch()
+    {
+        var finder = new HandheldFinder(new Probe(new() { ["10.0.8.66"] = KeyC }),
+            _ => Task.FromResult<IReadOnlyList<MdnsService>>([Service("a", KeyA[..16], "10.0.8.66")]));
+        var found = await finder.FindAsync([Handheld("a", KeyA, true, "10.0.8.23")], cancellationToken: Ct);
+        Assert.Equal(new HandheldPresence(PresenceKind.Mismatch, IPAddress.Parse("10.0.8.66"), KeyC), found.Presence["a"]);
+        Assert.Equal(0, found.Others);
+    }
+
+    [Fact]
+    public async Task MdnsThatFailsLeavesTheReportedAddresses()
+    {
+        var finder = new HandheldFinder(new Probe(new() { ["10.0.8.23"] = KeyA }),
+            _ => throw new System.Net.Sockets.SocketException(10013));
+        var found = await finder.FindAsync([Handheld("a", KeyA, true, "10.0.8.23")], cancellationToken: Ct);
+        Assert.Equal(PresenceKind.Found, found.Presence["a"].Kind);
+    }
+
+    sealed class SyncProgress(Action<long> report) : IProgress<long>
+    {
+        public void Report(long value) => report(value);
+    }
+}
