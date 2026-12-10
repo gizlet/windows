@@ -1,0 +1,441 @@
+using System.Globalization;
+using System.IO.Compression;
+using System.Text;
+using Gizlet.Core.Card;
+
+namespace Gizlet.Core.Tests;
+
+public class CardBootLogsTests
+{
+    const string ClientApp = "Gizlet Windows 0.3.3 (Win11 x64)";
+
+    const string SampleUBootV2 = """
+        # GIZLET UBOOT LOG v2
+        gizlet_stage=booti
+        hwrev=rg351v
+        dtb_name=rk3326-anbernic-rg351v.dtb
+        gizlet_emmc=yes
+        gizlet_lcd_rst=d3
+        gizlet_selection=r36max-1024
+        gizlet_dtb=r36max-1024.dtb
+
+        [soc]
+        soc=px30 ddr_grf_con1=0x00000000
+        ram_mb=1024 ddr_os2=0x30200106 ddr_os3=0x00000000
+
+        [pmic]
+        pmic_id=8170 on_src=0x40 off_src=0x08 vbat_mv=3942 dc_det=0
+        i2c0_addrs=0x20
+
+        [adc]
+        adc0=510 adc1=502 adc2=1020
+
+        [emmc]
+        present=yes rc=0 mb=7456 cid=15:AJTD4R:07
+        parts=p1:fat:128M,p2:ext4:3200M,p3:fat:4100M
+        dtbs_found=1 saved=emmc-0.dtb
+
+        [gpio]
+        rst=FLFF pwr=FLF- amux=LFLL audio=FF misc=FFLF
+        gpio0_safe=A2:F B5:F B7:F C1:F
+        gpio2_map=FFFFFFFF FFFLF-LF FFFFFLFF
+        gpio3_map=FFFLFFLF FFFFFFFL FFFFFFFF FFFLFFFF
+
+        [emmc_dtb]
+        src=p1:/rk3326-r36s-linux.dtb size=91479 crc32=a41c920b
+        model=R36S V12 Clone 8GB eMCP Panel 5
+        """;
+
+    const string SampleUBootV1 = """
+        gizlet_stage=booti
+        hwrev=rg351v
+        dtb_name=rk3326-anbernic-rg351v.dtb
+        gizlet_emmc=no
+        gizlet_lcd_rst=b7
+        gizlet_selection=r36s-v20
+        gizlet_dtb=r36s-v20.dtb
+        gizlet_diag=adc0=508 adc2=1019 emmc_rc=-95 lcd_rst=LF
+        bootargs=console=ttyS2,1500000n8 root=/dev/mmcblk0p2 ro
+        """;
+
+    [Fact]
+    public void ClassifiesStage0NoBootLog()
+    {
+        using var temp = new TempDirectory();
+        var vol = new BootLogVolume(temp.Path, temp.Path, CardBootLogs.GizletBootLabel);
+
+        var report = CardBootLogs.Inspect([vol], ClientApp);
+
+        Assert.True(report.IsGizletCard);
+        Assert.Equal(BootLogStage.NoBootLog, report.Stage);
+        Assert.Equal("STAGE_0_NO_BOOT_LOG", report.StageCode);
+        Assert.Empty(report.Files);
+        Assert.Contains("stage=STAGE_0_NO_BOOT_LOG", report.Summary, StringComparison.Ordinal);
+        Assert.Contains("uboot.log=MISSING", report.Summary, StringComparison.Ordinal);
+        Assert.StartsWith(CardBootLogs.SummaryStart, report.Summary, StringComparison.Ordinal);
+        Assert.EndsWith(CardBootLogs.SummaryEnd, report.Summary, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("low-battery")]
+    [InlineData("load-failed")]
+    [InlineData("booti-returned")]
+    public void ClassifiesStage1UBootHalt(string haltStage)
+    {
+        using var temp = new TempDirectory();
+        var log = $"""
+            # GIZLET UBOOT LOG v2
+            gizlet_stage={haltStage}
+            hwrev=rg351v
+            gizlet_emmc=no
+            gizlet_lcd_rst=b7
+
+            [pmic]
+            pmic_id=8090 on_src=0x40 off_src=0x04 vbat_mv=3412 dc_det=0
+            """;
+        File.WriteAllText(temp.Combine("uboot.log"), log);
+        var vol = new BootLogVolume(temp.Path, temp.Path, CardBootLogs.GizletBootLabel);
+
+        var report = CardBootLogs.Inspect([vol], ClientApp);
+
+        Assert.Equal(BootLogStage.UBootHalt, report.Stage);
+        Assert.Equal("STAGE_1_UBOOT_HALT", report.StageCode);
+        Assert.Single(report.Files);
+        Assert.Contains($"gizlet_stage={haltStage}", report.Summary, StringComparison.Ordinal);
+        Assert.Contains("vbat_mv=3412", report.Summary, StringComparison.Ordinal);
+        Assert.Contains($"halted in U-Boot: {haltStage}", report.Summary, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ClassifiesStage1UBootOnlyWithEmmcDtbAndV2Sections()
+    {
+        using var temp = new TempDirectory();
+        File.WriteAllText(temp.Combine("uboot.log"), SampleUBootV2);
+        File.WriteAllBytes(temp.Combine("emmc-0.dtb"), FdtBuilder.BuildSampleR36Dtb());
+        File.WriteAllText(temp.Combine("emmc-boot.txt"), "load mmc 0:1 0x01f00000 rk3326-r36s-linux.dtb\n");
+        var vol = new BootLogVolume(temp.Path, temp.Path, CardBootLogs.GizletBootLabel);
+
+        var report = CardBootLogs.Inspect([vol], ClientApp);
+
+        Assert.Equal(BootLogStage.UBootOnly, report.Stage);
+        Assert.Equal("STAGE_1_UBOOT_ONLY", report.StageCode);
+        Assert.NotNull(report.UBoot);
+        Assert.Equal(2, report.UBoot.FormatVersion);
+        Assert.Equal(3, report.Files.Count);
+        Assert.Single(report.Dtbs);
+        Assert.Contains("soc=px30", report.Summary, StringComparison.Ordinal);
+        Assert.Contains("pmic_id=8170", report.Summary, StringComparison.Ordinal);
+        Assert.Contains("adc0=510 adc1=502 adc2=1020", report.Summary, StringComparison.Ordinal);
+        Assert.Contains("emmc=yes rc=0 mb=7456", report.Summary, StringComparison.Ordinal);
+        Assert.Contains("gpio3_map=FFFLFFLF", report.Summary, StringComparison.Ordinal);
+        Assert.Contains("emmc_dtb[0]=emmc-0.dtb", report.Summary, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SupportsLegacyUBootV1AndStage2LinuxBooted()
+    {
+        using var temp = new TempDirectory();
+        File.WriteAllText(temp.Combine("uboot.log"), SampleUBootV1);
+        File.WriteAllText(temp.Combine("gizlet.log"), """
+            == Gizlet OS boot log
+            Linux gizlet 7.1.0 #1 SMP aarch64 GNU/Linux
+            == Gizlet OS services
+            data mounts ready
+            == display and input
+            /sys/class/drm/card0-DSI-1/status: connected
+            /sys/class/drm/card0-DSI-1/enabled: enabled
+            /sys/class/backlight/backlight/brightness: 200
+            == dmesg
+            [    0.000000] Machine model: Game Console R36S V20
+            [    1.842100] panel-generic-dsi ff450000.dsi.0: display ID fe 52 02 (04=3 da..dc=0), using default profile
+            [    2.118000] rockchip-drm display-subsystem: bound ff450000.dsi
+            """);
+        File.WriteAllText(temp.Combine("gizlet-late.log"), """
+            == Gizlet OS state 15 s after boot
+            == sound cards
+             0 [R36SV20        ]: simple-card - R36S-V20
+            == usb devices
+            1-1: 0bda:8179 speed=480 Realtek 802.11n NIC
+            1-0: 1d6b:0002 speed=480 Linux Foundation 2.0 root hub
+            == failed units
+            """);
+        var vol = new BootLogVolume(temp.Path, temp.Path, CardBootLogs.GizletBootLabel);
+
+        var report = CardBootLogs.Inspect([vol], ClientApp);
+
+        Assert.Equal(BootLogStage.LinuxBooted, report.Stage);
+        Assert.Equal("STAGE_2_LINUX_BOOTED", report.StageCode);
+        Assert.NotNull(report.UBoot);
+        Assert.Equal(1, report.UBoot.FormatVersion);
+        Assert.True(report.HasLateLog);
+        Assert.Equal(3, report.Files.Count);
+        Assert.NotNull(report.Linux);
+        Assert.Equal("Game Console R36S V20", report.Linux.MachineModel);
+        Assert.Contains("gizlet_diag=adc0=508", report.Summary, StringComparison.Ordinal);
+        Assert.Contains("drm=DSI-1:connected(enabled) backlight=200", report.Summary, StringComparison.Ordinal);
+        Assert.Contains("audio=card0:R36SV20 usb=0bda:8179", report.Summary, StringComparison.Ordinal);
+        Assert.Contains("panel-generic-dsi", report.Summary, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void InspectsStockCardReadOnlyAndParsesDtbsAndBootIni()
+    {
+        using var temp = new TempDirectory();
+        var dtbDir = temp.Combine("dtb");
+        Directory.CreateDirectory(dtbDir);
+        File.WriteAllBytes(temp.Combine("rk3326-r36s-linux.dtb"), FdtBuilder.BuildSampleR36Dtb(withExtAmp: false));
+        File.WriteAllBytes(Path.Combine(dtbDir, "extra-panel.dtb"), FdtBuilder.BuildSampleR36Dtb(withExtAmp: true, pmicCompatible: "rockchip,rk809"));
+        File.WriteAllText(temp.Combine("boot.ini"), "odroidgoa-uboot-config\nload mmc 1:1 ${fdt_addr_r} rk3326-r36s-linux.dtb\n");
+        var vol = new BootLogVolume(temp.Path, temp.Path, "BOOT");
+
+        var report = CardBootLogs.Inspect([vol], ClientApp);
+
+        Assert.False(report.IsGizletCard);
+        Assert.Equal(BootLogStage.StockCard, report.Stage);
+        Assert.Equal("STOCK_CARD", report.StageCode);
+        Assert.Equal(3, report.Files.Count);
+        Assert.Equal(2, report.Dtbs.Count);
+        Assert.Equal("rk3326-r36s-linux.dtb", report.Dtbs[0].FileName);
+        Assert.Equal("boot.ini -> dtb=rk3326-r36s-linux.dtb", report.StockBootConfigSummary);
+        Assert.Contains("[stock_dtb]", report.Summary, StringComparison.Ordinal);
+        Assert.Contains("boot_cfg=boot.ini -> dtb=rk3326-r36s-linux.dtb", report.Summary, StringComparison.Ordinal);
+        Assert.Contains("power_supply=&vcc18_lcd0(GPIO3_PA3 HIGH)", report.Summary, StringComparison.Ordinal);
+        Assert.Contains("ldo8=3300mV", report.Summary, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RedactsSecretsNetworkIdentifiersAndUserPathsWhileKeepingHardwareSignals()
+    {
+        var raw = """
+            inet 192.168.1.42/24 brd 192.168.1.255
+            inet6 fe80::1a2b:3c4d:5e6f:7890/64 scope link
+            inet6 2001:0db8:0000:0000:0000:ff00:0042:8329/128
+            inet6 ::1/128
+            link/ether aa:bb:cc:dd:ee:ff brd 11-22-33-44-55-66
+            wpa --passphrase MyWifiPassword123
+            gizlet ssh-password TopSecretRoot
+            psk="AnotherSecret" ssid="MyHomeSSID_5G"
+            path=C:\Users\alice\Documents\log.txt alt=C:/Users/bob/Downloads/a.zip mac=/Users/charlie/Desktop/x
+            keep: [    1.842] 13:14:02 v0.5.12 0xff630004 cid=15:AJTD4R:07 usb=0bda:8179 GPIO3_PD3(LOW)
+            """;
+
+        var redacted = CardBootLogs.Redact(raw);
+
+        Assert.DoesNotContain("192.168.1.42", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("192.168.1.255", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("fe80::1a2b", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("2001:0db8", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("::1/128", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("aa:bb:cc:dd:ee:ff", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("11-22-33-44-55-66", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("MyWifiPassword123", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("TopSecretRoot", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("AnotherSecret", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("MyHomeSSID_5G", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("alice", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("bob", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("charlie", redacted, StringComparison.Ordinal);
+
+        // Hardware diagnostics and timestamps must survive intact.
+        Assert.Contains("[    1.842]", redacted, StringComparison.Ordinal);
+        Assert.Contains("13:14:02", redacted, StringComparison.Ordinal);
+        Assert.Contains("v0.5.12", redacted, StringComparison.Ordinal);
+        Assert.Contains("0xff630004", redacted, StringComparison.Ordinal);
+        Assert.Contains("cid=15:AJTD4R:07", redacted, StringComparison.Ordinal);
+        Assert.Contains("usb=0bda:8179", redacted, StringComparison.Ordinal);
+        Assert.Contains("GPIO3_PD3(LOW)", redacted, StringComparison.Ordinal);
+
+        // Redaction is idempotent.
+        Assert.Equal(redacted, CardBootLogs.Redact(redacted));
+    }
+
+    [Fact]
+    public void Enforces4000CharacterCapWhilePreservingDelimiters()
+    {
+        using var temp = new TempDirectory();
+        File.WriteAllText(temp.Combine("uboot.log"), SampleUBootV2);
+        var bigLinux = new StringBuilder();
+        bigLinux.AppendLine("== Gizlet OS diag summary");
+        for (var i = 0; i < 30; i++)
+        {
+            bigLinux.AppendLine(string.Create(CultureInfo.InvariantCulture, $"extra_{i}={new string('x', 120)}"));
+        }
+        bigLinux.AppendLine("== dmesg");
+        for (var i = 0; i < 40; i++)
+        {
+            bigLinux.AppendLine(string.Create(CultureInfo.InvariantCulture, $"[    {i}.000] panel-generic-dsi error line {i} {new string('y', 160)}"));
+        }
+        File.WriteAllText(temp.Combine("gizlet.log"), bigLinux.ToString());
+        var vol = new BootLogVolume(temp.Path, temp.Path, CardBootLogs.GizletBootLabel);
+
+        var report = CardBootLogs.Inspect([vol], ClientApp);
+
+        Assert.True(report.Summary.Length <= CardBootLogs.MaxSummaryLength, string.Create(CultureInfo.InvariantCulture, $"Summary was {report.Summary.Length} chars."));
+        Assert.StartsWith(CardBootLogs.SummaryStart, report.Summary, StringComparison.Ordinal);
+        Assert.EndsWith(CardBootLogs.SummaryEnd, report.Summary, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PrepareRevealDirectoryUsesMountPointDirectlyAndMirrorsGuidOnlyVolumesWithRedaction()
+    {
+        using var cardTemp = new TempDirectory();
+        using var revealTemp = new TempDirectory();
+        File.WriteAllText(cardTemp.Combine("uboot.log"), SampleUBootV2);
+        File.WriteAllBytes(cardTemp.Combine("emmc-0.dtb"), FdtBuilder.BuildSampleR36Dtb());
+        File.WriteAllText(cardTemp.Combine("gizlet.log"), "== dmesg\n[    1.0] Machine model: Game Console G80C\npsk=TopSecret999 inet 10.20.30.40\n");
+
+        // 1. Volume with normal drive MountPoint -> direct path, no temporary mirror.
+        var mountedVol = new BootLogVolume(cardTemp.Path, cardTemp.Path, CardBootLogs.GizletBootLabel);
+        var mountedReport = CardBootLogs.Inspect([mountedVol], ClientApp);
+        var direct = CardBootLogs.PrepareRevealDirectory(mountedReport, tempBaseDirectory: revealTemp.Path);
+
+        Assert.False(direct.IsTemporaryMirror);
+        Assert.Equal(cardTemp.Path, direct.DirectoryPath);
+        Assert.Equal(cardTemp.Combine("uboot.log"), direct.SelectFilePath);
+
+        // 2. Volume with MountPoint == null (GuidPath-only) -> mirrors into temp with gizlet.log redacted.
+        var guidOnlyVol = new BootLogVolume(cardTemp.Path, MountPoint: null, CardBootLogs.GizletBootLabel);
+        var guidReport = CardBootLogs.Inspect([guidOnlyVol], ClientApp);
+        var mirrored = CardBootLogs.PrepareRevealDirectory(guidReport, tempBaseDirectory: revealTemp.Path);
+
+        Assert.True(mirrored.IsTemporaryMirror);
+        Assert.True(Directory.Exists(mirrored.DirectoryPath));
+        Assert.StartsWith(Path.Combine(revealTemp.Path, "GizletBootLogs"), mirrored.DirectoryPath, StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(mirrored.DirectoryPath, "summary.txt")));
+        Assert.True(File.Exists(Path.Combine(mirrored.DirectoryPath, "uboot.log")));
+        Assert.True(File.Exists(Path.Combine(mirrored.DirectoryPath, "emmc-0.dtb")));
+        Assert.True(mirrored.MirroredFiles.TryGetValue("gizlet.log", out var mirroredLinux));
+        var mirroredText = File.ReadAllText(mirroredLinux);
+        Assert.DoesNotContain("TopSecret999", mirroredText, StringComparison.Ordinal);
+        Assert.DoesNotContain("10.20.30.40", mirroredText, StringComparison.Ordinal);
+        Assert.Contains("[REDACTED]", mirroredText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ExportZipBundlePackagesSummaryDtbsAndRedactedLogs()
+    {
+        using var cardTemp = new TempDirectory();
+        using var outTemp = new TempDirectory();
+        File.WriteAllText(cardTemp.Combine("uboot.log"), SampleUBootV2);
+        var dtbBytes = FdtBuilder.BuildSampleR36Dtb();
+        File.WriteAllBytes(cardTemp.Combine("emmc-0.dtb"), dtbBytes);
+        File.WriteAllText(cardTemp.Combine("gizlet.log"), "== dmesg\n[    1.0] Machine model: Game Console G80C\n--passphrase SecretZipPass 192.168.50.9\n");
+
+        var vol = new BootLogVolume(cardTemp.Path, cardTemp.Path, CardBootLogs.GizletBootLabel);
+        var report = CardBootLogs.Inspect([vol], ClientApp);
+        var zipPath = outTemp.Combine("bundle.zip");
+
+        CardBootLogs.ExportZipBundle(report, zipPath);
+
+        Assert.True(File.Exists(zipPath));
+        using var archive = ZipFile.OpenRead(zipPath);
+        var names = archive.Entries.Select(e => e.FullName).ToHashSet(StringComparer.Ordinal);
+        Assert.Contains("summary.txt", names);
+        Assert.Contains("uboot.log", names);
+        Assert.Contains("emmc-0.dtb", names);
+        Assert.Contains("gizlet.log", names);
+
+        using (var reader = new StreamReader(archive.GetEntry("gizlet.log")!.Open(), Encoding.UTF8))
+        {
+            var text = reader.ReadToEnd();
+            Assert.DoesNotContain("SecretZipPass", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("192.168.50.9", text, StringComparison.Ordinal);
+        }
+
+        using (var dtbStream = archive.GetEntry("emmc-0.dtb")!.Open())
+        using (var ms = new MemoryStream())
+        {
+            dtbStream.CopyTo(ms);
+            Assert.Equal(dtbBytes, ms.ToArray());
+        }
+    }
+
+    [Fact]
+    public void DiagnosticFlagHelpersWorkOnGizletBootAndRefuseStockCards()
+    {
+        using var gizletTemp = new TempDirectory();
+        var gizletVol = new BootLogVolume(gizletTemp.Path, gizletTemp.Path, CardBootLogs.GizletBootLabel);
+        File.WriteAllText(gizletTemp.Combine("uboot.log"), SampleUBootV2);
+        File.WriteAllText(gizletTemp.Combine("gizlet.log"), "== dmesg\n[    1.0] Machine model: Game Console G80C\n");
+        File.WriteAllBytes(gizletTemp.Combine("emmc-0.dtb"), FdtBuilder.BuildSampleR36Dtb());
+        File.WriteAllText(gizletTemp.Combine("features"), "card-inbox\n");
+
+        // Toggle diag-safe on & off.
+        CardBootLogs.SetDiagSafe(gizletVol, true);
+        Assert.True(File.Exists(gizletTemp.Combine("diag-safe")));
+        Assert.True(CardBootLogs.ReadOverrides(gizletVol).DiagSafe);
+
+        // Set force flag and switch it cleanly.
+        CardBootLogs.SetForceFlag(gizletVol, "force-g80c");
+        Assert.True(File.Exists(gizletTemp.Combine("force-g80c")));
+        var reportWithFlags = CardBootLogs.Inspect([gizletVol], ClientApp);
+        Assert.Contains("overrides=diag-safe,force-g80c", reportWithFlags.Summary, StringComparison.Ordinal);
+
+        CardBootLogs.SetForceFlag(gizletVol, "force-r36s-v20");
+        Assert.False(File.Exists(gizletTemp.Combine("force-g80c")));
+        Assert.True(File.Exists(gizletTemp.Combine("force-r36s-v20")));
+
+        // Reject invalid force flag names.
+        Assert.Throws<ArgumentException>(() => CardBootLogs.SetForceFlag(gizletVol, "../force-evil"));
+        Assert.Throws<ArgumentException>(() => CardBootLogs.SetForceFlag(gizletVol, "not-a-force-flag"));
+
+        // Clear force flag & diag-safe.
+        CardBootLogs.SetForceFlag(gizletVol, null);
+        CardBootLogs.SetDiagSafe(gizletVol, false);
+        Assert.False(File.Exists(gizletTemp.Combine("force-r36s-v20")));
+        Assert.False(File.Exists(gizletTemp.Combine("diag-safe")));
+
+        // Clear old logs removes logs but preserves emmc-0.dtb and features.
+        CardBootLogs.ClearOldLogs(gizletVol);
+        Assert.False(File.Exists(gizletTemp.Combine("uboot.log")));
+        Assert.False(File.Exists(gizletTemp.Combine("gizlet.log")));
+        Assert.True(File.Exists(gizletTemp.Combine("emmc-0.dtb")));
+        Assert.True(File.Exists(gizletTemp.Combine("features")));
+        Assert.Equal(BootLogStage.NoBootLog, CardBootLogs.Inspect([gizletVol], ClientApp).Stage);
+
+        // Stock card MUST refuse every write operation and touch zero files.
+        using var stockTemp = new TempDirectory();
+        File.WriteAllText(stockTemp.Combine("uboot.log"), "keep-me");
+        var stockVol = new BootLogVolume(stockTemp.Path, stockTemp.Path, "BOOT");
+        Assert.Throws<InvalidOperationException>(() => CardBootLogs.SetDiagSafe(stockVol, true));
+        Assert.Throws<InvalidOperationException>(() => CardBootLogs.SetForceFlag(stockVol, "force-g80c"));
+        Assert.Throws<InvalidOperationException>(() => CardBootLogs.ClearOldLogs(stockVol));
+        Assert.False(File.Exists(stockTemp.Combine("diag-safe")));
+        Assert.False(File.Exists(stockTemp.Combine("force-g80c")));
+        Assert.True(File.Exists(stockTemp.Combine("uboot.log")));
+    }
+
+    [Fact]
+    public void RejectsTraversalPathsOutsideVolumeRoot()
+    {
+        using var temp = new TempDirectory();
+        Assert.False(CardBootLogs.TryResolveSafePath(temp.Path, "../outside.txt", out _));
+        Assert.False(CardBootLogs.TryResolveSafePath(temp.Path, "sub/../../outside.txt", out _));
+        Assert.False(CardBootLogs.TryResolveSafePath(temp.Path, Path.GetTempPath(), out _));
+        Assert.False(CardBootLogs.TryResolveSafePath(temp.Path, "bad:name.txt", out _));
+        Assert.True(CardBootLogs.TryResolveSafePath(temp.Path, "dtb/board.dtb", out var resolved));
+        Assert.StartsWith(temp.Path, resolved, StringComparison.OrdinalIgnoreCase);
+
+        // If the OS permits creating a symlink without elevation, verify CardBootLogs refuses to follow it.
+        using var outside = new TempDirectory();
+        var secret = outside.Combine("secret.txt");
+        File.WriteAllText(secret, "do-not-read");
+        var link = temp.Combine("uboot.log");
+        var created = false;
+        try
+        {
+            File.CreateSymbolicLink(link, secret);
+            created = true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+        }
+        if (created)
+        {
+            Assert.False(CardBootLogs.TryResolveSafeFile(temp.Path, "uboot.log", out _));
+            var vol = new BootLogVolume(temp.Path, temp.Path, CardBootLogs.GizletBootLabel);
+            var report = CardBootLogs.Inspect([vol], ClientApp);
+            Assert.Empty(report.Files);
+        }
+    }
+}
