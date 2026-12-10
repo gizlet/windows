@@ -130,14 +130,15 @@ public sealed partial class HandheldClient : IDisposable
     }
 
     /// <summary>A client over <paramref name="handler"/>, for tests and the demo handhelds; it checks no certificate itself.</summary>
-    public HandheldClient(Uri origin, string key, HttpMessageHandler handler, Func<string, CancellationToken, Task<string>>? tickets = null)
+    /// <param name="disposeHandler">Whether closing the client disposes <paramref name="handler"/>, which other clients may share.</param>
+    public HandheldClient(Uri origin, string key, HttpMessageHandler handler, Func<string, CancellationToken, Task<string>>? tickets = null, bool disposeHandler = true)
     {
         ArgumentNullException.ThrowIfNull(origin);
         ArgumentNullException.ThrowIfNull(handler);
         Origin = origin;
         Key = key;
         this.tickets = tickets;
-        http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        http = new HttpClient(handler, disposeHandler) { Timeout = Timeout.InfiniteTimeSpan };
     }
 
     /// <summary><c>https://ADDRESS/</c>, an IPv6 address in brackets.</summary>
@@ -342,13 +343,35 @@ public sealed partial class HandheldClient : IDisposable
         }
     }
 
-    /// <summary>Reads the handheld's <c>origins.json</c>, sets one record and writes the whole file back.</summary>
+    /// <summary>
+    /// Sets one record of the handheld's <c>origins.json</c>, written back whole. The handheld has no way to
+    /// change one record or to write only over what was read, and other PCs and the handheld's own Store
+    /// write the file too: the file is written only when it is still as it was read just before, and read
+    /// again after, until the record is there (a few times at most). Every PC writing it does the same, so
+    /// each one's record ends up kept.
+    /// </summary>
     async Task RecordOriginAsync(string device, string id, HandheldOrigin origin, CancellationToken cancellationToken)
     {
-        var written = HandheldOrigins.With(await ReadOriginsAsync(device, cancellationToken).ConfigureAwait(false), id, origin);
-        using var source = new MemoryStream(written, writable: false);
-        await UploadAsync(source, written.Length, HandheldPaths.Join(device, HandheldOrigins.File), replace: true, cancellationToken: cancellationToken).ConfigureAwait(false);
+        var path = HandheldPaths.Join(device, HandheldOrigins.File);
+        for (var attempt = 0; attempt < MaxOriginWrites; attempt++)
+        {
+            var before = await ReadOriginsAsync(device, cancellationToken).ConfigureAwait(false);
+            if (HandheldOrigins.Has(before, id, origin)) return;
+            var written = HandheldOrigins.With(before, id, origin);
+            // Changed since it was read: what was read may be missing a record written meanwhile.
+            if (!(await ReadOriginsAsync(device, cancellationToken).ConfigureAwait(false)).AsSpan().SequenceEqual(before)) continue;
+            using (var source = new MemoryStream(written, writable: false))
+            {
+                await UploadAsync(source, written.Length, path, replace: true, cancellationToken: cancellationToken).ConfigureAwait(false);
+            }
+            // Another writer's file may have replaced this one right after: then it is written again.
+            if (HandheldOrigins.Has(await ReadOriginsAsync(device, cancellationToken).ConfigureAwait(false), id, origin)) return;
+        }
+        throw new HandheldException(409, "origins_busy", "the handheld's Store records kept changing while this one was written");
     }
+
+    /// <summary>How many times a Store record is tried before giving up.</summary>
+    const int MaxOriginWrites = 6;
 
     public async Task UninstallAsync(string id, CancellationToken cancellationToken = default)
     {

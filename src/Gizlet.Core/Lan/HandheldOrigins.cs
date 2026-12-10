@@ -42,6 +42,18 @@ public static class HandheldOrigins
         return Encoding.UTF8.GetBytes(root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
     }
 
+    /// <summary>Whether the file holds <paramref name="id"/>'s record as <paramref name="origin"/> says it.</summary>
+    public static bool Has(ReadOnlySpan<byte> file, string id, HandheldOrigin origin)
+    {
+        ArgumentNullException.ThrowIfNull(origin);
+        if (Parse(file)?[id] is not JsonObject record) return false;
+        static string? Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+        long? github = record["repository_id"] is JsonValue stored && stored.TryGetValue<long>(out var number) ? number : null;
+        return Text(record["repo"]) == origin.Repo && Text(record["version"]) == origin.Version && Text(record["tag"]) == origin.Tag
+            && Text(record["sha256"]) == origin.Sha256 && Text(record["channel"]) == (origin.Channel == ReleaseChannel.Dev ? "dev" : "stable")
+            && github == origin.RepositoryId;
+    }
+
     /// <summary>
     /// Whether <paramref name="id"/> is installed from another Store repository than <paramref name="origin"/>'s:
     /// another repository name, or another GitHub id where both are known. An app with no record (from a file)
