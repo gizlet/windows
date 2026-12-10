@@ -773,7 +773,7 @@ sealed class HandheldPage : LauncherPage
         var name = Ui.Text(entry.Name, wrap: false);
         Grid.SetColumn(name, 1);
         grid.Children.Add(name);
-        var size = Ui.Secondary(entry.Dir ? entry.Items is { } items ? S.Items(items) : "" : entry.Size is { } bytes ? S.Size(bytes) : "", wrap: false);
+        var size = Ui.Secondary(entry.Dir ? entry.Items is { } items ? S.Items(items) : "" : entry.Size is { } bytes ? S.FileSize(bytes) : "", wrap: false);
         Grid.SetColumn(size, 2);
         grid.Children.Add(size);
         var modified = Ui.Secondary(entry.Modified is { } at ? S.DayTime(at) : "", wrap: false);

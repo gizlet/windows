@@ -1458,6 +1458,12 @@ static class S
     public static string HandheldLog => T("Log", "日志", "ログ", "日誌");
     public static string ShowLog => T("Show log", "显示日志", "ログを表示", "顯示日誌");
 
+    /// <summary>A file's size, small ones in bytes or kB as well.</summary>
+    public static string FileSize(long bytes) =>
+        bytes < 1000 ? string.Create(CultureInfo.CurrentCulture, $"{bytes} B")
+        : bytes < 1_000_000 ? string.Create(CultureInfo.CurrentCulture, $"{bytes / 1e3:0.#} kB")
+        : Size(bytes);
+
     public static string Size(long bytes) =>
         bytes >= 1_000_000_000 ? string.Create(CultureInfo.CurrentCulture, $"{bytes / 1e9:0.#} GB") : string.Create(CultureInfo.CurrentCulture, $"{bytes / 1e6:0} MB");
 
