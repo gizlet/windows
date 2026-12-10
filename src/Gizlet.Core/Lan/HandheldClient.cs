@@ -215,18 +215,33 @@ public sealed partial class HandheldClient : IDisposable
         }
     }
 
-    /// <summary><c>DELETE /lan/v1/session</c>: ends this PC's session; quiet when it fails.</summary>
-    public async Task SignOutAsync(CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Closes the connection and ends this PC's session on the handheld: everything running or waiting its
+    /// turn ends at once with <see cref="HandheldException.Closed"/> (and no new session is got), then
+    /// <c>DELETE /lan/v1/session</c> is sent, best effort, for at most <paramref name="revoke"/> (5 s).
+    /// </summary>
+    public async Task CloseAsync(TimeSpan? revoke = null)
     {
-        if (Token is null) return;
+        if (lifetime.IsCancellationRequested) return;
+        var session = Token;
+        lifetime.Cancel();
+        Token = null;
         try
         {
-            using var response = await SendAsync(HttpMethod.Delete, "lan/v1/session", null, Short, cancellationToken, retry: false).ConfigureAwait(false);
+            if (session is null) return;
+            using var limit = new CancellationTokenSource(revoke ?? TimeSpan.FromSeconds(5));
+            using var request = new HttpRequestMessage(HttpMethod.Delete, new Uri(Origin, "lan/v1/session"));
+            request.Headers.TryAddWithoutValidation(ClientHeader, client);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session);
+            using var response = await http.SendAsync(request, limit.Token).ConfigureAwait(false);
         }
-        catch (HandheldException)
+        catch (Exception e) when (e is HttpRequestException or IOException or OperationCanceledException)
         {
         }
-        Token = null;
+        finally
+        {
+            http.Dispose();
+        }
     }
 
     // --- The handheld ----------------------------------------------------------------------------

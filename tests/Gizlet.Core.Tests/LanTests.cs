@@ -629,6 +629,38 @@ public class LanTests
         }
     }
 
+    [Fact]
+    public async Task DisconnectingStopsWhatRunsBeforeTheSessionIsRevoked()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hanging = new HangingHandler(started);
+        var client = new HandheldClient(new Uri("https://10.0.8.23/"), KeyA, hanging) { Token = "s" };
+        var file = Path.Combine(Path.GetTempPath(), $"gizlet-hang-{Guid.NewGuid():N}.gzl");
+        await File.WriteAllBytesAsync(file, new byte[100], Ct);
+        try
+        {
+            var installing = client.InstallFileAsync(file, "/data/device/remote-uploads", cancellationToken: Ct);
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+            var uninstalling = client.UninstallAsync("io.gizlet.live", Ct);
+            // The revoke hangs too: the install and the uninstall waiting its turn end long before it gives up.
+            var closing = client.CloseAsync(TimeSpan.FromSeconds(3));
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            Assert.Equal(HandheldException.Closed, (await Assert.ThrowsAsync<HandheldException>(() => installing.WaitAsync(TimeSpan.FromSeconds(10), Ct))).Code);
+            Assert.Equal(HandheldException.Closed, (await Assert.ThrowsAsync<HandheldException>(() => uninstalling.WaitAsync(TimeSpan.FromSeconds(10), Ct))).Code);
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2), $"took {watch.Elapsed}");
+            Assert.False(closing.IsCompleted);
+            await closing.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+            Assert.Null(client.Token);
+            // The upload's start, then the revoke; never the uninstall.
+            Assert.Equal(2, hanging.Requests);
+            Assert.Equal(HandheldException.Closed, (await Assert.ThrowsAsync<HandheldException>(() => client.ProgramsAsync(Ct))).Code);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
     /// <summary>A handheld that takes the first request and never answers it.</summary>
     sealed class HangingHandler(TaskCompletionSource started) : HttpMessageHandler
     {

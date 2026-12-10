@@ -294,8 +294,7 @@ sealed class LanHandhelds : IDisposable
         // Signed out or in as someone else while it was opened: the session is not this account's.
         if (account != generation || !SignedIn)
         {
-            await client.SignOutAsync(CancellationToken.None);
-            client.Dispose();
+            await client.CloseAsync();
             StillSameAccount();
         }
         if (connections.TryGetValue(id, out var other))
@@ -309,19 +308,12 @@ sealed class LanHandhelds : IDisposable
         return client;
     }
 
-    /// <summary>Ends this PC's session on a handheld.</summary>
+    /// <summary>Ends this PC's session on a handheld: what runs on it stops at once, then the session is revoked.</summary>
     public async Task DisconnectAsync(string id)
     {
         if (!connections.Remove(id, out var client)) return;
         Raise();
-        try
-        {
-            await client.SignOutAsync();
-        }
-        finally
-        {
-            client.Dispose();
-        }
+        await client.CloseAsync();
     }
 
     void Close(string id)
