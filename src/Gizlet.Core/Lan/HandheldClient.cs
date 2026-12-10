@@ -7,6 +7,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
 namespace Gizlet.Core.Lan;
@@ -21,9 +22,6 @@ public class HandheldException(int status, string code, string? message = null, 
 
     /// <summary>This PC closed its connection to the handheld while the request waited or ran.</summary>
     public const string Closed = "closed";
-
-    /// <summary>The app is installed on the handheld from another Store repository, which a Store package never replaces.</summary>
-    public const string OtherRepository = "other_repository";
 
     public int Status { get; } = status;
     public string Code { get; } = code;
@@ -266,13 +264,26 @@ public sealed partial class HandheldClient : IDisposable
     public Task<HandheldInstalled> InstallAsync(string path, CancellationToken cancellationToken = default) =>
         JsonAsync<HandheldInstalled>(HttpMethod.Post, "api/install", () => Json(new { path }), cancellationToken, Long);
 
+    /// <summary>
+    /// Installs a package already on the handheld as <see cref="InstallAsync(string, CancellationToken)"/> does, and
+    /// asks the handheld to record <paramref name="origin"/> as where it came from, over any earlier record.
+    /// A handheld that does answers <see cref="HandheldInstalled.OriginRecorded"/>; one from before installs it
+    /// as a file and does not.
+    /// </summary>
+    public Task<HandheldInstalled> InstallAsync(string path, HandheldOrigin origin, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(origin);
+        return JsonAsync<HandheldInstalled>(HttpMethod.Post, "api/install",
+            () => Json(new JsonObject { ["path"] = path, ["origin"] = HandheldOrigins.Record(origin) }), cancellationToken, Long);
+    }
+
     /// <summary>Copies a <c>.gzl</c> from this PC into a folder of its own under <paramref name="uploads"/> and installs it.</summary>
     public async Task<HandheldInstalled> InstallFileAsync(string file, string uploads, IProgress<long>? progress = null, CancellationToken cancellationToken = default)
     {
         await EnterAsync(changing, cancellationToken).ConfigureAwait(false);
         try
         {
-            return await UploadAndInstallAsync(file, uploads, progress, cancellationToken).ConfigureAwait(false);
+            return await UploadAndInstallAsync(file, uploads, null, progress, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -281,12 +292,12 @@ public sealed partial class HandheldClient : IDisposable
     }
 
     /// <summary>
-    /// Installs a Store package as <see cref="InstallFileAsync"/> does, then records where it came from in
-    /// <c>&lt;device&gt;/store/origins.json</c> when the handheld installed <paramref name="id"/>: the
-    /// handheld's installer takes a file's Store origin away. A record that cannot be written leaves the
-    /// install as it is, <see cref="HandheldInstalled.OriginRecorded"/> false. As every installer of a Store
-    /// package, it never replaces an app installed from another repository: that throws
-    /// <see cref="HandheldException.OtherRepository"/> and changes nothing.
+    /// Installs a Store package as <see cref="InstallFileAsync"/> does, and has where it came from recorded in
+    /// <c>&lt;device&gt;/store/origins.json</c>, over any earlier record, when the handheld installed
+    /// <paramref name="id"/>. It replaces whatever the handheld has installed with that ID, from another
+    /// repository or a file too, and the handheld keeps every profile's saves. The handheld records the origin
+    /// with the install; one from before that installs it as a file, so the record is written here afterwards.
+    /// A record that cannot be written leaves the install as it is, <see cref="HandheldInstalled.OriginRecorded"/> false.
     /// </summary>
     /// <param name="device">The handheld's <c>device</c> place, such as <c>/data/device</c>.</param>
     public async Task<HandheldInstalled> InstallStoreFileAsync(string file, string uploads, string device, string id, HandheldOrigin origin,
@@ -296,13 +307,8 @@ public sealed partial class HandheldClient : IDisposable
         await EnterAsync(changing, cancellationToken).ConfigureAwait(false);
         try
         {
-            // Checked before anything goes up: installing a file takes the app's origin away on the handheld.
-            if (HandheldOrigins.Conflicts(await ReadOriginsAsync(device, cancellationToken).ConfigureAwait(false), id, origin))
-            {
-                throw new HandheldException(409, HandheldException.OtherRepository, $"{id} is installed from another repository than {origin.Repo}");
-            }
-            var installed = await UploadAndInstallAsync(file, uploads, progress, cancellationToken).ConfigureAwait(false);
-            if (installed.Id != id) return installed;
+            var installed = await UploadAndInstallAsync(file, uploads, origin, progress, cancellationToken).ConfigureAwait(false);
+            if (installed.OriginRecorded || installed.Id != id) return installed;
             try
             {
                 await RecordOriginAsync(device, id, origin, cancellationToken).ConfigureAwait(false);
@@ -319,13 +325,15 @@ public sealed partial class HandheldClient : IDisposable
         }
     }
 
-    async Task<HandheldInstalled> UploadAndInstallAsync(string file, string uploads, IProgress<long>? progress, CancellationToken cancellationToken)
+    async Task<HandheldInstalled> UploadAndInstallAsync(string file, string uploads, HandheldOrigin? origin, IProgress<long>? progress, CancellationToken cancellationToken)
     {
         var name = Path.GetFileName(file);
         if (!HandheldPaths.IsName(name) || !name.EndsWith(".gzl", StringComparison.OrdinalIgnoreCase)) name = "package.gzl";
         var remote = HandheldPaths.Join(HandheldPaths.Join(uploads, Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8))), name);
         var at = await UploadAsync(file, remote, replace: false, progress, cancellationToken).ConfigureAwait(false);
-        return await InstallAsync(at, cancellationToken).ConfigureAwait(false);
+        return origin is null
+            ? await InstallAsync(at, cancellationToken).ConfigureAwait(false)
+            : await InstallAsync(at, origin, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>The handheld's <c>origins.json</c>; empty when it has none yet.</summary>

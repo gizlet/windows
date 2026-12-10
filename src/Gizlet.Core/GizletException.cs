@@ -19,7 +19,6 @@ public enum GizletError
     PackageDownloadMismatch,
     AppRunning,
     AppNotInstalled,
-    AppOtherRepository,
     ProfileNotFound,
     ProfileCurrent,
     ProfileLast,

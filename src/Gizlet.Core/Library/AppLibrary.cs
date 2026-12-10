@@ -6,9 +6,9 @@ using Gizlet.Core.Store;
 namespace Gizlet.Core.Library;
 
 /// <summary>
-/// Where a Store install came from, one entry of <c>device/store/origins.json</c>: only that GitHub
-/// repository updates it, on the channel it follows. The file has the same layout as on a Gizlet OS
-/// card, so fields this version does not know are kept when it is written again.
+/// Where a Store install came from, one entry of <c>device/store/origins.json</c>, so updates and the
+/// channel it follows know which Store entry to ask. Every install overwrites it. The file has the same
+/// layout as on a Gizlet OS card, so fields this version does not know are kept when it is written again.
 /// </summary>
 public sealed record AppOrigin(string Repo, long RepositoryId, string Tag)
 {
@@ -71,10 +71,11 @@ public sealed class AppLibrary(DataLayout layout, WindowsTarget target)
     }
 
     /// <summary>
-    /// Installs a package, replacing an installed app with the same ID. A Store install
-    /// (<paramref name="origin"/> set) refuses to replace an app another repository installed; over
-    /// one from the same repository it keeps the channel (unless <paramref name="origin"/> names one)
-    /// and the fields this version does not know. A file install forgets where the app came from.
+    /// Installs a package, replacing an installed app with the same ID wherever it came from: the same
+    /// repository, another one or a file. Profiles' saves stay. A Store install (<paramref name="origin"/>
+    /// set) records it over the earlier record; over one from the same repository it keeps the channel
+    /// (unless <paramref name="origin"/> names one) and the fields this version does not know. A file
+    /// install forgets where the app came from.
     /// </summary>
     public InstalledApp Install(string packagePath, AppOrigin? origin, Func<string, bool> isRunning, CancellationToken cancellationToken = default)
     {
@@ -86,11 +87,6 @@ public sealed class AppLibrary(DataLayout layout, WindowsTarget target)
             lock (gate)
             {
                 var origins = ReadOrigins();
-                if (origin is not null && origins.TryGetValue(id, out var existing) && existing.RepositoryId != origin.RepositoryId
-                    && Directory.Exists(layout.App(id)))
-                {
-                    throw new GizletException(GizletError.AppOtherRepository, $"{id} was installed from {existing.Repo}");
-                }
                 if (isRunning(id)) throw new GizletException(GizletError.AppRunning, id);
                 var final = layout.App(id);
                 string? old = null;

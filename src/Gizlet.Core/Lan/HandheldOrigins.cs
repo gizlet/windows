@@ -12,11 +12,13 @@ public sealed record HandheldOrigin(string Repo, long? RepositoryId, string Vers
 
 /// <summary>
 /// A handheld's <c>device/store/origins.json</c>: for each Store install, its repository, release and the
-/// update channel the handheld follows for it. The handheld's installer writes it when it installs from
-/// the Store itself; a package installed over Wi-Fi goes in as a file, so the Launcher records its origin
-/// here afterwards, as it does on a card. Every record of the handheld's needs its repository, version,
-/// tag and SHA-256, or the handheld reads none of them: records are written whole, and every other record
-/// and every field this version does not know is kept as it is.
+/// update channel the handheld follows for it. It only says where the installed copy came from, so
+/// updates and the channel know which Store entry to ask; every install overwrites it. The handheld's
+/// installer writes it when it installs from the Store itself, and records a package sent over Wi-Fi with
+/// its origin (<c>POST /api/install</c>'s <c>origin</c>). A handheld from before that installs such a
+/// package as a file, so the Launcher records its origin here afterwards. Every record of the handheld's
+/// needs its repository, version, tag and SHA-256, or the handheld reads none of them: records are
+/// written whole, and every other record and every field this version does not know is kept as it is.
 /// </summary>
 public static class HandheldOrigins
 {
@@ -31,15 +33,25 @@ public static class HandheldOrigins
         // A file the handheld cannot read counts as no records there, as the handheld reads it.
         var root = Parse(existing) ?? new JsonObject();
         var record = root[id] as JsonObject ?? new JsonObject();
-        record["repo"] = origin.Repo;
-        record["category"] = origin.Category;
-        record["repository_id"] = origin.RepositoryId;
-        record["version"] = origin.Version;
-        record["tag"] = origin.Tag;
-        record["sha256"] = origin.Sha256;
-        record["channel"] = origin.Channel == ReleaseChannel.Dev ? "dev" : "stable";
+        foreach (var (name, value) in Record(origin)) record[name] = value?.DeepClone();
         root[id] = record;
         return Encoding.UTF8.GetBytes(root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+    }
+
+    /// <summary><paramref name="origin"/> as the handheld records it, and as <c>POST /api/install</c> takes it.</summary>
+    public static JsonObject Record(HandheldOrigin origin)
+    {
+        ArgumentNullException.ThrowIfNull(origin);
+        return new JsonObject
+        {
+            ["repo"] = origin.Repo,
+            ["category"] = origin.Category,
+            ["repository_id"] = origin.RepositoryId,
+            ["version"] = origin.Version,
+            ["tag"] = origin.Tag,
+            ["sha256"] = origin.Sha256,
+            ["channel"] = origin.Channel == ReleaseChannel.Dev ? "dev" : "stable",
+        };
     }
 
     /// <summary>Whether the file holds <paramref name="id"/>'s record as <paramref name="origin"/> says it.</summary>
@@ -52,20 +64,6 @@ public static class HandheldOrigins
         return Text(record["repo"]) == origin.Repo && Text(record["version"]) == origin.Version && Text(record["tag"]) == origin.Tag
             && Text(record["sha256"]) == origin.Sha256 && Text(record["channel"]) == (origin.Channel == ReleaseChannel.Dev ? "dev" : "stable")
             && github == origin.RepositoryId;
-    }
-
-    /// <summary>
-    /// Whether <paramref name="id"/> is installed from another Store repository than <paramref name="origin"/>'s:
-    /// another repository name, or another GitHub id where both are known. An app with no record (from a file)
-    /// or the same repository is not.
-    /// </summary>
-    public static bool Conflicts(ReadOnlySpan<byte> file, string id, HandheldOrigin origin)
-    {
-        ArgumentNullException.ThrowIfNull(origin);
-        if (Parse(file)?[id] is not JsonObject record) return false;
-        if (record["repo"] is JsonValue repo && repo.TryGetValue<string>(out var name) && !string.Equals(name, origin.Repo, StringComparison.OrdinalIgnoreCase)) return true;
-        return record["repository_id"] is JsonValue github && github.TryGetValue<long>(out var installed)
-            && origin.RepositoryId is { } wanted && installed != wanted;
     }
 
     /// <summary>The channel the handheld follows for each Store install: <c>"channel": "dev"</c>, else stable.</summary>
