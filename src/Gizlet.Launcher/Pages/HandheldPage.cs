@@ -460,26 +460,17 @@ sealed class HandheldPage : LauncherPage
     /// </summary>
     async Task<Dictionary<string, ReleaseChannel>> ChannelsAsync(HandheldClient client)
     {
-        var channels = new Dictionary<string, ReleaseChannel>(StringComparer.Ordinal);
         var device = info?.Places.FirstOrDefault(p => p.Id == "device")?.Path ?? "/data/device";
         try
         {
             using var file = new MemoryStream();
-            await client.DownloadAsync(HandheldPaths.Join(device, "store/origins.json"), file);
-            if (file.Length > 4 << 20) return channels;
-            using var json = System.Text.Json.JsonDocument.Parse(file.ToArray());
-            if (json.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) return channels;
-            foreach (var origin in json.RootElement.EnumerateObject())
-            {
-                if (origin.Value.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
-                var dev = origin.Value.TryGetProperty("channel", out var channel) && channel.ValueKind == System.Text.Json.JsonValueKind.String && channel.GetString() == "dev";
-                channels[origin.Name] = dev ? ReleaseChannel.Dev : ReleaseChannel.Stable;
-            }
+            await client.DownloadAsync(HandheldPaths.Join(device, HandheldOrigins.File), file);
+            if (file.Length <= 4 << 20) return HandheldOrigins.Channels(file.ToArray());
         }
-        catch (Exception e) when (e is HandheldException or System.Text.Json.JsonException)
+        catch (HandheldException)
         {
         }
-        return channels;
+        return new Dictionary<string, ReleaseChannel>(StringComparer.Ordinal);
     }
 
     StackPanel AppsTab()
@@ -562,7 +553,10 @@ sealed class HandheldPage : LauncherPage
         foreach (var package in cached.OrderBy(p => p.NameIn(S.Language), StringComparer.CurrentCultureIgnoreCase))
         {
             var item = new MenuFlyoutItem { Text = $"{package.NameIn(S.Language)} · {package.Version}" };
-            item.Click += (_, _) => _ = InstallPathAsync(package.Path, package.NameIn(S.Language));
+            // A favorite stays a Store install on the handheld, on its channel, as it does on a card.
+            var origin = new HandheldOrigin(package.Repo, package.RepositoryId, package.Version, $"v{package.Version}", package.Sha256,
+                package.Channel == "dev" ? ReleaseChannel.Dev : ReleaseChannel.Stable, package.Category);
+            item.Click += (_, _) => _ = InstallPathAsync(package.Path, package.NameIn(S.Language), (package.Id, origin));
             menu.Items.Add(item);
         }
         if (cached.Count == 0) menu.Items.Add(new MenuFlyoutItem { Text = S.NoFavoritePackages, IsEnabled = false });
@@ -577,26 +571,32 @@ sealed class HandheldPage : LauncherPage
         await InstallPathAsync(path, Path.GetFileNameWithoutExtension(path));
     }
 
-    async Task InstallPathAsync(string path, string name)
+    /// <param name="store">For a favorite's package: its app ID and Store origin, recorded once it is installed.</param>
+    async Task InstallPathAsync(string path, string name, (string Id, HandheldOrigin Origin)? store = null)
     {
-        if (Client is not { } client || info is null) return;
-        var size = Math.Max(new FileInfo(path).Length, 1);
-        long sent = 0;
-        Say(S.InstallingOn(name, 0), InfoBarSeverity.Informational);
-        try
+        if (Client is not { } client || info is not { } handheld) return;
+        await TransferAsync(async token =>
         {
-            var installed = await client.InstallFileAsync(path, info.Uploads, new Progress<long>(n => Say(S.InstallingOn(name, (sent += n) / (double)size), InfoBarSeverity.Informational)));
-            Say(S.InstalledOnHandheld(installed.Name, installed.Version));
-        }
-        catch (HandheldException e)
-        {
-            // Says why, or shows the handheld as not answering.
-            Lost(e);
-        }
-        catch (IOException e)
-        {
-            Say(e.Message, InfoBarSeverity.Error);
-        }
+            var size = Math.Max(new FileInfo(path).Length, 1);
+            long sent = 0;
+            Say(S.InstallingOn(name, 0), InfoBarSeverity.Informational);
+            try
+            {
+                var installed = await client.InstallFileAsync(path, handheld.Uploads,
+                    new Progress<long>(n => Say(S.InstallingOn(name, (sent += n) / (double)size), InfoBarSeverity.Informational)), token);
+                if (store is { } origin && installed.Id == origin.Id) await lan.RecordOriginAsync(client, handheld, installed.Id, origin.Origin, token);
+                Say(S.InstalledOnHandheld(installed.Name, installed.Version));
+            }
+            catch (HandheldException e)
+            {
+                // Says why, or shows the handheld as not answering.
+                Lost(e);
+            }
+            catch (IOException e)
+            {
+                Say(e.Message, InfoBarSeverity.Error);
+            }
+        });
         await LoadProgramsAsync();
     }
 
@@ -802,6 +802,8 @@ sealed class HandheldPage : LauncherPage
                 var size = Math.Max(new FileInfo(file).Length, 1);
                 long sent = 0;
                 var progress = new Progress<long>(n => Say(S.Uploading(name, (sent += n) / (double)size), InfoBarSeverity.Informational));
+                // Cancel shows before anything goes out, not only once the first piece is taken.
+                Say(S.Uploading(name, 0), InfoBarSeverity.Informational);
                 try
                 {
                     try
@@ -875,6 +877,7 @@ sealed class HandheldPage : LauncherPage
                 var path = Unique(Path.Combine(target, name));
                 long received = 0;
                 var progress = new Progress<long>(n => Say(S.DownloadingFile(entry.Name, received += n), InfoBarSeverity.Informational));
+                Say(S.DownloadingFile(entry.Name, 0), InfoBarSeverity.Informational);
                 // Only a file this download made is taken away again when it fails: never one made meanwhile by something else.
                 var created = false;
                 try
@@ -1059,24 +1062,29 @@ sealed class HandheldPage : LauncherPage
         var file = await picker.PickSingleFileAsync();
         if (file?.Path is not { Length: > 0 } path) return;
         var name = Path.GetFileName(path);
-        var size = Math.Max(new FileInfo(path).Length, 1);
-        long sent = 0;
-        try
+        var uploads = info.Uploads;
+        await TransferAsync(async token =>
         {
-            var output = await client.UpdateSystemFromFileAsync(what, path, info.Uploads,
-                new Progress<long>(n => Say(S.Uploading(name, (sent += n) / (double)size), InfoBarSeverity.Informational)));
-            Say(output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).LastOrDefault() ?? S.Done);
-            info = await client.InfoAsync();
-            Render();
-        }
-        catch (HandheldException e)
-        {
-            Say(S.HandheldError(e), InfoBarSeverity.Error);
-        }
-        catch (IOException e)
-        {
-            Say(e.Message, InfoBarSeverity.Error);
-        }
+            var size = Math.Max(new FileInfo(path).Length, 1);
+            long sent = 0;
+            Say(S.Uploading(name, 0), InfoBarSeverity.Informational);
+            try
+            {
+                var output = await client.UpdateSystemFromFileAsync(what, path, uploads,
+                    new Progress<long>(n => Say(S.Uploading(name, (sent += n) / (double)size), InfoBarSeverity.Informational)), token);
+                Say(output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).LastOrDefault() ?? S.Done);
+                info = await client.InfoAsync(token);
+                Render();
+            }
+            catch (HandheldException e)
+            {
+                Say(S.HandheldError(e), InfoBarSeverity.Error);
+            }
+            catch (IOException e)
+            {
+                Say(e.Message, InfoBarSeverity.Error);
+            }
+        });
     }
 
     async Task LoadLogsAsync()

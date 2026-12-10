@@ -429,6 +429,43 @@ public class LanTests
     }
 
     [Fact]
+    public void AStoreInstallIsRecordedWholeAndEverythingElseInTheOriginsIsKept()
+    {
+        var existing = """
+            {"io.gizlet.other":{"repo":"github.com/gizlet/other","category":"game","repository_id":7,"version":"1.0.0","tag":"v1.0.0","sha256":"aa","channel":"dev","later":"kept"},
+             "io.gizlet.live":{"repo":"github.com/old/live","version":"0.1.0","tag":"v0.1.0","sha256":"bb","future":{"x":1}}}
+            """u8;
+        var origin = new HandheldOrigin("github.com/gizlet/live", 42, "1.2.0", "v1.2.0", new string('c', 64), Store.ReleaseChannel.Dev, "app");
+        var written = JsonNode.Parse(HandheldOrigins.With(existing, "io.gizlet.live", origin))!.AsObject();
+
+        var live = written["io.gizlet.live"]!.AsObject();
+        Assert.Equal("github.com/gizlet/live", (string?)live["repo"]);
+        Assert.Equal(42, (long?)live["repository_id"]);
+        Assert.Equal("1.2.0", (string?)live["version"]);
+        Assert.Equal("v1.2.0", (string?)live["tag"]);
+        Assert.Equal(new string('c', 64), (string?)live["sha256"]);
+        Assert.Equal("dev", (string?)live["channel"]);
+        Assert.Equal("app", (string?)live["category"]);
+        Assert.Equal(1, (int?)live["future"]!["x"]);
+        Assert.Equal("kept", (string?)written["io.gizlet.other"]!["later"]);
+        Assert.Equal("dev", (string?)written["io.gizlet.other"]!["channel"]);
+
+        var channels = HandheldOrigins.Channels(HandheldOrigins.With(existing, "io.gizlet.live", origin with { Channel = Store.ReleaseChannel.Stable }));
+        Assert.Equal(Store.ReleaseChannel.Dev, channels["io.gizlet.other"]);
+        Assert.Equal(Store.ReleaseChannel.Stable, channels["io.gizlet.live"]);
+
+        // No file yet, or one the handheld cannot read: the record alone, with a category it may lack.
+        foreach (var start in new[] { ""u8.ToArray(), "not json"u8.ToArray(), "[1]"u8.ToArray() })
+        {
+            var fresh = JsonNode.Parse(HandheldOrigins.With(start, "io.gizlet.live", origin with { Category = null, RepositoryId = null }))!.AsObject();
+            Assert.Single(fresh);
+            Assert.Null(fresh["io.gizlet.live"]!["category"]);
+            Assert.True(fresh["io.gizlet.live"]!.AsObject().ContainsKey("repository_id"));
+        }
+        Assert.Empty(HandheldOrigins.Channels("garbage"u8));
+    }
+
+    [Fact]
     public void HandheldPathsArePosixPaths()
     {
         Assert.Equal("/home/a", HandheldPaths.Join("/home", "a"));

@@ -363,6 +363,12 @@ sealed class LanHandhelds : IDisposable
             var installed = await client.InstallFileAsync(file, info.Uploads,
                 progress is null ? null : new Progress<long>(n => progress.Report(0.5 + 0.5 * (sent += n) / Math.Max(size, 1))), cancellationToken);
             App.Log($"Installed {installed.Id} {installed.Version} on a handheld from the Store ({channel.Name()}).");
+            // Kept as a Store install, so it is offered updates on its channel.
+            if (installed.Id == package.Id)
+            {
+                await RecordOriginAsync(client, info, installed.Id,
+                    new HandheldOrigin(install.Repo, install.RepositoryId, package.Version, install.Tag, package.Sha256, channel, package.Category), cancellationToken);
+            }
             return installed;
         }
         finally
@@ -376,6 +382,50 @@ sealed class LanHandhelds : IDisposable
                 {
                     Directory.Delete(folder);
                 }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
+    /// <summary>
+    /// Records where a package installed over Wi-Fi came from in the handheld's <c>device/store/origins.json</c>,
+    /// read, changed and written back whole (renamed into place by the handheld). A failure leaves the install
+    /// as it is, without a Store origin, and is only logged.
+    /// </summary>
+    public async Task RecordOriginAsync(HandheldClient client, HandheldInfo info, string id, HandheldOrigin origin, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        ArgumentNullException.ThrowIfNull(info);
+        var device = info.Places.FirstOrDefault(p => p.Id == "device")?.Path ?? "/data/device";
+        var path = HandheldPaths.Join(device, HandheldOrigins.File);
+        var temporary = Path.Combine(launcher.Layout.Downloads, $"{Guid.NewGuid():N}-origins.json");
+        try
+        {
+            byte[] existing = [];
+            try
+            {
+                using var file = new MemoryStream();
+                await client.DownloadAsync(path, file, cancellationToken: cancellationToken);
+                existing = file.ToArray();
+            }
+            catch (HandheldException e) when (e.Status == 404)
+            {
+            }
+            Directory.CreateDirectory(launcher.Layout.Downloads);
+            await File.WriteAllBytesAsync(temporary, HandheldOrigins.With(existing, id, origin), cancellationToken);
+            await client.UploadAsync(temporary, path, replace: true, cancellationToken: cancellationToken);
+        }
+        catch (Exception e) when (e is HandheldException or IOException or UnauthorizedAccessException)
+        {
+            App.Log($"Could not record {id}'s Store origin on the handheld", e);
+        }
+        finally
+        {
+            try
+            {
+                File.Delete(temporary);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
