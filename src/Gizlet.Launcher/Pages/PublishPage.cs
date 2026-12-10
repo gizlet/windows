@@ -732,9 +732,15 @@ sealed class PublishPage : LauncherPage
         try
         {
             var client = await lan.ConnectAsync(device);
+            // The row's own release, or nothing: the channel may have moved on since the page was read.
             var installed = await lan.InstallFromStoreAsync(client, key.ToString(), channel,
-                new Progress<double>(p => Say(S.InstallingOnHandheld(build.Tag, device.Shown, p), InfoBarSeverity.Informational)));
+                new Progress<double>(p => Say(S.InstallingOnHandheld(build.Tag, device.Shown, p), InfoBarSeverity.Informational)), build.Tag);
             Say(S.InstalledOnNamedHandheld(installed.Name, installed.Version, device.Shown));
+        }
+        catch (ReleaseMovedException moved)
+        {
+            Say(S.NotCurrentRelease(moved.Tag), InfoBarSeverity.Warning);
+            _ = publishing.RefreshAsync();
         }
         catch (Exception e) when (e is Core.Lan.HandheldException or Core.GizletException or HttpRequestException or IOException or PublishException)
         {

@@ -9,6 +9,12 @@ using Microsoft.UI.Dispatching;
 
 namespace Gizlet.Launcher.Services;
 
+/// <summary>The release a channel gives now is not the one asked for: the page showing it is out of date.</summary>
+sealed class ReleaseMovedException(string tag) : Exception($"{tag} is no longer the newest on its channel")
+{
+    public string Tag { get; } = tag;
+}
+
 /// <summary>Where opening a handheld is.</summary>
 enum ConnectStep
 {
@@ -162,6 +168,7 @@ sealed class LanHandhelds : IDisposable
         var cancel = new CancellationTokenSource();
         finding = cancel;
         var account = generation;
+        var session = launcher.Publishing.Session;
         bool Stale() => cancel.IsCancellationRequested || account != generation || !SignedIn;
         Searching = true;
         Raise();
@@ -191,7 +198,7 @@ sealed class LanHandhelds : IDisposable
         }
         catch (PublishException e) when (!Stale())
         {
-            if (!launcher.Publishing.TokenRefused(e)) Error = S.PublishError(e, host: launcher.Site.Host);
+            if (!launcher.Publishing.TokenRefused(e, session)) Error = S.PublishError(e, host: launcher.Site.Host);
         }
         catch (Exception e) when (e is HttpRequestException or IOException && !Stale())
         {
@@ -228,6 +235,7 @@ sealed class LanHandhelds : IDisposable
     async Task<HandheldClient> ConnectAsync(AccountDevice device, IProgress<ConnectStep>? progress, long account, bool again, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(device);
+        var session = launcher.Publishing.Session;
         void StillSameAccount()
         {
             if (account != generation || !SignedIn) throw new HandheldException(0, "signed_out", S.HandheldGone);
@@ -258,7 +266,8 @@ sealed class LanHandhelds : IDisposable
             }
             catch (PublishException e)
             {
-                launcher.Publishing.TokenRefused(e);
+                // Only for the sign-in that asked: a late answer never signs out a newer one.
+                if (account == generation) launcher.Publishing.TokenRefused(e, session);
                 throw new HandheldException(e.Status, e.Code, e.Code == PublishErrors.NotFound ? S.HandheldUnavailable : S.PublishError(e, host: launcher.Site.Host), e);
             }
         }
@@ -330,12 +339,14 @@ sealed class LanHandhelds : IDisposable
     /// Downloads a gizlet's newest handheld package on <paramref name="channel"/> from the Store, checks it as
     /// the handheld will, and installs it on the handheld.
     /// </summary>
+    /// <param name="tag">The release the package must be, when one was chosen: another throws <see cref="ReleaseMovedException"/>.</param>
     public async Task<HandheldInstalled> InstallFromStoreAsync(HandheldClient client, string repo, ReleaseChannel channel, IProgress<double>? progress = null,
-        CancellationToken cancellationToken = default)
+        string? tag = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(client);
         var store = launcher.Store;
         var install = await store.HandheldInstallAsync(repo, channel, cancellationToken);
+        if (tag is not null && install.Tag != tag) throw new ReleaseMovedException(tag);
         var file = await store.DownloadAsync(install.Package!, launcher.Layout.Downloads,
             progress is null ? null : new Progress<double>(p => progress.Report(p * 0.5)), cancellationToken);
         try
@@ -373,14 +384,14 @@ sealed class LanHandhelds : IDisposable
     }
 
     /// <summary>
-    /// The version the Store has for a program installed on a handheld from it, when that is newer: the dev
-    /// channel for an installed development release, else stable.
+    /// The version the Store has for a program installed on a handheld from it, when that is newer, on the
+    /// channel the handheld keeps for it; without one, dev for an installed development release, else stable.
     /// </summary>
-    public async Task<(string Version, ReleaseChannel Channel)?> StoreUpdateAsync(HandheldProgram program, CancellationToken cancellationToken = default)
+    public async Task<(string Version, ReleaseChannel Channel)?> StoreUpdateAsync(HandheldProgram program, ReleaseChannel? kept = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(program);
         if (program.Source is not { Length: > 0 } repo || demo) return null;
-        var channel = GizletVersion.IsPrerelease(program.Version) ? ReleaseChannel.Dev : ReleaseChannel.Stable;
+        var channel = kept ?? (GizletVersion.IsPrerelease(program.Version) ? ReleaseChannel.Dev : ReleaseChannel.Stable);
         try
         {
             var install = await launcher.Store.HandheldInstallAsync(repo, channel, cancellationToken);

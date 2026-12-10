@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.Windows.Storage.Pickers;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.System;
 using static Gizlet.Launcher.Pages.Looks;
 
 namespace Gizlet.Launcher.Pages;
@@ -412,11 +413,13 @@ sealed class HandheldPage : LauncherPage
         }
         Render();
         if (programs is null) return;
-        // What the Store has newer, for what was installed from it.
-        var asked = programs.Programs.Where(p => p.Source is not null).Take(30).ToList();
+        // What the Store has newer, for everything installed from it, on the channel the handheld keeps for each.
+        var channels = await ChannelsAsync(client);
+        var asked = programs.Programs.Where(p => p.Source is not null).ToList();
         foreach (var batch in asked.Chunk(4))
         {
-            var answers = await Task.WhenAll(batch.Select(async p => (p, await lan.StoreUpdateAsync(p))));
+            if (Client != client) return;
+            var answers = await Task.WhenAll(batch.Select(async p => (p, await lan.StoreUpdateAsync(p, channels.TryGetValue(p.Id, out var kept) ? kept : null))));
             foreach (var (program, update) in answers)
             {
                 if (update is { } found) updates[program.Id] = found;
@@ -424,6 +427,34 @@ sealed class HandheldPage : LauncherPage
             }
             if (tab == "apps") Render();
         }
+    }
+
+    /// <summary>
+    /// The update channel the handheld keeps for each Store install, from its <c>device/store/origins.json</c>
+    /// (<c>"channel": "dev"</c>, missing meaning stable); none when it cannot be read.
+    /// </summary>
+    async Task<Dictionary<string, ReleaseChannel>> ChannelsAsync(HandheldClient client)
+    {
+        var channels = new Dictionary<string, ReleaseChannel>(StringComparer.Ordinal);
+        var device = info?.Places.FirstOrDefault(p => p.Id == "device")?.Path ?? "/data/device";
+        try
+        {
+            using var file = new MemoryStream();
+            await client.DownloadAsync(HandheldPaths.Join(device, "store/origins.json"), file);
+            if (file.Length > 4 << 20) return channels;
+            using var json = System.Text.Json.JsonDocument.Parse(file.ToArray());
+            if (json.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) return channels;
+            foreach (var origin in json.RootElement.EnumerateObject())
+            {
+                if (origin.Value.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
+                var dev = origin.Value.TryGetProperty("channel", out var channel) && channel.ValueKind == System.Text.Json.JsonValueKind.String && channel.GetString() == "dev";
+                channels[origin.Name] = dev ? ReleaseChannel.Dev : ReleaseChannel.Stable;
+            }
+        }
+        catch (Exception e) when (e is HandheldException or System.Text.Json.JsonException)
+        {
+        }
+        return channels;
     }
 
     StackPanel AppsTab()
@@ -679,17 +710,29 @@ sealed class HandheldPage : LauncherPage
             return stack;
         }
         if (folder.Readonly) stack.Children.Add(Notice(S.FolderReadOnly, Tone.Neutral, "\uE72E"));
-        entries = new ListView { SelectionMode = ListViewSelectionMode.Multiple, IsItemClickEnabled = true, MaxHeight = 560 };
+        // A click selects, so a folder can be downloaded or deleted; a double-click or Enter opens it.
+        var listed = folder;
+        entries = new ListView { SelectionMode = ListViewSelectionMode.Multiple, MaxHeight = 560 };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(entries, "HandheldFiles");
-        foreach (var entry in folder.Entries.Where(e => !e.Hidden && !e.Special).OrderBy(e => !e.Dir).ThenBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase))
+        foreach (var entry in listed.Entries.Where(e => !e.Hidden && !e.Special).OrderBy(e => !e.Dir).ThenBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase))
         {
-            entries.Items.Add(EntryRow(entry));
+            var row = EntryRow(entry);
+            if (entry.Dir) row.DoubleTapped += (_, _) => _ = OpenFolderAsync(HandheldPaths.Join(listed.Path, entry.Name));
+            entries.Items.Add(row);
         }
-        entries.ItemClick += (sender, e) =>
+        entries.KeyDown += (sender, e) =>
         {
-            if (e.ClickedItem is FrameworkElement { Tag: HandheldEntry { Dir: true } dir }) _ = OpenFolderAsync(HandheldPaths.Join(folder.Path, dir.Name));
+            if (e.Key != VirtualKey.Enter || Selected() is not [{ Dir: true } only]) return;
+            e.Handled = true;
+            _ = OpenFolderAsync(HandheldPaths.Join(listed.Path, only.Name));
         };
-        stack.Children.Add(entries.Items.Count == 0 ? Ui.Card(Ui.Secondary(S.FolderEmpty, "BodyTextBlockStyle")) : Ui.Card(entries, 4));
+        if (entries.Items.Count == 0)
+        {
+            stack.Children.Add(Ui.Card(Ui.Secondary(S.FolderEmpty, "BodyTextBlockStyle")));
+            return stack;
+        }
+        stack.Children.Add(Ui.Card(entries, 4));
+        stack.Children.Add(Ui.Secondary(S.OpenFolderHint));
         return stack;
     }
 

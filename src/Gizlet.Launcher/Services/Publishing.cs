@@ -97,8 +97,14 @@ sealed class Publishing
     /// <summary>The account's gizlet.io client, for the handhelds; its token never goes to a handheld.</summary>
     public PublishClient AccountClient() => Client();
 
-    /// <summary>An answer that the account's token is no longer good signs out, saying so; true when it was that.</summary>
-    public bool TokenRefused(PublishException e) => Expired(e, selection.Session);
+    /// <summary>Which sign-in a request is made in: hand it back with the answer to <see cref="TokenRefused"/>.</summary>
+    public long Session => selection.Session;
+
+    /// <summary>
+    /// An answer that the account's token is no longer good signs out, saying so, when it is about the
+    /// sign-in <paramref name="session"/> the request was made in; true when it was that answer.
+    /// </summary>
+    public bool TokenRefused(PublishException e, long session) => Expired(e, session);
 
     public async Task SignInAsync()
     {
