@@ -15,7 +15,7 @@ namespace Gizlet.Launcher;
 
 /// <summary>
 /// The window: Mica behind a title bar of its own, a Fluent side bar (Apps, Store, TF card,
-/// Publish, the current profile and Settings) and the Launcher update banner.
+/// Publish, the account's handhelds, the current profile and Settings) and the Launcher update banner.
 /// </summary>
 sealed partial class MainWindow : Window
 {
@@ -25,6 +25,8 @@ sealed partial class MainWindow : Window
     readonly NavigationView navigation = new();
     readonly InfoBar updateBar = new() { IsClosable = true, Margin = new Thickness(16, 0, 16, 8) };
     readonly Dictionary<string, LauncherPage> pages = [];
+    readonly List<object> handheldItems = [];
+    string? handheldsShown;
     readonly TextBlock titleText = new();
     string current = "apps";
     Core.SemVersion? dismissedUpdate;
@@ -83,6 +85,7 @@ sealed partial class MainWindow : Window
             ShowUpdate();
         });
         launcher.ProfileChanged += (_, _) => Rebuild();
+        launcher.Lan.Changed += (_, _) => DispatcherQueue.TryEnqueue(ShowHandhelds);
         // Quit Gizlet in the tray's menu ends an upload, which can go on later; never a card write.
         trayIcon = new TrayIcon(Handle, () => App.Current?.BringToFront(), () =>
         {
@@ -169,6 +172,9 @@ sealed partial class MainWindow : Window
         navigation.MenuItems.Add(Item("flash", S.Flash, "\uE88E"));
         navigation.MenuItems.Add(Item("publish", S.Publish, "\uE898"));
         navigation.MenuItems.Add(Item("logs", S.Logs, "\uE9D9"));
+        handheldItems.Clear();
+        handheldsShown = null;
+        ShowHandhelds();
         navigation.FooterMenuItems.Clear();
         var profile = Item("profile", launcher.Profile.Name, "\uE77B");
         profile.SelectsOnInvoked = false;
@@ -177,6 +183,57 @@ sealed partial class MainWindow : Window
         navigation.FooterMenuItems.Add(Item("settings", S.Settings, "\uE713"));
         Navigate(current);
         ShowUpdate();
+    }
+
+    /// <summary>
+    /// The side bar's Handhelds group: All handhelds and each of the account's handhelds with a dot for
+    /// how it stands, or Find handhelds when signed out. Built again whenever the list changes.
+    /// </summary>
+    void ShowHandhelds()
+    {
+        var lan = launcher.Lan;
+        // Only when what it shows changed: looking again changes nothing here most of the time.
+        var shown = lan.SignedIn ? string.Join('\n', (lan.Devices ?? []).Select(d => $"{d.Id}\t{d.Shown}\t{lan.StateOf(d)}")) : "signed out";
+        if (shown == handheldsShown && handheldItems.Count > 0) return;
+        handheldsShown = shown;
+        foreach (var old in handheldItems) navigation.MenuItems.Remove(old);
+        handheldItems.Clear();
+        handheldItems.Add(new NavigationViewItemHeader { Content = S.Handhelds });
+        if (!lan.SignedIn)
+        {
+            handheldItems.Add(Item("handhelds", S.FindHandhelds, "\uE721"));
+        }
+        else
+        {
+            handheldItems.Add(Item("handhelds", S.AllHandhelds, "\uE7FC"));
+            foreach (var device in lan.Devices ?? [])
+            {
+                var state = lan.StateOf(device);
+                var tag = HandheldPage.TagFor(device.Id);
+                var item = new NavigationViewItem { Content = device.Shown, Tag = tag, Icon = StateDot(state) };
+                Ui.AutomationName(item, device.Shown);
+                ToolTipService.SetToolTip(item, S.HandheldState(state));
+                handheldItems.Add(item);
+            }
+        }
+        foreach (var item in handheldItems) navigation.MenuItems.Add(item);
+        var selected = navigation.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(item => item.Tag as string == current);
+        if (selected is not null && !ReferenceEquals(navigation.SelectedItem, selected)) navigation.SelectedItem = selected;
+    }
+
+    /// <summary>A dot in the color of a handheld's state: success on this network, caution when it needs something, grey otherwise.</summary>
+    static PathIcon StateDot(Core.Lan.HandheldState state)
+    {
+        var brush = state switch
+        {
+            Core.Lan.HandheldState.OnNetwork => "SystemFillColorSuccessBrush",
+            Core.Lan.HandheldState.AccessOff or Core.Lan.HandheldState.NeedsUpdate => "SystemFillColorCautionBrush",
+            Core.Lan.HandheldState.Mismatch => "SystemFillColorCriticalBrush",
+            _ => "TextFillColorTertiaryBrush",
+        };
+        var dot = Ui.Themed<PathIcon>("PathIcon", $"Foreground=\"{{ThemeResource {brush}}}\"");
+        dot.Data = new EllipseGeometry { Center = new global::Windows.Foundation.Point(8, 8), RadiusX = 4.5, RadiusY = 4.5 };
+        return dot;
     }
 
     static NavigationViewItem Item(string tag, string text, string glyph)
@@ -201,6 +258,8 @@ sealed partial class MainWindow : Window
                 "logs" => new LogsPage(launcher),
                 "settings" => new SettingsPage(launcher),
                 "controllers" => new ControllersPage(launcher),
+                "handhelds" => new HandheldsPage(launcher),
+                _ when HandheldPage.IdOf(tag) is { } id => new HandheldPage(launcher, id),
                 _ => new AppsPage(launcher),
             };
             pages[tag] = page;
@@ -237,6 +296,7 @@ sealed partial class MainWindow : Window
         Add(VirtualKey.Number4, VirtualKeyModifiers.Control, () => Navigate("logs"));
         Add(VirtualKey.Number5, VirtualKeyModifiers.Control, () => Navigate("updates"));
         Add(VirtualKey.Number6, VirtualKeyModifiers.Control, () => Navigate("publish"));
+        Add(VirtualKey.Number7, VirtualKeyModifiers.Control, () => Navigate("handhelds"));
         Add((VirtualKey)188, VirtualKeyModifiers.Control, () => Navigate("settings"));
         Add(VirtualKey.F, VirtualKeyModifiers.Control, () =>
         {

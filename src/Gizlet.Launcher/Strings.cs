@@ -1125,6 +1125,241 @@ static class S
         _ => Error(e),
     };
 
+    // Handhelds over Wi-Fi
+    public static string Handhelds => T("Handhelds", "掌机", "携帯ゲーム機", "掌機");
+    public static string AllHandhelds => T("All handhelds", "所有掌机", "すべての携帯ゲーム機", "所有掌機");
+    public static string FindHandhelds => T("Find handhelds", "查找掌机", "携帯ゲーム機を探す", "尋找掌機");
+    public static string FindHandheldsTitle => T("Sign in to Gizlet to find your handhelds", "登录 Gizlet，查找你的掌机", "Gizlet にサインインして携帯ゲーム機を探す", "登入 Gizlet，尋找你的掌機");
+    public static string FindHandheldsBody => T("Once you sign in, this page lists the handhelds on your account and finds them on this network.",
+        "登录后，这里会列出你账号下的掌机，并在这个网络上找到它们。",
+        "サインインすると、アカウントの携帯ゲーム機がここに表示され、このネットワーク上で見つかります。",
+        "登入後，這裡會列出你帳號下的掌機，並在這個網路上找到它們。");
+    public static string HandheldsOnAccount(int n) => T(n == 1 ? "Your account has 1 handheld" : $"Your account has {n} handhelds", $"你的账号下有 {n} 台掌机",
+        $"アカウントに携帯ゲーム機が {n} 台あります", $"你的帳號下有 {n} 台掌機");
+    public static string SearchingNetwork => T("Searching this network", "正在这个网络上查找", "このネットワークを検索中", "正在這個網路上尋找");
+    public static string Searching => T("Searching…", "正在查找…", "検索中…", "正在尋找…");
+    public static string SearchAgain => T("Search again", "重新查找", "再検索", "重新尋找");
+    public static string OnThisNetwork => T("On this network", "在这个网络上", "このネットワーク上", "在這個網路上");
+    public static string NotOnThisNetwork => T("Not on this network", "不在这个网络上", "このネットワークにはありません", "不在這個網路上");
+    public static string NotOnThisNetworkBody => T("It was not found on this network. Turn it on and connect it to the same Wi-Fi as this PC, then choose Try again.",
+        "在这个网络上没有找到它。打开掌机，连上和这台电脑相同的 Wi-Fi，再点「重试」。",
+        "このネットワークでは見つかりませんでした。携帯ゲーム機の電源を入れ、この PC と同じ Wi-Fi に接続してから「再試行」を選んでください。",
+        "在這個網路上沒有找到它。開啟掌機，連上和這台電腦相同的 Wi-Fi，再點「重試」。");
+    public static string WifiAccessOff => T("Wi-Fi access is off", "Wi-Fi 访问已关闭", "Wi-Fi アクセスはオフです", "Wi-Fi 存取已關閉");
+    public static string TurnOnWifiAccess => T("Turn on Wi-Fi access on the handheld in Settings → Remote Connection.", "在掌机的 设置 → 远程连接 里打开 Wi-Fi 访问。",
+        "携帯ゲーム機の 設定 → リモート接続 で Wi-Fi アクセスをオンにしてください。", "在掌機的 設定 → 遠端連線 裡開啟 Wi-Fi 存取。");
+    public static string UpdateGizletOs => T("Update Gizlet OS", "需要更新质子 OS", "Gizlet OS の更新が必要です", "需要更新質子 OS");
+    public static string UpdateGizletOsHint => T("Connecting needs a Gizlet OS with Wi-Fi access. You can update it offline on the TF card page first.",
+        "更新到支持 Wi-Fi 访问的质子 OS 后才能连接；可以先在「TF 卡」页离线更新。",
+        "接続するには Wi-Fi アクセスに対応した Gizlet OS が必要です。先に「TFカード」ページでオフライン更新できます。",
+        "更新到支援 Wi-Fi 存取的質子 OS 後才能連線；可以先在「TF 卡」頁離線更新。");
+    public static string CannotConfirmShort => T("Can't confirm it", "无法确认身份", "本人確認できません", "無法確認身分");
+    public static string CannotConfirmTitle => T("Can't confirm this is your handheld", "无法确认这是你的掌机", "あなたの携帯ゲーム機であることを確認できません", "無法確認這是你的掌機");
+    public static string CannotConfirmBody(string address, string name) => address.Length == 0
+        ? T($"Something on this network says it is {name}, but the certificate it shows is not the one gizlet.io recorded. Gizlet stopped connecting and sent it nothing about you.",
+            $"这个网络上有设备自称 {name}，但它出示的证书和 gizlet.io 记录的不一致。Gizlet 已停止连接，没有向它发送任何身份信息。",
+            $"このネットワーク上に {name} を名乗る機器がありますが、提示された証明書は gizlet.io の記録と一致しません。Gizlet は接続を中止し、あなたの情報を何も送っていません。",
+            $"這個網路上有裝置自稱 {name}，但它出示的憑證和 gizlet.io 記錄的不一致。Gizlet 已停止連線，沒有向它傳送任何身分資訊。")
+        : T($"{address} says it is {name}, but the certificate it shows is not the one gizlet.io recorded. Gizlet stopped connecting and sent it nothing about you.",
+            $"{address} 自称 {name}，但它出示的证书和 gizlet.io 记录的不一致。Gizlet 已停止连接，没有向它发送任何身份信息。",
+            $"{address} は {name} を名乗っていますが、提示された証明書は gizlet.io の記録と一致しません。Gizlet は接続を中止し、あなたの情報を何も送っていません。",
+            $"{address} 自稱 {name}，但它出示的憑證和 gizlet.io 記錄的不一致。Gizlet 已停止連線，沒有向它傳送任何身分資訊。");
+    public static string CannotConfirmHint => T("Something on the network may be pretending to be this handheld. If the handheld signed in again just now, wait for it to tell gizlet.io, then try again.",
+        "可能是网络里有设备在冒充这台掌机。如果掌机刚刚重新登录过，稍等它向 gizlet.io 上报后再试。",
+        "ネットワーク上の機器がこの携帯ゲーム機になりすましている可能性があります。携帯ゲーム機がサインインし直したばかりなら、gizlet.io に報告されるまで待ってから再試行してください。",
+        "可能是網路裡有裝置在冒充這台掌機。如果掌機剛剛重新登入過，稍等它向 gizlet.io 回報後再試。");
+    public static string RecordedKey => T("gizlet.io recorded", "gizlet.io 记录", "gizlet.io の記録", "gizlet.io 記錄");
+    public static string PresentedKey => T("It showed", "对方出示", "相手の提示", "對方出示");
+
+    /// <summary>A handheld's state, as its row in the list says it.</summary>
+    public static string HandheldState(Core.Lan.HandheldState state) => state switch
+    {
+        Core.Lan.HandheldState.OnNetwork => OnThisNetwork,
+        Core.Lan.HandheldState.NotOnNetwork => NotOnThisNetwork,
+        Core.Lan.HandheldState.AccessOff => WifiAccessOff,
+        Core.Lan.HandheldState.NeedsUpdate => UpdateGizletOs,
+        Core.Lan.HandheldState.Mismatch => CannotConfirmShort,
+        _ => Searching,
+    };
+
+    /// <summary>When a handheld was last heard from, said as how long ago.</summary>
+    public static string LastOnline(DateTimeOffset seen)
+    {
+        var ago = DateTimeOffset.Now - seen;
+        if (ago < TimeSpan.FromMinutes(2)) return T("online just now", "刚刚在线", "たった今オンライン", "剛剛在線");
+        if (ago < TimeSpan.FromHours(1))
+        {
+            var m = (int)ago.TotalMinutes;
+            return T($"online {m} minutes ago", $"{m} 分钟前在线", $"{m} 分前にオンライン", $"{m} 分鐘前在線");
+        }
+        if (ago < TimeSpan.FromDays(1))
+        {
+            var h = (int)ago.TotalHours;
+            return T(h == 1 ? "online 1 hour ago" : $"online {h} hours ago", $"{h} 小时前在线", $"{h} 時間前にオンライン", $"{h} 小時前在線");
+        }
+        var d = (int)ago.TotalDays;
+        return T(d == 1 ? "online 1 day ago" : $"online {d} days ago", $"{d} 天前在线", $"{d} 日前にオンライン", $"{d} 天前在線");
+    }
+
+    public static string OtherHandhelds(int n) => T(
+        n == 1 ? "1 more handheld on this network isn't signed in to your account and isn't shown." : $"{n} more handhelds on this network aren't signed in to your account and aren't shown.",
+        $"这个网络上还有 {n} 台掌机没有登录你的账号，不会显示。",
+        $"このネットワークには、あなたのアカウントにサインインしていない携帯ゲーム機があと {n} 台あります（表示されません）。",
+        $"這個網路上還有 {n} 台掌機沒有登入你的帳號，不會顯示。");
+    public static string EnterAddress => T("Enter address…", "手动输入地址…", "アドレスを入力…", "手動輸入位址…");
+    public static string EnterAddressTitle => T("Find a handheld by its address", "按地址查找掌机", "アドレスで携帯ゲーム機を探す", "依位址尋找掌機");
+    public static string AddressLabel => T("IP address, as the handheld shows it in Settings → Remote Connection", "IP 地址，掌机在 设置 → 远程连接 里显示",
+        "IP アドレス（携帯ゲーム機の 設定 → リモート接続 に表示されます）", "IP 位址，掌機在 設定 → 遠端連線 裡顯示");
+    public static string Find => T("Find", "查找", "検索", "尋找");
+    public static string NotAnAddress(string text) => T($"“{text}” is not an IP address.", $"“{text}”不是 IP 地址。", $"「{text}」は IP アドレスではありません。", $"「{text}」不是 IP 位址。");
+    public static string NoHandheldsTitle => T("No handhelds on your account yet", "你的账号下还没有掌机", "アカウントに携帯ゲーム機はまだありません", "你的帳號下還沒有掌機");
+    public static string NoHandheldsBody => T("A handheld signed in to the same Gizlet account shows up here by itself.", "掌机登录同一个 Gizlet 账号后会自动出现在这里。",
+        "同じ Gizlet アカウントにサインインした携帯ゲーム機は、ここに自動で表示されます。", "掌機登入同一個 Gizlet 帳號後會自動出現在這裡。");
+    public static string[] NoHandheldsSteps =>
+    [
+        T("On the handheld, open Settings → Remote Connection", "在掌机上打开 设置 → 远程连接", "携帯ゲーム機で 設定 → リモート接続 を開きます", "在掌機上開啟 設定 → 遠端連線"),
+        T("Choose Sign in to gizlet.io, open gizlet.io/device on a phone or this PC, and enter the code the handheld shows",
+            "选「登录 gizlet.io」，用手机或这台电脑打开 gizlet.io/device，输入掌机上的登录码",
+            "「gizlet.io にサインイン」を選び、スマートフォンかこの PC で gizlet.io/device を開いて、携帯ゲーム機に表示されたコードを入力します",
+            "選「登入 gizlet.io」，用手機或這台電腦開啟 gizlet.io/device，輸入掌機上的登入碼"),
+        T("Come back here: the handheld is listed", "回到这里，掌机会出现在列表里", "ここに戻ると、携帯ゲーム機が一覧に表示されます", "回到這裡，掌機會出現在清單裡"),
+    ];
+    public static string NoHandheldsShort => T("No handhelds", "没有掌机", "携帯ゲーム機はありません", "沒有掌機");
+    public static string ManageHandhelds => T("Manage handhelds…", "管理掌机…", "携帯ゲーム機を管理…", "管理掌機…");
+    public static string InstallOnHandheld => T("Install on handheld", "装到掌机", "携帯ゲーム機にインストール", "裝到掌機");
+    public static string InstallingOnHandheld(string tag, string device, double progress) => T(
+        string.Create(CultureInfo.CurrentCulture, $"Installing {tag} on {device}… {progress:P0}"),
+        string.Create(CultureInfo.CurrentCulture, $"正在把 {tag} 装到 {device}… {progress:P0}"),
+        string.Create(CultureInfo.CurrentCulture, $"{tag} を {device} にインストール中… {progress:P0}"),
+        string.Create(CultureInfo.CurrentCulture, $"正在把 {tag} 裝到 {device}… {progress:P0}"));
+    public static string InstalledOnNamedHandheld(string name, string version, string device) => T($"{name} {version} is installed on {device}.",
+        $"已在 {device} 上安装 {name} {version}。", $"{device} に {name} {version} をインストールしました。", $"已在 {device} 上安裝 {name} {version}。");
+    public static string InstallingOn(string name, double progress) => T(
+        string.Create(CultureInfo.CurrentCulture, $"Installing {name} on the handheld… {progress:P0}"),
+        string.Create(CultureInfo.CurrentCulture, $"正在把 {name} 安装到掌机… {progress:P0}"),
+        string.Create(CultureInfo.CurrentCulture, $"{name} を携帯ゲーム機にインストール中… {progress:P0}"),
+        string.Create(CultureInfo.CurrentCulture, $"正在把 {name} 安裝到掌機… {progress:P0}"));
+    public static string InstalledOnHandheld(string name, string version) => T($"{name} {version} is installed on the handheld.",
+        $"已在掌机上安装 {name} {version}。", $"携帯ゲーム機に {name} {version} をインストールしました。", $"已在掌機上安裝 {name} {version}。");
+    public static string UninstalledFromHandheld(string name) => T($"{name} was uninstalled from the handheld.", $"已从掌机卸载 {name}。",
+        $"携帯ゲーム機から {name} をアンインストールしました。", $"已從掌機解除安裝 {name}。");
+    public static string UninstallFromHandheldBody => T("It is removed for every profile on the handheld. Each profile keeps its saves.",
+        "会从掌机的所有档案中移除。每个档案的存档都会保留。", "携帯ゲーム機のすべてのプロフィールから削除されます。セーブデータはプロフィールごとに残ります。",
+        "會從掌機的所有設定檔中移除。每個設定檔的存檔都會保留。");
+    public static string InstallFromFavorites => T("Install from favorites", "从收藏安装", "お気に入りからインストール", "從收藏安裝");
+    public static string InstallGzl => T("Install .gzl…", "安装 .gzl…", ".gzl をインストール…", "安裝 .gzl…");
+    public static string NoFavoritePackages => T("No favorite has a downloaded handheld version yet", "还没有已下载掌机版的收藏",
+        "携帯ゲーム機版をダウンロード済みのお気に入りはまだありません", "還沒有已下載掌機版的收藏");
+    public static string NoProgramsOnHandheld => T("Nothing is installed on this handheld yet.", "这台掌机上还没有安装任何应用。",
+        "この携帯ゲーム機にはまだ何もインストールされていません。", "這台掌機上還沒有安裝任何應用。");
+    public static string ConnectedEncrypted => T("Connected · encrypted", "已连接 · 加密", "接続済み · 暗号化", "已連線 · 加密");
+    public static string DataStorage => T("Data", "数据", "データ", "資料");
+    public static string FreeOn(string where, string size) => T($"{where} {size} free", $"{where} 剩余 {size}", $"{where} 空き {size}", $"{where} 剩餘 {size}");
+    public static string Disconnect => T("Disconnect", "断开", "切断", "中斷連線");
+    public static string Disconnected => T("Disconnected", "已断开", "切断しました", "已中斷連線");
+    public static string DisconnectedBody => T("This PC's session on the handheld has ended. Connect again to manage it.", "这台电脑在掌机上的连接已结束。重新连接即可继续管理。",
+        "この PC と携帯ゲーム機の接続は終了しました。管理するにはもう一度接続してください。", "這台電腦在掌機上的連線已結束。重新連線即可繼續管理。");
+    public static string Connect => T("Connect", "连接", "接続", "連線");
+    public static string CannotOpen => T("Can't open this handheld", "无法打开这台掌机", "この携帯ゲーム機を開けません", "無法開啟這台掌機");
+    public static string HandheldGone => T("This handheld is no longer on your account.", "这台掌机已不在你的账号下。", "この携帯ゲーム機はもうアカウントにありません。", "這台掌機已不在你的帳號下。");
+    public static string HandheldUnavailable => T("gizlet.io no longer opens this handheld: it signed out, was removed from your account, or turned Wi-Fi access off.",
+        "gizlet.io 不再为这台掌机放行：它已退出登录、已从账号移除，或关闭了 Wi-Fi 访问。",
+        "gizlet.io はこの携帯ゲーム機への接続を許可していません。サインアウトしたか、アカウントから削除されたか、Wi-Fi アクセスがオフになっています。",
+        "gizlet.io 不再為這台掌機放行：它已登出、已從帳號移除，或關閉了 Wi-Fi 存取。");
+    public static string HandheldNotFound => T("The handheld was not found on this network.", "在这个网络上没有找到这台掌机。",
+        "このネットワークで携帯ゲーム機が見つかりませんでした。", "在這個網路上沒有找到這台掌機。");
+    public static string HandheldNoAnswer => T("The handheld did not answer. Check that it is on and on the same Wi-Fi as this PC.", "掌机没有响应。请确认它已开机，并和这台电脑连着同一个 Wi-Fi。",
+        "携帯ゲーム機から応答がありません。電源が入っていて、この PC と同じ Wi-Fi に接続されているか確認してください。", "掌機沒有回應。請確認它已開機，並和這台電腦連著同一個 Wi-Fi。");
+    public static string HandheldRefused => T("The handheld ended this PC's session. Connect again.", "掌机结束了这台电脑的连接，请重新连接。",
+        "携帯ゲーム機がこの PC との接続を終了しました。もう一度接続してください。", "掌機結束了這台電腦的連線，請重新連線。");
+
+    /// <summary>Why something asked of a handheld failed.</summary>
+    public static string HandheldError(Exception e) => e switch
+    {
+        Core.Lan.HandheldIdentityException => CannotConfirmTitle,
+        Core.Lan.HandheldException { Code: Core.Lan.HandheldException.Network } => HandheldNoAnswer,
+        Core.Lan.HandheldException { IsUnauthorized: true } => HandheldRefused,
+        Core.Lan.HandheldException handheld => handheld.Message,
+        Core.Publish.PublishException publish => PublishError(publish),
+        _ => Error(e),
+    };
+
+    public static string StepFinding(string name) => T($"Looking for {name} on this network…", $"正在这个网络上查找 {name}…", $"このネットワークで {name} を探しています…", $"正在這個網路上尋找 {name}…");
+    public static string StepFound(string name) => T($"Found {name} on this network", $"在这个网络上找到 {name}", $"このネットワークで {name} が見つかりました", $"在這個網路上找到 {name}");
+    public static string StepConfirming => T("Confirming with gizlet.io…", "向 gizlet.io 确认身份…", "gizlet.io で確認中…", "向 gizlet.io 確認身分…");
+    public static string StepSecuring => T("Making an encrypted connection", "建立加密连接", "暗号化された接続を確立", "建立加密連線");
+    public static string SystemTab => T("System", "系统", "システム", "系統");
+
+    /// <summary>A place the handheld keeps files: <c>home</c>, <c>tf2</c>, <c>profile</c>, <c>device</c> or <c>root</c>.</summary>
+    public static string Place(string id) => id switch
+    {
+        "home" => T("Home", "主目录", "ホーム", "主目錄"),
+        "tf2" => T("TF2 card", "TF2 卡", "TF2 カード", "TF2 卡"),
+        "profile" => T("Profile", "档案", "プロフィール", "設定檔"),
+        "device" => T("Device", "设备", "デバイス", "裝置"),
+        "root" => "/",
+        _ => id,
+    };
+    public static string Items(int n) => T(n == 1 ? "1 item" : $"{n} items", $"{n} 项", $"{n} 項目", $"{n} 項");
+    public static string FreeOf(string size, string fs) => fs.Length == 0
+        ? T($"{size} free", $"剩余 {size}", $"空き {size}", $"剩餘 {size}")
+        : T($"{size} free · {fs}", $"剩余 {size} · {fs}", $"空き {size} · {fs}", $"剩餘 {size} · {fs}");
+    public static string NewFolder => T("New folder…", "新建文件夹…", "新しいフォルダー…", "新增資料夾…");
+    public static string FolderName => T("Name", "名称", "名前", "名稱");
+    public static string BadFolderName => T("A folder name can't be empty, “.” or “..”, or contain “/”.", "文件夹名称不能为空，不能是“.”或“..”，也不能包含“/”。",
+        "フォルダー名は空にできず、「.」「..」にもできず、「/」も使えません。", "資料夾名稱不能為空，不能是「.」或「..」，也不能包含「/」。");
+    public static string DownloadTo => T("Download…", "下载到…", "ダウンロード…", "下載到…");
+    public static string ChooseFilesFirst => T("Choose files or folders first.", "先选择文件或文件夹。", "先にファイルかフォルダーを選んでください。", "先選擇檔案或資料夾。");
+    public static string DeleteTitle(int n) => T(n == 1 ? "Delete 1 item?" : $"Delete {n} items?", $"删除 {n} 项？", $"{n} 項目を削除しますか？", $"刪除 {n} 項？");
+    public static string DeleteOnHandheldBody => T("They are deleted from the handheld for good.", "它们会从掌机上永久删除。", "携帯ゲーム機から完全に削除されます。", "它們會從掌機上永久刪除。");
+    public static string DeletedItems(int n) => T(n == 1 ? "1 item deleted." : $"{n} items deleted.", $"已删除 {n} 项。", $"{n} 項目を削除しました。", $"已刪除 {n} 項。");
+    public static string FolderReadOnly => T("This folder is on a read-only filesystem.", "这个文件夹在只读文件系统上。", "このフォルダーは読み取り専用のファイルシステムにあります。", "這個資料夾在唯讀檔案系統上。");
+    public static string FolderEmpty => T("This folder is empty.", "这个文件夹是空的。", "このフォルダーは空です。", "這個資料夾是空的。");
+    public static string Replace => T("Replace", "替换", "置き換える", "取代");
+    public static string ReplaceTitle(string name) => T($"“{name}” already exists", $"已经有「{name}」", $"「{name}」はすでにあります", $"已經有「{name}」");
+    public static string ReplaceBody(string folder) => T($"{folder} already has a file with this name. Replacing overwrites the file on the handheld.",
+        $"「{folder}」里已经有同名文件。替换会覆盖掌机上的那个文件。", $"{folder} には同じ名前のファイルがあります。置き換えると携帯ゲーム機上のファイルが上書きされます。",
+        $"「{folder}」裡已經有同名檔案。取代會覆蓋掌機上的那個檔案。");
+    public static string Uploading(string name, double progress) => T(
+        string.Create(CultureInfo.CurrentCulture, $"Copying {name} to the handheld… {progress:P0}"),
+        string.Create(CultureInfo.CurrentCulture, $"正在把 {name} 拷到掌机… {progress:P0}"),
+        string.Create(CultureInfo.CurrentCulture, $"{name} を携帯ゲーム機にコピー中… {progress:P0}"),
+        string.Create(CultureInfo.CurrentCulture, $"正在把 {name} 拷到掌機… {progress:P0}"));
+    public static string DownloadingFile(string name, long bytes) => T($"Copying {name} to this PC… {Size(bytes)}", $"正在把 {name} 拷到这台电脑… {Size(bytes)}",
+        $"{name} をこの PC にコピー中… {Size(bytes)}", $"正在把 {name} 拷到這台電腦… {Size(bytes)}");
+    public static string Model => T("Model", "型号", "モデル", "型號");
+    public static string GizletOsLauncher => T("Gizlet OS", "质子 OS", "Gizlet OS", "質子 OS");
+    public static string GizletOsVersion(string version) => T($"Gizlet OS {version}", $"质子 OS {version}", $"Gizlet OS {version}", $"質子 OS {version}");
+    public static string Runtime => T("Runtime", "Runtime", "ランタイム", "Runtime");
+    public static string BaseSystem => T("Base system", "基础系统", "ベースシステム", "基礎系統");
+    public static string Kernel => T("Kernel", "内核", "カーネル", "核心");
+    public static string StorageLine(string free, string total, string fs) => T($"{free} free of {total} · {fs}", $"共 {total}，剩余 {free} · {fs}",
+        $"{total} 中 {free} 空き · {fs}", $"共 {total}，剩餘 {free} · {fs}");
+    public static string Restart => T("Restart", "重启", "再起動", "重新啟動");
+    public static string RestartBody => T("Restarting the Launcher closes the app running on the handheld. Restarting the handheld ends this connection until it is back.",
+        "重启启动器会关闭掌机上正在运行的应用；重启掌机会断开这次连接，等它开机后再连。",
+        "ランチャーを再起動すると、携帯ゲーム機で実行中のアプリが終了します。携帯ゲーム機を再起動すると、起動し直すまでこの接続は切れます。",
+        "重新啟動啟動器會關閉掌機上正在運行的應用；重新啟動掌機會中斷這次連線，等它開機後再連。");
+    public static string RestartLauncher => T("Restart Launcher", "重启启动器", "ランチャーを再起動", "重新啟動啟動器");
+    public static string RestartHandheld => T("Restart handheld", "重启掌机", "携帯ゲーム機を再起動", "重新啟動掌機");
+    public static string RestartLauncherTitle => T("Restart the handheld's Launcher?", "重启掌机的启动器？", "携帯ゲーム機のランチャーを再起動しますか？", "重新啟動掌機的啟動器？");
+    public static string RestartLauncherBody => T("The app running on the handheld closes.", "掌机上正在运行的应用会被关闭。", "携帯ゲーム機で実行中のアプリは終了します。", "掌機上正在運行的應用會被關閉。");
+    public static string RestartHandheldTitle => T("Restart the handheld?", "重启掌机？", "携帯ゲーム機を再起動しますか？", "重新啟動掌機？");
+    public static string RestartHandheldBody => T("The handheld restarts and this connection ends. Connect again once it is back.", "掌机会重启，这次连接随之断开。等它开机后再连接。",
+        "携帯ゲーム機が再起動し、この接続は切れます。起動したらもう一度接続してください。", "掌機會重新啟動，這次連線隨之中斷。等它開機後再連線。");
+    public static string LauncherRestarting => T("The handheld's Launcher is restarting.", "掌机的启动器正在重启。", "携帯ゲーム機のランチャーを再起動しています。", "掌機的啟動器正在重新啟動。");
+    public static string HandheldRestarting => T("The handheld is restarting.", "掌机正在重启。", "携帯ゲーム機を再起動しています。", "掌機正在重新啟動。");
+    public static string UpdateFromFile => T("Update from a file", "从文件更新", "ファイルから更新", "從檔案更新");
+    public static string UpdateFromFileBody => T("A signed Launcher bundle (.gizlet) runs after the handheld restarts. A runtime image (.sqfs) is used by the apps opened afterwards.",
+        "签名的启动器包（.gizlet）在掌机重启后生效；runtime 镜像（.sqfs）对之后打开的应用生效。",
+        "署名付きランチャーバンドル（.gizlet）は携帯ゲーム機の再起動後に使われます。ランタイムイメージ（.sqfs）はその後に開くアプリで使われます。",
+        "簽名的啟動器包（.gizlet）在掌機重新啟動後生效；runtime 映像檔（.sqfs）對之後開啟的應用生效。");
+    public static string UpdateLauncherFile => T("Launcher bundle…", "启动器包…", "ランチャーバンドル…", "啟動器包…");
+    public static string UpdateRuntimeFile => T("Runtime image…", "Runtime 镜像…", "ランタイムイメージ…", "Runtime 映像檔…");
+    public static string Done => T("Done.", "完成。", "完了しました。", "完成。");
+    public static string HandheldLog => T("Log", "日志", "ログ", "日誌");
+    public static string ShowLog => T("Show log", "显示日志", "ログを表示", "顯示日誌");
+
     public static string Size(long bytes) =>
         bytes >= 1_000_000_000 ? string.Create(CultureInfo.CurrentCulture, $"{bytes / 1e9:0.#} GB") : string.Create(CultureInfo.CurrentCulture, $"{bytes / 1e6:0} MB");
 

@@ -258,10 +258,17 @@ public sealed partial class HandheldClient : IDisposable
     }
 
     /// <summary>Copies a file of the handheld into <paramref name="destination"/>.</summary>
-    public async Task DownloadAsync(string path, Stream destination, IProgress<long>? progress = null, CancellationToken cancellationToken = default)
+    public Task DownloadAsync(string path, Stream destination, IProgress<long>? progress = null, CancellationToken cancellationToken = default) =>
+        CopyAsync($"api/file?path={Uri.EscapeDataString(path)}", destination, progress, cancellationToken);
+
+    /// <summary>Copies a folder or file of the handheld, as a zip archive, into <paramref name="destination"/>.</summary>
+    public Task ZipAsync(string path, Stream destination, IProgress<long>? progress = null, CancellationToken cancellationToken = default) =>
+        CopyAsync($"api/zip?p={Uri.EscapeDataString(path)}", destination, progress, cancellationToken);
+
+    async Task CopyAsync(string request, Stream destination, IProgress<long>? progress, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(destination);
-        using var response = await SendAsync(HttpMethod.Get, $"api/file?path={Uri.EscapeDataString(path)}", null, null, cancellationToken, headersOnly: true).ConfigureAwait(false);
+        using var response = await SendAsync(HttpMethod.Get, request, null, null, cancellationToken, headersOnly: true).ConfigureAwait(false);
         await using var body = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         var buffer = new byte[1 << 16];
         int read;

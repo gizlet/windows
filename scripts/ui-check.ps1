@@ -12,7 +12,10 @@
 # erasing a new card, in both runs; a file is copied in on the Files tab, with Eject held until it is
 # done and the free space read again; the erase view is built again with favorites off and on, an image
 # file is chosen in the real file dialog, and a write that fails gives the page back. Last, the publish
-# console signed in, its Build and Settings tabs in light and dark, against a gizlet.io on a loopback port.
+# console signed in, its Build and Settings tabs in light and dark, against a gizlet.io on a loopback port,
+# with its Install on handheld menu open. The Handhelds page asks to sign in while signed out; signed in,
+# it runs on in-memory demo handhelds (GIZLET_DEMO_HANDHELDS=1): the list in its four states, then one
+# opened, its Apps, Files and System tabs (with the log), in light, dark and Simplified Chinese.
 # Fails when the Launcher does not show a window or exits on its own.
 # Uses its own GIZLET_PREFIX, so no user data is touched.
 #
@@ -41,11 +44,13 @@ if (Get-Process -Name 'Gizlet.Launcher' -ErrorAction SilentlyContinue) {
 function Open-Launcher {
     $env:GIZLET_PREFIX = $prefix
     $env:GIZLET_DEMO_CARDS = '1'
+    $env:GIZLET_DEMO_HANDHELDS = '1'
     try {
         $process = Start-Process -FilePath $Launcher -PassThru
     } finally {
         $env:GIZLET_PREFIX = $savedPrefix
         Remove-Item Env:GIZLET_DEMO_CARDS -ErrorAction SilentlyContinue
+        Remove-Item Env:GIZLET_DEMO_HANDHELDS -ErrorAction SilentlyContinue
     }
     $started.Add($process.Id)
     for ($i = 0; $i -lt 120; $i++) {
@@ -535,6 +540,27 @@ function Show-ChannelMenu($process, [string]$name) {
     Press $process '{ESC}' 1
 }
 
+# The account's demo handhelds: the list (the first on this network, the second not, one with Wi-Fi access
+# off, one on an older Gizlet OS), then the first opened, with its Apps, Files and System tabs.
+function Walk-Handhelds($process, [string]$suffix) {
+    Press $process '^7' 4
+    $null = Wait-Element $process 'HandheldOpen:demo-a1b2' 20
+    Assert-Enabled $process 'HandheldOpen:demo-a1b2'
+    Assert-Enabled $process 'HandheldOpen:demo-max2' $false
+    Snap $process "handhelds$suffix"
+    Use-Element $process 'HandheldOpen:demo-a1b2' 3
+    $null = Wait-Element $process 'HandheldUninstall:io.gizlet.overeaten' 20
+    Snap $process "handheld-apps$suffix"
+    Use-Element $process 'HandheldTab:files' 3
+    $null = Wait-Element $process 'HandheldFiles' 20
+    Snap $process "handheld-files$suffix"
+    Use-Element $process 'HandheldTab:system' 2
+    Use-Element $process 'HandheldShowLog' 3
+    Snap $process "handheld-system$suffix"
+    Scroll-Page $process 'HandheldScroll' 100
+    Snap $process "handheld-system-log$suffix"
+}
+
 try {
     # A Store install as gizlet/channels-test's dev release would leave it, following the dev channel.
     $seed = Join-Path $prefix 'device/apps/io.gizlet.channels-test'
@@ -594,6 +620,9 @@ try {
     Press $running '^6' 4
     $null = Wait-Element $running 'PublishSignIn'
     Snap $running '9-publish-signed-out'
+    Press $running '^7' 4
+    $null = Wait-Element $running 'HandheldsSignIn'
+    Snap $running 'handhelds-signed-out'
     $log = Join-Path $prefix 'device/launcher.log'
     if (-not (Test-Path $log) -or -not (Select-String -LiteralPath $log -Pattern 'Gizlet Launcher .* on Windows' -Quiet)) {
         throw 'The launcher did not record its startup in launcher.log'
@@ -619,6 +648,9 @@ try {
     Press $running '^6' 4
     $null = Wait-Element $running 'PublishSignIn'
     Snap $running 'publish-signed-out-zh-dark'
+    Press $running '^7' 4
+    $null = Wait-Element $running 'HandheldsSignIn'
+    Snap $running 'handhelds-signed-out-zh-dark'
     Press $running '^,' 4; Invoke-Button $running 'OpenControllers'; Snap $running 'controllers-zh-dark'
     Stop-Process -Id $running.Id -Force
     foreach ($locale in @('ja', 'zh-TW')) {
@@ -645,14 +677,30 @@ try {
             $null = Wait-Element $running 'PublishSwitcher' 20
             $null = Wait-Element $running 'PublishStable:6'
             Snap $running "publish-console-$theme"
+            # Install on handheld on the newest dev build: the demo handhelds, the one on this network to choose.
+            $menu = Wait-Element $running 'InstallOnHandheld:6'
+            $found = $null
+            if ($menu.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$found)) { $found.Expand() } else { Use-Element $running 'InstallOnHandheld:6' }
+            $null = Wait-Element $running 'InstallOnHandheld:6:demo-a1b2' 15
+            Start-Sleep -Seconds 1
+            Snap-Screen "publish-install-on-handheld-$theme"
+            Press $running '{ESC}' 1
             Scroll-Page $running 'PublishScroll' 100
             Snap $running "publish-console-builds-$theme"
             Scroll-Page $running 'PublishScroll' 0
             Use-Element $running 'PublishTab:settings'
             $null = Wait-Element $running 'PublishDelete'
             Snap $running "publish-console-settings-$theme"
+            Walk-Handhelds $running "-$theme"
             Stop-Process -Id $running.Id -Force
         }
+        # The handhelds once more in Simplified Chinese.
+        Start-Sleep -Seconds 2
+        '{"language":"zh-CN","theme":"light"}' | Set-Content -LiteralPath (Join-Path $profile.FullName 'settings.json') -Encoding utf8
+        $env:GIZLET_MIRROR = $site.Origin
+        try { $running = Open-Launcher } finally { Remove-Item Env:GIZLET_MIRROR -ErrorAction SilentlyContinue }
+        Walk-Handhelds $running '-zh'
+        Stop-Process -Id $running.Id -Force
     } finally {
         Stop-FakeSite $site
     }

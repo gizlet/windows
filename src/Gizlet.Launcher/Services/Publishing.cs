@@ -94,6 +94,12 @@ sealed class Publishing
 
     PublishClient Client() => new(launcher.Http, launcher.Site, token);
 
+    /// <summary>The account's gizlet.io client, for the handhelds; its token never goes to a handheld.</summary>
+    public PublishClient AccountClient() => Client();
+
+    /// <summary>An answer that the account's token is no longer good signs out, saying so; true when it was that.</summary>
+    public bool TokenRefused(PublishException e) => Expired(e, selection.Session);
+
     public async Task SignInAsync()
     {
         if (signIn is not null || token is not null) return;
