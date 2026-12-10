@@ -47,6 +47,12 @@ sealed class LanHandhelds : IDisposable
     bool signedIn;
     bool everFound;
 
+    /// <summary>
+    /// Which sign-in what is read and opened belongs to: it moves on whenever the account signs in or out,
+    /// and nothing asked before keeps a list or a session after.
+    /// </summary>
+    long generation;
+
     public LanHandhelds(Launcher launcher)
     {
         this.launcher = launcher;
@@ -63,8 +69,16 @@ sealed class LanHandhelds : IDisposable
         {
             if (launcher.Publishing.SignedIn == signedIn) return;
             signedIn = launcher.Publishing.SignedIn;
+            // Whatever was being read or opened is the other sign-in's.
+            generation++;
+            finding?.Cancel();
+            finding = null;
+            Searching = false;
             Forget();
-            // Whatever was being read is the other sign-in's.
+            Devices = null;
+            Found = FoundHandhelds.None;
+            Error = null;
+            everFound = false;
             _ = RefreshAsync(force: true);
         };
         NetworkChange.NetworkAddressChanged += OnNetworkChanged;
@@ -147,12 +161,14 @@ sealed class LanHandhelds : IDisposable
         }
         var cancel = new CancellationTokenSource();
         finding = cancel;
+        var account = generation;
+        bool Stale() => cancel.IsCancellationRequested || account != generation || !SignedIn;
         Searching = true;
         Raise();
         try
         {
             var devices = await ReadDevicesAsync(cancel.Token);
-            if (cancel.IsCancellationRequested || !SignedIn) return;
+            if (Stale()) return;
             Devices = HandheldStates.Handhelds(devices);
             Error = null;
             Raise();
@@ -160,10 +176,12 @@ sealed class LanHandhelds : IDisposable
             // Something else answers in a handheld's place: its key may have changed since gizlet.io was asked.
             if (!demo && found.Presence.Values.Any(p => p.Kind == PresenceKind.Mismatch))
             {
-                Devices = HandheldStates.Handhelds(await ReadDevicesAsync(cancel.Token));
+                var again = HandheldStates.Handhelds(await ReadDevicesAsync(cancel.Token));
+                if (Stale()) return;
+                Devices = again;
                 found = await finder.FindAsync(Devices, typed, cancel.Token);
             }
-            if (cancel.IsCancellationRequested || !SignedIn) return;
+            if (Stale()) return;
             Found = found;
             everFound = true;
             foreach (var id in connections.Keys.Where(id => Find(id) is null).ToList()) Close(id);
@@ -171,13 +189,16 @@ sealed class LanHandhelds : IDisposable
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
         {
         }
-        catch (PublishException e)
+        catch (PublishException e) when (!Stale())
         {
             if (!launcher.Publishing.TokenRefused(e)) Error = S.PublishError(e, host: launcher.Site.Host);
         }
-        catch (Exception e) when (e is HttpRequestException or IOException)
+        catch (Exception e) when (e is HttpRequestException or IOException && !Stale())
         {
             Error = S.Error(e);
+        }
+        catch (Exception e) when (e is PublishException or HttpRequestException or IOException)
+        {
         }
         finally
         {
@@ -201,14 +222,21 @@ sealed class LanHandhelds : IDisposable
     /// <see cref="HandheldIdentityException"/> once the account's list, read again, still names that key.
     /// </summary>
     public Task<HandheldClient> ConnectAsync(AccountDevice device, IProgress<ConnectStep>? progress = null, CancellationToken cancellationToken = default) =>
-        ConnectAsync(device, progress, again: false, cancellationToken);
+        ConnectAsync(device, progress, generation, again: false, cancellationToken);
 
-    async Task<HandheldClient> ConnectAsync(AccountDevice device, IProgress<ConnectStep>? progress, bool again, CancellationToken cancellationToken)
+    /// <param name="account">The <see cref="generation"/> it was asked in: a session got for another sign-in is dropped.</param>
+    async Task<HandheldClient> ConnectAsync(AccountDevice device, IProgress<ConnectStep>? progress, long account, bool again, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(device);
+        void StillSameAccount()
+        {
+            if (account != generation || !SignedIn) throw new HandheldException(0, "signed_out", S.HandheldGone);
+        }
+        StillSameAccount();
         if (connections.TryGetValue(device.Id, out var open)) return open;
         progress?.Report(ConnectStep.Finding);
         if (AddressOf(device) is null) await RefreshAsync(force: true);
+        StillSameAccount();
         device = Find(device.Id) ?? device;
         if (device.ValidLan is not { Access: true } lan) throw new HandheldException(0, "unavailable", S.HandheldUnavailable);
         if (Found.Presence.GetValueOrDefault(device.Id) is { Kind: PresenceKind.Mismatch, Presented: { } presented })
@@ -221,6 +249,7 @@ sealed class LanHandhelds : IDisposable
         progress?.Report(ConnectStep.Confirming);
         async Task<string> Ticket(string nonce, CancellationToken ct)
         {
+            StillSameAccount();
             try
             {
                 var ticket = demo ? "demo-ticket" : await launcher.Publishing.AccountClient().LanTicketAsync(id, nonce, name, ct);
@@ -245,12 +274,20 @@ sealed class LanHandhelds : IDisposable
             // Another key answered: the handheld may have signed in again since the list was read.
             client.Dispose();
             await RefreshAsync(force: true);
-            return await ConnectAsync(Find(device.Id) ?? device, progress, again: true, cancellationToken);
+            StillSameAccount();
+            return await ConnectAsync(Find(device.Id) ?? device, progress, account, again: true, cancellationToken);
         }
         catch
         {
             client.Dispose();
             throw;
+        }
+        // Signed out or in as someone else while it was opened: the session is not this account's.
+        if (account != generation || !SignedIn)
+        {
+            await client.SignOutAsync(CancellationToken.None);
+            client.Dispose();
+            StillSameAccount();
         }
         if (connections.TryGetValue(id, out var other))
         {

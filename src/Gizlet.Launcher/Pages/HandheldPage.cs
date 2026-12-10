@@ -45,6 +45,7 @@ sealed class HandheldPage : LauncherPage
     string? logs;
     ListView? entries;
     int loads;
+    int listings;
 
     public HandheldPage(Services.Launcher launcher, string id) : base(launcher)
     {
@@ -499,7 +500,9 @@ sealed class HandheldPage : LauncherPage
     void FillFavorites(MenuFlyout menu)
     {
         menu.Items.Clear();
-        var cached = Launcher.Handhelds.Cache.List();
+        // This profile's favorites only, as on the TF card page: the cache holds every profile's.
+        var favorites = Launcher.Settings.Favorites.ToHashSet(StringComparer.Ordinal);
+        var cached = Launcher.Handhelds.Cache.List().Where(p => favorites.Contains(p.Id)).ToList();
         foreach (var package in cached.OrderBy(p => p.NameIn(S.Language), StringComparer.CurrentCultureIgnoreCase))
         {
             var item = new MenuFlyoutItem { Text = $"{package.NameIn(S.Language)} · {package.Version}" };
@@ -591,25 +594,37 @@ sealed class HandheldPage : LauncherPage
 
     // --- Files ------------------------------------------------------------------------------------
 
+    /// <summary>
+    /// Lists <paramref name="path"/>. What was shown goes at once, with its selection, so nothing acts on it
+    /// while the new folder loads; an answer for a folder asked before another is dropped.
+    /// </summary>
     async Task OpenFolderAsync(string path)
     {
         if (Client is not { } client) return;
+        var listing = ++listings;
         folderPath = path;
+        folder = null;
+        entries = null;
         folderError = null;
         Render();
         try
         {
-            folder = await client.ListAsync(path);
-            folderPath = folder.Path;
+            var listed = await client.ListAsync(path);
+            if (listing != listings) return;
+            folder = listed;
+            folderPath = listed.Path;
         }
         catch (HandheldException e)
         {
-            folder = null;
+            if (listing != listings) return;
             folderError = S.HandheldError(e);
             if (e.Code == HandheldException.Network || e.IsUnauthorized) Lost(e);
         }
         if (tab == "files") Render();
     }
+
+    /// <summary>Whether <paramref name="listed"/> is still the folder shown, with nothing else asked for since.</summary>
+    bool Showing(HandheldFolder listed) => ReferenceEquals(folder, listed);
 
     StackPanel FilesTab()
     {
@@ -647,6 +662,7 @@ sealed class HandheldPage : LauncherPage
         var mkdir = Ui.Button(S.NewFolder, () => _ = NewFolderAsync(), "\uE8F4");
         mkdir.IsEnabled = writable;
         var download = Ui.Button(S.DownloadTo, () => _ = DownloadAsync(), "\uE896");
+        download.IsEnabled = folder is not null;
         var delete = Ui.Button(S.Delete, () => _ = DeleteAsync(), "\uE74D");
         delete.IsEnabled = writable;
         var tools = Ui.Row(8, upload, mkdir, download, delete);
@@ -707,7 +723,7 @@ sealed class HandheldPage : LauncherPage
         var picker = new FileOpenPicker(Window.AppWindow.Id);
         picker.FileTypeFilter.Add("*");
         var files = (await picker.PickMultipleFilesAsync()).Select(f => f.Path).Where(p => p.Length > 0).ToList();
-        if (files.Count == 0) return;
+        if (files.Count == 0 || !Showing(into)) return;
         var done = 0;
         foreach (var file in files)
         {
@@ -749,7 +765,7 @@ sealed class HandheldPage : LauncherPage
     {
         if (Client is not { } client || folder is not { } into) return;
         var name = await Ui.AskAsync(XamlRoot, S.NewFolder, S.FolderName, "", S.Create);
-        if (name is null) return;
+        if (name is null || !Showing(into)) return;
         name = name.Trim();
         if (!HandheldPaths.IsName(name))
         {
@@ -777,7 +793,7 @@ sealed class HandheldPage : LauncherPage
             return;
         }
         var picked = await new FolderPicker(Window.AppWindow.Id).PickSingleFolderAsync();
-        if (picked?.Path is not { Length: > 0 } target) return;
+        if (picked?.Path is not { Length: > 0 } target || !Showing(from)) return;
         var done = 0;
         foreach (var entry in chosen)
         {
@@ -833,7 +849,7 @@ sealed class HandheldPage : LauncherPage
             Say(S.ChooseFilesFirst, InfoBarSeverity.Warning);
             return;
         }
-        if (!await Ui.ConfirmAsync(XamlRoot, S.DeleteTitle(chosen.Count), S.DeleteOnHandheldBody, S.Delete, destructive: true)) return;
+        if (!await Ui.ConfirmAsync(XamlRoot, S.DeleteTitle(chosen.Count), S.DeleteOnHandheldBody, S.Delete, destructive: true) || !Showing(from)) return;
         try
         {
             var deleted = await client.DeleteAsync(chosen.Select(e => HandheldPaths.Join(from.Path, e.Name)).ToList());
