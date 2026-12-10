@@ -731,6 +731,97 @@ static class S
     public static string DeleteCannotUndo => T("This cannot be undone.", "删除后无法恢复。", "この操作は取り消せません。", "刪除後無法恢復。");
     public static string FilesReadOnly => T("Files can be viewed but not changed on this card.", "这张卡上的文件只能查看，不能修改。", "このカードのファイルは表示のみで、変更できません。", "這張卡上的檔案只能查看，不能修改。");
 
+    // Boot logs
+    public static string BootLogsEllipsis => T("Boot Logs…", "启动日志…", "起動ログ…", "啟動日誌…");
+    public static string BootLogsTitle => T("Boot Logs", "启动日志", "起動ログ", "啟動日誌");
+    public static string ShowInExplorer => T("Show in Explorer", "打开文件目录", "フォルダーを開く", "開啟檔案目錄");
+    public static string LocateFile => T("Locate", "定位", "場所を表示", "定位");
+    public static string CopySummary => T("Copy Summary", "复制摘要", "要約をコピー", "複製摘要");
+    public static string CopiedToClipboard => T("Copied to clipboard", "已复制到剪贴板", "クリップボードにコピーしました", "已複製到剪貼簿");
+    public static string ExportBundleEllipsis => T("Export Bundle (.zip)…", "导出日志包 (.zip)…", "ログを書き出す (.zip)…", "匯出日誌包 (.zip)…");
+    public static string ExportBundleDone(string fileName) => T($"Exported {fileName}.", $"已导出 {fileName}。", $"{fileName} を書き出しました。", $"已匯出 {fileName}。");
+    public static string ExportBundleFailed(string why) => T($"Could not export the log bundle: {why}", $"导出日志包失败：{why}", $"ログを書き出せませんでした：{why}", $"無法匯出日誌包：{why}");
+    public static string ZipArchiveFilter => T("ZIP archive", "ZIP 压缩包", "ZIP アーカイブ", "ZIP 壓縮檔");
+    public static string BootLogsFilesHeader => T("Log and hardware files on card", "卡上的日志与硬件文件", "カード上のログとハードウェアファイル", "卡上的日誌與硬體檔案");
+    public static string BootLogsNoFiles => T("No boot logs found on this card yet. You can still open the volume folder to inspect it.",
+        "未找到日志文件（仍可点击右上角打开卷根目录检查）。",
+        "起動ログはまだ見つかりません（右上のボタンからフォルダーを開いて直接確認できます）。",
+        "未找到日誌檔案（仍可點擊右上角開啟磁碟區根目錄檢查）。");
+    public static string BootLogsSummaryHeader => T("Summary preview (redacted, ready to paste)", "日志摘要预览（已脱敏，可直接复制发送）", "要約プレビュー（個人情報除去済み・そのまま貼り付け可能）", "日誌摘要預覽（已去敏，可直接複製傳送）");
+    public static string BootLogsCharCount(int count, int max) => T(
+        string.Create(CultureInfo.CurrentCulture, $"{count} / {max} chars"),
+        string.Create(CultureInfo.CurrentCulture, $"{count} / {max} 字符"),
+        string.Create(CultureInfo.CurrentCulture, $"{count} / {max} 文字"),
+        string.Create(CultureInfo.CurrentCulture, $"{count} / {max} 字元"));
+    public static string BootLogsDiagnosticOptions => T("Diagnostic boot options (writes to GIZLETBOOT, no admin needed)",
+        "诊断启动选项（直接写 GIZLETBOOT，无需管理员密码）",
+        "診断起動オプション（GIZLETBOOT に直接書き込み・管理者権限不要）",
+        "診斷開機選項（直接寫入 GIZLETBOOT，無需管理員密碼）");
+    public static string BootLogsDiagSafe => T("Enable safe diagnostic boot (diag-safe: disable cpufreq + lock TF1 to 3.3V)",
+        "启用安全诊断启动（diag-safe：禁调频 + 锁 TF1 3.3V）",
+        "セーフ診断起動を有効にする（diag-safe：cpufreq 無効化 + TF1 3.3V 固定）",
+        "啟用安全診斷開機（diag-safe：停用調頻 + 鎖定 TF1 3.3V）");
+    public static string BootLogsForceBoard => T("Temporary board override", "临时强制板型", "一時的なボード指定", "臨時強制板型");
+    public static string BootLogsForceAuto => T("Auto detect (default)", "自动探测（默认）", "自動検出（既定）", "自動偵測（預設）");
+    public static string BootLogsForceOptionLabel(string flag) => flag switch
+    {
+        "force-g80c" => T("force-g80c (G80C / Type 2)", "force-g80c（G80C / Type 2）", "force-g80c（G80C / Type 2）", "force-g80c（G80C / Type 2）"),
+        "force-r36s-v20" => T("force-r36s-v20 (R36S V20 / Type 1)", "force-r36s-v20（V20 / Type 1）", "force-r36s-v20（V20 / Type 1）", "force-r36s-v20（V20 / Type 1）"),
+        "force-r36s" => T("force-r36s (R36S / V30)", "force-r36s（原版 R36S / V30）", "force-r36s（R36S / V30）", "force-r36s（原版 R36S / V30）"),
+        "force-r36max-1024" => T("force-r36max-1024 (R36MAX2)", "force-r36max-1024（R36MAX2）", "force-r36max-1024（R36MAX2）", "force-r36max-1024（R36MAX2）"),
+        _ => flag,
+    };
+    public static string BootLogsClearOldLogs => T("Clear old logs", "清空旧日志", "古いログを消去", "清空舊日誌");
+    public static string BootLogsCleared => T("Cleared old logs from GIZLETBOOT. Put the card in the handheld for 15 seconds, then reopen Boot Logs.",
+        "已清空 GIZLETBOOT 旧日志。请将卡插回掌机通电 15 秒后再插回电脑重新打开「启动日志…」。",
+        "GIZLETBOOT の古いログを消去しました。カードを携帯機に入れて 15 秒ほど電源を入れた後、再度「起動ログ…」を開いてください。",
+        "已清空 GIZLETBOOT 舊日誌。請將卡插回掌機通電 15 秒後再插回電腦重新開啟「啟動日誌…」。");
+    public static string BootLogsMirroredNotice => T("This volume has no drive letter, so read-only copies were placed in a temporary folder for File Explorer.",
+        "该卷未分配盘符，已自动将只读副本镜像到临时文件夹并用资源管理器打开。",
+        "このボリュームにはドライブ文字がないため、一時フォルダーに読み取り専用コピーを作成して開きました。",
+        "該磁碟區未分配磁碟機代號，已自動將唯讀副本鏡像到暫存資料夾並以檔案總管開啟。");
+    public static string BootLogsOpenFailed(string why) => T($"Could not open the file: {why}", $"无法打开文件：{why}", $"ファイルを開けませんでした：{why}", $"無法開啟檔案：{why}");
+    public static string BootLogsWriteFailed(string why) => T($"Could not update GIZLETBOOT: {why}", $"无法更新 GIZLETBOOT：{why}", $"GIZLETBOOT を更新できませんでした：{why}", $"無法更新 GIZLETBOOT：{why}");
+    public static string BootLogsInspectFailed(string why) => T($"Could not read boot logs from this card: {why}", $"无法读取这张卡的启动日志：{why}", $"このカードの起動ログを読み取れませんでした：{why}", $"無法讀取這張卡的啟動日誌：{why}");
+    public static string BootLogStageHint(Core.Card.BootLogStage stage) => stage switch
+    {
+        Core.Card.BootLogStage.NoBootLog => T(
+            "No uboot.log or gizlet.log was found on GIZLETBOOT yet. The card may not have been booted, battery may be below 3.3V, or boot stopped before U-Boot.",
+            "GIZLETBOOT 中尚未发现启动日志：可能未上机通电、电量低于 3.3 V，或卡死在 BootROM / DDR 初始化阶段。",
+            "GIZLETBOOT に起動ログがまだ見つかりません。未起動、バッテリー電圧が 3.3V 未満、または U-Boot より前の段階で停止した可能性があります。",
+            "GIZLETBOOT 中尚未發現啟動日誌：可能未上機通電、電量低於 3.3 V，或卡死在 BootROM / DDR 初始化階段。"),
+        Core.Card.BootLogStage.UBootHalt => T(
+            "U-Boot halted before starting Linux (for example low battery or failed load) and saved hardware diagnostics to uboot.log.",
+            "U-Boot 在进入 Linux 前提前停机（如低电量或加载失败），停机前已写出完整 uboot.log 硬件指纹。",
+            "U-Boot が Linux 起動前に停止しました（バッテリー低下や読み込み失敗など）。停止前にハードウェア診断を uboot.log に記録しています。",
+            "U-Boot 在進入 Linux 前提前停機（如低電量或載入失敗），停機前已寫出完整 uboot.log 硬體指紋。"),
+        Core.Card.BootLogStage.UBootOnly => T(
+            "U-Boot wrote hardware diagnostics to uboot.log, but gizlet.log is missing (Linux stopped early). Share the folder or summary, or enable diag-safe and boot once more.",
+            "U-Boot 已写入完整硬件指纹，但尚未生成 gizlet.log（停在 Linux 早期）。可直接打开目录发文件、复制摘要，或开启 diag-safe 复测。",
+            "U-Boot は uboot.log を書き込みましたが、gizlet.log がありません（Linux 起動初期で停止）。フォルダーや要約を共有するか、diag-safe を有効にして再起動してください。",
+            "U-Boot 已寫入完整硬體指紋，但尚未產生 gizlet.log（停在 Linux 早期）。可直接開啟目錄傳檔案、複製摘要，或開啟 diag-safe 複測。"),
+        Core.Card.BootLogStage.LinuxBooted => T(
+            "Complete U-Boot and Linux boot logs were found. Open files locally, show the folder in Explorer, copy the redacted summary, or export a .zip bundle.",
+            "已读到完整 U-Boot 与 Linux 启动日志。可本地打开查看、打开目录拖文件、一键复制摘要或导出日志包。",
+            "U-Boot と Linux の起動ログが揃っています。ファイルを直接開く、フォルダーを表示、要約をコピー、または .zip で書き出せます。",
+            "已讀到完整 U-Boot 與 Linux 啟動日誌。可本機開啟檢視、開啟目錄拖曳檔案、一鍵複製摘要或匯出日誌包。"),
+        _ => T(
+            "Stock system card (strictly read-only — nothing is written to the card). Open the folder to inspect DTBs or copy the parsed summary below.",
+            "原厂系统卡（绝对只读，不写入任何字节）。可直接打开目录查看原厂 DTB，或直接复制下方解析摘要。",
+            "純正システムカード（完全読み取り専用・カードへは一切書き込みません）。フォルダーを開いて DTB を確認するか、下の解析要約をコピーしてください。",
+            "原廠系統卡（絕對唯讀，不寫入任何位元組）。可直接開啟目錄檢視原廠 DTB，或直接複製下方解析摘要。"),
+    };
+    public static string BootLogFileKindLabel(Core.Card.BootLogFileKind kind) => kind switch
+    {
+        Core.Card.BootLogFileKind.UBootLog => T("U-Boot hardware fingerprint", "U-Boot 硬件指纹", "U-Boot ハードウェア情報", "U-Boot 硬體指紋"),
+        Core.Card.BootLogFileKind.LinuxLog => T("Linux boot log", "Linux 启动日志", "Linux 起動ログ", "Linux 啟動日誌"),
+        Core.Card.BootLogFileKind.LinuxLateLog => T("15s post-boot log", "开机 15s 外设/服务日志", "起動 15 秒後のデバイス・サービスログ", "開機 15s 周邊／服務日誌"),
+        Core.Card.BootLogFileKind.EmmcDtb => T("Onboard eMMC stock DTB", "板载 eMMC 原厂 DTB", "内蔵 eMMC 純正 DTB", "板載 eMMC 原廠 DTB"),
+        Core.Card.BootLogFileKind.EmmcBootConfig => T("Onboard eMMC boot config", "板载 eMMC 引导配置", "内蔵 eMMC 起動設定", "板載 eMMC 開機設定"),
+        Core.Card.BootLogFileKind.StockDtb => T("Stock device tree (read-only)", "原厂设备树（只读）", "純正デバイスツリー（読み取り専用）", "原廠裝置樹（唯讀）"),
+        _ => T("Stock boot config (read-only)", "原厂引导配置（只读）", "純正起動設定（読み取り専用）", "原廠開機設定（唯讀）"),
+    };
+
     // Publish: the publish console for hosted gizlets (gizlet.io/<owner>/<slug>), and the gizlet.io account.
     public static string Publish => T("Publish", "发布", "公開", "發佈");
     public static string GizletAccount => T("gizlet.io account", "gizlet.io 账号", "gizlet.io アカウント", "gizlet.io 帳號");

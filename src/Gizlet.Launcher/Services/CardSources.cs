@@ -1,4 +1,5 @@
 using System.IO.Pipelines;
+using System.Text;
 using Gizlet.Core;
 using Gizlet.Core.Card;
 using Gizlet.Core.Flash;
@@ -51,6 +52,18 @@ interface ICardSource
 
     /// <summary>Opens a Gizlet OS card for its data partition; <paramref name="asking"/> runs just before Windows asks for permission.</summary>
     Task<OpenCard> OpenAsync(CardDisk disk, Action asking, CancellationToken cancellationToken);
+
+    /// <summary>Inspects the card's mounted FAT/exFAT boot partition(s) for boot logs and DTBs without elevation.</summary>
+    Task<BootLogReport> InspectBootLogsAsync(CardDisk disk, string clientApp);
+
+    /// <summary>Toggles <c>diag-safe</c> on <c>GIZLETBOOT</c>; refuses non-Gizlet cards.</summary>
+    Task SetDiagSafeAsync(CardDisk disk, bool enabled);
+
+    /// <summary>Sets or clears <c>force-*</c> on <c>GIZLETBOOT</c>; refuses non-Gizlet cards.</summary>
+    Task SetForceFlagAsync(CardDisk disk, string? flagName);
+
+    /// <summary>Clears old logs on <c>GIZLETBOOT</c>; refuses non-Gizlet cards.</summary>
+    Task ClearOldLogsAsync(CardDisk disk);
 }
 
 /// <summary>The card readers of this PC, opened through the elevated helper.</summary>
@@ -77,6 +90,26 @@ sealed class ReaderCards : ICardSource
 
     public Task<OpenCard> OpenAsync(CardDisk disk, Action asking, CancellationToken cancellationToken) =>
         FlashSession.OpenCardAsync(disk, asking, cancellationToken);
+
+    public Task<BootLogReport> InspectBootLogsAsync(CardDisk disk, string clientApp) =>
+        Task.Run(() => CardBootLogs.Inspect(disk.Disk, clientApp));
+
+    static readonly string[] ProtectedPaths = [AppContext.BaseDirectory, DataLayout.Default.Root];
+
+    public Task SetDiagSafeAsync(CardDisk disk, bool enabled) =>
+        Task.Run(() => BootVolumeWriter.SetDiagSafe(disk.Disk, enabled, ProtectedPaths));
+
+    public Task SetForceFlagAsync(CardDisk disk, string? flagName) =>
+        Task.Run(() => BootVolumeWriter.SetForceFlag(disk.Disk, flagName, ProtectedPaths));
+
+    public Task ClearOldLogsAsync(CardDisk disk)
+    {
+        return Task.Run(() =>
+        {
+            BootVolumeWriter.ClearOldLogs(disk.Disk, ProtectedPaths);
+            lock (boots) boots.Clear();
+        });
+    }
 }
 
 /// <summary>
@@ -98,7 +131,21 @@ sealed class DemoCards : ICardSource
     public static DemoCards Shared => shared.Value;
 
     readonly Dictionary<int, MemoryCard> cards = [];
+    readonly Dictionary<int, DemoBootState> bootStates = [];
     readonly IReadOnlyList<CardDisk> disks;
+
+    sealed class DemoBootState
+    {
+        public bool IsGizlet { get; init; }
+        public string? UBootLog { get; set; }
+        public string? LinuxLog { get; set; }
+        public string? LateLog { get; set; }
+        public string? EmmcBootTxt { get; set; }
+        public string? StockBootIni { get; set; }
+        public FdtSummary? DtbSummary { get; init; }
+        public bool DiagSafe { get; set; }
+        public string? ForceFlag { get; set; }
+    }
 
     public DemoCards()
     {
@@ -130,6 +177,279 @@ sealed class DemoCards : ICardSource
     }, boot);
 
     public Task<IReadOnlyList<CardDisk>> ListAsync() => Task.FromResult(disks);
+
+    public Task<BootLogReport> InspectBootLogsAsync(CardDisk disk, string clientApp)
+    {
+        var state = BootStateFor(disk.Disk.Number);
+        return Task.FromResult(BuildDemoReport(disk, state, clientApp));
+    }
+
+    public Task SetDiagSafeAsync(CardDisk disk, bool enabled)
+    {
+        var state = BootStateFor(disk.Disk.Number);
+        if (!state.IsGizlet) throw new InvalidOperationException("Stock cards are strictly read-only.");
+        state.DiagSafe = enabled;
+        return Task.CompletedTask;
+    }
+
+    public Task SetForceFlagAsync(CardDisk disk, string? flagName)
+    {
+        var state = BootStateFor(disk.Disk.Number);
+        if (!state.IsGizlet) throw new InvalidOperationException("Stock cards are strictly read-only.");
+        state.ForceFlag = string.IsNullOrEmpty(flagName) ? null : flagName;
+        return Task.CompletedTask;
+    }
+
+    public Task ClearOldLogsAsync(CardDisk disk)
+    {
+        var state = BootStateFor(disk.Disk.Number);
+        if (!state.IsGizlet) throw new InvalidOperationException("Stock cards are strictly read-only.");
+        state.UBootLog = null;
+        state.LinuxLog = null;
+        state.LateLog = null;
+        return Task.CompletedTask;
+    }
+
+    DemoBootState BootStateFor(int number)
+    {
+        if (bootStates.TryGetValue(number, out var existing)) return existing;
+        var created = number switch
+        {
+            4 => new DemoBootState
+            {
+                IsGizlet = true,
+                UBootLog = """
+                    # GIZLET UBOOT LOG v2
+                    gizlet_stage=booti
+                    hwrev=rg351v
+                    gizlet_emmc=no
+                    gizlet_lcd_rst=d3
+                    gizlet_selection=g80c
+                    gizlet_dtb=g80c.dtb
+
+                    [soc]
+                    soc=px30 ddr_grf_con1=0x00000000
+                    ram_mb=1024 ddr_os2=0x30200106 ddr_os3=0x00000000
+
+                    [pmic]
+                    pmic_id=8170 on_src=0x40 off_src=0x00 vbat_mv=4018 dc_det=0
+                    i2c0_addrs=0x20
+
+                    [adc]
+                    adc0=509 adc1=498 adc2=1020
+
+                    [emmc]
+                    present=no rc=init:-95 mb=0
+
+                    [gpio]
+                    rst=FLFF pwr=FLFF amux=LFLL audio=FF misc=FFLF
+                    gpio3_map=FFFLFFLF FFFFFFFF FFFFFFFF FFFLFFFF
+                    """,
+                LinuxLog = """
+                    == Gizlet OS diag summary
+                    os_version=Gizlet OS v0.5.12
+                    machine_model=Game Console G80C
+                    dsi_probe=display ID fe 52 02 (04=3 da..dc=0), using default profile
+                    drm=DSI-1:connected(enabled)
+                    backlight=200/255
+                    audio=card0:G80C(rk817)
+                    usb=none
+                    failed_units=none
+                    == dmesg
+                    [    1.842] panel-generic-dsi ff450000.dsi.0: display ID fe 52 02 (04=3 da..dc=0), using default profile
+                    [    2.118] rockchip-drm display-subsystem: bound ff450000.dsi
+                    [    4.305] input: r36s_Gamepad as /devices/platform/joypad/input/input1
+                    """,
+                LateLog = "== Gizlet OS state 15 s after boot\n== sound cards\n 0 [G80C           ]: simple-card - G80C\n== usb devices\n",
+            },
+            5 => new DemoBootState
+            {
+                IsGizlet = true,
+                UBootLog = """
+                    # GIZLET UBOOT LOG v2
+                    gizlet_stage=booti
+                    hwrev=rg351v
+                    gizlet_emmc=yes
+                    gizlet_lcd_rst=d3
+                    gizlet_selection=r36max-1024
+                    gizlet_dtb=r36max-1024.dtb
+
+                    [soc]
+                    soc=px30 ddr_grf_con1=0x00000000
+                    ram_mb=1024 ddr_os2=0x30200106 ddr_os3=0x00000000
+
+                    [pmic]
+                    pmic_id=8170 on_src=0x40 off_src=0x08 vbat_mv=3942 dc_det=0
+                    i2c0_addrs=0x20
+
+                    [adc]
+                    adc0=510 adc1=502 adc2=1020
+
+                    [emmc]
+                    present=yes rc=0 mb=7456 cid=15:AJTD4R:07
+                    parts=p1:fat:128M,p2:ext4:3200M,p3:fat:4100M
+                    dtbs_found=1 saved=emmc-0.dtb
+
+                    [gpio]
+                    rst=FLFF pwr=FLF- amux=LFLL audio=FF misc=FFLF
+                    gpio0_safe=A2:F B5:F B7:F C1:F
+                    gpio2_map=FFFFFFFF FFFLF-LF FFFFFLFF
+                    gpio3_map=FFFLFFLF FFFFFFFL FFFFFFFF FFFLFFFF
+
+                    [emmc_dtb]
+                    src=p1:/rk3326-r36s-linux.dtb size=91479 crc32=a41c920b
+                    model=R36S V12 Clone 8GB eMCP Panel 5
+                    """,
+                EmmcBootTxt = "load mmc 0:1 ${fdt_addr_r} rk3326-r36s-linux.dtb\n",
+                DtbSummary = new FdtSummary
+                {
+                    FileName = "emmc-0.dtb",
+                    Size = 91479,
+                    Sha256 = "a41c920b1234567890abcdef1234567890abcdef1234567890abcdef12345678",
+                    Model = "R36S V12 Clone 8GB eMCP Panel 5",
+                    PanelResetGpio = new FdtGpio(3, 27, true, 1),
+                    PanelPowerSupply = new FdtRegulatorRef("power-supply", "vcc18-lcd0", "vcc18_lcd0", new FdtGpio(3, 3, false, 1), 1800, 1800),
+                    PanelInitSequence = new FdtPanelSequence(370, 24, "b9f11283", "34cf191188f50000000000000000000000000000000000000000000000000000"),
+                    DisplayTiming = new FdtDisplayTiming(640, 480, 30000, 150, 40, 135, 20, 6, 12),
+                    PmicCompatible = "rockchip,rk817",
+                    LdoReg8 = new FdtVoltageRange(3300, 3300),
+                    JoypadAmuxEnGpio = new FdtGpio(2, 11, true, 2),
+                    JoypadChannelMapping = [2, 3, 1, 0],
+                    HasExternalAmplifier = false,
+                },
+            },
+            6 => new DemoBootState
+            {
+                IsGizlet = true,
+                UBootLog = """
+                    # GIZLET UBOOT LOG v2
+                    gizlet_stage=low-battery
+                    hwrev=rg351v
+                    gizlet_emmc=no
+                    gizlet_lcd_rst=b7
+
+                    [soc]
+                    soc=px30s ddr_grf_con1=0x0000c000
+                    ram_mb=512 ddr_os2=0x30100105 ddr_os3=0x00000000
+
+                    [pmic]
+                    pmic_id=8090 on_src=0x40 off_src=0x04 vbat_mv=3412 dc_det=0
+                    i2c0_addrs=0x20
+
+                    [adc]
+                    adc0=507 adc1=504 adc2=1018
+
+                    [emmc]
+                    present=no rc=init:-95 mb=0
+
+                    [gpio]
+                    rst=LFFF pwr=LFFF amux=FLLL audio=FF misc=FFLF
+                    """,
+            },
+            7 => new DemoBootState
+            {
+                IsGizlet = false,
+                StockBootIni = "odroidgoa-uboot-config\nload mmc 1:1 ${fdt_addr_r} rk3326-r36s-linux.dtb\n",
+                DtbSummary = new FdtSummary
+                {
+                    FileName = "rk3326-r36s-linux.dtb",
+                    Size = 91479,
+                    Sha256 = "5fbba0469fc81234567890abcdef1234567890abcdef1234567890abcdef1234",
+                    Model = "G80CA-MB V1.3-20251212 Panel 8",
+                    PanelResetGpio = new FdtGpio(3, 27, true, 1),
+                    PanelPowerSupply = new FdtRegulatorRef("power-supply", "vcc18-lcd0", "vcc18_lcd0", new FdtGpio(3, 3, false, 1), 1800, 1800),
+                    PanelInitSequence = new FdtPanelSequence(370, 24, "b9f11283", "34cf191188f50000000000000000000000000000000000000000000000000000"),
+                    DisplayTiming = new FdtDisplayTiming(640, 480, 30000, 150, 40, 135, 20, 6, 12),
+                    PmicCompatible = "rockchip,rk817",
+                    LdoReg8 = new FdtVoltageRange(3300, 3300),
+                    JoypadAmuxEnGpio = new FdtGpio(2, 11, true, 2),
+                    JoypadChannelMapping = [2, 3, 1, 0],
+                    HasExternalAmplifier = false,
+                },
+            },
+            _ => new DemoBootState { IsGizlet = true },
+        };
+        bootStates[number] = created;
+        return created;
+    }
+
+    static BootLogReport BuildDemoReport(CardDisk disk, DemoBootState state, string clientApp)
+    {
+        var vol = disk.Disk.Volumes.Count > 0 ? BootLogVolume.From(disk.Disk.Volumes[0]) : new BootLogVolume("", null, state.IsGizlet ? CardBootLogs.GizletBootLabel : "BOOT");
+        var files = new List<BootLogFile>();
+        var virtualFiles = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+
+        void AddText(string name, string? text, BootLogFileKind kind, bool needsRedaction)
+        {
+            if (text is null) return;
+            var bytes = Encoding.UTF8.GetBytes(text);
+            virtualFiles[name] = bytes;
+            files.Add(new BootLogFile(name, "", vol.RootPath, null, bytes.Length, kind, Openable: true, NeedsRedaction: needsRedaction));
+        }
+
+        if (state.IsGizlet)
+        {
+            AddText("uboot.log", state.UBootLog, BootLogFileKind.UBootLog, needsRedaction: true);
+            if (state.DtbSummary is { } emmcDtb)
+            {
+                var stub = Encoding.ASCII.GetBytes("DEMO-DTB");
+                virtualFiles[emmcDtb.FileName] = stub;
+                files.Add(new BootLogFile(emmcDtb.FileName, "", vol.RootPath, null, emmcDtb.Size, BootLogFileKind.EmmcDtb, Openable: false, NeedsRedaction: false));
+            }
+            AddText("emmc-boot.txt", state.EmmcBootTxt, BootLogFileKind.EmmcBootConfig, needsRedaction: false);
+            AddText("gizlet.log", state.LinuxLog, BootLogFileKind.LinuxLog, needsRedaction: true);
+            AddText("gizlet-late.log", state.LateLog, BootLogFileKind.LinuxLateLog, needsRedaction: true);
+        }
+        else
+        {
+            if (state.DtbSummary is { } stockDtb)
+            {
+                var stub = Encoding.ASCII.GetBytes("DEMO-DTB");
+                virtualFiles[stockDtb.FileName] = stub;
+                files.Add(new BootLogFile(stockDtb.FileName, "", vol.RootPath, null, stockDtb.Size, BootLogFileKind.StockDtb, Openable: false, NeedsRedaction: false));
+            }
+            AddText("boot.ini", state.StockBootIni, BootLogFileKind.StockBootConfig, needsRedaction: false);
+        }
+
+        var uboot = state.UBootLog is not null ? CardBootLogs.ParseUBootLog(state.UBootLog) : null;
+        var linux = state.LinuxLog is not null ? CardBootLogs.ParseLinuxLog(state.LinuxLog, state.LateLog) : null;
+        var stage = CardBootLogs.ClassifyStage(state.IsGizlet, state.UBootLog is not null, uboot, state.LinuxLog is not null);
+        var flags = new List<string>();
+        if (state.IsGizlet && state.DiagSafe) flags.Add(CardBootLogs.DiagSafeFileName);
+        if (state.IsGizlet && state.ForceFlag is not null) flags.Add(state.ForceFlag);
+        var overrides = new BootLogOverrides(state.IsGizlet && state.DiagSafe, state.IsGizlet ? state.ForceFlag : null, flags);
+        IReadOnlyList<FdtSummary> dtbs = state.DtbSummary is not null ? [state.DtbSummary] : [];
+        var stockCfg = !state.IsGizlet && state.StockBootIni is not null ? "boot.ini -> dtb=rk3326-r36s-linux.dtb" : null;
+
+        var summary = CardBootLogs.FormatSummary(
+            clientApp: clientApp,
+            isGizletCard: state.IsGizlet,
+            stage: stage,
+            overrides: overrides,
+            uboot: uboot,
+            linux: linux,
+            hasLateLog: state.LateLog is not null,
+            dtbs: dtbs,
+            stockBootConfigSummary: stockCfg);
+
+        return new BootLogReport
+        {
+            IsGizletCard = state.IsGizlet,
+            Stage = stage,
+            BootVolume = vol,
+            Volumes = [vol],
+            Files = files,
+            UBoot = uboot,
+            Linux = linux,
+            HasLateLog = state.LateLog is not null,
+            Dtbs = dtbs,
+            StockBootConfigSummary = stockCfg,
+            Overrides = overrides,
+            Summary = summary,
+            IsDemo = true,
+            VirtualFiles = virtualFiles,
+        };
+    }
 
     public Task<OpenCard> OpenAsync(CardDisk disk, Action asking, CancellationToken cancellationToken)
     {
