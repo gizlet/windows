@@ -9,6 +9,8 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.Windows.Storage.Pickers;
 using Windows.ApplicationModel.DataTransfer;
 
+using static Gizlet.Launcher.Pages.Looks;
+
 namespace Gizlet.Launcher.Pages;
 
 /// <summary>
@@ -675,9 +677,75 @@ sealed class PublishPage : LauncherPage
                 actions.Children.Add(install);
             }
         }
+        // The newest dev build and the stable release are what the Store gives a handheld on their channels.
+        ReleaseChannel? handheldChannel = build.IsStable ? build.Role == "stable" ? ReleaseChannel.Stable : null
+            : latest is not null && build.Build == latest.Build ? ReleaseChannel.Dev : null;
+        if (!failed && build.Status == HostedBuild.Ready && handheldChannel is { } channel && build.Platforms.Contains(HostedPlatforms.GizletOs) && Launcher.Lan.SignedIn)
+        {
+            actions.Children.Add(HandheldMenu(key, build, channel));
+        }
         foreach (var action in actions.Children.OfType<FrameworkElement>()) action.HorizontalAlignment = HorizontalAlignment.Stretch;
         if (actions.Children.Count > 0) Place(grid, actions, 2);
         return grid;
+    }
+
+    /// <summary>
+    /// Install on handheld: the account's handhelds, those on this network to choose, the others saying
+    /// why not, and Manage handhelds. The list is read when the menu opens.
+    /// </summary>
+    DropDownButton HandheldMenu(RepoKey key, HostedBuild build, ReleaseChannel channel)
+    {
+        var menu = new MenuFlyout();
+        menu.Opening += (_, _) =>
+        {
+            menu.Items.Clear();
+            var lan = Launcher.Lan;
+            foreach (var device in lan.Devices ?? [])
+            {
+                var state = lan.StateOf(device);
+                var item = new MenuFlyoutItem
+                {
+                    Text = $"{device.Shown} · {S.HandheldState(state)}",
+                    IsEnabled = state == Core.Lan.HandheldState.OnNetwork,
+                    Icon = new FontIcon { Glyph = "\uE7FC" },
+                };
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(item, $"InstallOnHandheld:{build.Build}:{device.Id}");
+                item.Click += (_, _) => _ = InstallOnHandheldAsync(device, key, build, channel);
+                menu.Items.Add(item);
+            }
+            if (menu.Items.Count == 0) menu.Items.Add(new MenuFlyoutItem { Text = lan.Searching ? S.Searching : S.NoHandheldsShort, IsEnabled = false });
+            menu.Items.Add(new MenuFlyoutSeparator());
+            var manage = new MenuFlyoutItem { Text = S.ManageHandhelds };
+            manage.Click += (_, _) => Window.Navigate("handhelds");
+            menu.Items.Add(manage);
+        };
+        var button = new DropDownButton { Content = Ui.Row(8, Ui.Glyph("\uE7FC", 14), new TextBlock { Text = S.InstallOnHandheld }), Flyout = menu };
+        Ui.AutomationName(button, S.InstallOnHandheld);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(button, $"InstallOnHandheld:{build.Build}");
+        return button;
+    }
+
+    async Task InstallOnHandheldAsync(Core.Lan.AccountDevice device, RepoKey key, HostedBuild build, ReleaseChannel channel)
+    {
+        var lan = Launcher.Lan;
+        Say(S.InstallingOnHandheld(build.Tag, device.Shown, 0), InfoBarSeverity.Informational);
+        try
+        {
+            var client = await lan.ConnectAsync(device);
+            // The row's own release, or nothing: the channel may have moved on since the page was read.
+            var installed = await lan.InstallFromStoreAsync(client, key.ToString(), channel,
+                new Progress<double>(p => Say(S.InstallingOnHandheld(build.Tag, device.Shown, p), InfoBarSeverity.Informational)), build.Tag);
+            Say(S.InstalledOnNamedHandheld(installed.Name, installed.Version, device.Shown));
+        }
+        catch (ReleaseMovedException moved)
+        {
+            Say(S.NotCurrentRelease(moved.Tag), InfoBarSeverity.Warning);
+            _ = publishing.RefreshAsync();
+        }
+        catch (Exception e) when (e is Core.Lan.HandheldException or Core.GizletException or HttpRequestException or IOException or PublishException)
+        {
+            Say(e is Core.Lan.HandheldException h ? S.HandheldError(h) : e is PublishException p ? S.PublishError(p, host: publishing.Host) : S.Error(e), InfoBarSeverity.Error);
+        }
     }
 
     /// <summary>The icon of a build's row: a hammer for dev builds, a seal for the current stable, a clock for the one before.</summary>
@@ -1134,85 +1202,6 @@ sealed class PublishPage : LauncherPage
 
     // --- Look ------------------------------------------------------------------------------------
 
-    /// <summary>How something stands, and so its colors: dev builds caution, the stable release success.</summary>
-    enum Tone
-    {
-        Neutral,
-        Accent,
-        Success,
-        Caution,
-        Critical,
-    }
-
-    /// <summary>A tone's fill and its foreground, as theme brushes.</summary>
-    static (string Fill, string Text) Brushes(Tone tone) => tone switch
-    {
-        Tone.Accent => ("AccentFillColorDefaultBrush", "AccentTextFillColorPrimaryBrush"),
-        Tone.Success => ("SystemFillColorSuccessBackgroundBrush", "SystemFillColorSuccessBrush"),
-        Tone.Caution => ("SystemFillColorCautionBackgroundBrush", "SystemFillColorCautionBrush"),
-        Tone.Critical => ("SystemFillColorCriticalBackgroundBrush", "SystemFillColorCriticalBrush"),
-        _ => ("SubtleFillColorSecondaryBrush", "TextFillColorSecondaryBrush"),
-    };
-
-    static FontFamily Mono() => new("Cascadia Mono, Consolas");
-
-    /// <summary>A glyph on a rounded square tinted with its tone.</summary>
-    static Grid Tile(string glyph, Tone tone, double size)
-    {
-        var icon = Ui.Themed<FontIcon>("FontIcon", $"Foreground=\"{{ThemeResource {Brushes(tone).Text}}}\"");
-        icon.Glyph = glyph;
-        icon.FontSize = Math.Round(size * 0.44);
-        return Tile(icon, tone, size);
-    }
-
-    static Grid Tile(UIElement content, Tone tone, double size)
-    {
-        // The accent's fill is the solid accent color; a light wash of it is the tile.
-        var plate = Ui.Themed<Border>("Border", $"Background=\"{{ThemeResource {Brushes(tone).Fill}}}\"");
-        plate.CornerRadius = new CornerRadius(size / 4);
-        if (tone == Tone.Accent) plate.Opacity = 0.14;
-        var tile = new Grid { Width = size, Height = size, VerticalAlignment = VerticalAlignment.Top };
-        tile.Children.Add(plate);
-        tile.Children.Add(content);
-        return tile;
-    }
-
-    /// <summary>A rounded label in its tone's colors.</summary>
-    static Border Pill(string text, Tone tone)
-    {
-        var (fill, foreground) = tone == Tone.Accent ? ("SubtleFillColorSecondaryBrush", "AccentTextFillColorPrimaryBrush") : Brushes(tone);
-        var label = Ui.Themed<TextBlock>("TextBlock", $"Foreground=\"{{ThemeResource {foreground}}}\"");
-        label.Text = text;
-        label.FontSize = 12;
-        label.FontWeight = FontWeights.SemiBold;
-        var pill = Ui.Themed<Border>("Border", $"Background=\"{{ThemeResource {fill}}}\"");
-        pill.Child = label;
-        pill.Padding = new Thickness(8, 1, 8, 2);
-        pill.CornerRadius = new CornerRadius(10);
-        pill.VerticalAlignment = VerticalAlignment.Center;
-        return pill;
-    }
-
-    /// <summary>A small colored dot, for whether the Store shows the gizlet.</summary>
-    static Microsoft.UI.Xaml.Shapes.Ellipse Dot(Tone tone)
-    {
-        var brush = tone == Tone.Neutral ? "TextFillColorTertiaryBrush" : Brushes(tone).Text;
-        var dot = Ui.Themed<Microsoft.UI.Xaml.Shapes.Ellipse>("Ellipse", $"Fill=\"{{ThemeResource {brush}}}\"");
-        dot.Width = 8;
-        dot.Height = 8;
-        dot.VerticalAlignment = VerticalAlignment.Center;
-        return dot;
-    }
-
-    /// <summary>A glyph in its tone's color, such as a check for a package found.</summary>
-    static FontIcon ToneGlyph(string glyph, Tone tone)
-    {
-        var icon = Ui.Themed<FontIcon>("FontIcon", $"Foreground=\"{{ThemeResource {Brushes(tone).Text}}}\"");
-        icon.Glyph = glyph;
-        icon.FontSize = 14;
-        return icon;
-    }
-
     static string PlatformGlyph(string platform) => platform switch
     {
         "gizlet-os" => "\uE7FC",
@@ -1235,42 +1224,12 @@ sealed class PublishPage : LauncherPage
         return chip;
     }
 
-    /// <summary>A hairline between rows, starting <paramref name="indent"/> in.</summary>
-    static Border Divider(double indent = 0)
-    {
-        var line = Ui.Themed<Border>("Border", "Background=\"{ThemeResource DividerStrokeColorDefaultBrush}\"");
-        line.Height = 1;
-        line.Margin = new Thickness(indent, 0, 0, 0);
-        return line;
-    }
-
     /// <summary>Rows on a faint panel inside a card.</summary>
     static Border Inset(UIElement child)
     {
         var box = Ui.Themed<Border>("Border", "Background=\"{ThemeResource SubtleFillColorTertiaryBrush}\" BorderBrush=\"{ThemeResource CardStrokeColorDefaultBrush}\"");
         box.Child = child;
         box.BorderThickness = new Thickness(1);
-        box.CornerRadius = new CornerRadius(6);
-        return box;
-    }
-
-    /// <summary>A warning or failure on a tint of its tone, with its glyph.</summary>
-    static Border Notice(string text, Tone tone = Tone.Caution, string glyph = "\uE7BA")
-    {
-        var grid = new Grid { ColumnSpacing = 10 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var icon = ToneGlyph(glyph, tone);
-        icon.VerticalAlignment = VerticalAlignment.Top;
-        icon.Margin = new Thickness(0, 3, 0, 0);
-        grid.Children.Add(icon);
-        var body = Ui.Text(text);
-        body.IsTextSelectionEnabled = true;
-        Grid.SetColumn(body, 1);
-        grid.Children.Add(body);
-        var box = Ui.Themed<Border>("Border", $"Background=\"{{ThemeResource {Brushes(tone).Fill}}}\"");
-        box.Child = grid;
-        box.Padding = new Thickness(12, 8, 12, 9);
         box.CornerRadius = new CornerRadius(6);
         return box;
     }

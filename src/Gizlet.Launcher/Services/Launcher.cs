@@ -55,6 +55,7 @@ sealed class Launcher : IDisposable
         Handhelds = new Handhelds(this);
         Updates = new LauncherUpdates(this);
         Publishing = new Publishing(this);
+        Lan = new LanHandhelds(this);
         Sites.SiteChanged += (_, _) => OnUiThread(OnSiteChanged);
         Sites.StateChanged += (_, _) => OnUiThread(OnSiteStateChanged);
         Profile = Profiles.Current(S.DefaultProfileName);
@@ -105,6 +106,9 @@ sealed class Launcher : IDisposable
 
     /// <summary>The publish console: the gizlet.io sign-in, hosted gizlets and the upload running.</summary>
     public Publishing Publishing { get; }
+
+    /// <summary>The account's handhelds on this PC's networks, opened over Wi-Fi.</summary>
+    public LanHandhelds Lan { get; }
 
     public Profile Profile { get; private set; }
     public ProfileSettings Settings { get; private set; }
@@ -272,6 +276,7 @@ sealed class Launcher : IDisposable
         Updates.Start();
         _ = CheckAppUpdatesAsync();
         _ = Handhelds.RefreshAsync();
+        _ = Lan.StartAsync();
     }
 
     public void SetSiteRegion(string? region) => Sites.SetRegion(region);
@@ -356,6 +361,7 @@ sealed class Launcher : IDisposable
         // An open card: the helper sees the pipe close and gizlet-card marks the filesystem valid again.
         Flash.Card?.Dispose();
         Flash.Card = null;
+        Lan.Dispose();
         Sites.Dispose();
     }
 
