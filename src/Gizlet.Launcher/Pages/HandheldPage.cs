@@ -531,8 +531,8 @@ sealed class HandheldPage : LauncherPage
         }
         catch (HandheldException e)
         {
+            // Says why, or shows the handheld as not answering.
             Lost(e);
-            if (Client is not null) Say(S.HandheldError(e), InfoBarSeverity.Error);
         }
         catch (IOException e)
         {

@@ -64,7 +64,8 @@ sealed class LanHandhelds : IDisposable
             if (launcher.Publishing.SignedIn == signedIn) return;
             signedIn = launcher.Publishing.SignedIn;
             Forget();
-            _ = RefreshAsync();
+            // Whatever was being read is the other sign-in's.
+            _ = RefreshAsync(force: true);
         };
         NetworkChange.NetworkAddressChanged += OnNetworkChanged;
         launcher.SiteChanged += (_, _) => _ = RefreshAsync();
@@ -128,6 +129,9 @@ sealed class LanHandhelds : IDisposable
     {
         if (!SignedIn)
         {
+            finding?.Cancel();
+            finding = null;
+            Searching = false;
             Forget();
             Devices = null;
             Found = FoundHandhelds.None;
@@ -148,7 +152,7 @@ sealed class LanHandhelds : IDisposable
         try
         {
             var devices = await ReadDevicesAsync(cancel.Token);
-            if (cancel.IsCancellationRequested) return;
+            if (cancel.IsCancellationRequested || !SignedIn) return;
             Devices = HandheldStates.Handhelds(devices);
             Error = null;
             Raise();
@@ -159,7 +163,7 @@ sealed class LanHandhelds : IDisposable
                 Devices = HandheldStates.Handhelds(await ReadDevicesAsync(cancel.Token));
                 found = await finder.FindAsync(Devices, typed, cancel.Token);
             }
-            if (cancel.IsCancellationRequested) return;
+            if (cancel.IsCancellationRequested || !SignedIn) return;
             Found = found;
             everFound = true;
             foreach (var id in connections.Keys.Where(id => Find(id) is null).ToList()) Close(id);
