@@ -94,34 +94,21 @@ sealed class ReaderCards : ICardSource
     public Task<BootLogReport> InspectBootLogsAsync(CardDisk disk, string clientApp) =>
         Task.Run(() => CardBootLogs.Inspect(disk.Disk, clientApp));
 
+    static readonly string[] ProtectedPaths = [AppContext.BaseDirectory, DataLayout.Default.Root];
+
     public Task SetDiagSafeAsync(CardDisk disk, bool enabled) =>
-        Task.Run(() => CardBootLogs.SetDiagSafe(VerifiedGizletBootVolume(disk), enabled));
+        Task.Run(() => BootVolumeWriter.SetDiagSafe(disk.Disk, enabled, ProtectedPaths));
 
     public Task SetForceFlagAsync(CardDisk disk, string? flagName) =>
-        Task.Run(() => CardBootLogs.SetForceFlag(VerifiedGizletBootVolume(disk), flagName));
+        Task.Run(() => BootVolumeWriter.SetForceFlag(disk.Disk, flagName, ProtectedPaths));
 
     public Task ClearOldLogsAsync(CardDisk disk)
     {
         return Task.Run(() =>
         {
-            CardBootLogs.ClearOldLogs(VerifiedGizletBootVolume(disk));
+            BootVolumeWriter.ClearOldLogs(disk.Disk, ProtectedPaths);
             lock (boots) boots.Clear();
         });
-    }
-
-    static BootLogVolume VerifiedGizletBootVolume(CardDisk disk)
-    {
-        var expected = disk.Disk.Volumes.FirstOrDefault(v => string.Equals(v.Label, CardBootLogs.GizletBootLabel, StringComparison.OrdinalIgnoreCase))
-            ?? throw new InvalidOperationException("Refused write: target disk has no GIZLETBOOT volume.");
-        var liveDisk = DiskEnumerator.List([AppContext.BaseDirectory, DataLayout.Default.Root])
-            .FirstOrDefault(d => DiskRules.Refusal(d) is null && DiskIdentity.Of(d).SameAs(DiskIdentity.Of(disk.Disk)))
-            ?? throw new InvalidOperationException(S.CardChanged);
-        var liveBoot = liveDisk.Volumes.FirstOrDefault(v =>
-            string.Equals(v.GuidPath, expected.GuidPath, StringComparison.OrdinalIgnoreCase)
-            && v.Serial == expected.Serial
-            && string.Equals(v.Label, CardBootLogs.GizletBootLabel, StringComparison.OrdinalIgnoreCase))
-            ?? throw new InvalidOperationException("Refused write: GIZLETBOOT volume is no longer present on this card.");
-        return BootLogVolume.From(liveBoot);
     }
 }
 

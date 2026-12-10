@@ -151,9 +151,10 @@ public static partial class CardBootLogs
         "force-r36max-1024",
     ];
 
+    public static IReadOnlyList<string> ClearableLogFiles { get; } = ["uboot.log", "gizlet.log", "gizlet-late.log"];
+
     static readonly string[] EmmcDtbNames = ["emmc-0.dtb", "emmc-1.dtb", "emmc-2.dtb", "emmc-3.dtb"];
     static readonly string[] HaltStages = ["low-battery", "load-failed", "booti-returned"];
-    static readonly string[] ClearableLogFiles = ["uboot.log", "gizlet.log", "gizlet-late.log"];
     static readonly string[] SingleValueKeys = ["model=", "bootargs=", "gpio0_safe=", "gpio2_map=", "gpio3_map=", "panel="];
     static readonly string[] StockDtbSubdirs = ["dtb", "boot"];
     static readonly string[] StockBootConfigPaths = ["boot.ini", "extlinux/extlinux.conf", "boot/extlinux/extlinux.conf"];
@@ -287,9 +288,9 @@ public static partial class CardBootLogs
             if (TryFindFile(bootVolume, dtbName, BootLogFileKind.EmmcDtb, openable: false, needsRedaction: false) is { } dtbFile)
             {
                 files.Add(dtbFile);
-                if (FdtInspector.InspectFile(dtbFile.FullPath, dtbFile.Name) is { } summary)
+                if (FdtInspector.InspectFile(dtbFile.FullPath, dtbFile.Name) is { } dtbSummary)
                 {
-                    dtbs.Add(summary);
+                    dtbs.Add(dtbSummary);
                 }
             }
         }
@@ -356,48 +357,67 @@ public static partial class CardBootLogs
             .Take(4)
             .ToList();
 
-        var files = new List<BootLogFile>();
+        var configFiles = new List<BootLogFile>();
         var dtbFiles = new List<BootLogFile>();
+        var seenDtbPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var configuredDtbRefs = new List<(BootLogVolume Volume, string Reference)>();
         string? bootCfgSummary = null;
         string? primaryDtbName = null;
         BootLogVolume? primaryVolume = ordered.Count > 0 ? ordered[0] : null;
 
+        // 1. Read boot configuration files first so the explicitly selected DTB is always included
+        // even on cards with more than MaxStockDtbsPerDir DTB files.
         foreach (var volume in ordered)
         {
             if (string.IsNullOrWhiteSpace(volume.RootPath) || !Directory.Exists(volume.RootPath)) continue;
 
-            // Root *.dtb
-            DiscoverStockDtbs(volume, "", dtbFiles);
-            // Known DTB subdirectories (dtb/, boot/)
-            foreach (var sub in StockDtbSubdirs)
-            {
-                DiscoverStockDtbs(volume, sub, dtbFiles);
-            }
-
-            // Known boot configuration files (boot.ini, extlinux/extlinux.conf)
             foreach (var cfgRel in StockBootConfigPaths)
             {
                 if (TryFindFile(volume, cfgRel, BootLogFileKind.StockBootConfig, openable: true, needsRedaction: false) is { } cfgFile)
                 {
-                    files.Add(cfgFile);
-                    if (bootCfgSummary is null && TryReadTextSafe(volume.RootPath, cfgFile.FullPath, 256 * 1024) is { } cfgText)
+                    configFiles.Add(cfgFile);
+                    if (TryReadTextSafe(volume.RootPath, cfgFile.FullPath, 256 * 1024) is { } cfgText)
                     {
                         var dtbRef = ExtractStockDtbReference(cfgText);
                         if (dtbRef is not null)
                         {
-                            primaryDtbName = Path.GetFileName(dtbRef);
-                            bootCfgSummary = $"{cfgFile.Name} -> dtb={dtbRef}";
+                            configuredDtbRefs.Add((volume, dtbRef));
+                            primaryDtbName ??= Path.GetFileName(dtbRef);
+                            bootCfgSummary ??= $"{cfgFile.Name} -> dtb={dtbRef}";
                         }
                         else
                         {
-                            bootCfgSummary = cfgFile.Name;
+                            bootCfgSummary ??= cfgFile.Name;
                         }
                     }
-                    if (primaryVolume is null || !files.Any(f => f.VolumeRoot == primaryVolume.RootPath))
+                    if (primaryVolume is null || !configFiles.Any(f => f.VolumeRoot == primaryVolume.RootPath))
                     {
                         primaryVolume = volume;
                     }
                 }
+            }
+        }
+
+        // 2. Explicitly resolve and include DTBs referenced by boot configs before applying discovery caps.
+        foreach (var (cfgVol, dtbRef) in configuredDtbRefs)
+        {
+            ResolveConfiguredStockDtb(cfgVol, dtbRef, dtbFiles, seenDtbPaths);
+            foreach (var otherVol in ordered)
+            {
+                if (otherVol == cfgVol) continue;
+                ResolveConfiguredStockDtb(otherVol, dtbRef, dtbFiles, seenDtbPaths);
+            }
+        }
+
+        // 3. Discover additional candidate DTBs up to MaxStockDtbsPerDir per directory.
+        foreach (var volume in ordered)
+        {
+            if (string.IsNullOrWhiteSpace(volume.RootPath) || !Directory.Exists(volume.RootPath)) continue;
+
+            DiscoverStockDtbs(volume, "", dtbFiles, seenDtbPaths);
+            foreach (var sub in StockDtbSubdirs)
+            {
+                DiscoverStockDtbs(volume, sub, dtbFiles, seenDtbPaths);
             }
         }
 
@@ -414,9 +434,9 @@ public static partial class CardBootLogs
         }
 
         // Put DTB files before boot config files in the list.
-        var allFiles = new List<BootLogFile>(dtbFiles.Count + files.Count);
+        var allFiles = new List<BootLogFile>(dtbFiles.Count + configFiles.Count);
         allFiles.AddRange(dtbFiles);
-        allFiles.AddRange(files);
+        allFiles.AddRange(configFiles);
 
         if (allFiles.Count > 0)
         {
@@ -468,7 +488,38 @@ public static partial class CardBootLogs
         return 0;
     }
 
-    static void DiscoverStockDtbs(BootLogVolume volume, string subDir, List<BootLogFile> target)
+    static void ResolveConfiguredStockDtb(BootLogVolume volume, string dtbRef, List<BootLogFile> target, HashSet<string> seenPaths)
+    {
+        if (string.IsNullOrWhiteSpace(volume.RootPath) || !Directory.Exists(volume.RootPath)) return;
+        var trimmed = dtbRef.Replace('\\', '/').TrimStart('/');
+        if (trimmed.Length == 0) return;
+
+        var candidates = new List<string> { trimmed };
+        var fileName = Path.GetFileName(trimmed);
+        if (!string.IsNullOrEmpty(fileName) && !string.Equals(fileName, trimmed, StringComparison.OrdinalIgnoreCase))
+        {
+            candidates.Add(fileName);
+        }
+        if (!string.IsNullOrEmpty(fileName))
+        {
+            foreach (var sub in StockDtbSubdirs)
+            {
+                candidates.Add($"{sub}/{fileName}");
+            }
+        }
+
+        foreach (var candidate in candidates)
+        {
+            if (TryFindFile(volume, candidate, BootLogFileKind.StockDtb, openable: false, needsRedaction: false) is { } file
+                && seenPaths.Add(file.FullPath))
+            {
+                target.Add(file);
+                return;
+            }
+        }
+    }
+
+    static void DiscoverStockDtbs(BootLogVolume volume, string subDir, List<BootLogFile> target, HashSet<string> seenPaths)
     {
         string searchDir;
         if (subDir.Length == 0)
@@ -482,17 +533,21 @@ public static partial class CardBootLogs
 
         try
         {
-            var found = Directory.EnumerateFiles(searchDir, "*.dtb", SafeTopLevelOptions)
-                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
-                .Take(MaxStockDtbsPerDir);
-            foreach (var fullPath in found)
+            var added = 0;
+            foreach (var fullPath in Directory.EnumerateFiles(searchDir, "*.dtb", SafeTopLevelOptions)
+                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
             {
+                if (added >= MaxStockDtbsPerDir) break;
                 var fileName = Path.GetFileName(fullPath);
                 if (fileName.StartsWith("._", StringComparison.Ordinal)) continue;
                 var relName = subDir.Length == 0 ? fileName : $"{subDir}/{fileName}";
                 if (TryFindFile(volume, relName, BootLogFileKind.StockDtb, openable: false, needsRedaction: false) is { } file)
                 {
-                    target.Add(file);
+                    if (seenPaths.Add(file.FullPath))
+                    {
+                        target.Add(file);
+                        added++;
+                    }
                 }
             }
         }
@@ -1483,7 +1538,7 @@ public static partial class CardBootLogs
         }
     }
 
-    static bool IsValidForceFlagName(string name)
+    public static bool IsValidForceFlagName(string name)
     {
         if (!name.StartsWith("force-", StringComparison.Ordinal) || name.Length <= "force-".Length) return false;
         if (!InboxNames.IsWindowsName(name)) return false;

@@ -397,6 +397,25 @@ public class FdtInspectorTests
         Assert.Null(FdtInspector.InspectFile(hugePath));
     }
 
+    [Fact]
+    public void RejectsAdversarialLongNodeNameWithoutPathAmplification()
+    {
+        // A ~300 KB DTB with an oversized ancestor node name and 1,000 children would amplify memory
+        // quadratically if expanded paths were stored eagerly; parser must reject it immediately.
+        var b = new FdtBuilder();
+        b.BeginNode("")
+            .BeginNode(new string('a', 64 * 1024));
+        for (var i = 0; i < 1000; i++)
+        {
+            b.BeginNode(string.Create(CultureInfo.InvariantCulture, $"c{i}")).EndNode();
+        }
+        b.EndNode().EndNode();
+        var adversarial = b.Build();
+
+        Assert.True(adversarial.Length < FdtInspector.MaxInputBytes);
+        Assert.Null(FdtInspector.Inspect(adversarial, "adversarial.dtb"));
+    }
+
     static uint NextUInt(ref uint state)
     {
         state ^= state << 13;

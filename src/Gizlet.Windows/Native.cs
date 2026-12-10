@@ -8,11 +8,32 @@ static unsafe partial class Native
 {
     public const uint GenericRead = 0x80000000;
     public const uint GenericWrite = 0x40000000;
+    public const uint FileListDirectory = 0x00000001;
+    public const uint FileWriteData = 0x00000002;
+    public const uint FileReadAttributes = 0x00000080;
+    public const uint DeleteAccess = 0x00010000;
+    public const uint Synchronize = 0x00100000;
     public const uint FileShareRead = 1;
     public const uint FileShareWrite = 2;
+    public const uint FileShareDelete = 4;
     public const uint OpenExisting = 3;
+    public const uint FileFlagBackupSemantics = 0x02000000;
     public const uint FileFlagNoBuffering = 0x20000000;
     public const uint FileFlagWriteThrough = 0x80000000;
+
+    public const uint ObjCaseInsensitive = 0x00000040;
+    public const uint FileOpen = 0x00000001;
+    public const uint FileOpenIf = 0x00000003;
+    public const uint FileSynchronousIoNonalert = 0x00000020;
+    public const uint FileNonDirectoryFile = 0x00000040;
+    public const uint FileOpenReparsePoint = 0x00200000;
+    public const uint FileAttributeDirectory = 0x00000010;
+    public const uint FileAttributeNormal = 0x00000080;
+    public const uint FileAttributeReparsePoint = 0x00000400;
+    public const int FileBasicInfoClass = 0;
+    public const int FileDispositionInfoClass = 4;
+    public const int StatusObjectNameNotFound = unchecked((int)0xC0000034);
+    public const int StatusNoSuchFile = unchecked((int)0xC000000F);
 
     public const uint IoctlStorageQueryProperty = 0x002D1400;
     public const uint IoctlStorageGetDeviceNumber = 0x002D1080;
@@ -105,6 +126,74 @@ static unsafe partial class Native
     [LibraryImport("kernel32.dll", EntryPoint = "GetVolumeInformationW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool GetVolumeInformation(string root, char* label, uint labelLength, out uint serial, out uint maxComponent, out uint flags, char* fileSystem, uint fileSystemLength);
+
+    [LibraryImport("kernel32.dll", EntryPoint = "GetVolumeInformationByHandleW", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool GetVolumeInformationByHandle(SafeFileHandle file, char* label, uint labelLength, out uint serial, out uint maxComponent, out uint flags, char* fileSystem, uint fileSystemLength);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass, void* buffer, uint bufferSize);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool SetFileInformationByHandle(SafeFileHandle file, int infoClass, void* buffer, uint bufferSize);
+
+    [LibraryImport("ntdll.dll")]
+    public static partial int NtCreateFile(
+        out nint fileHandle,
+        uint desiredAccess,
+        ref ObjectAttributes objectAttributes,
+        out IoStatusBlock ioStatusBlock,
+        nint allocationSize,
+        uint fileAttributes,
+        uint shareAccess,
+        uint createDisposition,
+        uint createOptions,
+        nint eaBuffer,
+        uint eaLength);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct UnicodeString
+    {
+        public ushort Length;
+        public ushort MaximumLength;
+        public nint Buffer;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ObjectAttributes
+    {
+        public uint Length;
+        public nint RootDirectory;
+        public nint ObjectName;
+        public uint Attributes;
+        public nint SecurityDescriptor;
+        public nint SecurityQualityOfService;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct IoStatusBlock
+    {
+        public nint Status;
+        public nuint Information;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct FileBasicInfo
+    {
+        public long CreationTime;
+        public long LastAccessTime;
+        public long LastWriteTime;
+        public long ChangeTime;
+        public uint FileAttributes;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct FileDispositionInfo
+    {
+        public byte DeleteFile;
+    }
 
     [LibraryImport("kernel32.dll", EntryPoint = "GetVolumePathNameW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     [return: MarshalAs(UnmanagedType.Bool)]

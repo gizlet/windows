@@ -281,4 +281,58 @@ public class WindowsTests
             File.Delete(path);
         }
     }
+
+    [Fact]
+    public void BootVolumeWriterOperatesStrictlyRelativeToOpenDirectoryHandle()
+    {
+        OnlyOnWindows();
+        var root = Path.Combine(Path.GetTempPath(), "gizlet-bootvol-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            using var dirHandle = BootVolumeWriter.OpenDirectoryHandle(root);
+            var (_, serial) = BootVolumeWriter.ReadVolumeInfo(dirHandle);
+
+            var verifiedCreate = false;
+            BootVolumeWriter.CreateEmptyFileRelative(dirHandle, "diag-safe", opened =>
+            {
+                var (_, openedSerial) = BootVolumeWriter.ReadVolumeInfo(opened);
+                Assert.Equal(serial, openedSerial);
+                verifiedCreate = true;
+            });
+            Assert.True(verifiedCreate);
+            var marker = Path.Combine(root, "diag-safe");
+            Assert.True(File.Exists(marker));
+            Assert.Equal(0, new FileInfo(marker).Length);
+
+            // Idempotent create does not fail when marker already exists.
+            BootVolumeWriter.CreateEmptyFileRelative(dirHandle, "diag-safe");
+
+            // Handle-bound delete removes the exact open handle, and second delete is a no-op.
+            var verifiedDelete = false;
+            Assert.True(BootVolumeWriter.DeleteFileRelative(dirHandle, "diag-safe", opened =>
+            {
+                var (_, openedSerial) = BootVolumeWriter.ReadVolumeInfo(opened);
+                Assert.Equal(serial, openedSerial);
+                verifiedDelete = true;
+            }));
+            Assert.True(verifiedDelete);
+            Assert.False(File.Exists(marker));
+            Assert.False(BootVolumeWriter.DeleteFileRelative(dirHandle, "diag-safe"));
+
+            // Traversal and multi-segment names are refused before NtCreateFile.
+            Assert.Throws<ArgumentException>(() => BootVolumeWriter.CreateEmptyFileRelative(dirHandle, "../escape"));
+            Assert.Throws<ArgumentException>(() => BootVolumeWriter.DeleteFileRelative(dirHandle, @"sub\file"));
+
+            // System / fixed / non-GIZLETBOOT disks are always refused.
+            var systemDisk = DiskEnumerator.List().First(d => d.HoldsSystem);
+            Assert.Throws<InvalidOperationException>(() => BootVolumeWriter.SetDiagSafe(systemDisk, true));
+            Assert.Throws<InvalidOperationException>(() => BootVolumeWriter.SetForceFlag(systemDisk, "force-g80c"));
+            Assert.Throws<InvalidOperationException>(() => BootVolumeWriter.ClearOldLogs(systemDisk));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 }

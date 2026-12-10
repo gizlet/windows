@@ -235,15 +235,17 @@ public static class FdtInspector
     const int MaxDepth = 64;
     const int MaxNodes = 8192;
     const int MaxProperties = 65536;
+    const int MaxNodeNameBytes = 256;
+    const int MaxPropertyNameBytes = 256;
+    const int MaxTotalNameBytes = 512 * 1024;
     const int MaxFirstCommandHexBytes = 16;
 
     static readonly string[] SupplyPropertyNames = ["power-supply", "vdd-supply", "vcc-supply", "iovcc-supply"];
     static readonly string[] SpeakerGpioNames = ["spk-ctl-gpios", "spk-ctl-gpio", "spk-con-gpio", "spk-con-gpios"];
 
-    sealed class FdtNode(string name, string fullPath)
+    sealed class FdtNode(string name)
     {
         public string Name { get; } = name;
-        public string FullPath { get; } = fullPath;
         public List<FdtNode> Children { get; } = [];
         public Dictionary<string, byte[]> Properties { get; } = new(StringComparer.Ordinal);
     }
@@ -298,11 +300,10 @@ public static class FdtInspector
         if (root is null) return null;
 
         var allNodes = new List<FdtNode>();
-        var nodesByPath = new Dictionary<string, FdtNode>(StringComparer.Ordinal);
         var phandles = new Dictionary<uint, FdtNode>();
-        CollectNodes(root, allNodes, nodesByPath, phandles);
+        CollectNodes(root, allNodes, phandles);
 
-        var gpioBanks = BuildGpioBankMap(root, allNodes, nodesByPath);
+        var gpioBanks = BuildGpioBankMap(root, allNodes);
 
         var sha256 = Convert.ToHexStringLower(SHA256.HashData(data));
         var model = ReadString(root, "model");
@@ -344,7 +345,7 @@ public static class FdtInspector
         // Joypad.
         var joypadNode = FindJoypadNode(allNodes);
         FdtGpio? joypadAmuxEn = null;
-        IReadOnlyList<uint> joypadMap = [];
+        List<uint> joypadMap = [];
         var invX = false;
         var invY = false;
         if (joypadNode is not null)
@@ -393,6 +394,7 @@ public static class FdtInspector
         FdtNode? root = null;
         var nodeCount = 0;
         var propCount = 0;
+        var totalNameBytes = 0;
 
         while (pos <= end - 4)
         {
@@ -406,7 +408,10 @@ public static class FdtInspector
                     if (stack.Count >= MaxDepth || ++nodeCount > MaxNodes) return null;
                     var nul = IndexOfZero(data, pos, end);
                     if (nul < 0) return null;
-                    var name = Encoding.UTF8.GetString(data.Slice(pos, nul - pos));
+                    var nameLen = nul - pos;
+                    if (nameLen > MaxNodeNameBytes || totalNameBytes + nameLen > MaxTotalNameBytes) return null;
+                    totalNameBytes += nameLen;
+                    var name = Encoding.UTF8.GetString(data.Slice(pos, nameLen));
                     pos = Align4(nul + 1);
                     if (pos > end) return null;
 
@@ -414,15 +419,13 @@ public static class FdtInspector
                     if (stack.Count == 0)
                     {
                         if (root is not null) return null;
-                        node = new FdtNode(name, "/");
+                        node = new FdtNode(name);
                         root = node;
                     }
                     else
                     {
-                        var parent = stack.Peek();
-                        var fullPath = parent.FullPath.Length == 1 ? "/" + name : parent.FullPath + "/" + name;
-                        node = new FdtNode(name, fullPath);
-                        parent.Children.Add(node);
+                        node = new FdtNode(name);
+                        stack.Peek().Children.Add(node);
                     }
                     stack.Push(node);
                     break;
@@ -448,7 +451,10 @@ public static class FdtInspector
                     var nameStart = offStrings + (int)nameOff;
                     var nameNul = IndexOfZero(data, nameStart, stringsEnd);
                     if (nameNul < 0) return null;
-                    var propName = Encoding.UTF8.GetString(data.Slice(nameStart, nameNul - nameStart));
+                    var propNameLen = nameNul - nameStart;
+                    if (propNameLen > MaxPropertyNameBytes || totalNameBytes + propNameLen > MaxTotalNameBytes) return null;
+                    totalNameBytes += propNameLen;
+                    var propName = Encoding.UTF8.GetString(data.Slice(nameStart, propNameLen));
 
                     var propBytes = data.Slice(pos, (int)propLen).ToArray();
                     pos = Align4(pos + (int)propLen);
@@ -481,21 +487,34 @@ public static class FdtInspector
 
     static int Align4(int value) => (value + 3) & ~3;
 
-    static void CollectNodes(FdtNode node, List<FdtNode> allNodes, Dictionary<string, FdtNode> byPath, Dictionary<uint, FdtNode> phandles)
+    static void CollectNodes(FdtNode node, List<FdtNode> allNodes, Dictionary<uint, FdtNode> phandles)
     {
         allNodes.Add(node);
-        byPath[node.FullPath] = node;
         if (ReadUInt32(node, "phandle") is { } phandle && phandle != 0) phandles[phandle] = node;
         if (ReadUInt32(node, "linux,phandle") is { } linuxPhandle && linuxPhandle != 0) phandles.TryAdd(linuxPhandle, node);
-        foreach (var child in node.Children) CollectNodes(child, allNodes, byPath, phandles);
+        foreach (var child in node.Children) CollectNodes(child, allNodes, phandles);
     }
 
-    static Dictionary<uint, int> BuildGpioBankMap(FdtNode root, List<FdtNode> allNodes, Dictionary<string, FdtNode> byPath)
+    static FdtNode? FindNodeByPath(FdtNode root, string path)
+    {
+        if (string.IsNullOrEmpty(path) || path[0] != '/') return null;
+        if (path.Length == 1) return root;
+        var current = root;
+        foreach (var segment in path.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var next = current.Children.Find(c => string.Equals(c.Name, segment, StringComparison.Ordinal));
+            if (next is null) return null;
+            current = next;
+        }
+        return current;
+    }
+
+    static Dictionary<uint, int> BuildGpioBankMap(FdtNode root, List<FdtNode> allNodes)
     {
         var map = new Dictionary<uint, int>();
 
         // 1. Resolve via /aliases (gpio0..gpio7 -> node path).
-        var aliases = root.Children.FirstOrDefault(c => string.Equals(c.Name, "aliases", StringComparison.Ordinal));
+        var aliases = root.Children.Find(c => string.Equals(c.Name, "aliases", StringComparison.Ordinal));
         if (aliases is not null)
         {
             foreach (var (key, raw) in aliases.Properties)
@@ -503,7 +522,7 @@ public static class FdtInspector
                 if (!key.StartsWith("gpio", StringComparison.Ordinal) || key.Length <= 4) continue;
                 if (!int.TryParse(key.AsSpan(4), NumberStyles.Integer, CultureInfo.InvariantCulture, out var bankIndex)) continue;
                 var targetPath = DecodeFirstString(raw);
-                if (targetPath is not null && byPath.TryGetValue(targetPath, out var bankNode))
+                if (targetPath is not null && FindNodeByPath(root, targetPath) is { } bankNode)
                 {
                     AddBankPhandle(bankNode, bankIndex, map);
                 }
@@ -652,7 +671,7 @@ public static class FdtInspector
                 count++;
                 if (firstHex is null && payloadLen > 0)
                 {
-                    var shown = Math.Min(payloadLen, MaxFirstCommandHexBytes);
+                    var shown = Math.Min((int)payloadLen, MaxFirstCommandHexBytes);
                     firstHex = Convert.ToHexStringLower(payload[..shown]);
                 }
                 ReadOnlySpan<byte> lenByte = [payloadLen];
@@ -902,7 +921,7 @@ public static class FdtInspector
         return BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(0, 4));
     }
 
-    static IReadOnlyList<uint> ReadUInt32Array(FdtNode node, string propertyName)
+    static List<uint> ReadUInt32Array(FdtNode node, string propertyName)
     {
         if (!node.Properties.TryGetValue(propertyName, out var bytes) || bytes.Length < 4 || (bytes.Length % 4) != 0)
         {
@@ -932,7 +951,7 @@ public static class FdtInspector
         return Encoding.UTF8.GetString(bytes, 0, len);
     }
 
-    static IReadOnlyList<string> ReadStringList(FdtNode node, string propertyName)
+    static List<string> ReadStringList(FdtNode node, string propertyName)
     {
         if (!node.Properties.TryGetValue(propertyName, out var bytes) || bytes.Length == 0) return [];
         var list = new List<string>();

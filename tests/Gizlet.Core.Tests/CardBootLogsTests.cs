@@ -204,6 +204,41 @@ public class CardBootLogsTests
     }
 
     [Fact]
+    public void StockCardAlwaysIncludesAndPrioritizesConfiguredDtbBeyondDiscoveryLimit()
+    {
+        using var temp = new TempDirectory();
+        var filler = FdtBuilder.BuildSampleR36Dtb(withExtAmp: false, pmicCompatible: "rockchip,rk809");
+        for (var i = 0; i < 20; i++)
+        {
+            var name = string.Create(CultureInfo.InvariantCulture, $"a{i:D2}-filler.dtb");
+            File.WriteAllBytes(temp.Combine(name), filler);
+        }
+
+        // Configured DTB sorts alphabetically well past the 16-file discovery cap.
+        var selectedDtb = new FdtBuilder()
+            .BeginNode("")
+                .PropString("model", "Z-Board Configured Panel 9")
+                .BeginNode("i2c@ff180000")
+                    .BeginNode("pmic@20")
+                        .PropString("compatible", "rockchip,rk817")
+                    .EndNode()
+                .EndNode()
+            .EndNode()
+            .Build();
+        File.WriteAllBytes(temp.Combine("z-configured-board.dtb"), selectedDtb);
+        File.WriteAllText(temp.Combine("boot.ini"), "odroidgoa-uboot-config\nload mmc 1:1 ${fdt_addr_r} /z-configured-board.dtb\n");
+
+        var vol = new BootLogVolume(temp.Path, temp.Path, "BOOT");
+        var report = CardBootLogs.Inspect([vol], ClientApp);
+
+        Assert.Equal(BootLogStage.StockCard, report.Stage);
+        Assert.NotEmpty(report.Dtbs);
+        Assert.Equal("z-configured-board.dtb", report.Dtbs[0].FileName);
+        Assert.Equal("Z-Board Configured Panel 9", report.Dtbs[0].Model);
+        Assert.Contains("Z-Board Configured Panel 9", report.Summary, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void RedactsSecretsNetworkIdentifiersAndUserPathsWhileKeepingHardwareSignals()
     {
         var raw = """
