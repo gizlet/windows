@@ -78,6 +78,12 @@ public sealed partial class HandheldClient : IDisposable
     static readonly TimeSpan Short = TimeSpan.FromSeconds(30);
     static readonly TimeSpan Long = TimeSpan.FromMinutes(5);
 
+    /// <summary>How long a download may get nothing before it is given up: set lower by tests.</summary>
+    internal TimeSpan Idle { get; set; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>How many rounds an upload may go without the handheld taking more of it.</summary>
+    const int MaxStalls = 20;
+
     readonly HttpClient http;
     readonly LanPin? pin;
     readonly Func<string, CancellationToken, Task<string>>? tickets;
@@ -265,22 +271,34 @@ public sealed partial class HandheldClient : IDisposable
     public Task ZipAsync(string path, Stream destination, IProgress<long>? progress = null, CancellationToken cancellationToken = default) =>
         CopyAsync($"api/zip?p={Uri.EscapeDataString(path)}", destination, progress, cancellationToken);
 
+    /// <summary>
+    /// Copies an answer's body into <paramref name="destination"/>: its headers within the usual time, then
+    /// as long as data keeps coming, given up once nothing has come for <see cref="Idle"/>.
+    /// </summary>
     async Task CopyAsync(string request, Stream destination, IProgress<long>? progress, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(destination);
-        using var response = await SendAsync(HttpMethod.Get, request, null, null, cancellationToken, headersOnly: true).ConfigureAwait(false);
-        await using var body = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-        var buffer = new byte[1 << 16];
-        int read;
+        using var response = await SendAsync(HttpMethod.Get, request, null, Short, cancellationToken, headersOnly: true).ConfigureAwait(false);
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         try
         {
-            while ((read = await body.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+            idle.CancelAfter(Idle);
+            await using var body = await response.Content.ReadAsStreamAsync(idle.Token).ConfigureAwait(false);
+            var buffer = new byte[1 << 16];
+            while (true)
             {
+                idle.CancelAfter(Idle);
+                var read = await body.ReadAsync(buffer, idle.Token).ConfigureAwait(false);
+                if (read == 0) break;
                 await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
                 progress?.Report(read);
             }
         }
-        catch (IOException e)
+        catch (OperationCanceledException e) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new HandheldException(0, HandheldException.Network, "the handheld stopped sending", e);
+        }
+        catch (Exception e) when (e is IOException or HttpRequestException)
         {
             throw new HandheldException(0, HandheldException.Network, e.Message, e);
         }
@@ -308,10 +326,21 @@ public sealed partial class HandheldClient : IDisposable
             await using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.Asynchronous);
             var offset = start.Offset;
             long reported = 0;
+            long furthest = offset;
+            var stalls = 0;
             var buffer = new byte[Math.Min(Chunk, Math.Max(size, 1))];
-            for (var attempts = 0; ; attempts++)
+            while (true)
             {
-                if (attempts > 10_000) throw new HandheldException(0, "stuck", "the upload made no progress");
+                // Only rounds that take nothing more count against it, however large the file.
+                if (offset > furthest)
+                {
+                    furthest = offset;
+                    stalls = 0;
+                }
+                else if (++stalls > MaxStalls)
+                {
+                    throw new HandheldException(0, "stuck", "the upload made no progress");
+                }
                 if (offset > reported)
                 {
                     progress?.Report(offset - reported);

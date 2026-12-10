@@ -1314,6 +1314,7 @@ static class S
     public static string DeleteOnHandheldBody => T("They are deleted from the handheld for good.", "它们会从掌机上永久删除。", "携帯ゲーム機から完全に削除されます。", "它們會從掌機上永久刪除。");
     public static string DeletedItems(int n) => T(n == 1 ? "1 item deleted." : $"{n} items deleted.", $"已删除 {n} 项。", $"{n} 項目を削除しました。", $"已刪除 {n} 項。");
     public static string FolderReadOnly => T("This folder is on a read-only filesystem.", "这个文件夹在只读文件系统上。", "このフォルダーは読み取り専用のファイルシステムにあります。", "這個資料夾在唯讀檔案系統上。");
+    public static string TransferCancelled => T("Cancelled. What was copied before stays.", "已取消。已经拷贝的部分会保留。", "キャンセルしました。コピー済みの分はそのまま残ります。", "已取消。已經拷貝的部分會保留。");
     public static string OpenFolderHint => T("Double-click a folder, or select it and press Enter, to open it.", "双击文件夹，或选中后按 Enter，即可打开。",
         "フォルダーはダブルクリックするか、選んで Enter キーを押すと開きます。", "按兩下資料夾，或選取後按 Enter，即可開啟。");
     public static string NotCurrentRelease(string tag) => T($"{tag} is no longer what the Store installs on its channel. The builds were read again; choose again.",

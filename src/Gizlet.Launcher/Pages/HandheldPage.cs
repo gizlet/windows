@@ -48,6 +48,9 @@ sealed class HandheldPage : LauncherPage
     int loads;
     int listings;
 
+    /// <summary>The upload or download running, which Cancel in the message stops.</summary>
+    CancellationTokenSource? transfer;
+
     public HandheldPage(Services.Launcher launcher, string id) : base(launcher)
     {
         this.id = id;
@@ -97,7 +100,29 @@ sealed class HandheldPage : LauncherPage
     {
         message.Severity = severity;
         message.Message = text;
+        message.ActionButton = transfer is { } running && severity == InfoBarSeverity.Informational ? Ui.Button(S.Cancel, running.Cancel) : null;
         message.IsOpen = true;
+    }
+
+    /// <summary>Runs an upload or download that Cancel can stop; one at a time.</summary>
+    async Task TransferAsync(Func<CancellationToken, Task> run)
+    {
+        if (transfer is not null) return;
+        using var cancel = new CancellationTokenSource();
+        transfer = cancel;
+        try
+        {
+            await run(cancel.Token);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            Say(S.TransferCancelled, InfoBarSeverity.Warning);
+        }
+        finally
+        {
+            transfer = null;
+            if (message.ActionButton is not null && message.Severity != InfoBarSeverity.Informational) message.ActionButton = null;
+        }
     }
 
     // --- Opening -------------------------------------------------------------------------------
@@ -768,39 +793,42 @@ sealed class HandheldPage : LauncherPage
         var files = (await picker.PickMultipleFilesAsync()).Select(f => f.Path).Where(p => p.Length > 0).ToList();
         if (files.Count == 0 || !Showing(into)) return;
         var done = 0;
-        foreach (var file in files)
+        await TransferAsync(async token =>
         {
-            var name = Path.GetFileName(file);
-            var remote = HandheldPaths.Join(into.Path, name);
-            var size = Math.Max(new FileInfo(file).Length, 1);
-            long sent = 0;
-            var progress = new Progress<long>(n => Say(S.Uploading(name, (sent += n) / (double)size), InfoBarSeverity.Informational));
-            try
+            foreach (var file in files)
             {
+                var name = Path.GetFileName(file);
+                var remote = HandheldPaths.Join(into.Path, name);
+                var size = Math.Max(new FileInfo(file).Length, 1);
+                long sent = 0;
+                var progress = new Progress<long>(n => Say(S.Uploading(name, (sent += n) / (double)size), InfoBarSeverity.Informational));
                 try
                 {
-                    await client.UploadAsync(file, remote, replace: false, progress);
+                    try
+                    {
+                        await client.UploadAsync(file, remote, replace: false, progress, token);
+                    }
+                    catch (HandheldException e) when (e.Code == HandheldException.Exists)
+                    {
+                        if (!await Ui.ConfirmAsync(XamlRoot, S.ReplaceTitle(name), S.ReplaceBody(into.Path), S.Replace)) continue;
+                        sent = 0;
+                        await client.UploadAsync(file, remote, replace: true, progress, token);
+                    }
+                    done++;
                 }
-                catch (HandheldException e) when (e.Code == HandheldException.Exists)
+                catch (HandheldException e)
                 {
-                    if (!await Ui.ConfirmAsync(XamlRoot, S.ReplaceTitle(name), S.ReplaceBody(into.Path), S.Replace)) continue;
-                    sent = 0;
-                    await client.UploadAsync(file, remote, replace: true, progress);
+                    Say(S.HandheldError(e), InfoBarSeverity.Error);
+                    break;
                 }
-                done++;
+                catch (IOException e)
+                {
+                    Say(e.Message, InfoBarSeverity.Error);
+                    break;
+                }
             }
-            catch (HandheldException e)
-            {
-                Say(S.HandheldError(e), InfoBarSeverity.Error);
-                break;
-            }
-            catch (IOException e)
-            {
-                Say(e.Message, InfoBarSeverity.Error);
-                break;
-            }
-        }
-        if (done > 0) Say(S.CopiedFiles(done));
+        });
+        if (done > 0 && message.Severity != InfoBarSeverity.Error) Say(S.CopiedFiles(done));
         await OpenFolderAsync(into.Path);
     }
 
@@ -838,36 +866,50 @@ sealed class HandheldPage : LauncherPage
         var picked = await new FolderPicker(Window.AppWindow.Id).PickSingleFolderAsync();
         if (picked?.Path is not { Length: > 0 } target || !Showing(from)) return;
         var done = 0;
-        foreach (var entry in chosen)
+        var failed = false;
+        await TransferAsync(async token =>
         {
-            var name = Core.Card.HostNames.ForWindows(entry.Dir ? entry.Name + ".zip" : entry.Name);
-            var path = Unique(Path.Combine(target, name));
-            long received = 0;
-            var progress = new Progress<long>(n => Say(S.DownloadingFile(entry.Name, received += n), InfoBarSeverity.Informational));
-            try
+            foreach (var entry in chosen)
             {
-                await using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16, FileOptions.Asynchronous))
-                {
-                    var source = HandheldPaths.Join(from.Path, entry.Name);
-                    if (entry.Dir) await client.ZipAsync(source, output, progress);
-                    else await client.DownloadAsync(source, output, progress);
-                }
-                done++;
-            }
-            catch (Exception e) when (e is HandheldException or IOException or UnauthorizedAccessException)
-            {
+                var name = Core.Card.HostNames.ForWindows(entry.Dir ? entry.Name + ".zip" : entry.Name);
+                var path = Unique(Path.Combine(target, name));
+                long received = 0;
+                var progress = new Progress<long>(n => Say(S.DownloadingFile(entry.Name, received += n), InfoBarSeverity.Informational));
+                // Only a file this download made is taken away again when it fails: never one made meanwhile by something else.
+                var created = false;
                 try
                 {
-                    File.Delete(path);
+                    await using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16, FileOptions.Asynchronous))
+                    {
+                        created = true;
+                        var source = HandheldPaths.Join(from.Path, entry.Name);
+                        if (entry.Dir) await client.ZipAsync(source, output, progress, token);
+                        else await client.DownloadAsync(source, output, progress, token);
+                    }
+                    done++;
                 }
-                catch (IOException)
+                catch (Exception e) when (e is HandheldException or IOException or UnauthorizedAccessException or OperationCanceledException)
                 {
+                    if (created) DeleteQuietly(path);
+                    if (e is OperationCanceledException) throw;
+                    Say(e is HandheldException h ? S.HandheldError(h) : e.Message, InfoBarSeverity.Error);
+                    failed = true;
+                    return;
                 }
-                Say(e is HandheldException h ? S.HandheldError(h) : e.Message, InfoBarSeverity.Error);
-                return;
             }
+        });
+        if (!failed && done > 0) Say(S.CopiedFiles(done));
+    }
+
+    static void DeleteQuietly(string path)
+    {
+        try
+        {
+            File.Delete(path);
         }
-        Say(S.CopiedFiles(done));
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
     }
 
     static string Unique(string path)

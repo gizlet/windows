@@ -357,6 +357,78 @@ public class LanTests
     }
 
     [Fact]
+    public async Task AnUploadTheHandheldStopsTakingIsGivenUpButAProgressingOneIsNot()
+    {
+        var file = Path.Combine(Path.GetTempPath(), $"gizlet-upload-{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(file, new byte[3000], Ct);
+        try
+        {
+            var stuck = new FakeHandheld(asked => (asked.Method.Method, asked.Path) switch
+            {
+                ("POST", "/api/uploads") => FakeHandheld.Json("""{"id":"u9","path":"/home/b.bin","offset":0}""", HttpStatusCode.Created),
+                ("PUT", "/api/uploads/u9") => FakeHandheld.Json("""{"offset":0}"""),
+                ("DELETE", "/api/uploads/u9") => new HttpResponseMessage(HttpStatusCode.NoContent),
+                _ => Standard(asked),
+            });
+            using var client = stuck.Client();
+            client.Token = "s";
+            var e = await Assert.ThrowsAsync<HandheldException>(() => client.UploadAsync(file, "/home/b.bin", replace: false, cancellationToken: Ct));
+            Assert.Equal("stuck", e.Code);
+            Assert.InRange(stuck.Requests.Count(r => r.Method == HttpMethod.Put), 2, 30);
+            Assert.Equal("DELETE /api/uploads/u9", stuck.Requests.Last().ToString());
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
+    /// <summary>A body that gives its first bytes and then nothing more, as a handheld that stopped answering.</summary>
+    sealed class SilentStream : Stream
+    {
+        bool sent;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => 0; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (!sent)
+            {
+                sent = true;
+                buffer.Span[0] = 42;
+                return 1;
+            }
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return 0;
+        }
+    }
+
+    [Fact]
+    public async Task ADownloadThatStopsComingIsGivenUp()
+    {
+        var handheld = new FakeHandheld(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new SilentStream()) });
+        using var client = handheld.Client();
+        client.Token = "s";
+        client.Idle = TimeSpan.FromMilliseconds(300);
+        using var into = new MemoryStream();
+        var e = await Assert.ThrowsAsync<HandheldException>(() => client.DownloadAsync("/home/notes.txt", into, cancellationToken: Ct));
+        Assert.Equal(HandheldException.Network, e.Code);
+        Assert.Equal(1, into.Length);
+        // Cancelled by the caller: said as cancelled, not as the handheld.
+        using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        client.Idle = TimeSpan.FromMinutes(5);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.DownloadAsync("/home/notes.txt", Stream.Null, cancellationToken: cancel.Token));
+    }
+
+    [Fact]
     public void HandheldPathsArePosixPaths()
     {
         Assert.Equal("/home/a", HandheldPaths.Join("/home", "a"));
