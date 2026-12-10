@@ -77,8 +77,10 @@ public sealed record HandheldInstalled
     /// <summary>It replaced an installed version.</summary>
     public bool Updated { get; init; }
 
-    /// <summary>For a Store package: its origin was recorded in the handheld's <c>origins.json</c>. Not part of the handheld's answer.</summary>
-    [System.Text.Json.Serialization.JsonIgnore]
+    /// <summary>
+    /// For a Store package: its origin was recorded in the handheld's <c>origins.json</c>, by the handheld with
+    /// the install (its answer's <c>origin_recorded</c>) or by this PC afterwards for a handheld from before.
+    /// </summary>
     public bool OriginRecorded { get; init; }
 }
 

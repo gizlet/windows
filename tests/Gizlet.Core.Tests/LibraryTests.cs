@@ -51,22 +51,34 @@ public class LibraryTests
     }
 
     [Fact]
-    public void RefusesAnotherRepositoryAndRunningApps()
+    public void ReplacesAnotherRepositorysAppAndRefusesRunningApps()
     {
         using var temp = new TempDirectory();
-        var library = new AppLibrary(new DataLayout(temp.Combine("data")), new WindowsTarget(Architecture.X64));
-        library.Install(new TestPackage().WriteTo(temp.Combine("in")), new AppOrigin("github.com/a/b", 1, "v1.0.0"), NotRunning);
-        var other = Assert.Throws<GizletException>(() =>
-            library.Install(new TestPackage().WriteTo(temp.Combine("in")), new AppOrigin("github.com/evil/b", 2, "v9.0.0"), NotRunning));
-        Assert.Equal(GizletError.AppOtherRepository, other.Error);
+        var layout = new DataLayout(temp.Combine("data"));
+        var library = new AppLibrary(layout, new WindowsTarget(Architecture.X64));
+        library.Install(new TestPackage().WriteTo(temp.Combine("in")), new AppOrigin("github.com/a/b", 1, "v1.0.0") { Channel = "dev" }, NotRunning);
+        var saves = layout.Saves("0123456789ab", "io.gizlet.test");
+        Directory.CreateDirectory(saves);
+        File.WriteAllText(Path.Combine(saves, "save.dat"), "level 9");
+
+        // Another repository's package with the same ID replaces it, and its record replaces the other's.
+        var other = library.Install(new TestPackage { Version = "9.0.0" }.WriteTo(temp.Combine("in")), new AppOrigin("github.com/other/b", 2, "v9.0.0"), NotRunning);
+        Assert.Equal("9.0.0", other.Manifest.Version);
+        Assert.Equal(("github.com/other/b", 2L, "v9.0.0", (string?)null), (other.Origin!.Repo, other.Origin.RepositoryId, other.Origin.Tag, other.Origin.Channel));
+        Assert.Equal("level 9", File.ReadAllText(Path.Combine(saves, "save.dat")));
+        // So does the first repository again.
+        var back = library.Install(new TestPackage().WriteTo(temp.Combine("in")), new AppOrigin("github.com/a/b", 1, "v1.0.0"), NotRunning);
+        Assert.Equal(("github.com/a/b", 1L), (back.Origin!.Repo, back.Origin.RepositoryId));
+
         var running = Assert.Throws<GizletException>(() =>
             library.Install(new TestPackage().WriteTo(temp.Combine("in")), new AppOrigin("github.com/a/b", 1, "v1.0.0"), _ => true));
         Assert.Equal(GizletError.AppRunning, running.Error);
         Assert.Equal(GizletError.AppRunning, Assert.Throws<GizletException>(() => library.Uninstall("io.gizlet.test", _ => true)).Error);
 
-        // A file install replaces it and forgets where it came from.
+        // A file install replaces it and forgets where it came from; the saves stay.
         var local = library.Install(new TestPackage { Version = "3.0.0" }.WriteTo(temp.Combine("in")), null, NotRunning);
         Assert.Null(local.Origin);
+        Assert.Equal("level 9", File.ReadAllText(Path.Combine(saves, "save.dat")));
     }
 }
 

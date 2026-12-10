@@ -467,9 +467,11 @@ public class LanTests
 
     /// <summary>
     /// A handheld that keeps its origins.json and takes uploads and file installs in memory, answering slowly
-    /// enough that two installs run side by side would interleave.
+    /// enough that two installs run side by side would interleave. With <paramref name="recordsOrigins"/> it
+    /// records the origin <c>/api/install</c> names, as Gizlet OS does since it takes one; without, it is a
+    /// handheld from before, which installs every package as a file.
     /// </summary>
-    sealed class StoreHandheld : HttpMessageHandler
+    sealed class StoreHandheld(bool recordsOrigins = false) : HttpMessageHandler
     {
         readonly Lock gate = new();
         readonly Dictionary<string, (string Path, MemoryStream Data)> uploads = [];
@@ -480,6 +482,9 @@ public class LanTests
 
         /// <summary>How many packages the handheld was asked to install.</summary>
         public int Installs { get; private set; }
+
+        /// <summary>Where each upload went.</summary>
+        public List<string> Uploaded { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -500,6 +505,7 @@ public class LanTests
                         var start = JsonNode.Parse(body)!;
                         var id = $"u{++next}";
                         uploads[id] = ((string)start["path"]!, new MemoryStream());
+                        Uploaded.Add((string)start["path"]!);
                         return FakeHandheld.Json($$"""{"id":"{{id}}","path":"{{(string)start["path"]!}}","offset":0}""", HttpStatusCode.Created);
                     }
                     case ("PUT", _) when path.StartsWith("/api/uploads/", StringComparison.Ordinal):
@@ -514,13 +520,17 @@ public class LanTests
                     case ("POST", "/api/install"):
                     {
                         Installs++;
-                        var at = (string)JsonNode.Parse(body)!["path"]!;
+                        var asked = JsonNode.Parse(body)!;
+                        var at = (string)asked["path"]!;
                         var id = Path.GetFileNameWithoutExtension(at);
-                        // As the handheld's installer does: a file takes its app's Store origin away.
+                        // As the handheld's installer does: whatever has the ID is replaced, and its record with it.
                         var origins = JsonNode.Parse(files["/data/device/store/origins.json"])!.AsObject();
-                        origins.Remove(id);
+                        var recorded = recordsOrigins && asked["origin"] is JsonObject;
+                        if (recorded) origins[id] = asked["origin"]!.DeepClone();
+                        else origins.Remove(id);
                         files["/data/device/store/origins.json"] = Encoding.UTF8.GetBytes(origins.ToJsonString());
-                        return FakeHandheld.Json($$"""{"id":"{{id}}","name":"{{id}}","version":"1.0.0","kind":"app","updated":false}""");
+                        var answer = $$"""{"id":"{{id}}","name":"{{id}}","version":"1.0.0","kind":"app","updated":false""";
+                        return FakeHandheld.Json(answer + (recordsOrigins ? $$""","origin_recorded":{{(recorded ? "true" : "false")}}}""" : "}"));
                     }
                     default:
                         return FakeHandheld.Json("""{"code":"not_found","message":"no such request"}""", HttpStatusCode.NotFound);
@@ -589,28 +599,34 @@ public class LanTests
     }
 
     [Fact]
-    public async Task AStorePackageNeverReplacesAnAppInstalledFromAnotherRepository()
+    public async Task AStorePackageReplacesAnAppInstalledFromAnotherRepository()
     {
         var folder = Path.Combine(Path.GetTempPath(), $"gizlet-origins-{Guid.NewGuid():N}");
         Directory.CreateDirectory(folder);
         try
         {
-            var handheld = new StoreHandheld();
-            using var client = new HandheldClient(new Uri("https://10.0.8.23/"), KeyA, handheld) { Token = "s" };
-            var file = Path.Combine(folder, "io.gizlet.kept.gzl");
-            await File.WriteAllBytesAsync(file, new byte[500], Ct);
-            var before = handheld.Origins;
-            var e = await Assert.ThrowsAsync<HandheldException>(() => client.InstallStoreFileAsync(file, "/data/device/remote-uploads", "/data/device", "io.gizlet.kept",
-                new HandheldOrigin("github.com/someone-else/kept", 9, "2.0.0", "v2.0.0", new string('e', 64), Store.ReleaseChannel.Stable), cancellationToken: Ct));
-            Assert.Equal(HandheldException.OtherRepository, e.Code);
-            Assert.Equal(0, handheld.Installs);
-            Assert.Equal(before, handheld.Origins);
+            foreach (var current in new[] { false, true })
+            {
+                var handheld = new StoreHandheld(recordsOrigins: current);
+                using var client = new HandheldClient(new Uri("https://10.0.8.23/"), KeyA, handheld) { Token = "s" };
+                var file = Path.Combine(folder, "io.gizlet.kept.gzl");
+                await File.WriteAllBytesAsync(file, new byte[500], Ct);
+                // io.gizlet.kept came from github.com/gizlet/kept: another repository's package replaces it, and its record.
+                var replaced = await client.InstallStoreFileAsync(file, "/data/device/remote-uploads", "/data/device", "io.gizlet.kept",
+                    new HandheldOrigin("github.com/someone-else/kept", 9, "2.0.0", "v2.0.0", new string('e', 64), Store.ReleaseChannel.Dev), cancellationToken: Ct);
+                Assert.True(replaced.OriginRecorded);
+                Assert.Equal(1, handheld.Installs);
+                var record = JsonNode.Parse(handheld.Origins)!["io.gizlet.kept"]!;
+                Assert.Equal(("github.com/someone-else/kept", 9L, "dev"), ((string?)record["repo"], (long?)record["repository_id"], (string?)record["channel"]));
+                // A handheld that records it with the install leaves origins.json to its own installer.
+                Assert.Equal(!current, handheld.Uploaded.Contains("/data/device/store/origins.json"));
 
-            // The same repository, however its name is cased, updates it.
-            var updated = await client.InstallStoreFileAsync(file, "/data/device/remote-uploads", "/data/device", "io.gizlet.kept",
-                new HandheldOrigin("github.com/Gizlet/Kept", null, "2.0.0", "v2.0.0", new string('e', 64), Store.ReleaseChannel.Stable), cancellationToken: Ct);
-            Assert.True(updated.OriginRecorded);
-            Assert.Equal(1, handheld.Installs);
+                // The first repository again replaces that.
+                var back = await client.InstallStoreFileAsync(file, "/data/device/remote-uploads", "/data/device", "io.gizlet.kept",
+                    new HandheldOrigin("github.com/gizlet/kept", 1, "2.0.0", "v2.0.0", new string('e', 64), Store.ReleaseChannel.Stable), cancellationToken: Ct);
+                Assert.True(back.OriginRecorded);
+                Assert.Equal("github.com/gizlet/kept", (string?)JsonNode.Parse(handheld.Origins)!["io.gizlet.kept"]!["repo"]);
+            }
         }
         finally
         {
@@ -619,16 +635,30 @@ public class LanTests
     }
 
     [Fact]
-    public void AnotherGithubIdIsAnotherRepository()
+    public async Task TheOriginGoesWithTheInstallWhenTheHandheldRecordsIt()
     {
-        var file = """{"io.gizlet.a":{"repo":"github.com/gizlet/a","repository_id":5,"version":"1","tag":"v1","sha256":"x"}}"""u8.ToArray();
-        HandheldOrigin Origin(string repo, long? id) => new(repo, id, "2", "v2", "y", Store.ReleaseChannel.Stable);
-        Assert.False(HandheldOrigins.Conflicts(file, "io.gizlet.a", Origin("github.com/gizlet/a", 5)));
-        Assert.False(HandheldOrigins.Conflicts(file, "io.gizlet.a", Origin("github.com/gizlet/a", null)));
-        Assert.True(HandheldOrigins.Conflicts(file, "io.gizlet.a", Origin("github.com/gizlet/a", 6)));
-        Assert.True(HandheldOrigins.Conflicts(file, "io.gizlet.a", Origin("github.com/other/a", 5)));
-        Assert.False(HandheldOrigins.Conflicts(file, "io.gizlet.new", Origin("github.com/other/new", 1)));
-        Assert.False(HandheldOrigins.Conflicts([], "io.gizlet.a", Origin("github.com/other/a", 1)));
+        var file = Path.Combine(Path.GetTempPath(), $"gizlet-origin-{Guid.NewGuid():N}.gzl");
+        await File.WriteAllBytesAsync(file, new byte[700], Ct);
+        try
+        {
+            var handheld = new StoreHandheld(recordsOrigins: true);
+            using var client = new HandheldClient(new Uri("https://10.0.8.23/"), KeyA, handheld) { Token = "s" };
+            var origin = new HandheldOrigin("gizlet.io/idy/rocket-snail", 1_000_000_000_042, "0.3.0", "v0.3.0", new string('c', 64), Store.ReleaseChannel.Stable, "games");
+            var installed = await client.InstallStoreFileAsync(file, "/data/device/remote-uploads", "/data/device", Path.GetFileNameWithoutExtension(file), origin, cancellationToken: Ct);
+            Assert.True(installed.OriginRecorded);
+            Assert.DoesNotContain("/data/device/store/origins.json", handheld.Uploaded);
+            var record = JsonNode.Parse(handheld.Origins)![installed.Id]!.AsObject();
+            Assert.Equal(HandheldOrigins.Record(origin).ToJsonString(), record.ToJsonString());
+            Assert.True(HandheldOrigins.Has(handheld.Origins, installed.Id, origin));
+            // A package installed as a file sends none, and its record goes.
+            var plain = await client.InstallFileAsync(file, "/data/device/remote-uploads", cancellationToken: Ct);
+            Assert.False(plain.OriginRecorded);
+            Assert.Null(JsonNode.Parse(handheld.Origins)![plain.Id]);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
     }
 
     [Fact]
