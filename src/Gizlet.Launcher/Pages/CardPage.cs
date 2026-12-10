@@ -485,27 +485,44 @@ sealed partial class CardPage : LauncherPage
         header.Children.Add(refresh);
         var panel = Ui.Stack(16, Ui.Stack(8, header, CardList()));
         if (selected is null) return panel;
+        var current = selected;
+        var bootLogs = Ui.Button(S.BootLogsEllipsis, () => _ = ShowBootLogsAsync(current), "\uE8A5");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(bootLogs, "CardBootLogs");
         var erase = Ui.Button(S.WriteCard, () => GoNew(), "\uE88E");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(erase, "CardErase");
-        if (!selected.IsGizlet)
+        bootLogs.IsEnabled = erase.IsEnabled = running is null && !Launcher.Flash.Busy;
+        if (!current.IsGizlet)
         {
-            panel.Children.Add(Ui.Row(8, erase));
+            panel.Children.Add(PickActionBar(bootLogs, erase));
             return panel;
         }
         var facts = new StackPanel { Spacing = 8 };
-        facts.Children.Add(Fact(S.ModelLabel, selected.Boot.Model ?? S.NotKnown));
-        facts.Children.Add(Fact(S.LastBoot, selected.Boot.LastBoot is { } when ? S.DayTime(when) : S.NotKnown));
+        facts.Children.Add(Fact(S.ModelLabel, current.Boot.Model ?? S.NotKnown));
+        facts.Children.Add(Fact(S.LastBoot, current.Boot.LastBoot is { } when ? S.DayTime(when) : S.NotKnown));
         facts.Children.Add(Ui.Secondary(S.OpenCardHint));
-        var open = Ui.Button(S.OpenCard, () => _ = OpenAsync(selected, then: null), accent: true);
+        var open = Ui.Button(S.OpenCard, () => _ = OpenAsync(current, then: null), accent: true);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(open, "CardOpen");
-        var update = Ui.Button(S.UpdateSystemEllipsis, () => _ = UpdateFromPickAsync(selected));
+        var update = Ui.Button(S.UpdateSystemEllipsis, () => _ = UpdateFromPickAsync(current));
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(update, "CardUpdateSystem");
         // Update system is offered whatever the image: asked when it cannot start, it says why.
-        open.IsEnabled = update.IsEnabled = erase.IsEnabled = running is null && !Launcher.Flash.Busy;
-        if (ImageStatusView(BoardFor(selected)) is { } imageStatus) facts.Children.Add(imageStatus);
+        open.IsEnabled = update.IsEnabled = running is null && !Launcher.Flash.Busy;
+        if (ImageStatusView(BoardFor(current)) is { } imageStatus) facts.Children.Add(imageStatus);
         panel.Children.Add(Ui.Stack(8, Ui.Subtitle(S.ThisCard), Ui.Card(facts)));
-        panel.Children.Add(Ui.Row(8, open, update, erase));
+        panel.Children.Add(PickActionBar(bootLogs, open, update, erase));
         return panel;
+    }
+
+    static Grid PickActionBar(UIElement left, params UIElement[] right)
+    {
+        var bar = new Grid { ColumnSpacing = 12 };
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        bar.Children.Add(left);
+        var actions = Ui.Row(8, right);
+        Grid.SetColumn(actions, 2);
+        bar.Children.Add(actions);
+        return bar;
     }
 
     static Grid Fact(string label, string value)
