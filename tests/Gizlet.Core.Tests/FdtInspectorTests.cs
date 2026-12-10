@@ -416,6 +416,54 @@ public class FdtInspectorTests
         Assert.Null(FdtInspector.Inspect(adversarial, "adversarial.dtb"));
     }
 
+    [Theory]
+    [InlineData(0u, false, true, "&vcc18_lcd0(GPIO3_PA3 LOW)")]
+    [InlineData(0u, true, false, "&vcc18_lcd0(GPIO3_PA3 HIGH)")]
+    [InlineData(1u, false, true, "&vcc18_lcd0(GPIO3_PA3 LOW)")]
+    [InlineData(1u, true, false, "&vcc18_lcd0(GPIO3_PA3 HIGH)")]
+    public void RegulatorFixedUsesEnableActiveHighInsteadOfGpioSpecifierFlags(
+        uint gpioFlagsCell,
+        bool enableActiveHigh,
+        bool expectedActiveLow,
+        string expectedFormatted)
+    {
+        var b = new FdtBuilder();
+        b.BeginNode("")
+            .BeginNode("aliases")
+                .PropString("gpio3", "/pinctrl/gpio3@ff270000")
+            .EndNode()
+            .BeginNode("pinctrl")
+                .BeginNode("gpio3@ff270000")
+                    .PropUInt32("phandle", 3)
+                    .PropEmpty("gpio-controller")
+                .EndNode()
+            .EndNode()
+            .BeginNode("vcc18-lcd0")
+                .PropUInt32("phandle", 10)
+                .PropString("compatible", "regulator-fixed")
+                .PropString("regulator-name", "vcc18_lcd0")
+                .PropUInt32("gpio", 3, 3, gpioFlagsCell);
+        if (enableActiveHigh)
+        {
+            b.PropEmpty("enable-active-high");
+        }
+        b.EndNode()
+            .BeginNode("dsi@ff450000")
+                .BeginNode("panel@0")
+                    .PropString("compatible", "rockchip,panel-dsi")
+                    .PropUInt32("power-supply", 10)
+                .EndNode()
+            .EndNode()
+        .EndNode();
+
+        var summary = FdtInspector.Inspect(b.Build(), "fixed-reg.dtb");
+        Assert.NotNull(summary);
+        Assert.NotNull(summary.PanelPowerSupply);
+        Assert.NotNull(summary.PanelPowerSupply.Gpio);
+        Assert.Equal(expectedActiveLow, summary.PanelPowerSupply.Gpio.ActiveLow);
+        Assert.Equal(expectedFormatted, summary.PanelPowerSupply.Format());
+    }
+
     static uint NextUInt(ref uint state)
     {
         state ^= state << 13;

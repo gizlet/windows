@@ -389,7 +389,7 @@ sealed class DemoCards : ICardSource
 
         if (state.IsGizlet)
         {
-            AddText("uboot.log", state.UBootLog, BootLogFileKind.UBootLog, needsRedaction: false);
+            AddText("uboot.log", state.UBootLog, BootLogFileKind.UBootLog, needsRedaction: true);
             if (state.DtbSummary is { } emmcDtb)
             {
                 var stub = Encoding.ASCII.GetBytes("DEMO-DTB");

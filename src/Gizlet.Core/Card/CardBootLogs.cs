@@ -142,6 +142,7 @@ public static partial class CardBootLogs
 
     const int MaxStockDtbsPerDir = 16;
     const int MaxStockDtbsInspected = 6;
+    const int MaxDiagSummaryLines = 64;
 
     public static IReadOnlyList<string> KnownForceFlags { get; } =
     [
@@ -196,11 +197,14 @@ public static partial class CardBootLogs
         MatchCasing = MatchCasing.CaseInsensitive,
     };
 
-    [GeneratedRegex(@"(--passphrase(?:\s+|=))(?!\[hidden\]|\[REDACTED\])(?:""[^""\r\n]*""|'[^'\r\n]*'|\S+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(--passphrase(?:[ \t]+|=))(?!\[hidden\]|\[REDACTED\]|[ \t])[^\r\n]*", RegexOptions.IgnoreCase)]
     private static partial Regex PassphraseRegex();
 
-    [GeneratedRegex(@"(ssh-password(?:\s+|=))(?!\[hidden\]|\[REDACTED\])(?:""[^""\r\n]*""|'[^'\r\n]*'|\S+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(ssh-password(?:[ \t]+|=))(?!\[hidden\]|\[REDACTED\]|[ \t])[^\r\n]*", RegexOptions.IgnoreCase)]
     private static partial Regex SshPasswordRegex();
+
+    [GeneratedRegex(@"(\biwctl\b[^\r\n]*?\bconnect[ \t]+)(?!\[REDACTED\]|[ \t])[^\r\n]*", RegexOptions.IgnoreCase)]
+    private static partial Regex IwctlConnectRegex();
 
     [GeneratedRegex(@"(\b(?:psk|passphrase|password|passwd|wpa_passphrase|secret|token)\s*[=:]\s*)(?!\[hidden\]|\[REDACTED\])(?:""[^""\r\n]*""|'[^'\r\n]*'|[^\s,;]+)", RegexOptions.IgnoreCase)]
     private static partial Regex SecretKeyValueRegex();
@@ -272,8 +276,8 @@ public static partial class CardBootLogs
         string? gizletLogText = null;
         string? gizletLateText = null;
 
-        // 1. uboot.log
-        if (TryFindFile(bootVolume, "uboot.log", BootLogFileKind.UBootLog, openable: true, needsRedaction: false) is { } ubootFile)
+        // 1. uboot.log (redact on export/mirror because legacy `env export` logs can carry ethaddr/ipaddr/tokens)
+        if (TryFindFile(bootVolume, "uboot.log", BootLogFileKind.UBootLog, openable: true, needsRedaction: true) is { } ubootFile)
         {
             files.Add(ubootFile);
             if (TryReadTextSafe(bootVolume.RootPath, ubootFile.FullPath, MaxBundleFileBytes) is { } text)
@@ -699,7 +703,7 @@ public static partial class CardBootLogs
             if (section.Equals("Gizlet OS diag summary", StringComparison.OrdinalIgnoreCase))
             {
                 var redactedLine = Redact(trimmed);
-                diagSummaryLines.Add(redactedLine);
+                if (diagSummaryLines.Count < MaxDiagSummaryLines) diagSummaryLines.Add(redactedLine);
                 var eq = redactedLine.IndexOf('=');
                 if (eq > 0)
                 {
@@ -901,6 +905,7 @@ public static partial class CardBootLogs
         result = SshPasswordRegex().Replace(result, "$1[REDACTED]");
         result = SecretKeyValueRegex().Replace(result, "$1[REDACTED]");
         result = SsidKeyValueRegex().Replace(result, "$1[REDACTED]");
+        result = IwctlConnectRegex().Replace(result, "$1[REDACTED]");
         result = ConnectedNetworkRegex().Replace(result, "$1[REDACTED]");
         result = MacRegex().Replace(result, "[MAC]");
         result = Ipv6FullRegex().Replace(result, "[IPv6]");
@@ -1144,9 +1149,38 @@ public static partial class CardBootLogs
     {
         var maxBodyLength = MaxSummaryLength - SummaryEnd.Length - 1; // 1 for '\n' before SummaryEnd.
 
+        static int RedactAndMeasure(List<string> lines)
+        {
+            var chars = 0;
+            for (var i = 0; i < lines.Count; i++)
+            {
+                var redacted = Redact(lines[i]);
+                lines[i] = redacted;
+                chars += redacted.Length;
+            }
+            return chars;
+        }
+
+        var lineCount = headerLines.Count + ubootLines.Count + linuxLines.Count + dmesgLines.Count + stockLines.Count;
+        var charCount = RedactAndMeasure(headerLines)
+            + RedactAndMeasure(ubootLines)
+            + RedactAndMeasure(linuxLines)
+            + RedactAndMeasure(dmesgLines)
+            + RedactAndMeasure(stockLines);
+
+        int TotalLength() => lineCount == 0 ? 0 : charCount + lineCount - 1;
+
+        void PopTail(List<string> group)
+        {
+            var removed = group[^1];
+            group.RemoveAt(group.Count - 1);
+            charCount -= removed.Length;
+            lineCount--;
+        }
+
         string JoinAll()
         {
-            var sb = new StringBuilder();
+            var sb = new StringBuilder(TotalLength());
             void AppendGroup(List<string> group)
             {
                 foreach (var line in group)
@@ -1160,48 +1194,48 @@ public static partial class CardBootLogs
             AppendGroup(linuxLines);
             AppendGroup(dmesgLines);
             AppendGroup(stockLines);
-            return Redact(sb.ToString());
+            return sb.ToString();
         }
 
-        var candidate = JoinAll();
-        if (candidate.Length <= maxBodyLength) return candidate;
+        if (TotalLength() <= maxBodyLength) return JoinAll();
 
         // 1. Trim [dmesg_key] from the bottom first.
-        while (dmesgLines.Count > 2 && candidate.Length > maxBodyLength)
+        var trimmedDmesg = false;
+        while (dmesgLines.Count > 2 && TotalLength() > maxBodyLength)
         {
-            dmesgLines.RemoveAt(dmesgLines.Count - 1);
-            candidate = JoinAll();
+            PopTail(dmesgLines);
+            trimmedDmesg = true;
         }
-        if (dmesgLines.Count >= 2 && candidate.Length <= maxBodyLength - 15)
+        if (trimmedDmesg && dmesgLines.Count >= 2)
         {
-            // Indicate truncation when space permits.
-            dmesgLines.Add("...(truncated)");
-            var withMarker = JoinAll();
-            if (withMarker.Length <= maxBodyLength) return withMarker;
-            dmesgLines.RemoveAt(dmesgLines.Count - 1);
-            return candidate;
+            const string marker = "...(truncated)";
+            if (TotalLength() + 1 + marker.Length <= maxBodyLength)
+            {
+                dmesgLines.Add(marker);
+                charCount += marker.Length;
+                lineCount++;
+                return JoinAll();
+            }
+            if (TotalLength() <= maxBodyLength) return JoinAll();
         }
 
         // 2. Trim [stock_dtb] trailing lines if many DTBs were present.
-        while (stockLines.Count > 4 && candidate.Length > maxBodyLength)
+        while (stockLines.Count > 4 && TotalLength() > maxBodyLength)
         {
-            stockLines.RemoveAt(stockLines.Count - 1);
-            candidate = JoinAll();
+            PopTail(stockLines);
         }
 
         // 3. Trim verbose [linux] / [uboot] tail lines if still over budget.
-        while (linuxLines.Count > 3 && candidate.Length > maxBodyLength)
+        while (linuxLines.Count > 3 && TotalLength() > maxBodyLength)
         {
-            linuxLines.RemoveAt(linuxLines.Count - 1);
-            candidate = JoinAll();
+            PopTail(linuxLines);
         }
-        while (ubootLines.Count > 4 && candidate.Length > maxBodyLength)
+        while (ubootLines.Count > 4 && TotalLength() > maxBodyLength)
         {
-            ubootLines.RemoveAt(ubootLines.Count - 1);
-            candidate = JoinAll();
+            PopTail(ubootLines);
         }
 
-        return candidate;
+        return JoinAll();
     }
 
     static string FinalizeSummary(string body)
@@ -1222,7 +1256,7 @@ public static partial class CardBootLogs
 
     /// <summary>
     /// Exports a <c>.zip</c> diagnostic bundle containing <c>summary.txt</c> plus discovered log/DTB/config
-    /// files (max 2 MiB per file, with <c>gizlet.log</c> and <c>gizlet-late.log</c> redacted).
+    /// files (max 2 MiB per file, with <c>uboot.log</c>, <c>gizlet.log</c>, and <c>gizlet-late.log</c> redacted).
     /// </summary>
     public static void ExportZipBundle(BootLogReport report, string destinationPath)
     {

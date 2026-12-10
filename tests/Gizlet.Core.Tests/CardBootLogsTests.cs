@@ -285,6 +285,54 @@ public class CardBootLogsTests
     }
 
     [Fact]
+    public void RedactsMultiwordPassphrasesSsidsAndSshPasswords()
+    {
+        var raw = """
+            iwctl --passphrase Correct Horse Battery Staple station wlan0 connect My Home Network
+            keep_after_passphrase=ok
+            iwctl --passphrase [hidden] station wlan0 connect My Home Network
+            keep_after_hidden=ok
+            iwctl station wlan0 connect Coffee Shop Guest 5G
+            keep_after_iwctl=ok
+            gizlet ssh-password My Secret Pass --extra
+            keep_after_ssh=ok
+            ssh-password=Another Multi Word Pass
+            iwctl --passphrase  Two Space Secret
+            iwctl station wlan0 connect  Two Space SSID
+            """;
+
+        var redacted = CardBootLogs.Redact(raw);
+
+        Assert.DoesNotContain("Correct", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("Horse", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("Battery", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("Staple", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("My Home Network", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("Home", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("Network", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("Coffee", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("Guest", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("Secret", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("Pass", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("Another", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("Two Space", redacted, StringComparison.Ordinal);
+
+        // Next lines and [hidden] marker stay intact.
+        Assert.Contains("iwctl --passphrase [REDACTED]", redacted, StringComparison.Ordinal);
+        Assert.Contains("iwctl --passphrase [hidden] station wlan0 connect [REDACTED]", redacted, StringComparison.Ordinal);
+        Assert.Contains("iwctl station wlan0 connect [REDACTED]", redacted, StringComparison.Ordinal);
+        Assert.Contains("gizlet ssh-password [REDACTED]", redacted, StringComparison.Ordinal);
+        Assert.Contains("ssh-password=[REDACTED]", redacted, StringComparison.Ordinal);
+        Assert.Contains("keep_after_passphrase=ok", redacted, StringComparison.Ordinal);
+        Assert.Contains("keep_after_hidden=ok", redacted, StringComparison.Ordinal);
+        Assert.Contains("keep_after_iwctl=ok", redacted, StringComparison.Ordinal);
+        Assert.Contains("keep_after_ssh=ok", redacted, StringComparison.Ordinal);
+
+        // Redaction remains strictly idempotent (including multiple spaces).
+        Assert.Equal(redacted, CardBootLogs.Redact(redacted));
+    }
+
+    [Fact]
     public void Enforces4000CharacterCapWhilePreservingDelimiters()
     {
         using var temp = new TempDirectory();
@@ -383,6 +431,54 @@ public class CardBootLogsTests
             dtbStream.CopyTo(ms);
             Assert.Equal(dtbBytes, ms.ToArray());
         }
+    }
+
+    [Fact]
+    public void ExportZipBundleRedactsSensitiveEnvVarsInUBootLog()
+    {
+        using var cardTemp = new TempDirectory();
+        using var outTemp = new TempDirectory();
+        using var revealTemp = new TempDirectory();
+        var ubootWithSecrets = SampleUBootV2 + """
+
+            ethaddr=aa:bb:cc:dd:ee:ff
+            ipaddr=192.168.1.50
+            serverip=10.20.30.40
+            token=SuperSecretBootToken
+            password=BootEnvPassword
+            """;
+        File.WriteAllText(cardTemp.Combine("uboot.log"), ubootWithSecrets);
+
+        var vol = new BootLogVolume(cardTemp.Path, MountPoint: null, CardBootLogs.GizletBootLabel);
+        var report = CardBootLogs.Inspect([vol], ClientApp);
+        var zipPath = outTemp.Combine("uboot-redacted.zip");
+        CardBootLogs.ExportZipBundle(report, zipPath);
+
+        using (var archive = ZipFile.OpenRead(zipPath))
+        using (var reader = new StreamReader(archive.GetEntry("uboot.log")!.Open(), Encoding.UTF8))
+        {
+            var text = reader.ReadToEnd();
+            Assert.DoesNotContain("aa:bb:cc:dd:ee:ff", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("192.168.1.50", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("10.20.30.40", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("SuperSecretBootToken", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("BootEnvPassword", text, StringComparison.Ordinal);
+            Assert.Contains("ethaddr=[MAC]", text, StringComparison.Ordinal);
+            Assert.Contains("ipaddr=[IPv4]", text, StringComparison.Ordinal);
+            Assert.Contains("serverip=[IPv4]", text, StringComparison.Ordinal);
+            Assert.Contains("token=[REDACTED]", text, StringComparison.Ordinal);
+            Assert.Contains("password=[REDACTED]", text, StringComparison.Ordinal);
+            Assert.Contains("gizlet_stage=booti", text, StringComparison.Ordinal);
+            Assert.Contains("pmic_id=8170", text, StringComparison.Ordinal);
+            Assert.Contains("cid=15:AJTD4R:07", text, StringComparison.Ordinal);
+        }
+
+        // GuidPath-only reveal mirror also redacts uboot.log.
+        var mirrored = CardBootLogs.PrepareRevealDirectory(report, tempBaseDirectory: revealTemp.Path);
+        Assert.True(mirrored.MirroredFiles.TryGetValue("uboot.log", out var mirroredUBoot));
+        var mirroredText = File.ReadAllText(mirroredUBoot);
+        Assert.DoesNotContain("aa:bb:cc:dd:ee:ff", mirroredText, StringComparison.Ordinal);
+        Assert.DoesNotContain("SuperSecretBootToken", mirroredText, StringComparison.Ordinal);
     }
 
     [Fact]

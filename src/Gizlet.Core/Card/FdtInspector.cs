@@ -624,9 +624,18 @@ public static class FdtInspector
             if (!phandles.TryGetValue(phandle, out var regNode)) continue;
             var regName = ReadString(regNode, "regulator-name");
             var gpio = ReadGpio(regNode, "gpio", gpioBanks) ?? ReadGpio(regNode, "gpios", gpioBanks);
-            if (gpio is not null && regNode.Properties.ContainsKey("enable-active-high"))
+            if (gpio is not null)
             {
-                gpio = gpio with { ActiveLow = false };
+                if (HasCompatible(regNode, "regulator-fixed"))
+                {
+                    // Per DT regulator-fixed binding, enable-active-high controls polarity and defaults to active-low;
+                    // the 3rd GPIO specifier cell does not override it.
+                    gpio = gpio with { ActiveLow = !regNode.Properties.ContainsKey("enable-active-high") };
+                }
+                else if (regNode.Properties.ContainsKey("enable-active-high"))
+                {
+                    gpio = gpio with { ActiveLow = false };
+                }
             }
             var minUv = ReadUInt32(regNode, "regulator-min-microvolt");
             var maxUv = ReadUInt32(regNode, "regulator-max-microvolt");
@@ -639,6 +648,15 @@ public static class FdtInspector
                 maxUv is { } max ? (int)(max / 1000) : null);
         }
         return null;
+    }
+
+    static bool HasCompatible(FdtNode node, string value)
+    {
+        foreach (var compat in ReadStringList(node, "compatible"))
+        {
+            if (compat.Equals(value, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
     }
 
     static FdtPanelSequence? ExtractPanelSequence(FdtNode panelNode)
