@@ -81,6 +81,17 @@ public class CardTests
         Assert.Equal(fake.Card.FreeBytes, info.FreeBytes);
         Assert.Equal(HandheldTarget.R36.Targets, HandheldTarget.Of(info.Device).Targets);
         Assert.Equal("lite", HandheldTarget.Of(info.Device).Tier);
+        Assert.False(info.Device?.Unprivileged);
+    }
+
+    [Fact]
+    public void ReadsWhetherTheSystemRunsServicesWithoutRoot()
+    {
+        static DeviceInfo? Device(string info) => CardInfo.Parse(JsonNode.Parse($$"""{"free_bytes": 1, "info": {{info}}}""")).Device;
+        Assert.True(Device("""{"schema": 1, "unprivileged": true}""")?.Unprivileged);
+        Assert.False(Device("""{"schema": 1, "unprivileged": false}""")?.Unprivileged);
+        Assert.False(Device("""{"schema": 1}""")?.Unprivileged);
+        Assert.False(Device("""{"schema": 1, "unprivileged": "yes"}""")?.Unprivileged);
     }
 
     [Fact]

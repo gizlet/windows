@@ -243,7 +243,7 @@ sealed partial class CardPage
         try
         {
             var installs = edit.Installs.Where(i => i.Path is not null).ToList();
-            var read = await ConsentAsync(installs, i => i.Path!, Target, i => edit.Undo(i.Id), CancellationToken.None,
+            var read = await ConsentAsync(installs, i => i.Path!, Target, Unprivileged, i => edit.Undo(i.Id), CancellationToken.None,
                 onCard: i => edit.Card.Packages.Any(p => p.Id == i.Id && p.IsService));
             foreach (var (source, package) in read)
             {

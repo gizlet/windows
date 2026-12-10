@@ -624,10 +624,49 @@ static class S
     public static string WriteChanges => T("Write changes", "写入更改", "変更を書き込む", "寫入更改");
     public static string Eject => T("Eject", "推出", "取り出す", "退出");
     public static string ServiceTitle(string name) => T($"Install the service “{name}”?", $"安装服务「{name}」？", $"サービス「{name}」をインストールしますか？", $"安裝服務「{name}」？");
-    public static string ServiceBody => T("A service runs in the background on the handheld as root and may start when the handheld starts. As in the Store, it needs your confirmation.",
-        "服务会在掌机后台以 root 身份运行，可能开机自启。和在商店里安装服务一样，需要你确认。",
-        "サービスは携帯ゲーム機のバックグラウンドで root として動作し、起動時に自動で開始することがあります。ストアと同じく確認が必要です。",
-        "服務會在掌機後台以 root 身分運行，可能開機自啟。和在商店裡安裝服務一樣，需要你確認。");
+    /// <summary>
+    /// What a service's confirmation says: on a system that runs services as root (or a package whose
+    /// capabilities are not known), that it does; on one that does not (<c>unprivileged</c> in
+    /// <c>device/info.json</c>), what the service declares it needs.
+    /// </summary>
+    public static string ServiceBody(bool unprivileged, IReadOnlyList<string>? capabilities)
+    {
+        if (!unprivileged || capabilities is null)
+            return T("A service runs in the background on the handheld as root and may start when the handheld starts. As in the Store, it needs your confirmation.",
+                "服务会在掌机后台以 root 身份运行，可能开机自启。和在商店里安装服务一样，需要你确认。",
+                "サービスは携帯ゲーム機のバックグラウンドで root として動作し、起動時に自動で開始することがあります。ストアと同じく確認が必要です。",
+                "服務會在掌機後台以 root 身分運行，可能開機自啟。和在商店裡安裝服務一樣，需要你確認。");
+        if (capabilities.Count == 0)
+            return T("A service runs in the background on the handheld as its own user, not as root, and may start at boot. It needs no special permissions. As when installing a service from the Store, it needs your confirmation.",
+                "服务会在掌机后台以自己的用户身份运行（不是 root），可能开机自启。它不需要特殊权限。和在商店里安装服务一样，需要你确认。",
+                "サービスは携帯機のバックグラウンドで root ではなく専用のユーザーとして動作し、起動時に自動で始まることがあります。特別な権限は必要ありません。ストアでサービスをインストールするときと同じく、確認が必要です。",
+                "服務會在掌機背景以自己的使用者身分運行（不是 root），可能開機自啟。它不需要特殊權限。和在商店裡安裝服務一樣，需要你確認。");
+        var head = T("A service runs in the background on the handheld as its own user, not as root, and may start at boot. It asks for these permissions:",
+            "服务会在掌机后台以自己的用户身份运行（不是 root），可能开机自启。它需要以下权限：",
+            "サービスは携帯機のバックグラウンドで root ではなく専用のユーザーとして動作し、起動時に自動で始まることがあります。次の権限を求めています：",
+            "服務會在掌機背景以自己的使用者身分運行（不是 root），可能開機自啟。它需要以下權限：");
+        var tail = T("As when installing a service from the Store, it needs your confirmation.",
+            "和在商店里安装服务一样，需要你确认。",
+            "ストアでサービスをインストールするときと同じく、確認が必要です。",
+            "和在商店裡安裝服務一樣，需要你確認。");
+        return head + "\n" + string.Join("\n", capabilities.Select(c => "• " + Capability(c))) + "\n\n" + tail;
+    }
+
+    /// <summary>A kernel capability as the user reads it, with its name; an unknown one as it is.</summary>
+    public static string Capability(string capability)
+    {
+        var what = capability switch
+        {
+            "CAP_NET_ADMIN" => T("Change network settings: interfaces, routes and firewall", "修改网络设置：网卡、路由和防火墙",
+                "ネットワーク設定の変更：インターフェース、ルート、ファイアウォール", "修改網路設定：網卡、路由和防火牆"),
+            "CAP_NET_BIND_SERVICE" => T("Listen on network ports below 1024", "监听 1024 以下的网络端口",
+                "1024 未満のネットワークポートで待ち受け", "監聽 1024 以下的網路埠"),
+            "CAP_NET_RAW" => T("Use raw network sockets, as ping does", "使用原始网络套接字（如 ping）",
+                "raw ネットワークソケットの使用（ping など）", "使用原始網路通訊端（如 ping）"),
+            _ => null,
+        };
+        return what is null ? capability : what + T($" ({capability})", $"（{capability}）", $"（{capability}）", $"（{capability}）");
+    }
     public static string ServiceNote => T("Once confirmed, the handheld does not ask again when it installs it.", "确认后，掌机安装它时不会再问。", "確認すると、携帯ゲーム機がインストールするときに再び確認されません。", "確認後，掌機安裝它時不會再問。");
     public static string AddToChanges => T("Add to changes", "加入更改", "変更に追加", "加入更改");
     public static string WritingCard(string name) => T($"Writing “{name}”", $"正在写入「{name}」", $"「{name}」に書き込み中", $"正在寫入「{name}」");

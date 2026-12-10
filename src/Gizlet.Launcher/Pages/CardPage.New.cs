@@ -212,7 +212,8 @@ sealed partial class CardPage
             box.Checked += async (_, _) =>
             {
                 if (package is null || shipped.Contains(id)) return;
-                if (package.IsService && !await ConfirmServiceAsync(name))
+                // The new card's system says whether it runs services as root only once it has started.
+                if (package.IsService && !await ConfirmServiceAsync(name, unprivileged: false, package.Capabilities))
                 {
                     box.IsChecked = false;
                     return;
@@ -302,7 +303,7 @@ sealed partial class CardPage
             // Read again from their own files right before anything is erased: a service not confirmed as
             // one (a refresh turned a chosen app into a service) is confirmed now, or left out. Each goes the
             // way its own manifest says: an app onto the card, a service into its inbox.
-            var kinds = (await ConsentAsync(chosen.ToList(), p => p.Path, HandheldTarget.R36, p =>
+            var kinds = (await ConsentAsync(chosen.ToList(), p => p.Path, HandheldTarget.R36, unprivileged: false, p =>
             {
                 chosen.Remove(p);
                 shipped.Remove(p.Id);

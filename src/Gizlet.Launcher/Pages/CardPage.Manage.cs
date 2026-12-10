@@ -571,7 +571,7 @@ sealed partial class CardPage
                 detail = string.Join(" · ", cached.Version, Kind(cached.Kind, cached.Category), S.Size(cached.Size));
                 actions.Add(pending == Pending.Install
                     ? UndoAction(favorite.Id)
-                    : Action(S.Get, $"CardInstall:{favorite.Id}", () => _ = AddAsync(new InstallSource(cached.Change(favorite: true), cached.Path, Math.Max(cached.UnpackedBytes, cached.Size), cached.NameIn(S.Language)), cached.IsService)));
+                    : Action(S.Get, $"CardInstall:{favorite.Id}", () => _ = AddAsync(new InstallSource(cached.Change(favorite: true), cached.Path, Math.Max(cached.UnpackedBytes, cached.Size), cached.NameIn(S.Language)), cached.IsService, cached.Capabilities)));
             }
             else if (state == Handhelds.Status.Downloading)
             {
@@ -610,11 +610,14 @@ sealed partial class CardPage
         return Ui.Stack(8, Ui.Subtitle(S.AddFromFavorites), list, Ui.Row(8, openFile));
     }
 
-    /// <summary>Adds an install; a service is confirmed first, as in the Store, so the handheld does not ask again.</summary>
-    async Task AddAsync(InstallSource install, bool service)
+    /// <summary>
+    /// Adds an install; a service is confirmed first, as in the Store, so the handheld does not ask again.
+    /// <paramref name="capabilities"/> is what its manifest declares, null when not known.
+    /// </summary>
+    async Task AddAsync(InstallSource install, bool service, IReadOnlyList<string>? capabilities)
     {
         if (Editor is not { } edit) return;
-        if (service && !await ConfirmServiceAsync(install.Name)) return;
+        if (service && !await ConfirmServiceAsync(install.Name, Unprivileged, capabilities)) return;
         if (service) Launcher.Flash.Consent.Confirm(install.Change.Sha256!);
         // The card may have been ejected, or another opened, while the dialog was up.
         if (Editor != edit) return;
@@ -627,9 +630,11 @@ sealed partial class CardPage
     /// service and was not confirmed as one (nor is one on the card already, <paramref name="onCard"/>) is
     /// confirmed now, or <paramref name="drop"/> leaves it out. The handheld does not ask again for a service
     /// put in its inbox. Returns what was read of those kept: their kind decides where each goes.
+    /// <paramref name="unprivileged"/> is whether the card's system runs services without root (false for a
+    /// new card, whose system has not said yet).
     /// </summary>
-    async Task<IReadOnlyList<(T Item, HandheldPackageInfo Package)>> ConsentAsync<T>(IReadOnlyList<T> items, Func<T, string> path, HandheldTarget target, Action<T> drop,
-        CancellationToken token, Func<T, bool>? onCard = null)
+    async Task<IReadOnlyList<(T Item, HandheldPackageInfo Package)>> ConsentAsync<T>(IReadOnlyList<T> items, Func<T, string> path, HandheldTarget target, bool unprivileged,
+        Action<T> drop, CancellationToken token, Func<T, bool>? onCard = null)
     {
         var read = await Task.Run(() => ServiceConsent.Read(items, path, target, token), token);
         var kept = new List<(T, HandheldPackageInfo)>();
@@ -638,7 +643,7 @@ sealed partial class CardPage
             if (package.Kind == "service" && !Launcher.Flash.Consent.IsConfirmed(package.Sha256) && onCard?.Invoke(item) != true)
             {
                 App.Log($"Card: {package.Id} {package.Version} is a service that was not confirmed as one.");
-                if (await ConfirmServiceAsync(package.NameIn(S.Language))) Launcher.Flash.Consent.Confirm(package.Sha256);
+                if (await ConfirmServiceAsync(package.NameIn(S.Language), unprivileged, package.Capabilities)) Launcher.Flash.Consent.Confirm(package.Sha256);
                 else
                 {
                     drop(item);
@@ -650,13 +655,20 @@ sealed partial class CardPage
         return kept;
     }
 
-    async Task<bool> ConfirmServiceAsync(string name)
+    /// <summary>Whether the open card's system runs services without root (<c>device/info.json</c>).</summary>
+    bool Unprivileged => info?.Device?.Unprivileged == true;
+
+    /// <summary>
+    /// Asks to confirm a service: on a system that runs services without root (<paramref name="unprivileged"/>),
+    /// with the <paramref name="capabilities"/> it declares; otherwise, or when they are not known, as running as root.
+    /// </summary>
+    async Task<bool> ConfirmServiceAsync(string name, bool unprivileged, IReadOnlyList<string>? capabilities)
     {
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
             Title = S.ServiceTitle(name),
-            Content = Ui.Stack(12, Ui.Text(S.ServiceBody), Ui.Secondary(S.ServiceNote, "BodyTextBlockStyle")),
+            Content = Ui.Stack(12, Ui.Text(S.ServiceBody(unprivileged, capabilities)), Ui.Secondary(S.ServiceNote, "BodyTextBlockStyle")),
             PrimaryButtonText = S.AddToChanges,
             CloseButtonText = S.Cancel,
             DefaultButton = ContentDialogButton.Primary,
@@ -685,7 +697,7 @@ sealed partial class CardPage
                 Size = package.Size,
                 Sha256 = package.Sha256,
             };
-            await AddAsync(new InstallSource(change, path, Math.Max(package.UnpackedBytes, package.Size), package.NameIn(S.Language)), package.Kind == "service");
+            await AddAsync(new InstallSource(change, path, Math.Max(package.UnpackedBytes, package.Size), package.NameIn(S.Language)), package.Kind == "service", package.Capabilities);
         }
         catch (Exception e)
         {
@@ -706,7 +718,8 @@ sealed partial class CardPage
         if (offer.Cached is { } cached)
         {
             var change = cached.Change(favorite: false) with { Channel = channel, Repo = origin.Repo, RepositoryId = cached.RepositoryId };
-            await AddAsync(new InstallSource(change, cached.Path, Math.Max(cached.UnpackedBytes, cached.Size), package.NameIn(S.Language)), service: cached.IsService && !wasService);
+            await AddAsync(new InstallSource(change, cached.Path, Math.Max(cached.UnpackedBytes, cached.Size), package.NameIn(S.Language)), service: cached.IsService && !wasService,
+                cached.Capabilities);
             return;
         }
         if (offer.Update is not { Package: { } storePackage } update || !fetching.Add(package.Id)) return;
@@ -723,7 +736,7 @@ sealed partial class CardPage
             if (card != open || Editor is not { } edit) return;
             if (checkedPackage.Kind == "service" && !wasService)
             {
-                if (!await ConfirmServiceAsync(package.NameIn(S.Language)) || card != open || Editor != edit) return;
+                if (!await ConfirmServiceAsync(package.NameIn(S.Language), Unprivileged, checkedPackage.Capabilities) || card != open || Editor != edit) return;
                 Launcher.Flash.Consent.Confirm(checkedPackage.Sha256);
             }
             var change = new PlanChange

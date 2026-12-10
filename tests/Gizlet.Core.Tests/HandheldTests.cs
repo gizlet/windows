@@ -47,6 +47,11 @@ public class HandheldTests
         var service = Read(new TestPackage { Id = "io.gizlet.share", Kind = "service", Target = HandheldTarget.Gnu, Entry = "bin/share", Machine = 0 },
             manifest: m => m.Replace("\"tier\":\"full\"", "\"tier\":\"lite\"", StringComparison.Ordinal));
         Assert.Equal("service", service.Kind);
+        Assert.Empty(service.Capabilities);
+        // The capabilities a service declares, for its confirmation on a system that runs it without root.
+        var network = Read(new TestPackage { Id = "io.gizlet.split", Kind = "service", Target = HandheldTarget.Gnu, Entry = "bin/split", Machine = 0 },
+            manifest: m => m.Replace("\"tier\":\"full\"", "\"tier\":\"lite\",\"capabilities\":[\"CAP_NET_ADMIN\",\"CAP_NET_RAW\"]", StringComparison.Ordinal));
+        Assert.Equal(["CAP_NET_ADMIN", "CAP_NET_RAW"], network.Capabilities);
     }
 
     [Fact]
@@ -119,9 +124,10 @@ public class HandheldTests
         cache.Add(first, Cached("io.gizlet.live", "0.9.0"));
         var second = cache.Download("io.gizlet.live");
         File.WriteAllBytes(second, [4, 5, 6]);
-        var added = cache.Add(second, Cached("io.gizlet.live", "0.9.1"));
+        var added = cache.Add(second, Cached("io.gizlet.live", "0.9.1") with { Capabilities = ["CAP_NET_ADMIN"] });
         var found = cache.Find("io.gizlet.live")!;
         Assert.Equal("0.9.1", found.Version);
+        Assert.Equal(["CAP_NET_ADMIN"], found.Capabilities ?? []);
         Assert.Equal(added.Path, found.Path);
         Assert.Equal(Path.Combine(temp.Path, "device", "store", "handheld", "io.gizlet.live", found.File), found.Path);
         Assert.Equal(2, Directory.GetFiles(Path.GetDirectoryName(found.Path)!).Length);
@@ -137,6 +143,8 @@ public class HandheldTests
         var other = cache.Download("io.gizlet.other");
         File.WriteAllBytes(other, [7, 8, 9]);
         cache.Add(other, Cached("io.gizlet.other", "1.0.0"));
+        // Cached by an older version, which did not record them: not known.
+        Assert.Null(cache.Find("io.gizlet.other")!.Capabilities);
         Assert.Equal(2, cache.List().Count);
         cache.Prune(["io.gizlet.other"]);
         Assert.Equal(["io.gizlet.other"], cache.List().Select(p => p.Id));

@@ -119,6 +119,8 @@ public sealed record DeviceInfo
     public string? SystemChannel { get; init; }
     /// <summary>The highest <c>plan.json</c> schema it applies.</summary>
     public int Inbox { get; init; }
+    /// <summary>Apps and services no longer run as root (<c>unprivileged</c>); false on older systems, which do not say.</summary>
+    public bool Unprivileged { get; init; }
 }
 
 /// <summary>One change's outcome in the handheld's <c>results.json</c>.</summary>
@@ -299,6 +301,7 @@ public sealed record CardInfo
             Runtime = Nodes.Text(info["runtime"]),
             SystemChannel = Nodes.Text(info["system_channel"]),
             Inbox = (int)(Nodes.Number(info["inbox"]) ?? 0),
+            Unprivileged = Nodes.Bool(info["unprivileged"]),
         };
     }
 }

@@ -45,6 +45,11 @@ public sealed record HandheldPackageInfo
     public required long Size { get; init; }
     public required string Sha256 { get; init; }
     public required long UnpackedBytes { get; init; }
+    /// <summary>
+    /// The kernel capabilities a service declares (<c>capabilities</c>: <c>CAP_NET_ADMIN</c>,
+    /// <c>CAP_NET_BIND_SERVICE</c>, <c>CAP_NET_RAW</c>), which a handheld that runs services without root gives it.
+    /// </summary>
+    public IReadOnlyList<string> Capabilities { get; init; } = [];
 
     /// <summary>The name the inbox gives it, as the Store names release assets.</summary>
     public string File => PlanChange.PackageFile(Id, Version, Target, Tier);
@@ -228,6 +233,7 @@ public static class HandheldPackage
             Size = size,
             Sha256 = sha256,
             UnpackedBytes = unpacked,
+            Capabilities = manifest["capabilities"] is JsonArray capabilities ? capabilities.Select(Nodes.Text).OfType<string>().ToList() : [],
         };
     }
 

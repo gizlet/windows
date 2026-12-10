@@ -122,6 +122,7 @@ sealed class Handhelds(Launcher launcher)
                 Names = new Dictionary<string, string>(checkedPackage.Names),
                 Category = checkedPackage.Category,
                 Color = checkedPackage.Color,
+                Capabilities = checkedPackage.Capabilities.ToList(),
                 Downloaded = DateTimeOffset.UtcNow,
             });
             file = null;
