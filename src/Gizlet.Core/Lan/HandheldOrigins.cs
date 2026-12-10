@@ -42,6 +42,20 @@ public static class HandheldOrigins
         return Encoding.UTF8.GetBytes(root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
     }
 
+    /// <summary>
+    /// Whether <paramref name="id"/> is installed from another Store repository than <paramref name="origin"/>'s:
+    /// another repository name, or another GitHub id where both are known. An app with no record (from a file)
+    /// or the same repository is not.
+    /// </summary>
+    public static bool Conflicts(ReadOnlySpan<byte> file, string id, HandheldOrigin origin)
+    {
+        ArgumentNullException.ThrowIfNull(origin);
+        if (Parse(file)?[id] is not JsonObject record) return false;
+        if (record["repo"] is JsonValue repo && repo.TryGetValue<string>(out var name) && !string.Equals(name, origin.Repo, StringComparison.OrdinalIgnoreCase)) return true;
+        return record["repository_id"] is JsonValue github && github.TryGetValue<long>(out var installed)
+            && origin.RepositoryId is { } wanted && installed != wanted;
+    }
+
     /// <summary>The channel the handheld follows for each Store install: <c>"channel": "dev"</c>, else stable.</summary>
     public static Dictionary<string, ReleaseChannel> Channels(ReadOnlySpan<byte> file)
     {

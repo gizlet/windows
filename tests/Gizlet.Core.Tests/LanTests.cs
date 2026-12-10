@@ -478,6 +478,9 @@ public class LanTests
 
         public byte[] Origins { get { lock (gate) return files["/data/device/store/origins.json"]; } }
 
+        /// <summary>How many packages the handheld was asked to install.</summary>
+        public int Installs { get; private set; }
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             await Task.Delay(30, cancellationToken);
@@ -510,6 +513,7 @@ public class LanTests
                     }
                     case ("POST", "/api/install"):
                     {
+                        Installs++;
                         var at = (string)JsonNode.Parse(body)!["path"]!;
                         var id = Path.GetFileNameWithoutExtension(at);
                         // As the handheld's installer does: a file takes its app's Store origin away.
@@ -552,6 +556,90 @@ public class LanTests
         finally
         {
             Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AStorePackageNeverReplacesAnAppInstalledFromAnotherRepository()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), $"gizlet-origins-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var handheld = new StoreHandheld();
+            using var client = new HandheldClient(new Uri("https://10.0.8.23/"), KeyA, handheld) { Token = "s" };
+            var file = Path.Combine(folder, "io.gizlet.kept.gzl");
+            await File.WriteAllBytesAsync(file, new byte[500], Ct);
+            var before = handheld.Origins;
+            var e = await Assert.ThrowsAsync<HandheldException>(() => client.InstallStoreFileAsync(file, "/data/device/remote-uploads", "/data/device", "io.gizlet.kept",
+                new HandheldOrigin("github.com/someone-else/kept", 9, "2.0.0", "v2.0.0", new string('e', 64), Store.ReleaseChannel.Stable), cancellationToken: Ct));
+            Assert.Equal(HandheldException.OtherRepository, e.Code);
+            Assert.Equal(0, handheld.Installs);
+            Assert.Equal(before, handheld.Origins);
+
+            // The same repository, however its name is cased, updates it.
+            var updated = await client.InstallStoreFileAsync(file, "/data/device/remote-uploads", "/data/device", "io.gizlet.kept",
+                new HandheldOrigin("github.com/Gizlet/Kept", null, "2.0.0", "v2.0.0", new string('e', 64), Store.ReleaseChannel.Stable), cancellationToken: Ct);
+            Assert.True(updated.OriginRecorded);
+            Assert.Equal(1, handheld.Installs);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void AnotherGithubIdIsAnotherRepository()
+    {
+        var file = """{"io.gizlet.a":{"repo":"github.com/gizlet/a","repository_id":5,"version":"1","tag":"v1","sha256":"x"}}"""u8.ToArray();
+        HandheldOrigin Origin(string repo, long? id) => new(repo, id, "2", "v2", "y", Store.ReleaseChannel.Stable);
+        Assert.False(HandheldOrigins.Conflicts(file, "io.gizlet.a", Origin("github.com/gizlet/a", 5)));
+        Assert.False(HandheldOrigins.Conflicts(file, "io.gizlet.a", Origin("github.com/gizlet/a", null)));
+        Assert.True(HandheldOrigins.Conflicts(file, "io.gizlet.a", Origin("github.com/gizlet/a", 6)));
+        Assert.True(HandheldOrigins.Conflicts(file, "io.gizlet.a", Origin("github.com/other/a", 5)));
+        Assert.False(HandheldOrigins.Conflicts(file, "io.gizlet.new", Origin("github.com/other/new", 1)));
+        Assert.False(HandheldOrigins.Conflicts([], "io.gizlet.a", Origin("github.com/other/a", 1)));
+    }
+
+    [Fact]
+    public async Task ClosingTheConnectionEndsWhatIsRunningAndWhatWaitsForIt()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hanging = new HangingHandler(started);
+        var client = new HandheldClient(new Uri("https://10.0.8.23/"), KeyA, hanging) { Token = "s" };
+        var file = Path.Combine(Path.GetTempPath(), $"gizlet-hang-{Guid.NewGuid():N}.gzl");
+        await File.WriteAllBytesAsync(file, new byte[100], Ct);
+        try
+        {
+            var installing = client.InstallFileAsync(file, "/data/device/remote-uploads", cancellationToken: Ct);
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+            var uninstalling = client.UninstallAsync("io.gizlet.live", Ct);
+            client.Dispose();
+            var first = await Assert.ThrowsAsync<HandheldException>(() => installing.WaitAsync(TimeSpan.FromSeconds(10), Ct));
+            var second = await Assert.ThrowsAsync<HandheldException>(() => uninstalling.WaitAsync(TimeSpan.FromSeconds(10), Ct));
+            Assert.Equal(HandheldException.Closed, first.Code);
+            Assert.Equal(HandheldException.Closed, second.Code);
+            Assert.Equal(HandheldException.Closed, (await Assert.ThrowsAsync<HandheldException>(() => client.InfoAsync(Ct))).Code);
+            Assert.Equal(1, hanging.Requests);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
+    /// <summary>A handheld that takes the first request and never answers it.</summary>
+    sealed class HangingHandler(TaskCompletionSource started) : HttpMessageHandler
+    {
+        public int Requests;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref Requests);
+            started.TrySetResult();
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK);
         }
     }
 

@@ -19,6 +19,12 @@ public class HandheldException(int status, string code, string? message = null, 
     public const string Unauthorized = "unauthorized";
     public const string Exists = "exists";
 
+    /// <summary>This PC closed its connection to the handheld while the request waited or ran.</summary>
+    public const string Closed = "closed";
+
+    /// <summary>The app is installed on the handheld from another Store repository, which a Store package never replaces.</summary>
+    public const string OtherRepository = "other_repository";
+
     public int Status { get; } = status;
     public string Code { get; } = code;
     public bool IsUnauthorized => Status == 401;
@@ -94,6 +100,13 @@ public sealed partial class HandheldClient : IDisposable
     /// installer rewrites <c>origins.json</c> as well, and a record is read, changed and written back whole.
     /// </summary>
     readonly SemaphoreSlim changing = new(1, 1);
+
+    /// <summary>
+    /// Ends with the client: every request, and every wait for <see cref="signing"/> or <see cref="changing"/>,
+    /// stops then with <see cref="HandheldException.Closed"/>. The semaphores are never disposed, so an
+    /// operation that ends after it still releases what it holds.
+    /// </summary>
+    readonly CancellationTokenSource lifetime = new();
     readonly string client = RandomNumberGenerator.GetInt32(1, int.MaxValue).ToString("x", CultureInfo.InvariantCulture);
 
     /// <param name="tickets">Asks gizlet.io for a ticket for the handheld's nonce; without it, the client uses <see cref="Token"/> as it is.</param>
@@ -141,11 +154,28 @@ public sealed partial class HandheldClient : IDisposable
     /// <summary>The session the handheld gave, sent as <c>Authorization: Bearer</c>.</summary>
     public string? Token { get; set; }
 
+    /// <summary>Closes the connection: whatever is waiting or running ends with <see cref="HandheldException.Closed"/>.</summary>
     public void Dispose()
     {
+        if (lifetime.IsCancellationRequested) return;
+        lifetime.Cancel();
         http.Dispose();
-        signing.Dispose();
-        changing.Dispose();
+    }
+
+    static HandheldException ClosedError(Exception? inner = null) => new(0, HandheldException.Closed, "this PC closed its connection to the handheld", inner);
+
+    /// <summary>Waits for <paramref name="semaphore"/>, giving up with <see cref="HandheldException.Closed"/> once the client is closed.</summary>
+    async Task EnterAsync(SemaphoreSlim semaphore, CancellationToken cancellationToken)
+    {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime.Token);
+        try
+        {
+            await semaphore.WaitAsync(linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException e) when (lifetime.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw ClosedError(e);
+        }
     }
 
     // --- The session --------------------------------------------------------------------------
@@ -170,7 +200,7 @@ public sealed partial class HandheldClient : IDisposable
     {
         if (tickets is null) throw new InvalidOperationException("no way to get a ticket");
         var before = Token;
-        await signing.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await EnterAsync(signing, cancellationToken).ConfigureAwait(false);
         try
         {
             // Another request got a new session meanwhile.
@@ -223,7 +253,7 @@ public sealed partial class HandheldClient : IDisposable
     /// <summary>Copies a <c>.gzl</c> from this PC into a folder of its own under <paramref name="uploads"/> and installs it.</summary>
     public async Task<HandheldInstalled> InstallFileAsync(string file, string uploads, IProgress<long>? progress = null, CancellationToken cancellationToken = default)
     {
-        await changing.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await EnterAsync(changing, cancellationToken).ConfigureAwait(false);
         try
         {
             return await UploadAndInstallAsync(file, uploads, progress, cancellationToken).ConfigureAwait(false);
@@ -238,15 +268,23 @@ public sealed partial class HandheldClient : IDisposable
     /// Installs a Store package as <see cref="InstallFileAsync"/> does, then records where it came from in
     /// <c>&lt;device&gt;/store/origins.json</c> when the handheld installed <paramref name="id"/>: the
     /// handheld's installer takes a file's Store origin away. A record that cannot be written leaves the
-    /// install as it is, <see cref="HandheldInstalled.OriginRecorded"/> false.
+    /// install as it is, <see cref="HandheldInstalled.OriginRecorded"/> false. As every installer of a Store
+    /// package, it never replaces an app installed from another repository: that throws
+    /// <see cref="HandheldException.OtherRepository"/> and changes nothing.
     /// </summary>
     /// <param name="device">The handheld's <c>device</c> place, such as <c>/data/device</c>.</param>
     public async Task<HandheldInstalled> InstallStoreFileAsync(string file, string uploads, string device, string id, HandheldOrigin origin,
         IProgress<long>? progress = null, CancellationToken cancellationToken = default)
     {
-        await changing.WaitAsync(cancellationToken).ConfigureAwait(false);
+        ArgumentNullException.ThrowIfNull(origin);
+        await EnterAsync(changing, cancellationToken).ConfigureAwait(false);
         try
         {
+            // Checked before anything goes up: installing a file takes the app's origin away on the handheld.
+            if (HandheldOrigins.Conflicts(await ReadOriginsAsync(device, cancellationToken).ConfigureAwait(false), id, origin))
+            {
+                throw new HandheldException(409, HandheldException.OtherRepository, $"{id} is installed from another repository than {origin.Repo}");
+            }
             var installed = await UploadAndInstallAsync(file, uploads, progress, cancellationToken).ConfigureAwait(false);
             if (installed.Id != id) return installed;
             try
@@ -274,28 +312,32 @@ public sealed partial class HandheldClient : IDisposable
         return await InstallAsync(at, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Reads the handheld's <c>origins.json</c>, sets one record and writes the whole file back.</summary>
-    async Task RecordOriginAsync(string device, string id, HandheldOrigin origin, CancellationToken cancellationToken)
+    /// <summary>The handheld's <c>origins.json</c>; empty when it has none yet.</summary>
+    async Task<byte[]> ReadOriginsAsync(string device, CancellationToken cancellationToken)
     {
-        var path = HandheldPaths.Join(device, HandheldOrigins.File);
-        byte[] existing = [];
         try
         {
             using var file = new MemoryStream();
-            await DownloadAsync(path, file, cancellationToken: cancellationToken).ConfigureAwait(false);
-            existing = file.ToArray();
+            await DownloadAsync(HandheldPaths.Join(device, HandheldOrigins.File), file, cancellationToken: cancellationToken).ConfigureAwait(false);
+            return file.ToArray();
         }
         catch (HandheldException e) when (e.Status == 404)
         {
+            return [];
         }
-        var written = HandheldOrigins.With(existing, id, origin);
+    }
+
+    /// <summary>Reads the handheld's <c>origins.json</c>, sets one record and writes the whole file back.</summary>
+    async Task RecordOriginAsync(string device, string id, HandheldOrigin origin, CancellationToken cancellationToken)
+    {
+        var written = HandheldOrigins.With(await ReadOriginsAsync(device, cancellationToken).ConfigureAwait(false), id, origin);
         using var source = new MemoryStream(written, writable: false);
-        await UploadAsync(source, written.Length, path, replace: true, cancellationToken: cancellationToken).ConfigureAwait(false);
+        await UploadAsync(source, written.Length, HandheldPaths.Join(device, HandheldOrigins.File), replace: true, cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
     public async Task UninstallAsync(string id, CancellationToken cancellationToken = default)
     {
-        await changing.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await EnterAsync(changing, cancellationToken).ConfigureAwait(false);
         try
         {
             await JsonAsync<JsonElement>(HttpMethod.Post, $"api/apps/{Uri.EscapeDataString(id)}/uninstall", () => Json(new { }), cancellationToken, Long).ConfigureAwait(false);
@@ -359,7 +401,7 @@ public sealed partial class HandheldClient : IDisposable
     {
         ArgumentNullException.ThrowIfNull(destination);
         using var response = await SendAsync(HttpMethod.Get, request, null, Short, cancellationToken, headersOnly: true).ConfigureAwait(false);
-        using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime.Token);
         try
         {
             idle.CancelAfter(Idle);
@@ -373,6 +415,11 @@ public sealed partial class HandheldClient : IDisposable
                 await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
                 progress?.Report(read);
             }
+        }
+        catch (Exception e) when (lifetime.IsCancellationRequested && !cancellationToken.IsCancellationRequested
+            && e is OperationCanceledException or ObjectDisposedException or HttpRequestException or IOException)
+        {
+            throw ClosedError(e);
         }
         catch (OperationCanceledException e) when (!cancellationToken.IsCancellationRequested)
         {
@@ -532,12 +579,20 @@ public sealed partial class HandheldClient : IDisposable
             if (authorize && sent is { Length: > 0 }) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", sent);
             if (body is not null) request.Content = body();
             using var limit = timeout is { } time ? new CancellationTokenSource(time) : null;
-            using var linked = limit is null ? null : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, limit.Token);
-            var token = linked?.Token ?? cancellationToken;
+            using var linked = limit is null
+                ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime.Token)
+                : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, limit.Token, lifetime.Token);
+            var token = linked.Token;
+            if (lifetime.IsCancellationRequested) throw ClosedError();
             HttpResponseMessage response;
             try
             {
                 response = await http.SendAsync(request, headersOnly ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead, token).ConfigureAwait(false);
+            }
+            catch (Exception e) when (lifetime.IsCancellationRequested && !cancellationToken.IsCancellationRequested
+                && e is OperationCanceledException or ObjectDisposedException or HttpRequestException or IOException)
+            {
+                throw ClosedError(e);
             }
             catch (HttpRequestException) when (pin?.Presented is { } presented)
             {

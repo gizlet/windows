@@ -199,6 +199,12 @@ sealed class HandheldPage : LauncherPage
     /// <summary>A request that found nothing there any more: the handheld is opened again on Try again.</summary>
     void Lost(HandheldException e)
     {
+        // Closed here (Disconnect, signing out): the page already says so.
+        if (e.Code == HandheldException.Closed)
+        {
+            Render();
+            return;
+        }
         if (e.Code == HandheldException.Network || e.IsUnauthorized)
         {
             failure = e;

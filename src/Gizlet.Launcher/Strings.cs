@@ -1369,6 +1369,8 @@ static class S
     {
         Core.Lan.HandheldIdentityException => CannotConfirmTitle,
         Core.Lan.HandheldException { Code: Core.Lan.HandheldException.Network } => HandheldNoAnswer,
+        Core.Lan.HandheldException { Code: Core.Lan.HandheldException.Closed } => DisconnectedBody,
+        Core.Lan.HandheldException { Code: Core.Lan.HandheldException.OtherRepository } => Error(GizletError.AppOtherRepository),
         Core.Lan.HandheldException { IsUnauthorized: true } => HandheldRefused,
         Core.Lan.HandheldException handheld => handheld.Message,
         Core.Publish.PublishException publish => PublishError(publish),
