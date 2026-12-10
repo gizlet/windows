@@ -120,8 +120,10 @@ sealed class HandheldPage : LauncherPage
         }
         finally
         {
+            // Its Cancel goes with it; a progress line nothing replaced (every file skipped) goes too.
             transfer = null;
-            if (message.ActionButton is not null && message.Severity != InfoBarSeverity.Informational) message.ActionButton = null;
+            message.ActionButton = null;
+            if (message.Severity == InfoBarSeverity.Informational) message.IsOpen = false;
         }
     }
 
@@ -460,7 +462,7 @@ sealed class HandheldPage : LauncherPage
     /// </summary>
     async Task<Dictionary<string, ReleaseChannel>> ChannelsAsync(HandheldClient client)
     {
-        var device = info?.Places.FirstOrDefault(p => p.Id == "device")?.Path ?? "/data/device";
+        var device = info is null ? "/data/device" : LanHandhelds.DevicePlace(info);
         try
         {
             using var file = new MemoryStream();
@@ -582,9 +584,10 @@ sealed class HandheldPage : LauncherPage
             Say(S.InstallingOn(name, 0), InfoBarSeverity.Informational);
             try
             {
-                var installed = await client.InstallFileAsync(path, handheld.Uploads,
-                    new Progress<long>(n => Say(S.InstallingOn(name, (sent += n) / (double)size), InfoBarSeverity.Informational)), token);
-                if (store is { } origin && installed.Id == origin.Id) await lan.RecordOriginAsync(client, handheld, installed.Id, origin.Origin, token);
+                var progress = new Progress<long>(n => Say(S.InstallingOn(name, (sent += n) / (double)size), InfoBarSeverity.Informational));
+                var installed = store is { } origin
+                    ? await client.InstallStoreFileAsync(path, handheld.Uploads, LanHandhelds.DevicePlace(handheld), origin.Id, origin.Origin, progress, token)
+                    : await client.InstallFileAsync(path, handheld.Uploads, progress, token);
                 Say(S.InstalledOnHandheld(installed.Name, installed.Version));
             }
             catch (HandheldException e)
@@ -830,7 +833,7 @@ sealed class HandheldPage : LauncherPage
                 }
             }
         });
-        if (done > 0 && message.Severity != InfoBarSeverity.Error) Say(S.CopiedFiles(done));
+        if (message.Severity != InfoBarSeverity.Error && message.Severity != InfoBarSeverity.Warning) Say(done > 0 ? S.CopiedFiles(done) : S.NothingCopied, done > 0 ? InfoBarSeverity.Success : InfoBarSeverity.Informational);
         await OpenFolderAsync(into.Path);
     }
 

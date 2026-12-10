@@ -88,6 +88,12 @@ public sealed partial class HandheldClient : IDisposable
     readonly LanPin? pin;
     readonly Func<string, CancellationToken, Task<string>>? tickets;
     readonly SemaphoreSlim signing = new(1, 1);
+
+    /// <summary>
+    /// Installs, uninstalls and Store origin records on this handheld, one at a time: the handheld's
+    /// installer rewrites <c>origins.json</c> as well, and a record is read, changed and written back whole.
+    /// </summary>
+    readonly SemaphoreSlim changing = new(1, 1);
     readonly string client = RandomNumberGenerator.GetInt32(1, int.MaxValue).ToString("x", CultureInfo.InvariantCulture);
 
     /// <param name="tickets">Asks gizlet.io for a ticket for the handheld's nonce; without it, the client uses <see cref="Token"/> as it is.</param>
@@ -139,6 +145,7 @@ public sealed partial class HandheldClient : IDisposable
     {
         http.Dispose();
         signing.Dispose();
+        changing.Dispose();
     }
 
     // --- The session --------------------------------------------------------------------------
@@ -216,6 +223,50 @@ public sealed partial class HandheldClient : IDisposable
     /// <summary>Copies a <c>.gzl</c> from this PC into a folder of its own under <paramref name="uploads"/> and installs it.</summary>
     public async Task<HandheldInstalled> InstallFileAsync(string file, string uploads, IProgress<long>? progress = null, CancellationToken cancellationToken = default)
     {
+        await changing.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await UploadAndInstallAsync(file, uploads, progress, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            changing.Release();
+        }
+    }
+
+    /// <summary>
+    /// Installs a Store package as <see cref="InstallFileAsync"/> does, then records where it came from in
+    /// <c>&lt;device&gt;/store/origins.json</c> when the handheld installed <paramref name="id"/>: the
+    /// handheld's installer takes a file's Store origin away. A record that cannot be written leaves the
+    /// install as it is, <see cref="HandheldInstalled.OriginRecorded"/> false.
+    /// </summary>
+    /// <param name="device">The handheld's <c>device</c> place, such as <c>/data/device</c>.</param>
+    public async Task<HandheldInstalled> InstallStoreFileAsync(string file, string uploads, string device, string id, HandheldOrigin origin,
+        IProgress<long>? progress = null, CancellationToken cancellationToken = default)
+    {
+        await changing.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var installed = await UploadAndInstallAsync(file, uploads, progress, cancellationToken).ConfigureAwait(false);
+            if (installed.Id != id) return installed;
+            try
+            {
+                await RecordOriginAsync(device, id, origin, cancellationToken).ConfigureAwait(false);
+                return installed with { OriginRecorded = true };
+            }
+            catch (HandheldException)
+            {
+                return installed;
+            }
+        }
+        finally
+        {
+            changing.Release();
+        }
+    }
+
+    async Task<HandheldInstalled> UploadAndInstallAsync(string file, string uploads, IProgress<long>? progress, CancellationToken cancellationToken)
+    {
         var name = Path.GetFileName(file);
         if (!HandheldPaths.IsName(name) || !name.EndsWith(".gzl", StringComparison.OrdinalIgnoreCase)) name = "package.gzl";
         var remote = HandheldPaths.Join(HandheldPaths.Join(uploads, Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8))), name);
@@ -223,8 +274,37 @@ public sealed partial class HandheldClient : IDisposable
         return await InstallAsync(at, cancellationToken).ConfigureAwait(false);
     }
 
-    public Task UninstallAsync(string id, CancellationToken cancellationToken = default) =>
-        JsonAsync<JsonElement>(HttpMethod.Post, $"api/apps/{Uri.EscapeDataString(id)}/uninstall", () => Json(new { }), cancellationToken, Long);
+    /// <summary>Reads the handheld's <c>origins.json</c>, sets one record and writes the whole file back.</summary>
+    async Task RecordOriginAsync(string device, string id, HandheldOrigin origin, CancellationToken cancellationToken)
+    {
+        var path = HandheldPaths.Join(device, HandheldOrigins.File);
+        byte[] existing = [];
+        try
+        {
+            using var file = new MemoryStream();
+            await DownloadAsync(path, file, cancellationToken: cancellationToken).ConfigureAwait(false);
+            existing = file.ToArray();
+        }
+        catch (HandheldException e) when (e.Status == 404)
+        {
+        }
+        var written = HandheldOrigins.With(existing, id, origin);
+        using var source = new MemoryStream(written, writable: false);
+        await UploadAsync(source, written.Length, path, replace: true, cancellationToken: cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task UninstallAsync(string id, CancellationToken cancellationToken = default)
+    {
+        await changing.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await JsonAsync<JsonElement>(HttpMethod.Post, $"api/apps/{Uri.EscapeDataString(id)}/uninstall", () => Json(new { }), cancellationToken, Long).ConfigureAwait(false);
+        }
+        finally
+        {
+            changing.Release();
+        }
+    }
 
     public Task StartAsync(string id, CancellationToken cancellationToken = default) =>
         JsonAsync<JsonElement>(HttpMethod.Post, $"api/apps/{Uri.EscapeDataString(id)}/start", () => Json(new { }), cancellationToken);
@@ -310,7 +390,14 @@ public sealed partial class HandheldClient : IDisposable
     /// </summary>
     public async Task<string> UploadAsync(string file, string remote, bool replace, IProgress<long>? progress = null, CancellationToken cancellationToken = default)
     {
-        var size = new FileInfo(file).Length;
+        await using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.Asynchronous);
+        return await UploadAsync(stream, stream.Length, remote, replace, progress, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Copies <paramref name="size"/> bytes of a seekable <paramref name="stream"/> to <paramref name="remote"/>, as the file form does.</summary>
+    public async Task<string> UploadAsync(Stream stream, long size, string remote, bool replace, IProgress<long>? progress = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
         var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12));
         var start = await JsonAsync<UploadState>(HttpMethod.Post, "api/uploads", () => Json(new { path = remote, size, replace, token }), cancellationToken).ConfigureAwait(false);
         var path = start.Path is { Length: > 0 } p ? p : remote;
@@ -323,7 +410,6 @@ public sealed partial class HandheldClient : IDisposable
         var finished = false;
         try
         {
-            await using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.Asynchronous);
             var offset = start.Offset;
             long reported = 0;
             long furthest = offset;

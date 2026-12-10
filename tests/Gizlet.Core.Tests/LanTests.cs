@@ -465,6 +465,96 @@ public class LanTests
         Assert.Empty(HandheldOrigins.Channels("garbage"u8));
     }
 
+    /// <summary>
+    /// A handheld that keeps its origins.json and takes uploads and file installs in memory, answering slowly
+    /// enough that two installs run side by side would interleave.
+    /// </summary>
+    sealed class StoreHandheld : HttpMessageHandler
+    {
+        readonly Lock gate = new();
+        readonly Dictionary<string, (string Path, MemoryStream Data)> uploads = [];
+        readonly Dictionary<string, byte[]> files = new() { ["/data/device/store/origins.json"] = """{"io.gizlet.kept":{"repo":"github.com/gizlet/kept","version":"1.0.0","tag":"v1.0.0","sha256":"aa"}}"""u8.ToArray() };
+        int next;
+
+        public byte[] Origins { get { lock (gate) return files["/data/device/store/origins.json"]; } }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await Task.Delay(30, cancellationToken);
+            var path = request.RequestUri!.AbsolutePath;
+            var query = System.Web.HttpUtility.ParseQueryString(request.RequestUri.Query);
+            var body = request.Content is null ? [] : await request.Content.ReadAsByteArrayAsync(cancellationToken);
+            lock (gate)
+            {
+                switch (request.Method.Method, path)
+                {
+                    case ("GET", "/api/file"):
+                        return files.TryGetValue(query["path"]!, out var file)
+                            ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(file) }
+                            : FakeHandheld.Json("""{"code":"not_found","message":"no such file"}""", HttpStatusCode.NotFound);
+                    case ("POST", "/api/uploads"):
+                    {
+                        var start = JsonNode.Parse(body)!;
+                        var id = $"u{++next}";
+                        uploads[id] = ((string)start["path"]!, new MemoryStream());
+                        return FakeHandheld.Json($$"""{"id":"{{id}}","path":"{{(string)start["path"]!}}","offset":0}""", HttpStatusCode.Created);
+                    }
+                    case ("PUT", _) when path.StartsWith("/api/uploads/", StringComparison.Ordinal):
+                    {
+                        var (target, data) = uploads[path["/api/uploads/".Length..]];
+                        data.Write(body);
+                        var total = request.Content!.Headers.ContentRange!.Length!.Value;
+                        if (data.Length < total) return FakeHandheld.Json($$"""{"offset":{{data.Length}}}""");
+                        files[target] = data.ToArray();
+                        return FakeHandheld.Json($$"""{"offset":{{data.Length}},"done":true}""");
+                    }
+                    case ("POST", "/api/install"):
+                    {
+                        var at = (string)JsonNode.Parse(body)!["path"]!;
+                        var id = Path.GetFileNameWithoutExtension(at);
+                        // As the handheld's installer does: a file takes its app's Store origin away.
+                        var origins = JsonNode.Parse(files["/data/device/store/origins.json"])!.AsObject();
+                        origins.Remove(id);
+                        files["/data/device/store/origins.json"] = Encoding.UTF8.GetBytes(origins.ToJsonString());
+                        return FakeHandheld.Json($$"""{"id":"{{id}}","name":"{{id}}","version":"1.0.0","kind":"app","updated":false}""");
+                    }
+                    default:
+                        return FakeHandheld.Json("""{"code":"not_found","message":"no such request"}""", HttpStatusCode.NotFound);
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task StoreInstallsSideBySideBothKeepTheirOrigins()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), $"gizlet-origins-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var handheld = new StoreHandheld();
+            using var client = new HandheldClient(new Uri("https://10.0.8.23/"), KeyA, handheld) { Token = "s" };
+            async Task<HandheldInstalled> Install(string id, Store.ReleaseChannel channel)
+            {
+                var file = Path.Combine(folder, id + ".gzl");
+                await File.WriteAllBytesAsync(file, new byte[2000], Ct);
+                return await client.InstallStoreFileAsync(file, "/data/device/remote-uploads", "/data/device", id,
+                    new HandheldOrigin($"github.com/gizlet/{id}", 1, "1.0.0", "v1.0.0", new string('d', 64), channel), cancellationToken: Ct);
+            }
+            var installs = await Task.WhenAll(Install("io.gizlet.one", Store.ReleaseChannel.Dev), Install("io.gizlet.two", Store.ReleaseChannel.Stable));
+
+            Assert.All(installs, i => Assert.True(i.OriginRecorded));
+            var channels = HandheldOrigins.Channels(handheld.Origins);
+            Assert.Equal(Store.ReleaseChannel.Dev, channels["io.gizlet.one"]);
+            Assert.Equal(Store.ReleaseChannel.Stable, channels["io.gizlet.two"]);
+            Assert.True(channels.ContainsKey("io.gizlet.kept"));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
     [Fact]
     public void HandheldPathsArePosixPaths()
     {
