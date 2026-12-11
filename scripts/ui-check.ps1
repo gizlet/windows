@@ -29,6 +29,8 @@ Add-Type -Namespace Gizlet -Name Win -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out RECT rect);
 [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr window, int x, int y, int width, int height, bool repaint);
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr window, System.Text.StringBuilder name, int size);
 public struct RECT { public int Left, Top, Right, Bottom; }
 '@
 [void][Gizlet.Win]::SetProcessDPIAware()
@@ -284,30 +286,59 @@ function Assert-Enabled($process, [string]$id, [bool]$enabled = $true, [int]$sec
     throw "$id is not $(if ($enabled) { 'enabled' } else { 'disabled' })"
 }
 
-# Chooses a file in the open file dialog: its full path in File name (control 1148), then Enter. The
-# dialog is owned by the Launcher's window, so it is looked for anywhere under the desktop; when
-# automation cannot reach the box, the path is typed into it, as it has the focus when the dialog opens.
+# The window in front when it is a dialog box (class #32770): the open file dialog, or a message it
+# shows over itself; else zero.
+function Get-DialogInFront {
+    $window = [Gizlet.Win]::GetForegroundWindow()
+    if ($window -eq [IntPtr]::Zero) { return [IntPtr]::Zero }
+    $class = New-Object Text.StringBuilder 64
+    [void][Gizlet.Win]::GetClassName($window, $class, $class.Capacity)
+    if ($class.ToString() -eq '#32770') { return $window }
+    return [IntPtr]::Zero
+}
+
+# Chooses a file in the open file dialog: its full path in File name (control 1148), then Enter.
+# WinAppSDK's FileOpenPicker need not show the dialog from the Launcher's process, so the box is looked
+# for anywhere under the desktop. When automation cannot reach it, the path is typed, but only once the
+# dialog is in front: the dialog can take seconds to open, and keys sent before it has the focus are
+# lost. The dialog must then close: one that refuses the path fails here, with a screenshot, instead
+# of a later step that waited for the file.
 function Pick-File($process, [string]$path, [string]$name = 'file-dialog', [double]$after = 2) {
     $edit = New-Object Windows.Automation.AndCondition(
-        (New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id)),
         (New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::AutomationIdProperty, '1148')),
         (New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)))
     $box = $null
-    for ($i = 0; $i -lt 20 -and -not $box; $i++) {
+    $dialog = [IntPtr]::Zero
+    for ($i = 0; $i -lt 60 -and -not $box -and $dialog -eq [IntPtr]::Zero; $i++) {
         Start-Sleep -Milliseconds 500
         $box = [Windows.Automation.AutomationElement]::RootElement.FindFirst([Windows.Automation.TreeScope]::Descendants, $edit)
+        if (-not $box) { $dialog = Get-DialogInFront }
     }
     $value = $null
     if ($box -and $box.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$value)) {
         $value.SetValue($path)
         $box.SetFocus()
-    } else {
-        Write-Host 'The File name box was not found by automation; typing the path into the focused dialog.'
+    } elseif ($dialog -ne [IntPtr]::Zero) {
+        Write-Host 'The File name box was not found by automation; typing the path into the file dialog in front.'
+        # Its controls settle a moment after it comes to the front; File name has the focus then.
+        Start-Sleep -Seconds 1
+        [void][Gizlet.Win]::SetForegroundWindow($dialog)
+        Start-Sleep -Milliseconds 300
         [Windows.Forms.SendKeys]::SendWait(($path -replace '[+^%~(){}\[\]]', '{$0}'))
+    } else {
+        Snap-Screen "$name-missing$script:suffix"
+        Show-Log
+        throw "The file dialog did not open within 30 seconds (for $path)"
     }
     Start-Sleep -Milliseconds 600
     Snap-Screen "$name$script:suffix"
     [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    for ($i = 0; $i -lt 20 -and (Get-DialogInFront) -ne [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 500 }
+    if ((Get-DialogInFront) -ne [IntPtr]::Zero) {
+        Snap-Screen "$name-refused$script:suffix"
+        Show-Log
+        throw "The file dialog did not take $path"
+    }
     Start-Sleep -Milliseconds ([int]($after * 1000))
 }
 
