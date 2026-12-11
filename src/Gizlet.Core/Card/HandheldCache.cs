@@ -24,6 +24,8 @@ public sealed record CachedPackage
     public Dictionary<string, string> Names { get; init; } = [];
     public string? Category { get; init; }
     public string? Color { get; init; }
+    /// <summary>What its manifest declares it needs, as <see cref="HandheldPackageInfo.Capabilities"/>; null when an older version cached it.</summary>
+    public List<string>? Capabilities { get; init; }
     public DateTimeOffset Downloaded { get; init; }
 
     /// <summary>The package file, set when read from the cache.</summary>
