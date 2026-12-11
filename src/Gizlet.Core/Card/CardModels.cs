@@ -22,7 +22,7 @@ public sealed class CardToolException(string code, string message, Exception? in
     public const string Target = "target";
     /// <summary><c>install</c>: the package needs a full-tier device and the card's is lite.</summary>
     public const string Tier = "tier";
-    /// <summary><c>install</c>: the app installed under that ID came from another repository, or from a file.</summary>
+    /// <summary><c>install</c> before gizlet-card 0.3.1: the app installed under that ID came from another repository, or from a file. Newer ones replace it.</summary>
     public const string Origin = "origin";
     /// <summary>The helper's own: the card was taken out, put back or swapped while open.</summary>
     public const string DiskChanged = "disk_changed";
