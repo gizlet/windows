@@ -590,7 +590,7 @@ public class CardBootLogsTests
         File.WriteAllText(cardTemp.Combine("gizlet-diag.log"), "diag psk=DiagSecret99 inet 10.9.8.7\n");
         File.WriteAllText(cardTemp.Combine("extra-notes.txt"), "notes ssid=MyRootSSID\n");
         File.WriteAllText(Path.Combine(diagDir, "wifi.log"), "wifi --passphrase SnapWifiPass mac=11:22:33:44:55:66\n");
-        File.WriteAllText(Path.Combine(diagDir, "audio.json"), """{"passphrase": "JsonWifiPass", "ssid": "JsonHomeNet", "ip": "192.168.5.6", "channel": 6}""");
+        File.WriteAllText(Path.Combine(diagDir, "audio.json"), """{"passphrase": "Json\"WifiPass", "password": "prefix\"LeakedSecret99", "ssid": "Json\"HomeNet", "ip": "192.168.5.6", "channel": 6}""");
         File.WriteAllText(Path.Combine(diagDir, "metrics.csv"), "k,v\nmac,aa:bb:cc:dd:ee:ff\n");
         File.WriteAllText(Path.Combine(diagDir, "probe.ini"), @"user_path=C:\Users\alice\test" + "\n");
 
@@ -667,10 +667,13 @@ public class CardBootLogsTests
             Assert.DoesNotContain("11:22:33:44:55:66", wifiText, StringComparison.Ordinal);
 
             var jsonText = ReadEntry("diagnostics/audio.json");
-            Assert.DoesNotContain("JsonWifiPass", jsonText, StringComparison.Ordinal);
-            Assert.DoesNotContain("JsonHomeNet", jsonText, StringComparison.Ordinal);
+            Assert.DoesNotContain("Json", jsonText, StringComparison.Ordinal);
+            Assert.DoesNotContain("WifiPass", jsonText, StringComparison.Ordinal);
+            Assert.DoesNotContain("LeakedSecret99", jsonText, StringComparison.Ordinal);
+            Assert.DoesNotContain("HomeNet", jsonText, StringComparison.Ordinal);
             Assert.DoesNotContain("192.168.5.6", jsonText, StringComparison.Ordinal);
             Assert.Contains("\"channel\": 6", jsonText, StringComparison.Ordinal);
+            Assert.Equal(jsonText, CardBootLogs.Redact(jsonText));
 
             Assert.DoesNotContain("alice", ReadEntry("diagnostics/probe.ini"), StringComparison.Ordinal);
         }
@@ -823,6 +826,49 @@ public class CardBootLogsTests
         Assert.Contains("Failed to open rfkill device", report.Summary, StringComparison.Ordinal);
         Assert.Contains("rtl8xxxu 3-1:1.0: Firmware revision 11.1", report.Summary, StringComparison.Ordinal);
         Assert.Contains("failed_units=iwd.service", report.Summary, StringComparison.Ordinal);
+
+        // Non-empty early failed_units must merge with additional late failures (not drop the late one).
+        var earlyWithFailure = File.ReadAllText(temp.Combine("gizlet.log")).Replace("failed_units=none", "failed_units=early.service", StringComparison.Ordinal);
+        File.WriteAllText(temp.Combine("gizlet.log"), earlyWithFailure);
+        var mergedReport = CardBootLogs.Inspect([vol], ClientApp);
+        Assert.Contains("failed_units=early.service,iwd.service", mergedReport.Summary, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AbbreviatesLongFileInventorySoDiagnosticSectionsSurvive4000CharBudget()
+    {
+        using var temp = new TempDirectory();
+        var diagDir = temp.Combine("diagnostics");
+        Directory.CreateDirectory(diagDir);
+
+        File.WriteAllText(temp.Combine("uboot.log"), SampleUBootV2);
+        File.WriteAllText(temp.Combine("gizlet.log"), """
+            == Gizlet OS diag summary
+            machine_model=Game Console G80C
+            == dmesg
+            [    0.000000] Machine model: Game Console G80C
+            [    1.842100] panel-generic-dsi ff450000.dsi.0: display ID fe 52 02
+            """);
+        for (var i = 0; i < 40; i++)
+        {
+            var longName = string.Create(CultureInfo.InvariantCulture, $"very-long-extra-diagnostic-log-filename-{i:D2}-abcdef.log");
+            File.WriteAllText(temp.Combine(longName), "x\n");
+        }
+        for (var i = 0; i < 25; i++)
+        {
+            var longSnap = string.Create(CultureInfo.InvariantCulture, $"very-long-hardware-snapshot-filename-{i:D2}-123456.log");
+            File.WriteAllText(Path.Combine(diagDir, longSnap), "y\n");
+        }
+
+        var vol = new BootLogVolume(temp.Path, temp.Path, CardBootLogs.GizletBootLabel);
+        var report = CardBootLogs.Inspect([vol], ClientApp);
+
+        Assert.True(report.Summary.Length <= CardBootLogs.MaxSummaryLength);
+        Assert.Contains("more", report.Summary, StringComparison.Ordinal);
+        Assert.Contains("[uboot]", report.Summary, StringComparison.Ordinal);
+        Assert.Contains("[linux]", report.Summary, StringComparison.Ordinal);
+        Assert.Contains("Game Console G80C", report.Summary, StringComparison.Ordinal);
+        Assert.Contains("[dmesg_key]", report.Summary, StringComparison.Ordinal);
     }
 
     [Fact]

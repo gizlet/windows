@@ -148,6 +148,7 @@ public static partial class CardBootLogs
     public const string SummaryEnd = "--- END GIZLET BOOT LOG ---";
 
     const int MaxRootExtraLogs = 64;
+    const int MaxSummaryFilesListLength = 320;
     const int MaxStockDtbsPerDir = 16;
     const int MaxStockDtbsInspected = 8;
     const int MaxDiagSummaryLines = 64;
@@ -286,10 +287,10 @@ public static partial class CardBootLogs
     [GeneratedRegex(@"(\biwctl\b[^\r\n]*?\bconnect[ \t]+)(?!\[REDACTED\]|[ \t])[^\r\n]*", RegexOptions.IgnoreCase)]
     private static partial Regex IwctlConnectRegex();
 
-    [GeneratedRegex(@"(""[A-Za-z0-9_.-]*(?:psk|passphrase|password|passwd|wpa_passphrase|wifi_pass|secret|token)""\s*:\s*"")(?!\[hidden\]|\[REDACTED\])[^""\r\n]*""", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(""[A-Za-z0-9_.-]*(?:psk|passphrase|password|passwd|wpa_passphrase|wifi_pass|secret|token)""\s*:\s*"")(?!\[hidden\]""|\[REDACTED\]"")(?:\\.|[^""\\\r\n])*""", RegexOptions.IgnoreCase)]
     private static partial Regex JsonSecretKeyValueRegex();
 
-    [GeneratedRegex(@"(""(?:e?ssid|network_name)""\s*:\s*"")(?!\[REDACTED\])[^""\r\n]*""", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(""(?:e?ssid|network_name)""\s*:\s*"")(?!\[REDACTED\]"")(?:\\.|[^""\\\r\n])*""", RegexOptions.IgnoreCase)]
     private static partial Regex JsonSsidKeyValueRegex();
 
     [GeneratedRegex(@"(\b(?:psk|wifi_psk|passphrase|wpa_passphrase|wifi_passphrase|password|boot_password|ssh_password|passwd|wifi_pass|secret|token|auth_token)\s*[=:]\s*)(?!\[hidden\]|\[REDACTED\])(?:""[^""\r\n]*""|'[^'\r\n]*'|[^\s,;]+)", RegexOptions.IgnoreCase)]
@@ -994,12 +995,24 @@ public static partial class CardBootLogs
             if (dmesgSeen.Add(redacted)) dmesgKey.Add(redacted);
         }
 
-        if ((failedUnits is null || failedUnits.Equals("none", StringComparison.OrdinalIgnoreCase)) && failedList.Count > 0)
+        if (failedList.Count > 0)
         {
-            failedUnits = string.Join(',', failedList);
+            var mergedFailed = new List<string>();
+            if (!string.IsNullOrWhiteSpace(failedUnits) && !failedUnits.Equals("none", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (var item in failedUnits.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    if (!mergedFailed.Contains(item, StringComparer.Ordinal)) mergedFailed.Add(item);
+                }
+            }
+            foreach (var unit in failedList)
+            {
+                if (!mergedFailed.Contains(unit, StringComparer.Ordinal)) mergedFailed.Add(unit);
+            }
+            if (mergedFailed.Count > 0) failedUnits = string.Join(',', mergedFailed);
         }
 
-        // Keep diagSummaryLines consistent when gizlet-late.log supersedes early "none" values.
+        // Keep diagSummaryLines consistent when gizlet-late.log supersedes early values.
         for (var i = 0; i < diagSummaryLines.Count; i++)
         {
             var eq = diagSummaryLines[i].IndexOf('=');
@@ -1014,7 +1027,7 @@ public static partial class CardBootLogs
             {
                 diagSummaryLines[i] = $"audio={audio}";
             }
-            else if (key == "failed_units" && val.Equals("none", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(failedUnits))
+            else if (key == "failed_units" && !string.IsNullOrWhiteSpace(failedUnits) && !failedUnits.Equals("none", StringComparison.OrdinalIgnoreCase))
             {
                 diagSummaryLines[i] = $"failed_units={failedUnits}";
             }
@@ -1285,7 +1298,7 @@ public static partial class CardBootLogs
         };
         if (files is not null)
         {
-            headerLines.Add($"files={(files.Count > 0 ? string.Join(',', files.Select(f => f.Name)) : "none")}");
+            headerLines.Add($"files={FormatSummaryFilesList(files)}");
         }
 
         var ubootLines = new List<string>();
@@ -1362,6 +1375,34 @@ public static partial class CardBootLogs
         // Assemble and enforce strict <= 4000 char budget, trimming lowest-priority lines first.
         var body = AssembleTrimmedBody(headerLines, ubootLines, linuxLines, dmesgLines, stockLines);
         return FinalizeSummary(body);
+    }
+
+    static string FormatSummaryFilesList(IReadOnlyList<BootLogFile> files)
+    {
+        if (files.Count == 0) return "none";
+        var shown = new List<string>();
+        var used = 0;
+        for (var i = 0; i < files.Count; i++)
+        {
+            var name = files[i].Name;
+            var added = shown.Count == 0 ? name.Length : 1 + name.Length;
+            if (shown.Count > 0 && used + added > MaxSummaryFilesListLength)
+            {
+                var remaining = files.Count - i;
+                return string.Create(CultureInfo.InvariantCulture, $"{string.Join(',', shown)},+{remaining} more");
+            }
+            if (shown.Count == 0 && name.Length > MaxSummaryFilesListLength)
+            {
+                var truncated = name[..MaxSummaryFilesListLength];
+                var remaining = files.Count - 1;
+                return remaining > 0
+                    ? string.Create(CultureInfo.InvariantCulture, $"{truncated},+{remaining} more")
+                    : truncated;
+            }
+            shown.Add(name);
+            used += added;
+        }
+        return string.Join(',', shown);
     }
 
     static void BuildUBootSummaryLines(UBootLogData uboot, IReadOnlyList<FdtSummary> dtbs, List<string> target)
