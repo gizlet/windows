@@ -465,6 +465,33 @@ public class LanTests
         Assert.Empty(HandheldOrigins.Channels("garbage"u8));
     }
 
+    [Fact]
+    public void MarksAppsTheHandheldFollowsOnDev()
+    {
+        var channels = HandheldOrigins.Channels("""{"io.gizlet.recettear":{"channel":"dev"},"io.gizlet.live":{"channel":"stable"},"io.gizlet.old":{}}"""u8);
+        Assert.True(HandheldOrigins.FollowsDev(channels, "io.gizlet.recettear"));
+        Assert.False(HandheldOrigins.FollowsDev(channels, "io.gizlet.live"));
+        Assert.False(HandheldOrigins.FollowsDev(channels, "io.gizlet.old"));
+        Assert.False(HandheldOrigins.FollowsDev(channels, "io.gizlet.from-a-file"));
+        Assert.False(HandheldOrigins.FollowsDev(HandheldOrigins.Channels(""u8), "io.gizlet.recettear"));
+    }
+
+    [Fact]
+    public void ReadsTheBatteryWhenTheHandheldReportsIt()
+    {
+        static HandheldInfo Read(string system) => System.Text.Json.JsonSerializer.Deserialize<HandheldInfo>(
+            $$"""{"device":"gizlet-a1b2","places":[],"system":{{system}}}""", JsonFile.Options)!;
+        var charging = Read("""{"launcher":"v0.7.2","storage":[],"battery":{"percent":82,"charging":true}}""").System.Battery;
+        Assert.NotNull(charging);
+        Assert.Equal(82, charging.Shown);
+        Assert.True(charging.Charging);
+        Assert.Equal(100, Read("""{"battery":{"percent":104}}""").System.Battery!.Shown);
+        Assert.False(Read("""{"battery":{"percent":5}}""").System.Battery!.Charging);
+        // Older Gizlet OS, and a computer, say nothing of a battery.
+        Assert.Null(Read("""{"launcher":"v0.6.4","storage":[]}""").System.Battery);
+        Assert.Null(Read("""{"battery":null}""").System.Battery);
+    }
+
     /// <summary>
     /// A handheld that keeps its origins.json and takes uploads and file installs in memory, answering slowly
     /// enough that two installs run side by side would interleave. With <paramref name="recordsOrigins"/> it

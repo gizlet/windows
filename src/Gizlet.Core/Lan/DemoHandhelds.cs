@@ -103,8 +103,17 @@ public static class DemoHandhelds
                          "places":[{"id":"home","path":"/home"},{"id":"tf2","path":"/media/tf2"},{"id":"profile","path":"/profile"},{"id":"device","path":"/data/device"},{"id":"root","path":"/"}],
                          "uploads":"/data/device/remote-uploads",
                          "system":{"base":"v0.7.0","launcher":"v0.7.0","runtime":"runtime-1-20261201","channel":"stable","os":"Gizlet OS 0.7.0","model":"R36S","kernel":"6.12.40",
-                           "gizlet_os":true,"storage":[{"id":"data","path":"/data","fs":"ext4","free":5120000000,"total":7800000000},{"id":"tf2","path":"/media/tf2","fs":"exfat","free":41200000000,"total":63800000000}]}}
+                           "gizlet_os":true,"storage":[{"id":"data","path":"/data","fs":"ext4","free":5120000000,"total":7800000000},{"id":"tf2","path":"/media/tf2","fs":"exfat","free":41200000000,"total":63800000000}],
+                           "battery":{"percent":82,"charging":false}}}
                         """)!);
+                case ("GET", "/api/file") when (query["path"] ?? "").EndsWith("/store/origins.json", StringComparison.Ordinal):
+                    // Recettear follows the dev channel, so the Apps tab marks it Dev.
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("""
+                            {"io.gizlet.recettear":{"repo":"gizlet.io/idy/recettear-rust","version":"0.1.1-dev.5","tag":"v0.1.1-dev.5","sha256":"00","channel":"dev"}}
+                            """),
+                    };
                 case ("GET", "/api/apps"):
                     lock (gate) return Json(new JsonObject { ["programs"] = new JsonArray([.. programs.Select(p => (JsonNode)p.DeepClone())]) });
                 case ("GET", "/api/list"):

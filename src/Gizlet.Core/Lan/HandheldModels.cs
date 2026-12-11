@@ -25,6 +25,19 @@ public sealed record HandheldSystem
     public string? Kernel { get; init; }
     public bool GizletOs { get; init; }
     public List<HandheldStorage> Storage { get; init; } = [];
+
+    /// <summary>The battery, on Gizlet OS releases that report it; null on older handhelds and on a computer.</summary>
+    public HandheldBattery? Battery { get; init; }
+}
+
+/// <summary>A handheld's battery: how full it is, and whether it is charging.</summary>
+public sealed record HandheldBattery
+{
+    public int Percent { get; init; }
+    public bool Charging { get; init; }
+
+    /// <summary>The level as shown: 0 to 100.</summary>
+    public int Shown => Math.Clamp(Percent, 0, 100);
 }
 
 /// <summary>A filesystem: <c>data</c>, or the second card <c>tf2</c>.</summary>

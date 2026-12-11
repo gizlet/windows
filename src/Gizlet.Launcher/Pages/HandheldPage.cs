@@ -31,6 +31,8 @@ sealed class HandheldPage : LauncherPage
     readonly StackPanel body = new() { Spacing = 16 };
     readonly InfoBar message = new() { IsClosable = true, IsOpen = false };
     readonly Dictionary<string, (string Version, ReleaseChannel Channel)> updates = new(StringComparer.Ordinal);
+    /// <summary>The channel the handheld follows for each Store install, from its <c>origins.json</c>.</summary>
+    Dictionary<string, ReleaseChannel> channels = new(StringComparer.Ordinal);
     readonly HashSet<string> busy = new(StringComparer.Ordinal);
     ConnectStep step;
     bool connecting;
@@ -163,6 +165,7 @@ sealed class HandheldPage : LauncherPage
         closed = true;
         info = null;
         programs = null;
+        channels = new(StringComparer.Ordinal);
         folder = null;
         await lan.DisconnectAsync(id);
         Render();
@@ -261,6 +264,14 @@ sealed class HandheldPage : LauncherPage
             foreach (var storage in this.info?.System.Storage ?? [])
             {
                 chips.Children.Add(Pill(S.FreeOn(storage.Id == "tf2" ? "TF2" : S.DataStorage, S.Size(storage.Free)), Tone.Neutral));
+            }
+            // Gizlet OS releases that report the battery; older ones say nothing, and no pill is shown.
+            if (this.info?.System.Battery is { } battery)
+            {
+                var level = Pill(S.Battery(battery.Shown, battery.Charging), Tone.Neutral);
+                // On its text: a pill's Border has no automation peer of its own.
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(level.Child, "HandheldBattery");
+                chips.Children.Add(level);
             }
             info.Children.Add(chips);
         }
@@ -448,6 +459,9 @@ sealed class HandheldPage : LauncherPage
         if (programs is null) return;
         // What the Store has newer, for everything installed from it, on the channel the handheld keeps for each.
         var channels = await ChannelsAsync(client);
+        if (Client != client) return;
+        this.channels = channels;
+        if (tab == "apps") Render();
         var asked = programs.Programs.Where(p => p.Source is not null).ToList();
         foreach (var batch in asked.Chunk(4))
         {
@@ -521,6 +535,13 @@ sealed class HandheldPage : LauncherPage
         grid.Children.Add(icon);
         var name = Ui.Row(8, Ui.Strong(program.Shown, wrap: false));
         if (program.IsService) name.Children.Add(Pill(S.Service, Tone.Neutral));
+        // The handheld follows the dev channel for it.
+        if (HandheldOrigins.FollowsDev(channels, program.Id))
+        {
+            var dev = Pill(S.ChannelDev, Tone.Caution);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(dev.Child, $"HandheldDev:{program.Id}");
+            name.Children.Add(dev);
+        }
         var meta = Ui.Secondary(string.Join(" · ", new[]
         {
             program.Id,

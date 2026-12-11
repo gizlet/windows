@@ -286,6 +286,71 @@ public class HandheldTests
     }
 
     [Fact]
+    public async Task FetchesAChosenReleaseOfAHostedGizlet()
+    {
+        const string install = """{"repo":"gizlet.io/idy/recettear-rust","repository_id":1000000000042,"id":"io.gizlet.recettear","kind":"app","version":"0.1.1-dev.5","tag":"v0.1.1-dev.5","package":{"file":"r-5.gzl","target":"aarch64-unknown-linux-gnu","tier":"lite","size":3,"sha256":"aa","url":"https://gizlet.io/assets/gizlet.io/idy/recettear-rust/v0.1.1-dev.5/r-5.gzl"}}""";
+        const string release = """
+            {"repo":"gizlet.io/idy/recettear-rust","tag":"v0.1.0-dev.4","version":"0.1.0-dev.4","status":"ready","packages":[
+            {"file":"r-4-web.zip","target":"wasm32-unknown-emscripten","tier":"full","size":9,"sha256":"ff","url":"https://gizlet.io/assets/gizlet.io/idy/recettear-rust/v0.1.0-dev.4/r-4-web.zip"},
+            {"file":"r-4-musl.gzl","target":"aarch64-unknown-linux-musl","tier":"lite","size":5,"sha256":"cc","url":"https://gizlet.io/assets/gizlet.io/idy/recettear-rust/v0.1.0-dev.4/r-4-musl.gzl"},
+            {"file":"r-4-full.gzl","target":"aarch64-unknown-linux-gnu","tier":"full","size":7,"sha256":"dd","url":"https://gizlet.io/assets/gizlet.io/idy/recettear-rust/v0.1.0-dev.4/r-4-full.gzl"},
+            {"file":"r-4.gzl","target":"aarch64-unknown-linux-gnu","tier":"lite","size":4,"sha256":"bb","url":"https://gizlet.io/assets/gizlet.io/idy/recettear-rust/v0.1.0-dev.4/r-4.gzl"}]}
+            """;
+        // Anything else is not found, as a release the Store no longer keeps.
+        var server = new Server(uri => uri.AbsolutePath.EndsWith("/install", StringComparison.Ordinal) ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(install) }
+            : uri.AbsolutePath.EndsWith("/releases/v0.1.0-dev.4", StringComparison.Ordinal) ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(release) }
+            : null);
+        var store = new StoreClient(new HttpClient(server), Packages.WindowsTarget.Current);
+        var ct = TestContext.Current.CancellationToken;
+
+        // The newest on its channel: what the channel installs, nothing more asked.
+        var newest = await store.HandheldReleaseAsync("gizlet.io/idy/recettear-rust", "v0.1.1-dev.5", ReleaseChannel.Dev, ct);
+        Assert.Equal("r-5.gzl", newest.Package!.File);
+        Assert.Single(server.Asked);
+
+        // The spare build: its own release's lite gnu package, with the gizlet's id and repository id.
+        var spare = await store.HandheldReleaseAsync("gizlet.io/idy/recettear-rust", "v0.1.0-dev.4", ReleaseChannel.Dev, ct);
+        Assert.Equal(("v0.1.0-dev.4", "0.1.0-dev.4"), (spare.Tag, spare.Version));
+        Assert.Equal(("io.gizlet.recettear", 1000000000042L), (spare.Id, spare.RepositoryId));
+        Assert.Equal(("r-4.gzl", 4L, "bb"), (spare.Package!.File, spare.Package.Size!.Value, spare.Package.Sha256));
+        Assert.EndsWith("/v1/gizlets/gizlet.io/idy/recettear-rust/releases/v0.1.0-dev.4", server.Asked[^1].AbsolutePath, StringComparison.Ordinal);
+
+        // A release the Store no longer keeps.
+        Assert.Equal(GizletError.StoreNoPackage, (await Assert.ThrowsAsync<GizletException>(() =>
+            store.HandheldReleaseAsync("gizlet.io/idy/recettear-rust", "v0.0.9-dev.1", ReleaseChannel.Dev, ct))).Error);
+
+        // Neither channel has a handheld package now (the newest releases dropped it), but the chosen release
+        // still has one: the gizlet's Store entry says what it is, its repository id unknown.
+        var dropped = new Server(uri => uri.AbsolutePath.EndsWith("/install", StringComparison.Ordinal) ? null
+            : uri.AbsolutePath.EndsWith("/releases/v0.1.0-dev.4", StringComparison.Ordinal) ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(release) }
+            : uri.AbsolutePath.EndsWith("/v1/gizlets/gizlet.io/idy/recettear-rust", StringComparison.Ordinal)
+                ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"repo":"gizlet.io/idy/recettear-rust","id":"io.gizlet.recettear","name":"Recettear","kind":"app"}""") }
+            : null);
+        var older = await new StoreClient(new HttpClient(dropped), Packages.WindowsTarget.Current)
+            .HandheldReleaseAsync("gizlet.io/idy/recettear-rust", "v0.1.0-dev.4", ReleaseChannel.Dev, ct);
+        Assert.Equal(("io.gizlet.recettear", "app", 0L), (older.Id, older.Kind, older.RepositoryId));
+        Assert.Equal(("v0.1.0-dev.4", "r-4.gzl"), (older.Tag, older.Package!.File));
+        // Both channels and both targets were asked before the release.
+        Assert.Equal(4, dropped.Asked.Count(u => u.AbsolutePath.EndsWith("/install", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void PicksTheHandheldPackageOfARelease()
+    {
+        static StorePackage Package(string target, string tier, bool complete = true) => new()
+        {
+            File = $"{target}-{tier}.gzl", Target = target, Tier = tier,
+            Size = complete ? 1 : null, Sha256 = complete ? "aa" : null, Url = complete ? new Uri("https://gizlet.io/assets/x.gzl") : null,
+        };
+        Assert.Equal("aarch64-unknown-linux-gnu-lite.gzl", StoreClient.HandheldPackageOf(
+            [Package("aarch64-unknown-linux-musl", "lite"), Package("aarch64-unknown-linux-gnu", "full"), Package("aarch64-unknown-linux-gnu", "lite")])!.File);
+        Assert.Equal("aarch64-unknown-linux-musl-lite.gzl", StoreClient.HandheldPackageOf(
+            [Package("aarch64-unknown-linux-gnu", "lite", complete: false), Package("aarch64-unknown-linux-musl", "lite")])!.File);
+        Assert.Null(StoreClient.HandheldPackageOf([Package("x86_64-pc-windows-msvc", "lite"), Package("aarch64-unknown-linux-gnu", "full")]));
+        Assert.Null(StoreClient.HandheldPackageOf([]));
+    }
+
+    [Fact]
     public async Task ListsTheWholeCatalogue()
     {
         var server = new Server(uri => new HttpResponseMessage(HttpStatusCode.OK)
