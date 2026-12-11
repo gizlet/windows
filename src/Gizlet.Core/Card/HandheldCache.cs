@@ -14,7 +14,7 @@ public sealed record CachedPackage
     public required long Size { get; init; }
     public required string Sha256 { get; init; }
     public required string Repo { get; init; }
-    public required long RepositoryId { get; init; }
+    public long? RepositoryId { get; init; }
     public required string Channel { get; init; }
     public required string File { get; init; }
     public required string Target { get; init; }
@@ -26,6 +26,10 @@ public sealed record CachedPackage
     public string? Color { get; init; }
     /// <summary>What its manifest declares it needs, as <see cref="HandheldPackageInfo.Capabilities"/>; null when an older version cached it.</summary>
     public List<string>? Capabilities { get; init; }
+    /// <summary>What its manifest declares as runtime dependencies (<c>runner</c> and <c>runtimes</c>); null when an older version cached it.</summary>
+    public List<string>? RuntimeDeps { get; init; }
+    /// <summary>Runtime packages returned by the Store beside this gizlet when cached.</summary>
+    public List<Store.StoreRuntimePackage>? Runtimes { get; init; }
     public DateTimeOffset Downloaded { get; init; }
 
     /// <summary>The package file, set when read from the cache.</summary>
@@ -33,7 +37,11 @@ public sealed record CachedPackage
     public string Path { get; init; } = "";
 
     public bool IsService => Kind == "service";
+    public bool IsRuntime => Kind == "runtime";
     public string NameIn(string language) => Names.TryGetValue(language, out var name) ? name : Name.Length > 0 ? Name : Id;
+
+    public InstallSource Source(bool favorite, string language) =>
+        new(Change(favorite), Path, Math.Max(UnpackedBytes, Size), NameIn(language));
 
     /// <summary>The <c>install</c> change that puts this package on a card.</summary>
     public PlanChange Change(bool favorite) => new()
@@ -81,6 +89,16 @@ public sealed class HandheldCache(DataLayout layout)
     {
         if (!Packages.PackageManifest.IsValidId(id)) return null;
         lock (gate) return Newest(id);
+    }
+
+    /// <summary>A cached runtime matching <paramref name="spec"/> (ID or origin repo) with at least <paramref name="minVersion"/>.</summary>
+    public CachedPackage? FindRuntime(string spec, string? minVersion = null)
+    {
+        var found = Packages.PackageManifest.IsValidId(spec)
+            ? Find(spec) is { IsRuntime: true } byId ? byId : null
+            : List().FirstOrDefault(p => p.IsRuntime && string.Equals(p.Repo, spec, StringComparison.OrdinalIgnoreCase));
+        if (found is null) return null;
+        return minVersion is null || GizletVersion.Compare(found.Version, minVersion) >= 0 ? found : null;
     }
 
     CachedPackage? Newest(string id)
@@ -224,6 +242,39 @@ public sealed class HandheldCache(DataLayout layout)
         {
             var id = System.IO.Path.GetFileName(folder);
             if (!kept.Contains(id)) Remove(id);
+        }
+    }
+
+    /// <summary>
+    /// Removes every gizlet's cache except <paramref name="favorites"/> and any cached shared runtimes
+    /// directly or transitively referenced by them.
+    /// </summary>
+    public void PruneKeepingRuntimes(IEnumerable<string> favorites)
+    {
+        ArgumentNullException.ThrowIfNull(favorites);
+        var kept = new HashSet<string>(StringComparer.Ordinal);
+        var queue = new Queue<string>();
+        foreach (var id in favorites)
+        {
+            if (!kept.Add(id)) continue;
+            if (Find(id) is { } fav) EnqueueDeps(fav, queue);
+        }
+        while (queue.TryDequeue(out var spec))
+        {
+            if (FindRuntime(spec) is { } runtime && kept.Add(runtime.Id)) EnqueueDeps(runtime, queue);
+        }
+        Prune(kept);
+
+        static void EnqueueDeps(CachedPackage pkg, Queue<string> target)
+        {
+            if (pkg.RuntimeDeps is { } deps)
+            {
+                foreach (var dep in deps) target.Enqueue(dep);
+            }
+            if (pkg.Runtimes is { } offers)
+            {
+                foreach (var offer in offers) target.Enqueue(offer.Id);
+            }
         }
     }
 

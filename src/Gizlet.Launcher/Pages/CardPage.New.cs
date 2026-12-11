@@ -159,6 +159,7 @@ sealed partial class CardPage
         foreach (var favorite in Favorites().Where(f => f.Handheld))
         {
             var (state, _, cached) = Launcher.Handhelds.For(favorite.Id);
+            if (cached?.IsRuntime == true) continue;
             string? why = cached is null
                 ? state == Handhelds.Status.Downloading ? S.HandheldDownloading : state == Handhelds.Status.NoPackage ? S.NoHandheldVersion : favorite.FullOnly ? S.NeedsFull : S.OfflineNotDownloaded
                 : !target.Runs(cached.Target) ? S.NotForThisHandheld : !target.RunsTier(cached.Tier) ? S.NeedsFull : null;
@@ -199,6 +200,7 @@ sealed partial class CardPage
         toggle.IsEnabled = running is null;
         long bytes = 0;
         var count = 0;
+        var chosenForSize = new List<CachedPackage>();
         foreach (var (id, name, package, why, color) in choices)
         {
             var box = new CheckBox { IsChecked = package is not null && shipped.Contains(id), IsEnabled = package is not null && shipFavorites && running is null, MinWidth = 0 };
@@ -208,6 +210,7 @@ sealed partial class CardPage
             {
                 bytes += package.Size;
                 count++;
+                chosenForSize.Add(package);
             }
             box.Checked += async (_, _) =>
             {
@@ -239,6 +242,21 @@ sealed partial class CardPage
             Grid.SetColumn(item, 1);
             row.Children.Add(item);
             list.Children.Add(Ui.Card(row, 8));
+        }
+        if (shipFavorites && chosenForSize.Count > 0)
+        {
+            var extraRuntimeBytes = new Dictionary<string, long>(StringComparer.Ordinal);
+            var chosenIds = chosenForSize.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+            foreach (var pkg in chosenForSize)
+            {
+                if (pkg.RuntimeDeps is not { Count: > 0 } deps) continue;
+                var plan = RuntimeResolver.Check(deps, pkg.Runtimes, Launcher.Handhelds.Cache, HandheldTarget.R36, onCard: null, staged: null, S.Language);
+                foreach (var rt in plan.Ready)
+                {
+                    if (!chosenIds.Contains(rt.Id)) extraRuntimeBytes.TryAdd(rt.Id, rt.Change.Size);
+                }
+            }
+            bytes += extraRuntimeBytes.Values.Sum();
         }
         var more = new HyperlinkButton { Content = S.MoreInStore, Padding = new Thickness(0) };
         more.Click += (_, _) => Window.Navigate("store");
@@ -303,17 +321,41 @@ sealed partial class CardPage
             // Read again from their own files right before anything is erased: a service not confirmed as
             // one (a refresh turned a chosen app into a service) is confirmed now, or left out. Each goes the
             // way its own manifest says: an app onto the card, a service into its inbox.
-            var kinds = (await ConsentAsync(chosen.ToList(), p => p.Path, HandheldTarget.R36, unprivileged: false, p =>
+            var verified = await ConsentAsync(chosen.ToList(), p => p.Path, HandheldTarget.R36, unprivileged: false, p =>
             {
                 chosen.Remove(p);
                 shipped.Remove(p.Id);
                 declined.Add(p.Id);
-            }, token)).ToDictionary(read => read.Item.Id, read => read.Package.Kind, StringComparer.Ordinal);
+            }, token);
+            var kinds = verified.ToDictionary(read => read.Item.Id, read => read.Package.Kind, StringComparer.Ordinal);
+            var verifiedPackages = verified.ToDictionary(read => read.Item.Id, read => read.Package, StringComparer.Ordinal);
             if (chosen.Count == 0)
             {
                 // No apps to put in: the helper's write mode, as before.
                 await FlashWriteAsync(disk, image, token);
                 return;
+            }
+            var resolvedRuntimes = new List<InstallSource>();
+            var stagedRuntimes = new Dictionary<string, InstallSource>(StringComparer.Ordinal);
+            foreach (var pkg in chosen)
+            {
+                var deps = verifiedPackages[pkg.Id].RuntimeDependencies;
+                if (deps.Count == 0 && (pkg.Runtimes?.Count ?? 0) == 0) continue;
+                var resolved = await RuntimeResolver.ResolveAsync(
+                    deps,
+                    pkg.Runtimes,
+                    Launcher.Handhelds.Cache,
+                    HandheldTarget.R36,
+                    onCard: null,
+                    staged: (spec, minVersion) => stagedRuntimes.Values.FirstOrDefault(i => i.MatchesRuntime(spec, minVersion)),
+                    fetch: (spec, offer, target, ct) => Launcher.Handhelds.EnsureRuntimeAsync(spec, offer, target, ct),
+                    language: S.Language,
+                    cancellationToken: token);
+                foreach (var rt in resolved)
+                {
+                    if (stagedRuntimes.TryAdd(rt.Id, rt)) resolvedRuntimes.Add(rt);
+                }
+                erasing = chosen.Select(p => p.Path).Concat(resolvedRuntimes.Select(r => r.Path).OfType<string>()).ToList();
             }
             // Apps go in the inbox only for a system that reads it: checked before anything is erased.
             var imageFeatures = await Task.Run(() =>
@@ -341,8 +383,10 @@ sealed partial class CardPage
             }
 
             Launcher.Flash.CardWriting = true;
-            var sources = chosen.Select(p => new InstallSource(p.Change(favorite: true) with { Kind = kinds.GetValueOrDefault(p.Id, p.Kind) }, p.Path,
-                Math.Max(p.UnpackedBytes, p.Size), p.NameIn(S.Language))).ToList();
+            var sources = resolvedRuntimes
+                .Concat(chosen.Select(p => new InstallSource(p.Change(favorite: true) with { Kind = kinds.GetValueOrDefault(p.Id, p.Kind) }, p.Path,
+                    Math.Max(p.UnpackedBytes, p.Size), p.NameIn(S.Language))))
+                .ToList();
             // An image whose system takes the stars of apps installed before its first start gets its apps
             // installed now; an older one (v0.5.0, v0.5.1) gets them in its inbox, starred at its first start.
             CardEditor Changes(CardInfo info)
@@ -354,7 +398,7 @@ sealed partial class CardPage
             List<string> names = [S.StepImage, S.StepCheck, .. WriteSteps(Changes(new CardInfo())), S.StepCheckAgain, S.StepEject];
             BeginSteps(S.WritingCard(now.Name), names);
             Report(S.AskingCardPermission, null);
-            App.Log($"Card: erasing disk {now.Disk.Number} with {chosen.Count} favorite apps, {(imageFeatures.Contains(BootInfo.CardInstall) ? "installed on the card" : "through the inbox")}.");
+            App.Log($"Card: erasing disk {now.Disk.Number} with {chosen.Count} favorite apps{(resolvedRuntimes.Count > 0 ? $", {resolvedRuntimes.Count} runtimes" : "")}, {(imageFeatures.Contains(BootInfo.CardInstall) ? "installed on the card" : "through the inbox")}.");
             open = await source.OpenAsync(now, () => { }, token);
             card = open;
             Launcher.Flash.Card = open;

@@ -578,7 +578,7 @@ sealed class HandheldPage : LauncherPage
         menu.Items.Clear();
         // This profile's favorites only, as on the TF card page: the cache holds every profile's.
         var favorites = Launcher.Settings.Favorites.ToHashSet(StringComparer.Ordinal);
-        var cached = Launcher.Handhelds.Cache.List().Where(p => favorites.Contains(p.Id)).ToList();
+        var cached = Launcher.Handhelds.Cache.List().Where(p => !p.IsRuntime && favorites.Contains(p.Id)).ToList();
         foreach (var package in cached.OrderBy(p => p.NameIn(S.Language), StringComparer.CurrentCultureIgnoreCase))
         {
             var item = new MenuFlyoutItem { Text = $"{package.NameIn(S.Language)} · {package.Version}" };

@@ -51,6 +51,19 @@ public sealed record HandheldPackageInfo
     /// </summary>
     public IReadOnlyList<string> Capabilities { get; init; } = [];
 
+    public string? Entry { get; init; }
+    public string? Rootfs { get; init; }
+    public string? Runner { get; init; }
+    public IReadOnlyList<string> Runtimes { get; init; } = [];
+    public IReadOnlyList<string> Args { get; init; } = [];
+    public string? Payload { get; init; }
+    public IReadOnlyList<string> MountNames { get; init; } = [];
+    public string? Platform { get; init; }
+
+    public bool IsService => Kind == "service";
+    public bool IsRuntime => Kind == "runtime";
+    public IReadOnlyList<string> RuntimeDependencies => Packages.PackageManifest.CollectRuntimeDeps(Runner, Runtimes);
+
     /// <summary>The name the inbox gives it, as the Store names release assets.</summary>
     public string File => PlanChange.PackageFile(Id, Version, Target, Tier);
 
@@ -175,6 +188,7 @@ public static class HandheldPackage
 
     static HandheldPackageInfo Manifest(byte[] bytes, IEnumerable<string> files, long size, string sha256, long unpacked)
     {
+        var fileSet = files as IReadOnlySet<string> ?? files.ToHashSet(StringComparer.Ordinal);
         JsonObject manifest;
         try
         {
@@ -194,21 +208,90 @@ public static class HandheldPackage
                 break;
             case 2 when kind is "app" or "service":
                 break;
+            case 3 when kind is "app" or "service" or "runtime":
+                break;
             default:
                 throw Bad($"schema {schema} with kind {kind ?? "(none)"} is not supported");
         }
         if (Nodes.Number(manifest["runtime"]) is { } runtime && runtime != 1) throw Bad($"unsupported Gizlet runtime {runtime}");
         string Required(string field) => Nodes.Text(manifest[field]) is { } value && value.Trim().Length > 0 ? value : throw Bad($"manifest has no {field}");
+        List<string> StringList(string field)
+        {
+            if (manifest[field] is not { } node) return [];
+            if (node is not JsonArray list) throw Bad($"manifest.{field} must be an array");
+            var items = new List<string>(list.Count);
+            foreach (var item in list)
+            {
+                items.Add(Nodes.Text(item) ?? throw Bad($"manifest.{field} must contain only strings"));
+            }
+            return items;
+        }
+
         var id = Required("id");
         var name = Required("name");
         var version = Required("version");
-        var entry = Required("entry");
+        var entry = Nodes.Text(manifest["entry"]);
         var tier = Nodes.Text(manifest["tier"]) ?? "";
         var target = Nodes.Text(manifest["target"]) ?? "";
+        var runner = Nodes.Text(manifest["runner"]);
+        var runtimes = StringList("runtimes");
+        var args = StringList("args");
+        var mountNames = StringList("mount_names");
+        var rootfs = Nodes.Text(manifest["rootfs"]);
+        var payload = Nodes.Text(manifest["payload"]);
+        var platform = Nodes.Text(manifest["platform"]);
+        var capabilities = StringList("capabilities");
         if (!Packages.PackageManifest.IsValidId(id) || id.Length > 128) throw new GizletException(GizletError.HandheldBadId, id);
         if (tier is not ("lite" or "full")) throw Bad($"tier {tier} must be lite or full");
         if (target.Split('-').Length < 3) throw Bad($"target {target} is not a target triple");
-        if (!IsCanonical(entry) || !files.Contains(entry)) throw new GizletException(GizletError.PackageNoEntry, entry);
+        if (runner is not null && !Packages.PackageManifest.IsValidDep(runner)) throw Bad($"runner {runner} is invalid");
+        foreach (var dep in runtimes)
+        {
+            if (!Packages.PackageManifest.IsValidDep(dep)) throw Bad($"runtime dependency {dep} is invalid");
+        }
+        if (kind == "runtime")
+        {
+            if (string.IsNullOrWhiteSpace(rootfs)) throw Bad($"{id} is a runtime and must declare rootfs");
+            if (entry is { Length: > 0 } && string.IsNullOrWhiteSpace(entry)) throw new GizletException(GizletError.PackageNoEntry, entry);
+        }
+        else if (schema == 3 && kind == "app" && runner is not null)
+        {
+            if (entry is { Length: > 0 } && string.IsNullOrWhiteSpace(entry)) throw new GizletException(GizletError.PackageNoEntry, entry);
+        }
+        else if (string.IsNullOrWhiteSpace(entry))
+        {
+            throw Bad("manifest has no entry");
+        }
+        var nonEmptyEntry = string.IsNullOrEmpty(entry) ? null : entry;
+        if (nonEmptyEntry is not null && (!IsCanonical(nonEmptyEntry) || (payload is null && rootfs is null && !fileSet.Contains(nonEmptyEntry))))
+            throw new GizletException(GizletError.PackageNoEntry, nonEmptyEntry);
+        if (rootfs is not null)
+        {
+            if (kind == "service") throw Bad($"{id} is a service, which cannot have rootfs");
+            if (!IsCanonical(rootfs)) throw Bad($"rootfs {rootfs} is not a canonical relative path");
+            if (!fileSet.Contains(rootfs)) throw new GizletException(GizletError.PackageNoEntry, rootfs);
+        }
+        if (payload is not null)
+        {
+            if (kind != "app") throw Bad($"{id} cannot declare payload");
+            if (!IsCanonical(payload) || payload.Contains('/', StringComparison.Ordinal)) throw Bad($"payload {payload} must be a single filename");
+            if (!fileSet.Contains(payload)) throw new GizletException(GizletError.PackageNoEntry, payload);
+        }
+        foreach (var mountName in mountNames)
+        {
+            if (!IsCanonical(mountName) || mountName.Contains('/', StringComparison.Ordinal))
+                throw Bad($"mount_names entry {mountName} must be a single filename");
+        }
+        if (capabilities.Count > 0)
+        {
+            if (kind != "service") throw Bad($"{id} is not a service; only services may declare capabilities");
+            var seenCaps = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var cap in capabilities)
+            {
+                if (!Packages.PackageManifest.IsSupportedCapability(cap)) throw Bad($"unsupported capability `{cap}`");
+                if (!seenCaps.Add(cap)) throw Bad($"duplicate capability `{cap}`");
+            }
+        }
         if (!PlanChange.IsPlainName(PlanChange.PackageFile(id, version, target, tier)) || version.Contains('/', StringComparison.Ordinal))
             throw Bad($"version {version} cannot name a file");
         var names = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -230,10 +313,18 @@ public static class HandheldPackage
             Tier = tier,
             Category = Nodes.Text(manifest["category"]),
             Color = Nodes.Text(manifest["color"]),
+            Entry = nonEmptyEntry,
+            Rootfs = rootfs,
+            Runner = runner,
+            Runtimes = runtimes,
+            Args = args,
+            Payload = payload,
+            MountNames = mountNames,
+            Platform = platform,
             Size = size,
             Sha256 = sha256,
             UnpackedBytes = unpacked,
-            Capabilities = manifest["capabilities"] is JsonArray capabilities ? capabilities.Select(Nodes.Text).OfType<string>().ToList() : [],
+            Capabilities = capabilities,
         };
     }
 

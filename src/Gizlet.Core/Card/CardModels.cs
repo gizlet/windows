@@ -87,7 +87,7 @@ public sealed record CardCheck(bool Ok, IReadOnlyList<string> Problems)
         node?["problems"] is JsonArray problems ? problems.Select(p => Nodes.Text(p) ?? "").Where(p => p.Length > 0).ToList() : []);
 }
 
-/// <summary>An app or service installed on the card, from its <c>manifest.json</c>.</summary>
+/// <summary>An app, service or runtime installed on the card, from its <c>manifest.json</c>.</summary>
 public sealed record CardPackage
 {
     public required string Kind { get; init; }
@@ -101,8 +101,16 @@ public sealed record CardPackage
     public string? Tier { get; init; }
     /// <summary>What its installed folder takes, from gizlet-card 0.2.0; null before.</summary>
     public long? Bytes { get; init; }
+    /// <summary>Inline origin from <c>device/packages/runtimes/&lt;id&gt;/origin.json</c>, returned by gizlet-card 0.4.0+.</summary>
+    public AppOrigin? Origin { get; init; }
+    /// <summary>App IDs that depend directly or transitively on this runtime, returned by gizlet-card 0.4.0+.</summary>
+    public IReadOnlyList<string> Dependents { get; init; } = [];
+    public string? Runner { get; init; }
+    public IReadOnlyList<string> Runtimes { get; init; } = [];
 
     public bool IsService => Kind == "service";
+    public bool IsRuntime => Kind == "runtime";
+    public IReadOnlyList<string> RuntimeDependencies => Gizlet.Core.Packages.PackageManifest.CollectRuntimeDeps(Runner, Runtimes);
     public string NameIn(string language) => Names.TryGetValue(language, out var name) ? name : Name;
 }
 
@@ -196,6 +204,23 @@ public sealed record CardInfo
     /// </summary>
     public string? BootProfile { get; init; }
 
+    /// <summary>User-facing packages installed on the card (apps and services), hiding shared runtimes.</summary>
+    public IReadOnlyList<CardPackage> UserPackages => Packages.Where(p => !p.IsRuntime).ToList();
+
+    /// <summary>Shared runtimes installed on the card.</summary>
+    public IReadOnlyList<CardPackage> RuntimePackages => Packages.Where(p => p.IsRuntime).ToList();
+
+    /// <summary>The Store origin for <paramref name="id"/>, from <see cref="Origins"/> or inline on a runtime package.</summary>
+    public AppOrigin? OriginFor(string id) =>
+        Origins.TryGetValue(id, out var origin) ? origin : Packages.FirstOrDefault(p => p.Id == id)?.Origin;
+
+    /// <summary>An installed runtime matching dependency spec <paramref name="spec"/> (ID or origin repo) with at least <paramref name="minVersion"/>.</summary>
+    public CardPackage? FindRuntime(string spec, string? minVersion = null) =>
+        Packages.FirstOrDefault(p => p.IsRuntime
+            && (string.Equals(p.Id, spec, StringComparison.OrdinalIgnoreCase)
+                || (p.Origin?.Repo is { } repo && string.Equals(repo, spec, StringComparison.OrdinalIgnoreCase)))
+            && (minVersion is null || GizletVersion.Compare(p.Version, minVersion) >= 0));
+
     /// <summary>The installed folder's size of <paramref name="id"/>, 0 when it is not installed or not told.</summary>
     public long InstalledBytes(string id) => Packages.FirstOrDefault(p => p.Id == id)?.Bytes ?? 0;
 
@@ -273,9 +298,22 @@ public sealed record CardInfo
             }
         }
         var kind = Nodes.Text(item["kind"]) ?? Nodes.Text(manifest?["kind"]) ?? "app";
+        AppOrigin? origin = null;
+        if (item["origin"] is JsonObject originNode)
+        {
+            try
+            {
+                if (originNode.Deserialize<AppOrigin>(JsonFile.Options) is { Repo.Length: > 0 } parsed) origin = parsed;
+            }
+            catch (JsonException)
+            {
+            }
+        }
+        var dependents = item["dependents"] is JsonArray deps ? deps.Select(Nodes.Text).OfType<string>().ToList() : [];
+        var runtimes = manifest?["runtimes"] is JsonArray rtList ? rtList.Select(Nodes.Text).OfType<string>().ToList() : [];
         return new CardPackage
         {
-            Kind = kind == "service" ? "service" : "app",
+            Kind = kind is "service" or "runtime" ? kind : "app",
             Id = id,
             Name = Nodes.Text(manifest?["name"]) is { Length: > 0 } name ? name : id,
             Names = names,
@@ -285,6 +323,10 @@ public sealed record CardInfo
             Target = Nodes.Text(manifest?["target"]),
             Tier = Nodes.Text(manifest?["tier"]),
             Bytes = Nodes.Number(item["bytes"]),
+            Origin = origin,
+            Dependents = dependents,
+            Runner = Nodes.Text(manifest?["runner"]),
+            Runtimes = runtimes,
         };
     }
 

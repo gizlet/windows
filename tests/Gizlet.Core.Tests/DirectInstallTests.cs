@@ -89,11 +89,11 @@ public class DirectInstallTests
         Assert.False((await fake.Client.InfoAsync(Ct)).Origins.ContainsKey("io.gizlet.hello"));
 
         // Uninstalled: the app and its origin go; not there is not an error.
-        Assert.True(await fake.Client.UninstallAsync("io.gizlet.live", Ct));
+        Assert.True((await fake.Client.UninstallAsync("io.gizlet.live", Ct)).Removed);
         info = await fake.Client.InfoAsync(Ct);
         Assert.DoesNotContain(info.Packages, p => p.Id == "io.gizlet.live");
         Assert.False(info.Origins.ContainsKey("io.gizlet.live"));
-        Assert.False(await fake.Client.UninstallAsync("io.gizlet.live", Ct));
+        Assert.False((await fake.Client.UninstallAsync("io.gizlet.live", Ct)).Removed);
     }
 
     [Fact]
@@ -912,6 +912,85 @@ public class DirectInstallTests
             var install = new JsonObject { ["id"] = 1, ["op"] = "install", ["app"] = "io.gizlet.a", ["src"] = bad, ["size"] = 3, ["sha256"] = new string('a', 64) };
             Assert.Throws<FormatException>(() => CardRelay.Parse(install.ToJsonString()));
         }
+    }
+
+    [Fact]
+    public void RelayAllowsNullableRepositoryIdAndUninstallKind()
+    {
+        var sha = new string('a', 64);
+        var hosted = CardRelay.Parse(new JsonObject
+        {
+            ["id"] = 1,
+            ["op"] = "install",
+            ["app"] = "io.gizlet.retroarch",
+            ["src"] = @"C:\rt.gzl",
+            ["size"] = 3,
+            ["sha256"] = sha,
+            ["origin"] = new JsonObject { ["repo"] = "gizlet.io/idy/retroarch", ["repository_id"] = null, ["channel"] = "stable" },
+        }.ToJsonString());
+        Assert.Null(hosted.Body["origin"]!["repository_id"]);
+
+        var uninstallRuntime = CardRelay.Parse("""{"id":2,"op":"uninstall","app":"io.gizlet.retroarch","kind":"runtime"}""");
+        Assert.Equal("runtime", uninstallRuntime.Text("kind"));
+        Assert.Throws<FormatException>(() => CardRelay.Parse("""{"id":3,"op":"uninstall","app":"io.gizlet.retroarch","kind":"widget"}"""));
+    }
+
+    [Fact]
+    public async Task InstallsRuntimesRefusesReferencedRuntimeUninstallAndGcsOnAppUninstall()
+    {
+        using var temp = new TempDirectory();
+        using var fake = new FakeCard();
+
+        string BuildGzl(TestPackage pkg) => pkg.WriteTo(temp.Combine("pkg"));
+        InstallSource SourceOf(string id, string path, string kind, string? repo, long? repoId = null)
+        {
+            var bytes = File.ReadAllBytes(path);
+            return new InstallSource(new PlanChange
+            {
+                Op = PlanChange.Install,
+                File = PlanChange.PackageFile(id, "1.0.0", HandheldTarget.Gnu, "lite"),
+                Id = id,
+                Version = "1.0.0",
+                Kind = kind,
+                Size = bytes.Length,
+                Sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)),
+                Repo = repo,
+                RepositoryId = repoId,
+                Channel = repo is null ? null : "stable",
+                Favorite = true,
+            }, path, bytes.Length * 2, id);
+        }
+
+        var leafPath = BuildGzl(new TestPackage { Schema = 3, Kind = "runtime", Id = "io.gizlet.sdl2", Target = HandheldTarget.Gnu, Tier = "lite", Entry = null, Rootfs = "sdl2.sqfs", Machine = 0 });
+        var rtPath = BuildGzl(new TestPackage { Schema = 3, Kind = "runtime", Id = "io.gizlet.retroarch", Target = HandheldTarget.Gnu, Tier = "lite", Entry = null, Rootfs = "ra.sqfs", Runtimes = ["io.gizlet.sdl2"], Machine = 0 });
+        var appPath = BuildGzl(new TestPackage { Schema = 3, Kind = "app", Id = "io.gizlet.arcade", Target = HandheldTarget.Gnu, Tier = "lite", Entry = null, Runner = "gizlet.io/idy/retroarch", Payload = "game.sqfs", Machine = 0 });
+
+        var editor = new CardEditor(await fake.Client.InfoAsync(Ct));
+        editor.Install(
+            SourceOf("io.gizlet.arcade", appPath, "app", "gizlet.io/idy/arcade"),
+            [SourceOf("io.gizlet.sdl2", leafPath, "runtime", null), SourceOf("io.gizlet.retroarch", rtPath, "runtime", "gizlet.io/idy/retroarch")]);
+
+        var done = await AppChanges.MakeAsync(fake.Client, editor.Apps, cancellationToken: Ct);
+        Assert.Equal(["io.gizlet.sdl2", "io.gizlet.retroarch", "io.gizlet.arcade"], done.Select(d => d.Change.Id));
+
+        var info = await fake.Client.InfoAsync(Ct);
+        Assert.Single(info.UserPackages, p => p.Id == "io.gizlet.arcade");
+        Assert.Equal(2, info.RuntimePackages.Count);
+        Assert.Equal(["io.gizlet.arcade"], info.RuntimePackages.Single(r => r.Id == "io.gizlet.retroarch").Dependents);
+        Assert.Equal(["io.gizlet.arcade"], info.RuntimePackages.Single(r => r.Id == "io.gizlet.sdl2").Dependents);
+        Assert.False(info.Origins.ContainsKey("io.gizlet.retroarch"));
+        Assert.Equal("gizlet.io/idy/retroarch", info.OriginFor("io.gizlet.retroarch")!.Repo);
+        Assert.Equal(["io.gizlet.arcade"], fake.Card.Stars["a1b2c3"]);
+
+        // Direct uninstall of a runtime that is depended on must be refused.
+        Assert.Equal(CardToolException.Invalid,
+            (await Assert.ThrowsAsync<CardToolException>(() => fake.Client.UninstallAsync("io.gizlet.retroarch", "runtime", Ct))).Code);
+
+        // Uninstalling the dependent app removes both unreferenced runtimes and reports them in gc_runtimes.
+        var result = await fake.Client.UninstallAsync("io.gizlet.arcade", "app", Ct);
+        Assert.True(result.Removed);
+        Assert.Equal(["io.gizlet.retroarch", "io.gizlet.sdl2"], result.GcRuntimes);
+        Assert.Empty((await fake.Client.InfoAsync(Ct)).RuntimePackages);
     }
 
     sealed class SyncProgress(Action<CardProgress> report) : IProgress<CardProgress>

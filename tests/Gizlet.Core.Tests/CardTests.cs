@@ -838,4 +838,133 @@ public class CardTests
         Assert.Empty(BootInfo.ImageFeatures(new MemoryStream(ImageWithFeatures(null))));
         Assert.Empty(BootInfo.ImageFeatures(new MemoryStream(new byte[4096])));
     }
+
+    [Fact]
+    public void SeparatesRuntimesReadsDependentsAndOrdersChanges()
+    {
+        var card = CardInfo.Parse(JsonNode.Parse("""
+            {"free_bytes":500000000,
+             "packages":[
+               {"kind":"app","id":"io.gizlet.arcade","bytes":1000,"manifest":{"schema":3,"kind":"app","id":"io.gizlet.arcade","name":"Arcade","version":"1.0.0","runner":"github.com/gizlet/retroarch"}},
+               {"kind":"runtime","id":"io.gizlet.retroarch","bytes":5000,"origin":{"repo":"github.com/gizlet/retroarch","repository_id":null,"tag":"v1.2.0","channel":"dev"},"dependents":["io.gizlet.arcade"],"manifest":{"schema":3,"kind":"runtime","id":"io.gizlet.retroarch","name":"RetroArch","version":"1.2.0","rootfs":"rootfs.squashfs"}}],
+             "origins":{"io.gizlet.arcade":{"repo":"gizlet.io/idy/arcade","repository_id":null,"tag":"v1.0.0","channel":"stable"}}}
+            """));
+
+        Assert.Single(card.UserPackages);
+        Assert.Equal("io.gizlet.arcade", card.UserPackages[0].Id);
+        var rt = Assert.Single(card.RuntimePackages);
+        Assert.True(rt.IsRuntime);
+        Assert.Equal(["io.gizlet.arcade"], rt.Dependents);
+        Assert.Equal("github.com/gizlet/retroarch", card.OriginFor("io.gizlet.retroarch")!.Repo);
+        Assert.Null(card.OriginFor("io.gizlet.retroarch")!.RepositoryId);
+        Assert.Equal(Gizlet.Core.Store.ReleaseChannel.Dev, card.OriginFor("io.gizlet.retroarch")!.UpdateChannel);
+        Assert.NotNull(card.FindRuntime("github.com/gizlet/retroarch", "1.2.0"));
+        Assert.Null(card.FindRuntime("github.com/gizlet/retroarch", "1.3.0"));
+
+        // Orders non-runtime uninstalls -> runtime uninstalls -> runtime installs -> other installs -> system.
+        var editor = new CardEditor(card) { AppsThroughInbox = false };
+        var rt2 = new InstallSource(Install("io.gizlet.sdl2", "2.0.0", 500, kind: "runtime") with { Repo = "github.com/gizlet/sdl2", RepositoryId = null }, @"C:\sdl2.gzl", 1000, "SDL2");
+        var app2 = new InstallSource(Install("io.gizlet.game2", "1.0.0", 500, kind: "app") with { Repo = "gizlet.io/idy/game2", RepositoryId = null }, @"C:\g2.gzl", 1000, "Game2");
+        Assert.True(rt2.Change.Valid);
+        Assert.True(app2.Change.Valid);
+        editor.Uninstall("io.gizlet.retroarch");
+        editor.Uninstall("io.gizlet.arcade");
+        editor.Install(app2, [rt2]);
+        editor.SetSystem(new SystemSource("v0.5.2", @"C:\sys", 1000));
+
+        Assert.Equal(
+            ["io.gizlet.arcade", "io.gizlet.retroarch", "io.gizlet.sdl2", "io.gizlet.game2"],
+            editor.Apps.Select(a => a.Id));
+
+        // Same order in inbox plans (when AppsThroughInbox is true).
+        var inboxEditor = new CardEditor(card) { AppsThroughInbox = true };
+        inboxEditor.Uninstall("io.gizlet.retroarch");
+        inboxEditor.Uninstall("io.gizlet.arcade");
+        inboxEditor.Install(app2, [rt2]);
+        inboxEditor.SetSystem(new SystemSource("v0.5.2", @"C:\sys", 1000));
+        var plan = inboxEditor.Plan("win", DateTimeOffset.UtcNow)!;
+        Assert.Equal(
+            ["io.gizlet.arcade", "io.gizlet.retroarch", "io.gizlet.sdl2", "io.gizlet.game2", null],
+            plan.Changes.Select(c => c.Id));
+    }
+
+    [Fact]
+    public async Task AutoStagedRuntimesRefcountConsumersCascadeUndoAndResolveTransitively()
+    {
+        using var temp = new TempDirectory();
+        var cache = new HandheldCache(new DataLayout(temp.Path));
+
+        CachedPackage WriteCachedRuntime(string id, string repo, string version, params string[] subDeps)
+        {
+            var pkg = new TestPackage
+            {
+                Schema = 3,
+                Kind = "runtime",
+                Id = id,
+                Version = version,
+                Target = HandheldTarget.Gnu,
+                Tier = "lite",
+                Entry = null,
+                Rootfs = "rootfs.squashfs",
+                Runtimes = subDeps.Length > 0 ? subDeps : null,
+                Machine = 0,
+            };
+            var part = cache.Download(id);
+            var bytes = pkg.Build();
+            File.WriteAllBytes(part, bytes);
+            return cache.Add(part, new CachedPackage
+            {
+                Id = id,
+                Version = version,
+                Kind = "runtime",
+                Size = bytes.Length,
+                Sha256 = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)),
+                Repo = repo,
+                RepositoryId = null,
+                Channel = "stable",
+                File = PlanChange.PackageFile(id, version, HandheldTarget.Gnu, "lite"),
+                Target = HandheldTarget.Gnu,
+                Tier = "lite",
+                UnpackedBytes = bytes.Length * 2,
+                Name = id,
+                RuntimeDeps = [.. subDeps],
+            });
+        }
+
+        // Leaf runtime r2 is already cached; parent runtime r1 requires r2 and is fetched dynamically.
+        WriteCachedRuntime("io.gizlet.r2", "github.com/gizlet/r2", "1.0.0");
+        var fetched = new List<string>();
+        var resolved = await RuntimeResolver.ResolveAsync(
+            ["github.com/gizlet/r1"],
+            [new Gizlet.Core.Store.StoreRuntimePackage { Id = "io.gizlet.r1", Repo = "github.com/gizlet/r1", Version = "2.0.0" }],
+            cache,
+            HandheldTarget.R36,
+            onCard: null,
+            staged: null,
+            fetch: (spec, offer, _, _) =>
+            {
+                fetched.Add(spec);
+                return Task.FromResult(WriteCachedRuntime("io.gizlet.r1", "github.com/gizlet/r1", "2.0.0", "io.gizlet.r2"));
+            },
+            language: "en",
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(["io.gizlet.r2", "io.gizlet.r1"], resolved.Select(r => r.Id));
+        Assert.Single(fetched);
+
+        // Two apps sharing r1+r2; undoing app1 keeps runtimes for app2; undoing app2 drops both runtimes.
+        var editor = new CardEditor(new CardInfo { FreeBytes = 500_000_000 });
+        var app1 = new InstallSource(Install("io.gizlet.app1", "1.0.0", 100), @"C:\a1.gzl", 200, "App 1");
+        var app2 = new InstallSource(Install("io.gizlet.app2", "1.0.0", 100), @"C:\a2.gzl", 200, "App 2");
+        editor.Install(app1, resolved);
+        editor.Install(app2, resolved);
+        Assert.Equal(["io.gizlet.r2", "io.gizlet.r1", "io.gizlet.app1", "io.gizlet.app2"], editor.Apps.Select(a => a.Id));
+
+        editor.UpdateChange("io.gizlet.app1", app1.Change with { Kind = "service" });
+        Assert.Contains(editor.InboxChanges, c => c.Id == "io.gizlet.app1");
+        editor.Undo("io.gizlet.app1");
+        Assert.Equal(["io.gizlet.r2", "io.gizlet.r1", "io.gizlet.app2"], editor.Apps.Select(a => a.Id));
+        editor.Undo("io.gizlet.app2");
+        Assert.Empty(editor.Apps);
+    }
 }

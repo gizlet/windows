@@ -31,6 +31,14 @@ public static class PackagePath
         return !WindowsNames.IsDevice(part);
     }
 
+    /// <summary>
+    /// A canonical relative <c>/</c>-separated path as the handheld accepts it (no empty, <c>.</c> or <c>..</c> part).
+    /// </summary>
+    public static bool IsCanonicalRelative(string path) =>
+        path.Length is > 0 and <= 4096 && path[0] != '/' && !path.Contains('\\', StringComparison.Ordinal)
+        && !path.Contains('\0', StringComparison.Ordinal) && !path.Contains(':', StringComparison.Ordinal)
+        && path.Split('/').All(part => part.Length > 0 && part is not ("." or ".."));
+
     /// <summary>The key two paths collide under on Windows: case-insensitive, Unicode form C.</summary>
     public static string CollisionKey(string path) => path.Normalize(NormalizationForm.FormC).ToUpperInvariant();
 

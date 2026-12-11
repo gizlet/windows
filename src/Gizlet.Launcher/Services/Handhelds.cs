@@ -38,11 +38,12 @@ sealed class Handhelds(Launcher launcher)
         if (launcher.CardFavorites().ContainsKey(id)) return;
         launcher.CancelStoreDownload(Key(id));
         Cache.Remove(id);
+        Cache.PruneKeepingRuntimes(launcher.CardFavorites().Keys);
         states.Remove(id);
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
-    /// <summary>Removes what no profile stars and brings every favorite's package up to date, one at a time.</summary>
+    /// <summary>Removes what no profile stars (except runtimes they need) and brings every favorite's package up to date, one at a time.</summary>
     public async Task RefreshAsync()
     {
         if (!await refreshing.WaitAsync(0)) return;
@@ -50,7 +51,7 @@ sealed class Handhelds(Launcher launcher)
         {
             await launcher.Ready;
             var favorites = launcher.CardFavorites();
-            Cache.Prune(favorites.Keys);
+            Cache.PruneKeepingRuntimes(favorites.Keys);
             foreach (var (id, (repo, name)) in favorites) await FetchAsync(id, repo, name);
         }
         catch (Exception e)
@@ -92,11 +93,12 @@ sealed class Handhelds(Launcher launcher)
             }
             if (install.Id != id) throw new GizletException(GizletError.HandheldBadId, install.Id);
             var package = install.Package!;
-            if (Cache.Find(id) is { } cached && string.Equals(cached.Sha256, package.Sha256, StringComparison.OrdinalIgnoreCase))
+            if (Cache.Find(id) is { } cached && string.Equals(cached.Sha256, package.Sha256, StringComparison.OrdinalIgnoreCase) && cached.RuntimeDeps is not null)
             {
                 // Older files kept for a change that has been written or undone since go now.
                 Cache.Tidy(id);
                 states.Remove(id);
+                await PrefetchRuntimesAsync(cached.RuntimeDeps, install.Runtimes, token);
                 return;
             }
             file = await store.DownloadAsync(package, launcher.Layout.Downloads, new Progress<double>(p => launcher.DownloadProgress(download, p)), token);
@@ -104,30 +106,11 @@ sealed class Handhelds(Launcher launcher)
             if (checkedPackage.Id != id) throw new GizletException(GizletError.HandheldBadId, checkedPackage.Id);
             // Unstarred while it downloaded: nothing to keep.
             if (!launcher.CardFavorites().ContainsKey(id)) return;
-            Cache.Add(file, new CachedPackage
-            {
-                Id = id,
-                Version = checkedPackage.Version,
-                Kind = checkedPackage.Kind,
-                Size = checkedPackage.Size,
-                Sha256 = checkedPackage.Sha256,
-                Repo = install.Repo,
-                RepositoryId = install.RepositoryId,
-                Channel = channel.Name(),
-                File = checkedPackage.File,
-                Target = checkedPackage.Target,
-                Tier = checkedPackage.Tier,
-                UnpackedBytes = checkedPackage.UnpackedBytes,
-                Name = checkedPackage.Name,
-                Names = new Dictionary<string, string>(checkedPackage.Names),
-                Category = checkedPackage.Category,
-                Color = checkedPackage.Color,
-                Capabilities = checkedPackage.Capabilities.ToList(),
-                Downloaded = DateTimeOffset.UtcNow,
-            });
+            var cachedEntry = Cache.Add(file, MakeCachedPackage(install, checkedPackage, channel));
             file = null;
             states.Remove(id);
             App.Log($"Handheld package: {id} {checkedPackage.Version} ({checkedPackage.Target}) cached.");
+            await PrefetchRuntimesAsync(cachedEntry.RuntimeDeps ?? [], install.Runtimes, token);
         }
         catch (GizletException e) when (e.Error == GizletError.StoreNoPackage)
         {
@@ -164,4 +147,122 @@ sealed class Handhelds(Launcher launcher)
             Changed?.Invoke(this, EventArgs.Empty);
         }
     }
+
+    async Task PrefetchRuntimesAsync(IReadOnlyList<string> specs, IReadOnlyList<StoreRuntimePackage> offers, CancellationToken cancellationToken)
+    {
+        if (specs.Count == 0 && offers.Count == 0) return;
+        try
+        {
+            await RuntimeResolver.ResolveAsync(specs, offers, Cache, HandheldTarget.R36, onCard: null, staged: null,
+                (spec, offer, target, ct) => EnsureRuntimeAsync(spec, offer, target, ct), S.Language, cancellationToken);
+        }
+        catch (Exception e) when (e is OperationCanceledException or HttpRequestException or GizletException)
+        {
+            App.Log($"Runtime prefetch skipped: {e.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Ensures a required shared runtime matching <paramref name="spec"/> (and optional Store <paramref name="offer"/>)
+    /// is downloaded, checked for <paramref name="target"/>, and cached locally.
+    /// </summary>
+    public async Task<CachedPackage> EnsureRuntimeAsync(string spec, StoreRuntimePackage? offer, HandheldTarget target, CancellationToken cancellationToken = default)
+    {
+        var minVersion = offer?.Version;
+        if (Cache.FindRuntime(offer?.Id is { Length: > 0 } offerId ? offerId : spec, minVersion) is { RuntimeDeps: not null } alreadyCached
+            && target.Runs(alreadyCached.Target) && target.RunsTier(alreadyCached.Tier))
+        {
+            return alreadyCached;
+        }
+        var store = launcher.Store;
+        string? file = null;
+        try
+        {
+            StoreInstall install;
+            ReleaseChannel channel;
+            if (offer is { Url: not null, Sha256: not null, Size: not null })
+            {
+                if (!Core.Packages.PackageManifest.IsValidId(offer.Id)) throw new GizletException(GizletError.HandheldBadId, offer.Id);
+                channel = ReleaseChannels.Parse(offer.Channel);
+                var package = offer.AsPackage(target.Targets.FirstOrDefault() ?? HandheldTarget.Gnu, target.Tier);
+                install = new StoreInstall
+                {
+                    Repo = offer.Repo,
+                    RepositoryId = offer.RepositoryId,
+                    Id = offer.Id,
+                    Name = offer.Id,
+                    Kind = "runtime",
+                    Version = offer.Version,
+                    Tag = offer.Tag ?? $"v{offer.Version}",
+                    Package = package,
+                };
+            }
+            else
+            {
+                var repo = offer?.Repo is { Length: > 0 } offerRepo ? offerRepo : spec;
+                if (!RepoKey.TryParse(repo, out _)) throw new GizletException(GizletError.StoreNoPackage, spec);
+                channel = ReleaseChannels.Parse(offer?.Channel);
+                try
+                {
+                    install = await store.HandheldInstallAsync(repo, channel, cancellationToken);
+                }
+                catch (GizletException e) when (e.Error == GizletError.StoreNoPackage && channel == ReleaseChannel.Stable)
+                {
+                    channel = ReleaseChannel.Dev;
+                    install = await store.HandheldInstallAsync(repo, channel, cancellationToken);
+                }
+            }
+
+            if (install.Package is not { Url: not null, Sha256: not null, Size: not null } storePackage)
+                throw new GizletException(GizletError.StoreNotReady, install.Repo);
+            if (Cache.Find(install.Id) is { } existing && string.Equals(existing.Sha256, storePackage.Sha256, StringComparison.OrdinalIgnoreCase) && existing.RuntimeDeps is not null)
+                return existing;
+
+            file = await store.DownloadAsync(storePackage, launcher.Layout.Downloads, progress: null, cancellationToken);
+            var checkedPackage = await Task.Run(() => HandheldPackage.Read(file, target, cancellationToken), cancellationToken);
+            if (checkedPackage.Id != install.Id) throw new GizletException(GizletError.HandheldBadId, checkedPackage.Id);
+            if (!checkedPackage.IsRuntime) throw new GizletException(GizletError.PackageBadManifest, $"{checkedPackage.Id} is {checkedPackage.Kind}, not runtime");
+            var added = Cache.Add(file, MakeCachedPackage(install, checkedPackage, channel));
+            file = null;
+            App.Log($"Handheld runtime: {added.Id} {added.Version} ({added.Target}) cached.");
+            return added;
+        }
+        finally
+        {
+            if (file is not null)
+            {
+                try
+                {
+                    File.Delete(file);
+                }
+                catch (IOException)
+                {
+                }
+            }
+        }
+    }
+
+    static CachedPackage MakeCachedPackage(StoreInstall install, HandheldPackageInfo checkedPackage, ReleaseChannel channel) => new()
+    {
+        Id = checkedPackage.Id,
+        Version = checkedPackage.Version,
+        Kind = checkedPackage.Kind,
+        Size = checkedPackage.Size,
+        Sha256 = checkedPackage.Sha256,
+        Repo = install.Repo,
+        RepositoryId = install.RepositoryId,
+        Channel = channel.Name(),
+        File = checkedPackage.File,
+        Target = checkedPackage.Target,
+        Tier = checkedPackage.Tier,
+        UnpackedBytes = checkedPackage.UnpackedBytes,
+        Name = checkedPackage.Name,
+        Names = new Dictionary<string, string>(checkedPackage.Names),
+        Category = checkedPackage.Category,
+        Color = checkedPackage.Color,
+        Capabilities = checkedPackage.Capabilities.ToList(),
+        RuntimeDeps = checkedPackage.RuntimeDependencies.ToList(),
+        Runtimes = install.Runtimes.Count > 0 ? install.Runtimes.ToList() : null,
+        Downloaded = DateTimeOffset.UtcNow,
+    };
 }

@@ -100,8 +100,12 @@ public sealed class StoreClient
                 var install = await GetAsync<StoreInstall>(
                     $"v1/gizlets/{RepoPath(repo)}/install?target={triple}&tier=lite&channel={channel.Name()}", cancellationToken).ConfigureAwait(false);
                 if (install.Package is not { Url: not null, Sha256: not null, Size: not null } package) throw new GizletException(GizletError.StoreNotReady, repo);
-                if (install.Kind is not ("app" or "service")) throw new GizletException(GizletError.PackageBadManifest, install.Kind);
-                return install with { Package = Rewrite(package) };
+                if (install.Kind is not ("app" or "service" or "runtime")) throw new GizletException(GizletError.PackageBadManifest, install.Kind);
+                return install with
+                {
+                    Package = Rewrite(package),
+                    Runtimes = install.Runtimes.Select(Rewrite).ToList(),
+                };
             }
             catch (GizletException e) when (e.Error == GizletError.StoreNoPackage)
             {
@@ -116,7 +120,7 @@ public sealed class StoreClient
     /// <paramref name="channel"/> (a spare development build, the previous stable release): the release's own
     /// packages give the file, and what a channel installs says what the gizlet is (its id and GitHub's
     /// repository id). With no handheld package on either channel now, the gizlet's Store entry says it, with
-    /// the repository id unknown (0). A release the Store no longer keeps, or that has no handheld package, is
+    /// the repository id unknown (null). A release the Store no longer keeps, or that has no handheld package, is
     /// <see cref="GizletError.StoreNoPackage"/>.
     /// </summary>
     public async Task<StoreInstall> HandheldReleaseAsync(string repo, string tag, ReleaseChannel channel, CancellationToken cancellationToken = default)
@@ -141,10 +145,16 @@ public sealed class StoreClient
         if (identity is null)
         {
             var gizlet = await GizletAsync(repo, cancellationToken).ConfigureAwait(false);
-            if (gizlet.Kind is not ("app" or "service")) throw new GizletException(GizletError.PackageBadManifest, gizlet.Kind);
+            if (gizlet.Kind is not ("app" or "service" or "runtime")) throw new GizletException(GizletError.PackageBadManifest, gizlet.Kind);
             identity = new StoreInstall { Repo = gizlet.Repo.Length > 0 ? gizlet.Repo : repo, Id = gizlet.Id, Name = gizlet.Name, Kind = gizlet.Kind };
         }
-        return identity with { Tag = release.Tag.Length > 0 ? release.Tag : tag, Version = release.Version, Package = Rewrite(package) };
+        return identity with
+        {
+            Tag = release.Tag.Length > 0 ? release.Tag : tag,
+            Version = release.Version,
+            Package = Rewrite(package),
+            Runtimes = release.Runtimes.Select(Rewrite).ToList(),
+        };
     }
 
     /// <summary>
@@ -203,7 +213,11 @@ public sealed class StoreClient
                 var answer = await response.Content.ReadFromJsonAsync<UpdatesAnswer>(JsonFile.Options, cancellationToken).ConfigureAwait(false);
                 if (answer?.Gizlets is { } gizlets)
                 {
-                    results.AddRange(gizlets.Select(update => update.Package is { } package ? update with { Package = Rewrite(package) } : update));
+                    results.AddRange(gizlets.Select(update => update with
+                    {
+                        Package = update.Package is { } package ? Rewrite(package) : null,
+                        Runtimes = update.Runtimes.Select(Rewrite).ToList(),
+                    }));
                 }
             }
         }
@@ -271,6 +285,10 @@ public sealed class StoreClient
     StorePackage Rewrite(StorePackage package) => package.Url is { } url
         ? package with { Url = site.AssetUri(url) }
         : package;
+
+    StoreRuntimePackage Rewrite(StoreRuntimePackage runtime) => runtime.Url is { } url
+        ? runtime with { Url = site.AssetUri(url) }
+        : runtime;
 
     Uri? RewriteAllowed(Uri? url)
     {

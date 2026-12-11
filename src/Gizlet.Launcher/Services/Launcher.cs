@@ -385,7 +385,7 @@ sealed class Launcher : IDisposable
         var app = await StoreDownloadAsync(gizlet.Repo, gizlet.NameIn(S.Language), async (store, token) =>
         {
             var install = await store.InstallAsync(gizlet, channel, token);
-            var update = Library.Find(install.Id)?.Origin is { } existing && existing.RepositoryId == install.RepositoryId;
+            var update = Library.Find(install.Id)?.Origin is { } existing && existing.SameSource(install.Repo, install.RepositoryId);
             return (install.Package!, new AppOrigin(install.Repo, install.RepositoryId, install.Tag) { Channel = update ? null : channel.Name() });
         });
         CheckAgainIfChannelMoved(app, channel);

@@ -144,7 +144,8 @@ public static class CardRelay
                     JsonObject origin => new JsonObject
                     {
                         ["repo"] = Nodes.Text(origin["repo"]) is { Length: > 0 and <= 512 } repo && !repo.Any(char.IsControl) ? repo : throw new FormatException("bad repo"),
-                        ["repository_id"] = Nodes.Number(origin["repository_id"]) is { } repositoryId && repositoryId > 0 ? repositoryId : throw new FormatException("bad repository_id"),
+                        ["repository_id"] = origin["repository_id"] is null ? null
+                            : Nodes.Number(origin["repository_id"]) is { } repositoryId && repositoryId > 0 ? repositoryId : throw new FormatException("bad repository_id"),
                         ["channel"] = Nodes.Text(origin["channel"]) is "stable" or "dev" ? Nodes.Text(origin["channel"]) : throw new FormatException("bad channel"),
                     },
                     _ => throw new FormatException("origin must be an object or null"),
@@ -158,6 +159,10 @@ public static class CardRelay
                 break;
             case "uninstall":
                 body[InstallRequest.AppKey] = AppId(input[InstallRequest.AppKey]);
+                if (input["kind"] is { } kindNode)
+                {
+                    body["kind"] = Nodes.Text(kindNode) is "app" or "service" or "runtime" ? Nodes.Text(kindNode) : throw new FormatException("bad kind");
+                }
                 break;
             case "system" or "write":
                 body["image_path"] = Host(input["image_path"]);
