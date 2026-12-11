@@ -323,6 +323,29 @@ public class WindowsTests
             // Traversal and multi-segment names are refused before NtCreateFile.
             Assert.Throws<ArgumentException>(() => BootVolumeWriter.CreateEmptyFileRelative(dirHandle, "../escape"));
             Assert.Throws<ArgumentException>(() => BootVolumeWriter.DeleteFileRelative(dirHandle, @"sub\file"));
+            Assert.Throws<ArgumentException>(() => BootVolumeWriter.OpenSubdirectoryRelative(dirHandle, "../escape", 0x00100081));
+            Assert.Throws<ArgumentException>(() => BootVolumeWriter.DeleteEmptyDirectoryRelative(dirHandle, @"a\b"));
+
+            // Subdirectory handle-relative open, file delete, and empty-directory removal.
+            var diagPath = Path.Combine(root, "diagnostics");
+            Directory.CreateDirectory(diagPath);
+            var snapFile = Path.Combine(diagPath, "wifi.log");
+            File.WriteAllText(snapFile, "diag");
+            // Non-empty directory removal returns false without throwing.
+            Assert.False(BootVolumeWriter.DeleteEmptyDirectoryRelative(dirHandle, "diagnostics"));
+            Assert.True(Directory.Exists(diagPath));
+            using (var subHandle = BootVolumeWriter.OpenSubdirectoryRelative(dirHandle, "diagnostics", 0x00100081, opened =>
+            {
+                var (_, openedSerial) = BootVolumeWriter.ReadVolumeInfo(opened);
+                Assert.Equal(serial, openedSerial);
+            }))
+            {
+                Assert.NotNull(subHandle);
+                Assert.True(BootVolumeWriter.DeleteFileRelative(subHandle, "wifi.log"));
+            }
+            Assert.False(File.Exists(snapFile));
+            Assert.True(BootVolumeWriter.DeleteEmptyDirectoryRelative(dirHandle, "diagnostics"));
+            Assert.False(Directory.Exists(diagPath));
 
             // System / fixed / non-GIZLETBOOT disks are always refused.
             var systemDisk = DiskEnumerator.List().First(d => d.HoldsSystem);

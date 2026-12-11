@@ -66,6 +66,8 @@ sealed partial class CardPage
         var stageHint = Ui.Secondary("", "BodyTextBlockStyle");
         var dialogNotice = new InfoBar { IsClosable = true, IsOpen = false };
         var fileListPanel = new StackPanel { Spacing = 0 };
+        var filesLabel = Ui.Strong(S.BootLogsFilesHeader);
+        filesLabel.VerticalAlignment = VerticalAlignment.Center;
         var charCountText = Ui.Secondary("", wrap: false);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(charCountText, "BootLogsCharCount");
 
@@ -214,6 +216,15 @@ sealed partial class CardPage
                 stageHint.Text = S.BootLogStageHint(currentReport.Stage);
                 previewBox.Text = currentReport.Summary;
                 charCountText.Text = S.BootLogsCharCount(currentReport.Summary.Length, CardBootLogs.MaxSummaryLength);
+                if (currentReport.Files.Count > 0)
+                {
+                    var totalBytes = currentReport.Files.Sum(f => f.Size);
+                    filesLabel.Text = S.BootLogsFilesHeaderWithCount(currentReport.Files.Count, S.FileSize(totalBytes));
+                }
+                else
+                {
+                    filesLabel.Text = S.BootLogsFilesHeader;
+                }
 
                 fileListPanel.Children.Clear();
                 if (currentReport.Files.Count == 0)
@@ -305,8 +316,6 @@ sealed partial class CardPage
         var filesHeader = new Grid { ColumnSpacing = 12 };
         filesHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         filesHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var filesLabel = Ui.Strong(S.BootLogsFilesHeader);
-        filesLabel.VerticalAlignment = VerticalAlignment.Center;
         filesHeader.Children.Add(filesLabel);
         Grid.SetColumn(revealButton, 1);
         filesHeader.Children.Add(revealButton);
@@ -486,7 +495,7 @@ sealed partial class CardPage
 
     static bool IsSafeTextExtension(string path) => Path.GetExtension(path).ToUpperInvariant() switch
     {
-        ".LOG" or ".TXT" or ".INI" or ".CONF" => true,
+        ".LOG" or ".TXT" or ".JSON" or ".INI" or ".CSV" or ".CONF" => true,
         _ => false,
     };
 

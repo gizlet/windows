@@ -516,11 +516,11 @@ public class CardBootLogsTests
         Assert.False(File.Exists(gizletTemp.Combine("force-r36s-v20")));
         Assert.False(File.Exists(gizletTemp.Combine("diag-safe")));
 
-        // Clear old logs removes logs but preserves emmc-0.dtb and features.
+        // Clear old logs removes logs and emmc dumps, but preserves features and non-log files.
         CardBootLogs.ClearOldLogs(gizletVol);
         Assert.False(File.Exists(gizletTemp.Combine("uboot.log")));
         Assert.False(File.Exists(gizletTemp.Combine("gizlet.log")));
-        Assert.True(File.Exists(gizletTemp.Combine("emmc-0.dtb")));
+        Assert.False(File.Exists(gizletTemp.Combine("emmc-0.dtb")));
         Assert.True(File.Exists(gizletTemp.Combine("features")));
         Assert.Equal(BootLogStage.NoBootLog, CardBootLogs.Inspect([gizletVol], ClientApp).Stage);
 
@@ -568,5 +568,318 @@ public class CardBootLogsTests
             var report = CardBootLogs.Inspect([vol], ClientApp);
             Assert.Empty(report.Files);
         }
+    }
+
+    [Fact]
+    public void DiscoversRulesAndDiagnosticsDirectoryWhileExcludingSensitiveAndBinaryFiles()
+    {
+        using var cardTemp = new TempDirectory();
+        using var outTemp = new TempDirectory();
+        using var revealTemp = new TempDirectory();
+        var diagDir = cardTemp.Combine("diagnostics");
+        var nestedDir = Path.Combine(diagDir, "nested");
+        Directory.CreateDirectory(nestedDir);
+
+        // Included files across P0..P3
+        File.WriteAllText(cardTemp.Combine("uboot.log"), SampleUBootV2);
+        File.WriteAllText(cardTemp.Combine("gizlet.log"), "== dmesg\n[    0.0] Machine model: Game Console R36S V30\n");
+        File.WriteAllText(cardTemp.Combine("gizlet-late.log"), "== usb devices\n3-1: 0bda:0179 speed=480 Realtek 802.11n NIC\n");
+        File.WriteAllText(cardTemp.Combine("emmc-boot.txt"), "setenv bootargs console=ttyS2 token=EmmcSecret\n");
+        File.WriteAllBytes(cardTemp.Combine("emmc-0.dtb"), FdtBuilder.BuildSampleR36Dtb());
+        File.WriteAllBytes(cardTemp.Combine("emmc-4.dtb"), FdtBuilder.BuildSampleR36Dtb());
+        File.WriteAllText(cardTemp.Combine("gizlet-diag.log"), "diag psk=DiagSecret99 inet 10.9.8.7\n");
+        File.WriteAllText(cardTemp.Combine("extra-notes.txt"), "notes ssid=MyRootSSID\n");
+        File.WriteAllText(Path.Combine(diagDir, "wifi.log"), "wifi --passphrase SnapWifiPass mac=11:22:33:44:55:66\n");
+        File.WriteAllText(Path.Combine(diagDir, "audio.json"), """{"passphrase": "JsonWifiPass", "ssid": "JsonHomeNet", "ip": "192.168.5.6", "channel": 6}""");
+        File.WriteAllText(Path.Combine(diagDir, "metrics.csv"), "k,v\nmac,aa:bb:cc:dd:ee:ff\n");
+        File.WriteAllText(Path.Combine(diagDir, "probe.ini"), @"user_path=C:\Users\alice\test" + "\n");
+
+        // Excluded files in root and diagnostics/
+        File.WriteAllText(cardTemp.Combine("setup.ini"), "wifi_passphrase=NeverExportMe\nssh_password=NeverExportSSH\n");
+        File.WriteAllText(cardTemp.Combine("authorized_keys"), "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKey alice@host\n");
+        File.WriteAllText(cardTemp.Combine("secret.key"), "PRIVATE_KEY_DATA");
+        File.WriteAllText(cardTemp.Combine("cert.pem"), "PEM_CERT_DATA");
+        File.WriteAllText(cardTemp.Combine("Image"), "KERNEL_IMAGE");
+        File.WriteAllText(cardTemp.Combine("boot.scr"), "BOOT_SCR");
+        File.WriteAllBytes(cardTemp.Combine("r36s.dtb"), FdtBuilder.BuildSampleR36Dtb());
+        File.WriteAllText(cardTemp.Combine("._gizlet.log"), "appledouble");
+        File.WriteAllText(cardTemp.Combine(".DS_Store"), "dsstore");
+        File.WriteAllText(cardTemp.Combine("features"), "card-inbox\n");
+        File.WriteAllText(Path.Combine(diagDir, "setup.ini"), "wifi_passphrase=NestedSetupSecret\n");
+        File.WriteAllText(Path.Combine(diagDir, "private.key"), "KEY_IN_DIAG");
+        File.WriteAllText(Path.Combine(diagDir, "._wifi.log"), "DOT_IN_DIAG");
+        File.WriteAllText(Path.Combine(nestedDir, "sub.log"), "DEEP_FILE");
+        File.WriteAllText(Path.Combine(diagDir, "dump.bin"), "BIN_IN_DIAG");
+
+        var vol = new BootLogVolume(cardTemp.Path, MountPoint: null, CardBootLogs.GizletBootLabel);
+        var report = CardBootLogs.Inspect([vol], ClientApp);
+        var names = report.Files.Select(f => f.Name).ToHashSet(StringComparer.Ordinal);
+
+        Assert.Equal(
+            new HashSet<string>(StringComparer.Ordinal)
+            {
+                "uboot.log", "gizlet.log", "gizlet-late.log", "emmc-boot.txt",
+                "emmc-0.dtb", "emmc-4.dtb",
+                "gizlet-diag.log", "extra-notes.txt",
+                "diagnostics/wifi.log", "diagnostics/audio.json", "diagnostics/metrics.csv", "diagnostics/probe.ini",
+            },
+            names);
+
+        Assert.Equal(BootLogFileKind.OtherLog, report.Files.First(f => f.Name == "gizlet-diag.log").Kind);
+        Assert.Equal(BootLogFileKind.DiagnosticSnapshot, report.Files.First(f => f.Name == "diagnostics/wifi.log").Kind);
+
+        // Priority order: P0 -> P1 -> P2 -> P3
+        var idxLate = report.Files.ToList().FindIndex(f => f.Name == "gizlet-late.log");
+        var idxDtb = report.Files.ToList().FindIndex(f => f.Name == "emmc-0.dtb");
+        var idxOther = report.Files.ToList().FindIndex(f => f.Name == "gizlet-diag.log");
+        var idxDiag = report.Files.ToList().FindIndex(f => f.Name == "diagnostics/wifi.log");
+        Assert.True(idxLate < idxDtb && idxDtb < idxOther && idxOther < idxDiag);
+
+        // Export .zip and verify redaction + exclusions
+        var zipPath = outTemp.Combine("rules.zip");
+        CardBootLogs.ExportZipBundle(report, zipPath);
+        using (var archive = ZipFile.OpenRead(zipPath))
+        {
+            var zipNames = archive.Entries.Select(e => e.FullName).ToHashSet(StringComparer.Ordinal);
+            foreach (var banned in new[]
+            {
+                "setup.ini", "authorized_keys", "secret.key", "cert.pem", "Image", "boot.scr", "r36s.dtb",
+                "._gizlet.log", ".DS_Store", "features", "diagnostics/setup.ini", "diagnostics/private.key",
+                "diagnostics/._wifi.log", "diagnostics/nested/sub.log", "diagnostics/dump.bin",
+            })
+            {
+                Assert.DoesNotContain(banned, zipNames);
+            }
+
+            string ReadEntry(string entryName)
+            {
+                using var reader = new StreamReader(archive.GetEntry(entryName)!.Open(), Encoding.UTF8);
+                return reader.ReadToEnd();
+            }
+
+            Assert.DoesNotContain("EmmcSecret", ReadEntry("emmc-boot.txt"), StringComparison.Ordinal);
+            var diagText = ReadEntry("gizlet-diag.log");
+            Assert.DoesNotContain("DiagSecret99", diagText, StringComparison.Ordinal);
+            Assert.DoesNotContain("10.9.8.7", diagText, StringComparison.Ordinal);
+
+            var wifiText = ReadEntry("diagnostics/wifi.log");
+            Assert.DoesNotContain("SnapWifiPass", wifiText, StringComparison.Ordinal);
+            Assert.DoesNotContain("11:22:33:44:55:66", wifiText, StringComparison.Ordinal);
+
+            var jsonText = ReadEntry("diagnostics/audio.json");
+            Assert.DoesNotContain("JsonWifiPass", jsonText, StringComparison.Ordinal);
+            Assert.DoesNotContain("JsonHomeNet", jsonText, StringComparison.Ordinal);
+            Assert.DoesNotContain("192.168.5.6", jsonText, StringComparison.Ordinal);
+            Assert.Contains("\"channel\": 6", jsonText, StringComparison.Ordinal);
+
+            Assert.DoesNotContain("alice", ReadEntry("diagnostics/probe.ini"), StringComparison.Ordinal);
+        }
+
+        // GuidPath-only temporary mirror also redacts diagnostics/ files
+        var mirror = CardBootLogs.PrepareRevealDirectory(report, tempBaseDirectory: revealTemp.Path);
+        Assert.True(mirror.IsTemporaryMirror);
+        Assert.True(mirror.MirroredFiles.TryGetValue("diagnostics/wifi.log", out var mirroredWifi));
+        var mirroredWifiText = File.ReadAllText(mirroredWifi);
+        Assert.DoesNotContain("SnapWifiPass", mirroredWifiText, StringComparison.Ordinal);
+        Assert.DoesNotContain("11:22:33:44:55:66", mirroredWifiText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CapsDiagnosticsDirectoryTo32NewestFiles()
+    {
+        using var temp = new TempDirectory();
+        var diagDir = temp.Combine("diagnostics");
+        Directory.CreateDirectory(diagDir);
+
+        var baseTime = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+        for (var i = 0; i < 40; i++)
+        {
+            var path = Path.Combine(diagDir, string.Create(CultureInfo.InvariantCulture, $"snap-{i:D2}.log"));
+            File.WriteAllText(path, string.Create(CultureInfo.InvariantCulture, $"snap {i}\n"));
+            File.SetLastWriteTimeUtc(path, baseTime.AddMinutes(i));
+        }
+
+        var vol = new BootLogVolume(temp.Path, temp.Path, CardBootLogs.GizletBootLabel);
+        var report = CardBootLogs.Inspect([vol], ClientApp);
+        var diagFiles = report.Files.Where(f => f.Kind == BootLogFileKind.DiagnosticSnapshot).ToList();
+
+        Assert.Equal(CardBootLogs.MaxDiagnosticsFiles, diagFiles.Count);
+        Assert.Equal("diagnostics/snap-39.log", diagFiles[0].Name);
+        Assert.Equal("diagnostics/snap-08.log", diagFiles[^1].Name);
+    }
+
+    [Fact]
+    public void TailTruncatesOversizedTextAndEnforces10MiBTotalBundleBudget()
+    {
+        using var cardTemp = new TempDirectory();
+        using var outTemp = new TempDirectory();
+        var diagDir = cardTemp.Combine("diagnostics");
+        Directory.CreateDirectory(diagDir);
+
+        File.WriteAllText(cardTemp.Combine("uboot.log"), SampleUBootV2);
+
+        // Oversized UTF-8 text file (> 2 MiB) with distinct head & tail markers and multi-byte UTF-8 chars
+        var sb = new StringBuilder();
+        sb.Append("HEAD_SHOULD_BE_DROPPED\n");
+        const string fillerUnit = "质子WiFi日志行0123456789\n";
+        while (Encoding.UTF8.GetByteCount(sb.ToString()) < CardBootLogs.MaxBundleFileBytes + 8192)
+        {
+            sb.Append(fillerUnit);
+        }
+        sb.Append("\nTAIL_MUST_SURVIVE_UTF8_中文\n");
+        File.WriteAllText(cardTemp.Combine("gizlet.log"), sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+        // Six 1.9 MiB diagnostics snapshots -> combined uncompressed total exceeds 10 MiB
+        var chunk = new byte[1_900_000];
+        Array.Fill(chunk, (byte)'A');
+        var baseTime = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+        for (var i = 0; i < 6; i++)
+        {
+            var path = Path.Combine(diagDir, string.Create(CultureInfo.InvariantCulture, $"bulk-{i}.log"));
+            File.WriteAllBytes(path, chunk);
+            File.SetLastWriteTimeUtc(path, baseTime.AddMinutes(10 - i));
+        }
+
+        var vol = new BootLogVolume(cardTemp.Path, cardTemp.Path, CardBootLogs.GizletBootLabel);
+        var report = CardBootLogs.Inspect([vol], ClientApp);
+        var zipPath = outTemp.Combine("budget.zip");
+        CardBootLogs.ExportZipBundle(report, zipPath);
+
+        using var archive = ZipFile.OpenRead(zipPath);
+        var totalUncompressed = archive.Entries.Sum(e => e.Length);
+        Assert.True(totalUncompressed <= CardBootLogs.MaxBundleTotalBytes, string.Create(CultureInfo.InvariantCulture, $"Total uncompressed was {totalUncompressed} bytes."));
+
+        Assert.NotNull(archive.GetEntry("uboot.log"));
+        var gizletEntry = archive.GetEntry("gizlet.log");
+        Assert.NotNull(gizletEntry);
+        Assert.True(gizletEntry.Length <= CardBootLogs.MaxBundleFileBytes);
+        using (var reader = new StreamReader(gizletEntry.Open(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true)))
+        {
+            var gizletText = reader.ReadToEnd();
+            Assert.DoesNotContain("HEAD_SHOULD_BE_DROPPED", gizletText, StringComparison.Ordinal);
+            Assert.Contains("TAIL_MUST_SURVIVE_UTF8_中文", gizletText, StringComparison.Ordinal);
+        }
+
+        Assert.NotNull(archive.GetEntry("diagnostics/bulk-0.log"));
+        Assert.Null(archive.GetEntry("diagnostics/bulk-5.log"));
+        using (var reader = new StreamReader(archive.GetEntry("summary.txt")!.Open(), Encoding.UTF8))
+        {
+            var summaryText = reader.ReadToEnd();
+            Assert.Contains("bundle_skipped=", summaryText, StringComparison.Ordinal);
+            Assert.Contains("diagnostics/bulk-5.log", summaryText, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void MergesLateLogDmesgUsbWifiPowerAndIwdErrorsOverEarlyNoneValues()
+    {
+        using var temp = new TempDirectory();
+        File.WriteAllText(temp.Combine("gizlet.log"), """
+            == Gizlet OS diag summary
+            os_version=Gizlet OS v0.6.4
+            machine_model=Game Console R36S V30
+            usb=none
+            wifi=none(iwd:inactive)
+            failed_units=none
+            == dmesg
+            [    0.000000] Machine model: Game Console R36S V30
+            [    1.842100] panel-generic-dsi ff450000.dsi.0: display ID fe 52 02
+            """);
+        File.WriteAllText(temp.Combine("gizlet-late.log"), """
+            == Gizlet OS state 15 s after boot
+            == usb devices
+            usb1: 1d6b:0002 speed=480 Linux Foundation 2.0 root hub
+            3-1: 0bda:0179 speed=480 Realtek 802.11n NIC
+            == regulators
+            vcc_sd: state=enabled uV=3300000 users=2
+            vcc_wifi: state=enabled uV=3300000 users=1
+            otg_switch: state=enabled uV=5000000 users=1
+            vcc_host: state=disabled uV=5000000 users=0
+            == failed units
+            iwd.service loaded failed failed Wireless service
+            == unit logs
+            [   16.100000] gizlet iwd[412]: Wireless daemon version 3.4
+            [   16.250000] gizlet iwd[412]: Failed to open rfkill device: Permission denied
+            == dmesg
+            [    0.000000] Machine model: Game Console R36S V30
+            [   18.412004] usb 3-1: new high-speed USB device number 2 using dwc2
+            [   18.690211] rtl8xxxu 3-1:1.0: Firmware revision 11.1 (signature 0x88e1)
+            """);
+
+        var vol = new BootLogVolume(temp.Path, temp.Path, CardBootLogs.GizletBootLabel);
+        var report = CardBootLogs.Inspect([vol], ClientApp);
+
+        Assert.NotNull(report.Linux);
+        Assert.Equal("0bda:0179(Realtek 802.11n NIC)", report.Linux.Usb);
+        Assert.Equal<string>(
+            ["vcc_wifi:enabled(3300mV)", "otg_switch:enabled(5000mV)", "vcc_host:disabled(5000mV)"],
+            report.Linux.WifiPower);
+        Assert.Single(report.Linux.IwdErrors);
+
+        Assert.Contains("usb=0bda:0179(Realtek 802.11n NIC)", report.Summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("usb=none", report.Summary, StringComparison.Ordinal);
+        Assert.Contains("wifi_power=vcc_wifi:enabled(3300mV),otg_switch:enabled(5000mV),vcc_host:disabled(5000mV)", report.Summary, StringComparison.Ordinal);
+        Assert.Contains("iwd_err=", report.Summary, StringComparison.Ordinal);
+        Assert.Contains("Failed to open rfkill device", report.Summary, StringComparison.Ordinal);
+        Assert.Contains("rtl8xxxu 3-1:1.0: Firmware revision 11.1", report.Summary, StringComparison.Ordinal);
+        Assert.Contains("failed_units=iwd.service", report.Summary, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ClearOldLogsCleansExtraLogsAndDiagnosticsWhilePreservingProtectedFilesAndSymlinks()
+    {
+        using var temp = new TempDirectory();
+        using var outside = new TempDirectory();
+        var diagDir = temp.Combine("diagnostics");
+        Directory.CreateDirectory(diagDir);
+
+        foreach (var name in new[] { "uboot.log", "gizlet.log", "gizlet-late.log", "gizlet-diag.log", "emmc-0.dtb", "emmc-5.dtb", "emmc-boot.txt" })
+        {
+            File.WriteAllText(temp.Combine(name), "old");
+        }
+        File.WriteAllText(Path.Combine(diagDir, "wifi.log"), "wifi");
+        File.WriteAllText(Path.Combine(diagDir, "usb.json"), "{}");
+
+        var keepNames = new[] { "setup.ini", "authorized_keys", "secret.key", "features", "diag-safe", "force-r36s", "Image", "boot.scr", "r36s.dtb", "user-note.txt" };
+        foreach (var keep in keepNames)
+        {
+            File.WriteAllText(temp.Combine(keep), "keep");
+        }
+
+        // Best-effort symlink check (works on macOS/Linux and elevated/dev-mode Windows)
+        var victim = outside.Combine("victim.log");
+        File.WriteAllText(victim, "DO_NOT_DELETE");
+        var symlinkCreated = false;
+        try
+        {
+            File.CreateSymbolicLink(Path.Combine(diagDir, "escape.log"), victim);
+            symlinkCreated = true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+        }
+
+        var vol = new BootLogVolume(temp.Path, temp.Path, CardBootLogs.GizletBootLabel);
+        CardBootLogs.ClearOldLogs(vol);
+
+        foreach (var deleted in new[] { "uboot.log", "gizlet.log", "gizlet-late.log", "gizlet-diag.log", "emmc-0.dtb", "emmc-5.dtb", "emmc-boot.txt" })
+        {
+            Assert.False(File.Exists(temp.Combine(deleted)), $"{deleted} should have been deleted");
+        }
+        Assert.False(File.Exists(Path.Combine(diagDir, "wifi.log")));
+        Assert.False(File.Exists(Path.Combine(diagDir, "usb.json")));
+        foreach (var keep in keepNames)
+        {
+            Assert.True(File.Exists(temp.Combine(keep)), $"{keep} must be preserved");
+        }
+        Assert.Equal("DO_NOT_DELETE", File.ReadAllText(victim));
+
+        if (symlinkCreated)
+        {
+            File.Delete(Path.Combine(diagDir, "escape.log"));
+            File.WriteAllText(Path.Combine(diagDir, "temp.log"), "x");
+            CardBootLogs.ClearOldLogs(vol);
+        }
+        Assert.False(Directory.Exists(diagDir));
     }
 }

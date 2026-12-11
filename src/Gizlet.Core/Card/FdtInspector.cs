@@ -90,8 +90,8 @@ public sealed record FdtDisplayTiming(
         $"{HActive}x{VActive}@{ClockKhz}k H:{HFrontPorch},{HSyncLen},{HBackPorch} V:{VFrontPorch},{VSyncLen},{VBackPorch}");
 }
 
-/// <summary>PMIC regulator voltages (<c>LDO_REG7</c> / <c>LDO_REG8</c>) in millivolts.</summary>
-public sealed record FdtVoltageRange(int? MinMillivolts, int? MaxMillivolts)
+/// <summary>PMIC regulator voltages (<c>LDO_REG7</c> / <c>LDO_REG8</c> / <c>LDO_REG9</c>) in millivolts.</summary>
+public sealed record FdtVoltageRange(int? MinMillivolts, int? MaxMillivolts, string? RegulatorName = null)
 {
     public string? Format()
     {
@@ -104,6 +104,36 @@ public sealed record FdtVoltageRange(int? MinMillivolts, int? MaxMillivolts)
         }
         var value = MinMillivolts ?? MaxMillivolts!.Value;
         return string.Create(CultureInfo.InvariantCulture, $"{value}mV");
+    }
+
+    public string? FormatWithName()
+    {
+        var volt = Format();
+        var hasName = !string.IsNullOrWhiteSpace(RegulatorName);
+        if (hasName && volt is not null) return $"{RegulatorName}({volt})";
+        if (hasName) return RegulatorName;
+        return volt;
+    }
+}
+
+/// <summary>Status and mode of an RK3326/PX30 USB controller node (<c>usb@ff300000</c>, <c>ff340000</c>, <c>ff350000</c>).</summary>
+public sealed record FdtUsbControllerInfo(
+    string Label,
+    string NodeName,
+    string Status,
+    string? DrMode = null,
+    string? VbusSupply = null)
+{
+    public bool IsEnabled => Status.Equals("okay", StringComparison.OrdinalIgnoreCase)
+        || Status.Equals("ok", StringComparison.OrdinalIgnoreCase);
+
+    public string Format()
+    {
+        if (!IsEnabled) return $"{Label}({Status})";
+        var parts = new List<string>(2);
+        if (!string.IsNullOrWhiteSpace(DrMode)) parts.Add(DrMode);
+        if (!string.IsNullOrWhiteSpace(VbusSupply)) parts.Add($"vbus={VbusSupply}");
+        return parts.Count > 0 ? $"{Label}({string.Join(',', parts)})" : $"{Label}(okay)";
     }
 }
 
@@ -126,6 +156,9 @@ public sealed record FdtSummary
     public string? PmicCompatible { get; init; }
     public FdtVoltageRange? LdoReg7 { get; init; }
     public FdtVoltageRange? LdoReg8 { get; init; }
+    public FdtVoltageRange? LdoReg9 { get; init; }
+    public IReadOnlyList<FdtRegulatorRef> WifiRegulators { get; init; } = [];
+    public IReadOnlyList<FdtUsbControllerInfo> UsbControllers { get; init; } = [];
 
     public FdtGpio? JoypadAmuxEnGpio { get; init; }
     public IReadOnlyList<uint> JoypadChannelMapping { get; init; } = [];
@@ -160,6 +193,7 @@ public sealed record FdtSummary
         if (PanelPowerSupply is not null) panelParts.Add($"power_supply={PanelPowerSupply.Format()}");
         if (LdoReg7?.Format() is { } ldo7) panelParts.Add($"ldo7={ldo7}");
         if (LdoReg8?.Format() is { } ldo8) panelParts.Add($"ldo8={ldo8}");
+        if (LdoReg9?.FormatWithName() is { } ldo9) panelParts.Add($"ldo9={ldo9}");
         if (panelParts.Count > 0) lines.Add("  " + string.Join(' ', panelParts));
 
         if (PanelInitSequence is not null) lines.Add($"  panel_seq={PanelInitSequence.Format()}");
@@ -182,6 +216,11 @@ public sealed record FdtSummary
             : "no";
         hwParts.Add($"ext_amp={ampText}");
         if (hwParts.Count > 0) lines.Add("  " + string.Join(' ', hwParts));
+
+        var usbParts = new List<string>();
+        if (UsbControllers.Count > 0) usbParts.Add("usb=" + string.Join(',', UsbControllers.Select(u => u.Format())));
+        if (WifiRegulators.Count > 0) usbParts.Add("wifi_reg=" + string.Join(',', WifiRegulators.Select(r => r.Format())));
+        if (usbParts.Count > 0) lines.Add("  " + string.Join(' ', usbParts));
 
         return lines;
     }
@@ -210,6 +249,9 @@ public sealed record FdtSummary
         }
         if (JoypadAmuxEnGpio is not null) parts.Add($"amux={JoypadAmuxEnGpio.Format(includePolarity: false)}");
         if (!string.IsNullOrWhiteSpace(PmicCompatible)) parts.Add($"pmic={PmicCompatible}");
+        if (LdoReg9?.FormatWithName() is { } ldo9) parts.Add($"ldo9={ldo9}");
+        if (UsbControllers.Count > 0) parts.Add("usb=" + string.Join(',', UsbControllers.Select(u => u.Format())));
+        if (WifiRegulators.Count > 0) parts.Add("wifi_reg=" + string.Join(',', WifiRegulators.Select(r => r.Format())));
         parts.Add($"ext_amp={(HasExternalAmplifier ? "yes" : "no")}");
         return string.Join(' ', parts);
     }
@@ -328,19 +370,26 @@ public static class FdtInspector
             displayTiming = ExtractDisplayTiming(panelNode, phandles);
         }
 
-        // PMIC (pmic@20 / rk817 / rk809) + LDO_REG7 & LDO_REG8.
+        // PMIC (pmic@20 / rk817 / rk809) + LDO_REG7 / LDO_REG8 / LDO_REG9.
         var pmicNode = FindPmicNode(allNodes);
         string? pmicCompat = null;
         FdtVoltageRange? ldo7 = null;
         FdtVoltageRange? ldo8 = null;
+        FdtVoltageRange? ldo9 = null;
         if (pmicNode is not null)
         {
             pmicCompat = ReadString(pmicNode, "compatible");
             ldo7 = FindRegulatorVoltage(pmicNode, "LDO_REG7");
             ldo8 = FindRegulatorVoltage(pmicNode, "LDO_REG8");
+            ldo9 = FindRegulatorVoltage(pmicNode, "LDO_REG9");
         }
         ldo7 ??= FindRegulatorVoltageInList(allNodes, "LDO_REG7");
         ldo8 ??= FindRegulatorVoltageInList(allNodes, "LDO_REG8");
+        ldo9 ??= FindRegulatorVoltageInList(allNodes, "LDO_REG9");
+
+        // Wi-Fi / VBUS fixed regulators and USB controllers.
+        var wifiRegulators = ExtractWifiVbusRegulators(allNodes, gpioBanks);
+        var usbControllers = ExtractUsbControllers(allNodes, phandles);
 
         // Joypad.
         var joypadNode = FindJoypadNode(allNodes);
@@ -375,6 +424,9 @@ public static class FdtInspector
             PmicCompatible = pmicCompat,
             LdoReg7 = ldo7,
             LdoReg8 = ldo8,
+            LdoReg9 = ldo9,
+            WifiRegulators = wifiRegulators,
+            UsbControllers = usbControllers,
             JoypadAmuxEnGpio = joypadAmuxEn,
             JoypadChannelMapping = joypadMap,
             JoypadInvertAbsX = invX,
@@ -847,12 +899,94 @@ public static class FdtInspector
 
     static FdtVoltageRange? ReadVoltageRange(FdtNode node)
     {
+        var regName = ReadString(node, "regulator-name");
         var minUv = ReadUInt32(node, "regulator-min-microvolt");
         var maxUv = ReadUInt32(node, "regulator-max-microvolt");
-        if (minUv is null && maxUv is null) return null;
+        if (minUv is null && maxUv is null && string.IsNullOrWhiteSpace(regName)) return null;
         return new FdtVoltageRange(
             minUv is { } min ? (int)(min / 1000) : null,
-            maxUv is { } max ? (int)(max / 1000) : null);
+            maxUv is { } max ? (int)(max / 1000) : null,
+            regName);
+    }
+
+    static List<FdtRegulatorRef> ExtractWifiVbusRegulators(List<FdtNode> allNodes, Dictionary<uint, int> gpioBanks)
+    {
+        var result = new List<FdtRegulatorRef>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var node in allNodes)
+        {
+            if (IsDisabled(node) || !HasCompatible(node, "regulator-fixed")) continue;
+            var regName = ReadString(node, "regulator-name");
+            var haystack = $"{node.Name} {regName}";
+            var matches = haystack.Contains("wifi", StringComparison.OrdinalIgnoreCase)
+                || haystack.Contains("vcc_host", StringComparison.OrdinalIgnoreCase)
+                || haystack.Contains("vbus", StringComparison.OrdinalIgnoreCase)
+                || haystack.Contains("otg_switch", StringComparison.OrdinalIgnoreCase)
+                || haystack.Contains("otg-switch", StringComparison.OrdinalIgnoreCase);
+            if (!matches) continue;
+
+            var gpio = ReadFixedRegulatorGpio(node, gpioBanks);
+            var minUv = ReadUInt32(node, "regulator-min-microvolt");
+            var maxUv = ReadUInt32(node, "regulator-max-microvolt");
+            var item = new FdtRegulatorRef(
+                "regulator-fixed",
+                node.Name,
+                regName,
+                gpio,
+                minUv is { } min ? (int)(min / 1000) : null,
+                maxUv is { } max ? (int)(max / 1000) : null);
+            if (seen.Add(item.Format()))
+            {
+                result.Add(item);
+            }
+        }
+        return result;
+    }
+
+    static FdtGpio? ReadFixedRegulatorGpio(FdtNode regNode, Dictionary<uint, int> gpioBanks)
+    {
+        if (!regNode.Properties.TryGetValue("gpio", out var bytes)
+            && !regNode.Properties.TryGetValue("gpios", out bytes))
+        {
+            return null;
+        }
+        if (bytes.Length < 8) return null;
+        var phandle = BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(0, 4));
+        var pin = BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(4, 4));
+        int? bank = gpioBanks.TryGetValue(phandle, out var resolved) ? resolved : null;
+        // Per DT regulator-fixed binding, enable-active-high controls polarity and defaults to active-low.
+        var activeLow = !regNode.Properties.ContainsKey("enable-active-high");
+        return new FdtGpio(bank, (int)pin, activeLow, phandle);
+    }
+
+    static List<FdtUsbControllerInfo> ExtractUsbControllers(List<FdtNode> allNodes, Dictionary<uint, FdtNode> phandles)
+    {
+        (string Addr, string Label)[] targets =
+        [
+            ("@ff300000", "usb20_otg"),
+            ("@ff340000", "usb_ehci"),
+            ("@ff350000", "usb_ohci"),
+        ];
+        var result = new List<FdtUsbControllerInfo>();
+        foreach (var (addr, label) in targets)
+        {
+            var node = allNodes.FirstOrDefault(n => n.Name.EndsWith(addr, StringComparison.OrdinalIgnoreCase));
+            if (node is null) continue;
+            var status = ReadString(node, "status") ?? "okay";
+            var drMode = ReadString(node, "dr_mode");
+            string? vbusSupply = null;
+            if (ReadUInt32(node, "vbus-supply") is { } vbusPh && phandles.TryGetValue(vbusPh, out var regNode))
+            {
+                vbusSupply = ReadString(regNode, "regulator-name") ?? regNode.Name;
+            }
+            else if (ReadUInt32(node, "phys") is { } phyPh && phandles.TryGetValue(phyPh, out var phyNode)
+                && ReadUInt32(phyNode, "vbus-supply") is { } phyVbusPh && phandles.TryGetValue(phyVbusPh, out var phyReg))
+            {
+                vbusSupply = ReadString(phyReg, "regulator-name") ?? phyReg.Name;
+            }
+            result.Add(new FdtUsbControllerInfo(label, node.Name, status, drMode, vbusSupply));
+        }
+        return result;
     }
 
     static FdtNode? FindJoypadNode(List<FdtNode> allNodes)

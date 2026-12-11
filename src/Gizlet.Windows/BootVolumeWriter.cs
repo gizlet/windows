@@ -69,14 +69,69 @@ public static unsafe class BootVolumeWriter
         }
     }
 
-    /// <summary>Deletes old boot logs (<c>uboot.log</c>, <c>gizlet.log</c>, <c>gizlet-late.log</c>) from the verified <c>GIZLETBOOT</c> volume.</summary>
+    /// <summary>
+    /// Deletes old diagnostic log/dump files (root <c>*.log</c>, <c>emmc-*.dtb</c>, <c>emmc-boot.txt</c>,
+    /// and regular files inside <c>diagnostics/</c>) from the verified <c>GIZLETBOOT</c> volume.
+    /// Never follows reparse points or deletes protected files (<c>setup.ini</c>, <c>authorized_keys</c>,
+    /// <c>*.key</c>, <c>*.pem</c>, <c>features</c>, <c>diag-safe</c>, <c>force-*</c>, <c>Image</c>, <c>boot.scr</c>, standard <c>*.dtb</c>).
+    /// </summary>
     public static void ClearOldLogs(DiskInfo disk, IEnumerable<string>? protectedPaths = null)
     {
         using var session = OpenVerified(disk, protectedPaths);
-        foreach (var name in CardBootLogs.ClearableLogFiles)
+
+        // 1. Collect clearable root files (read-only), then delete strictly relative to the open volume handle.
+        var rootCandidates = new HashSet<string>(CardBootLogs.ClearableLogFiles, StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var path in Directory.EnumerateFiles(session.VolumeGuidPath, "*", SafeRootOptions))
+            {
+                var name = Path.GetFileName(path);
+                if (CardBootLogs.IsClearableRootFileName(name) && InboxNames.IsWindowsName(name))
+                {
+                    rootCandidates.Add(name);
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SecurityException)
+        {
+        }
+
+        foreach (var name in rootCandidates)
         {
             session.DeleteFile(name);
         }
+
+        // 2. Open diagnostics/ relative to the verified volume handle without following reparse points,
+        // delete depth-1 non-excluded regular files via that open handle, then remove the directory if empty.
+        using (var diagHandle = session.TryOpenSubdirectory(CardBootLogs.DiagnosticsDirName))
+        {
+            if (diagHandle is not null)
+            {
+                var diagCandidates = new List<string>();
+                try
+                {
+                    var diagPath = Path.Combine(session.VolumeGuidPath, CardBootLogs.DiagnosticsDirName);
+                    foreach (var path in Directory.EnumerateFiles(diagPath, "*", SafeRootOptions))
+                    {
+                        var name = Path.GetFileName(path);
+                        if (!CardBootLogs.IsExcludedFileName(name) && InboxNames.IsWindowsName(name))
+                        {
+                            diagCandidates.Add(name);
+                        }
+                    }
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or SecurityException)
+                {
+                }
+
+                foreach (var name in diagCandidates)
+                {
+                    session.DeleteFileIn(diagHandle, name);
+                }
+            }
+        }
+
+        session.TryDeleteEmptySubdirectory(CardBootLogs.DiagnosticsDirName);
     }
 
     /// <summary>
@@ -183,16 +238,123 @@ public static unsafe class BootVolumeWriter
         return true;
     }
 
-    static SafeFileHandle? OpenRelative(SafeFileHandle directoryHandle, string fileName, uint desiredAccess, uint createDisposition, out int status)
+    /// <summary>
+    /// Opens an existing non-reparse subdirectory strictly relative to <paramref name="directoryHandle"/> via
+    /// <c>NtCreateFile(FileDirectoryFile | FileOpenReparsePoint)</c>. Returns <see langword="null"/> when missing
+    /// or not a directory, and throws <see cref="IOException"/> if the entry is a reparse point / junction / symlink.
+    /// </summary>
+    public static SafeFileHandle? OpenSubdirectoryRelative(
+        SafeFileHandle directoryHandle,
+        string directoryName,
+        uint desiredAccess,
+        Action<SafeFileHandle>? verifyOpenedHandle = null)
+    {
+        ArgumentNullException.ThrowIfNull(directoryHandle);
+        if (!InboxNames.IsWindowsName(directoryName))
+        {
+            throw new ArgumentException($"Unsafe directory name: {directoryName}", nameof(directoryName));
+        }
+
+        var subHandle = OpenRelativeEntry(
+            directoryHandle,
+            directoryName,
+            desiredAccess,
+            Native.FileShareRead | Native.FileShareWrite | Native.FileShareDelete,
+            Native.FileOpen,
+            Native.FileDirectoryFile | Native.FileOpenReparsePoint | Native.FileSynchronousIoNonalert,
+            out var status);
+        if (subHandle is null)
+        {
+            if (status is Native.StatusObjectNameNotFound or Native.StatusNoSuchFile or Native.StatusNotADirectory)
+            {
+                return null;
+            }
+            throw new IOException(string.Create(CultureInfo.InvariantCulture, $"NtCreateFile failed for directory '{directoryName}' (NTSTATUS 0x{(uint)status:x8})."));
+        }
+
+        try
+        {
+            EnsureRealDirectory(subHandle, directoryName);
+            verifyOpenedHandle?.Invoke(subHandle);
+            return subHandle;
+        }
+        catch
+        {
+            subHandle.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Deletes an empty non-reparse subdirectory strictly relative to <paramref name="directoryHandle"/>.
+    /// Returns <see langword="false"/> if the directory does not exist, is not empty, or is a reparse point.
+    /// </summary>
+    public static bool DeleteEmptyDirectoryRelative(
+        SafeFileHandle directoryHandle,
+        string directoryName,
+        Action<SafeFileHandle>? verifyOpenedHandle = null)
+    {
+        ArgumentNullException.ThrowIfNull(directoryHandle);
+        if (!InboxNames.IsWindowsName(directoryName))
+        {
+            throw new ArgumentException($"Unsafe directory name: {directoryName}", nameof(directoryName));
+        }
+
+        SafeFileHandle? subHandle;
+        try
+        {
+            subHandle = OpenSubdirectoryRelative(
+                directoryHandle,
+                directoryName,
+                Native.DeleteAccess | Native.FileReadAttributes | Native.Synchronize,
+                verifyOpenedHandle);
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+
+        if (subHandle is null) return false;
+        using (subHandle)
+        {
+            var disposition = new Native.FileDispositionInfo { DeleteFile = 1 };
+            if (!Native.SetFileInformationByHandle(subHandle, Native.FileDispositionInfoClass, &disposition, (uint)sizeof(Native.FileDispositionInfo)))
+            {
+                var err = Marshal.GetLastPInvokeError();
+                if (err == Native.ErrorDirNotEmpty) return false;
+                throw new Win32Exception(err);
+            }
+            return true;
+        }
+    }
+
+    static SafeFileHandle? OpenRelative(SafeFileHandle directoryHandle, string fileName, uint desiredAccess, uint createDisposition, out int status) =>
+        OpenRelativeEntry(
+            directoryHandle,
+            fileName,
+            desiredAccess,
+            0,
+            createDisposition,
+            Native.FileNonDirectoryFile | Native.FileOpenReparsePoint | Native.FileSynchronousIoNonalert,
+            out status);
+
+    static SafeFileHandle? OpenRelativeEntry(
+        SafeFileHandle directoryHandle,
+        string entryName,
+        uint desiredAccess,
+        uint shareAccess,
+        uint createDisposition,
+        uint createOptions,
+        out int status)
     {
         var addedRef = false;
         try
         {
             directoryHandle.DangerousAddRef(ref addedRef);
             var root = directoryHandle.DangerousGetHandle();
-            fixed (char* namePtr = fileName)
+            fixed (char* namePtr = entryName)
             {
-                var byteLen = checked((ushort)(fileName.Length * sizeof(char)));
+                var byteLen = checked((ushort)(entryName.Length * sizeof(char)));
                 var unicodeName = new Native.UnicodeString
                 {
                     Length = byteLen,
@@ -213,9 +375,9 @@ public static unsafe class BootVolumeWriter
                     out _,
                     0,
                     Native.FileAttributeNormal,
-                    0,
+                    shareAccess,
                     createDisposition,
-                    Native.FileNonDirectoryFile | Native.FileOpenReparsePoint | Native.FileSynchronousIoNonalert,
+                    createOptions,
                     0,
                     0);
                 if (status < 0) return null;
@@ -242,6 +404,23 @@ public static unsafe class BootVolumeWriter
         if ((info.FileAttributes & Native.FileAttributeDirectory) != 0)
         {
             throw new IOException($"Refused directory: {fileName}");
+        }
+    }
+
+    static void EnsureRealDirectory(SafeFileHandle dirHandle, string directoryName)
+    {
+        Native.FileBasicInfo info;
+        if (!Native.GetFileInformationByHandleEx(dirHandle, Native.FileBasicInfoClass, &info, (uint)sizeof(Native.FileBasicInfo)))
+        {
+            throw new Win32Exception(Marshal.GetLastPInvokeError());
+        }
+        if ((info.FileAttributes & Native.FileAttributeReparsePoint) != 0)
+        {
+            throw new IOException($"Refused directory reparse point or junction: {directoryName}");
+        }
+        if ((info.FileAttributes & Native.FileAttributeDirectory) == 0)
+        {
+            throw new IOException($"Path is not a directory: {directoryName}");
         }
     }
 
@@ -341,11 +520,47 @@ public static unsafe class BootVolumeWriter
             });
         }
 
-        public void DeleteFile(string fileName)
+        public void DeleteFile(string fileName) => DeleteFileIn(volumeHandle, fileName);
+
+        public void DeleteFileIn(SafeFileHandle parentHandle, string fileName)
+        {
+            VerifyDiskHandle(diskHandle, disk);
+            VerifyVolumeMatches(parentHandle, expectedSerial);
+            DeleteFileRelative(parentHandle, fileName, opened =>
+            {
+                VerifyVolumeMatches(opened, expectedSerial);
+                VerifyDiskHandle(diskHandle, disk);
+            });
+        }
+
+        public SafeFileHandle? TryOpenSubdirectory(string directoryName)
         {
             VerifyDiskHandle(diskHandle, disk);
             VerifyVolumeMatches(volumeHandle, expectedSerial);
-            DeleteFileRelative(volumeHandle, fileName, opened =>
+            try
+            {
+                return OpenSubdirectoryRelative(
+                    volumeHandle,
+                    directoryName,
+                    Native.FileListDirectory | Native.FileReadAttributes | Native.Synchronize,
+                    opened =>
+                    {
+                        VerifyVolumeMatches(opened, expectedSerial);
+                        VerifyDiskHandle(diskHandle, disk);
+                    });
+            }
+            catch (IOException)
+            {
+                // Reparse point / junction: refuse to enter without aborting cleanup of legitimate root logs.
+                return null;
+            }
+        }
+
+        public void TryDeleteEmptySubdirectory(string directoryName)
+        {
+            VerifyDiskHandle(diskHandle, disk);
+            VerifyVolumeMatches(volumeHandle, expectedSerial);
+            DeleteEmptyDirectoryRelative(volumeHandle, directoryName, opened =>
             {
                 VerifyVolumeMatches(opened, expectedSerial);
                 VerifyDiskHandle(diskHandle, disk);

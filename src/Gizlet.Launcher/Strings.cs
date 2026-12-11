@@ -782,6 +782,11 @@ static class S
     public static string ExportBundleFailed(string why) => T($"Could not export the log bundle: {why}", $"导出日志包失败：{why}", $"ログを書き出せませんでした：{why}", $"無法匯出日誌包：{why}");
     public static string ZipArchiveFilter => T("ZIP archive", "ZIP 压缩包", "ZIP アーカイブ", "ZIP 壓縮檔");
     public static string BootLogsFilesHeader => T("Log and hardware files on card", "卡上的日志与硬件文件", "カード上のログとハードウェアファイル", "卡上的日誌與硬體檔案");
+    public static string BootLogsFilesHeaderWithCount(int count, string totalSize) => T(
+        string.Create(CultureInfo.CurrentCulture, $"Log and hardware files on card ({count} · {totalSize})"),
+        string.Create(CultureInfo.CurrentCulture, $"卡上的日志与硬件文件（{count} 项 · {totalSize}）"),
+        string.Create(CultureInfo.CurrentCulture, $"カード上のログとハードウェアファイル（{count} 件 · {totalSize}）"),
+        string.Create(CultureInfo.CurrentCulture, $"卡上的日誌與硬體檔案（{count} 項 · {totalSize}）"));
     public static string BootLogsNoFiles => T("No boot logs found on this card yet. You can still open the volume folder to inspect it.",
         "未找到日志文件（仍可点击右上角打开卷根目录检查）。",
         "起動ログはまだ見つかりません（右上のボタンからフォルダーを開いて直接確認できます）。",
@@ -811,10 +816,10 @@ static class S
         _ => flag,
     };
     public static string BootLogsClearOldLogs => T("Clear old logs", "清空旧日志", "古いログを消去", "清空舊日誌");
-    public static string BootLogsCleared => T("Cleared old logs from GIZLETBOOT. Put the card in the handheld for 15 seconds, then reopen Boot Logs.",
-        "已清空 GIZLETBOOT 旧日志。请将卡插回掌机通电 15 秒后再插回电脑重新打开「启动日志…」。",
-        "GIZLETBOOT の古いログを消去しました。カードを携帯機に入れて 15 秒ほど電源を入れた後、再度「起動ログ…」を開いてください。",
-        "已清空 GIZLETBOOT 舊日誌。請將卡插回掌機通電 15 秒後再插回電腦重新開啟「啟動日誌…」。");
+    public static string BootLogsCleared => T("Cleared old logs and diagnostics/ snapshots from GIZLETBOOT. Put the card in the handheld for 15 seconds, then reopen Boot Logs.",
+        "已清空 GIZLETBOOT 旧日志与 diagnostics/ 诊断快照。请将卡插回掌机通电 15 秒后再插回电脑重新打开「启动日志…」。",
+        "GIZLETBOOT の古いログと diagnostics/ スナップショットを消去しました。カードを携帯機に入れて 15 秒ほど電源を入れた後、再度「起動ログ…」を開いてください。",
+        "已清空 GIZLETBOOT 舊日誌與 diagnostics/ 診斷快照。請將卡插回掌機通電 15 秒後再插回電腦重新開啟「啟動日誌…」。");
     public static string BootLogsMirroredNotice => T("This volume has no drive letter, so read-only copies were placed in a temporary folder for File Explorer.",
         "该卷未分配盘符，已自动将只读副本镜像到临时文件夹并用资源管理器打开。",
         "このボリュームにはドライブ文字がないため、一時フォルダーに読み取り専用コピーを作成して開きました。",
@@ -857,6 +862,8 @@ static class S
         Core.Card.BootLogFileKind.LinuxLateLog => T("15s post-boot log", "开机 15s 外设/服务日志", "起動 15 秒後のデバイス・サービスログ", "開機 15s 周邊／服務日誌"),
         Core.Card.BootLogFileKind.EmmcDtb => T("Onboard eMMC stock DTB", "板载 eMMC 原厂 DTB", "内蔵 eMMC 純正 DTB", "板載 eMMC 原廠 DTB"),
         Core.Card.BootLogFileKind.EmmcBootConfig => T("Onboard eMMC boot config", "板载 eMMC 引导配置", "内蔵 eMMC 起動設定", "板載 eMMC 開機設定"),
+        Core.Card.BootLogFileKind.OtherLog => T("Additional diagnostic log", "扩展诊断日志", "追加の診断ログ", "擴充診斷日誌"),
+        Core.Card.BootLogFileKind.DiagnosticSnapshot => T("Diagnostic snapshot", "硬件诊断快照", "ハードウェア診断スナップショット", "硬體診斷快照"),
         Core.Card.BootLogFileKind.StockDtb => T("Stock device tree (read-only)", "原厂设备树（只读）", "純正デバイスツリー（読み取り専用）", "原廠裝置樹（唯讀）"),
         _ => T("Stock boot config (read-only)", "原厂引导配置（只读）", "純正起動設定（読み取り専用）", "原廠開機設定（唯讀）"),
     };
