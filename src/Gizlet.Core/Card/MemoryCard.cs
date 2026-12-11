@@ -382,13 +382,8 @@ public sealed class MemoryCard
         var installed = Packages.FindIndex(p => Nodes.Text(p.Manifest["id"]) == id);
         if (installed >= 0 && Packages[installed].Kind == "service") throw new CardToolException(CardToolException.Invalid, $"{id} is installed as a service");
         if (InstallFails.TryGetValue(id, out var refused)) throw new CardToolException(refused, $"{id} was refused");
+        // As gizlet-card 0.3.1 and the handheld: whatever has the ID is replaced, wherever it came from.
         var origin = body["origin"] as JsonObject;
-        if (origin is not null && installed >= 0
-            && (Origins[id] is not JsonObject had || Nodes.Text(had["repo"]) != Nodes.Text(origin["repo"])
-                || Nodes.Number(had["repository_id"]) is { } recorded && recorded != 0 && recorded != Nodes.Number(origin["repository_id"])))
-        {
-            throw new CardToolException(CardToolException.Origin, $"{id} is installed from another repository");
-        }
         if (unpacked > FreeBytes) throw new CardToolException(CardToolException.NoSpace, "no space") { Needed = unpacked, Free = FreeBytes };
         await progress(0, unpacked, name).ConfigureAwait(false);
         await progress(unpacked / 2, unpacked, name).ConfigureAwait(false);

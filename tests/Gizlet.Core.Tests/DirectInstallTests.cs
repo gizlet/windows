@@ -79,11 +79,11 @@ public class DirectInstallTests
         var update = await fake.Client.InstallAsync(InstallRequest.For(Package(temp, "io.gizlet.live", "0.9.2")), cancellationToken: Ct);
         Assert.Equal("0.9.1", update.Replaced);
         Assert.False(update.Starred);
-        // From another repository, or over an app installed from a file, it is refused.
-        Assert.Equal(CardToolException.Origin, (await Assert.ThrowsAsync<CardToolException>(() =>
-            fake.Client.InstallAsync(InstallRequest.For(Package(temp, "io.gizlet.live", "0.9.3", repo: "github.com/other/live")), cancellationToken: Ct))).Code);
-        Assert.Equal(CardToolException.Origin, (await Assert.ThrowsAsync<CardToolException>(() =>
-            fake.Client.InstallAsync(InstallRequest.For(Package(temp, "io.gizlet.hello", "0.2.0")), cancellationToken: Ct))).Code);
+        // From another repository, or over an app installed from a file, it replaces it, and its origin the recorded one.
+        await fake.Client.InstallAsync(InstallRequest.For(Package(temp, "io.gizlet.live", "0.9.3", repo: "github.com/other/live")), cancellationToken: Ct);
+        Assert.Equal("github.com/other/live", (await fake.Client.InfoAsync(Ct)).Origins["io.gizlet.live"].Repo);
+        await fake.Client.InstallAsync(InstallRequest.For(Package(temp, "io.gizlet.hello", "0.2.0")), cancellationToken: Ct);
+        Assert.True((await fake.Client.InfoAsync(Ct)).Origins.ContainsKey("io.gizlet.hello"));
         // A local file over it is no such check: its origin goes.
         await fake.Client.InstallAsync(InstallRequest.For(Package(temp, "io.gizlet.hello", "0.2.0", repo: null)), cancellationToken: Ct);
         Assert.False((await fake.Client.InfoAsync(Ct)).Origins.ContainsKey("io.gizlet.hello"));

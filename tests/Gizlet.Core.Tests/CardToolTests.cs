@@ -412,15 +412,17 @@ public sealed class CardToolTests : IDisposable
         Assert.Equal(("1.1.0", "1.0.0"), (updated.Version, updated.Replaced));
         Assert.Contains((await client.InfoAsync(ct)).Inbox, e => e.Name == update.File);
 
-        // Refused before anything is written: another repository, a damaged package, a service.
+        // Refused before anything is written: a damaged package, a service. Another repository's package replaces it.
         var (v3, other) = HandheldPackage("io.gizlet.live", "1.2.0", "github.com/other/live");
-        Assert.Equal(CardToolException.Origin, (await Assert.ThrowsAsync<CardToolException>(() => client.InstallAsync(InstallRequest.For(new InstallSource(other, v3, 1, "")), cancellationToken: ct))).Code);
         Assert.Equal(CardToolException.Checksum, (await Assert.ThrowsAsync<CardToolException>(() =>
             client.InstallAsync(InstallRequest.For(new InstallSource(other with { Sha256 = new string('0', 64), Repo = null, RepositoryId = null, Channel = null }, v3, 1, "")), cancellationToken: ct))).Code);
         var (v4, service) = HandheldPackage("io.gizlet.vpn", "1.0.0", kind: "service");
         Assert.Equal(CardToolException.Unsupported, (await Assert.ThrowsAsync<CardToolException>(() => client.InstallAsync(InstallRequest.For(new InstallSource(service, v4, 1, "")), cancellationToken: ct))).Code);
         Assert.Equal(CardToolException.Unsupported, (await Assert.ThrowsAsync<CardToolException>(() => client.UninstallAsync("io.gizlet.share", ct))).Code);
         Assert.Equal("1.1.0", (await client.InfoAsync(ct)).Packages.Single(p => p.Id == "io.gizlet.live").Version);
+        var replaced = await client.InstallAsync(InstallRequest.For(new InstallSource(other, v3, 1, "")), cancellationToken: ct);
+        Assert.Equal(("1.2.0", "1.1.0"), (replaced.Version, replaced.Replaced));
+        Assert.Equal("github.com/other/live", (await client.InfoAsync(ct)).Origins["io.gizlet.live"].Repo);
 
         // Uninstalled, then not there.
         Assert.True(await client.UninstallAsync("io.gizlet.live", ct));
