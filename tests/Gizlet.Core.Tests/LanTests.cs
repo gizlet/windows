@@ -596,28 +596,70 @@ public class LanTests
         }
     }
 
+    /// <summary>A Store install from a PC of its own: each PC has its own connection, and so its own turns.</summary>
+    static async Task<HandheldInstalled> InstallFromAnotherPc(StoreHandheld handheld, string folder, string id)
+    {
+        using var client = new HandheldClient(new Uri("https://10.0.8.23/"), KeyA, handheld, disposeHandler: false) { Token = "s" };
+        var file = Path.Combine(folder, id + ".gzl");
+        await File.WriteAllBytesAsync(file, new byte[1500], Ct);
+        return await client.InstallStoreFileAsync(file, "/data/device/remote-uploads", "/data/device", id,
+            new HandheldOrigin($"github.com/gizlet/{id}", 3, "2.0.0", "v2.0.0", new string('f', 64), Store.ReleaseChannel.Dev), cancellationToken: Ct);
+    }
+
     [Fact]
-    public async Task TwoPcsInstallingSideBySideBothKeepTheirOrigins()
+    public async Task PcsInstallingSideBySideAllKeepTheirOrigins()
     {
         var folder = Path.Combine(Path.GetTempPath(), $"gizlet-origins-{Guid.NewGuid():N}");
         Directory.CreateDirectory(folder);
         try
         {
-            var handheld = new StoreHandheld();
-            async Task<HandheldInstalled> Install(string id)
-            {
-                // Each PC has its own connection, and so its own turns.
-                using var client = new HandheldClient(new Uri("https://10.0.8.23/"), KeyA, handheld, disposeHandler: false) { Token = "s" };
-                var file = Path.Combine(folder, id + ".gzl");
-                await File.WriteAllBytesAsync(file, new byte[1500], Ct);
-                return await client.InstallStoreFileAsync(file, "/data/device/remote-uploads", "/data/device", id,
-                    new HandheldOrigin($"github.com/gizlet/{id}", 3, "2.0.0", "v2.0.0", new string('f', 64), Store.ReleaseChannel.Dev), cancellationToken: Ct);
-            }
-            var installs = await Task.WhenAll(Install("io.gizlet.left"), Install("io.gizlet.right"), Install("io.gizlet.third"));
+            // Gizlet OS 0.6.4 and later record each origin with its install, under the installer's lock.
+            var handheld = new StoreHandheld(recordsOrigins: true);
+            var installs = await Task.WhenAll(
+                InstallFromAnotherPc(handheld, folder, "io.gizlet.left"),
+                InstallFromAnotherPc(handheld, folder, "io.gizlet.right"),
+                InstallFromAnotherPc(handheld, folder, "io.gizlet.third"));
 
             Assert.All(installs, i => Assert.True(i.OriginRecorded));
             var channels = HandheldOrigins.Channels(handheld.Origins);
             Assert.Equal(["io.gizlet.kept", "io.gizlet.left", "io.gizlet.right", "io.gizlet.third"], channels.Keys.Order());
+            Assert.Equal(Store.ReleaseChannel.Dev, channels["io.gizlet.left"]);
+            Assert.DoesNotContain("/data/device/store/origins.json", handheld.Uploaded);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task PcsInstallingOnAnOlderHandheldInstallEverything()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), $"gizlet-origins-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            // A handheld from before Gizlet OS 0.6.4 takes no origin with an install, so each PC patches
+            // origins.json afterwards (HandheldClient.RecordOriginAsync). Installs at the same moment can
+            // lose one of those records, so here only what holds however they interleave is checked.
+            var handheld = new StoreHandheld();
+            await Task.WhenAll(
+                InstallFromAnotherPc(handheld, folder, "io.gizlet.left"),
+                InstallFromAnotherPc(handheld, folder, "io.gizlet.right"),
+                InstallFromAnotherPc(handheld, folder, "io.gizlet.third"));
+            Assert.Equal(3, handheld.Installs);
+            var channels = HandheldOrigins.Channels(handheld.Origins);
+            Assert.True(channels.ContainsKey("io.gizlet.kept"), "a record nobody changed stays");
+            Assert.All(channels.Where(c => c.Key != "io.gizlet.kept"), c => Assert.Equal(Store.ReleaseChannel.Dev, c.Value));
+
+            // One after another, from PCs of their own, every record stays.
+            foreach (var id in new[] { "io.gizlet.four", "io.gizlet.five", "io.gizlet.six" })
+            {
+                Assert.True((await InstallFromAnotherPc(handheld, folder, id)).OriginRecorded);
+            }
+            channels = HandheldOrigins.Channels(handheld.Origins);
+            Assert.All(new[] { "io.gizlet.kept", "io.gizlet.four", "io.gizlet.five", "io.gizlet.six" }, id => Assert.True(channels.ContainsKey(id), id));
+            Assert.Equal(6, handheld.Installs);
         }
         finally
         {

@@ -355,8 +355,10 @@ public sealed partial class HandheldClient : IDisposable
     /// Sets one record of the handheld's <c>origins.json</c>, written back whole. The handheld has no way to
     /// change one record or to write only over what was read, and other PCs and the handheld's own Store
     /// write the file too: the file is written only when it is still as it was read just before, and read
-    /// again after, until the record is there (a few times at most). Every PC writing it does the same, so
-    /// each one's record ends up kept.
+    /// again after, until the record is there (a few times at most). Records written one after another all
+    /// stay. Two PCs writing at the same moment can still lose one: a copy read before the other's write
+    /// can land after that write was checked. Gizlet OS 0.6.4 and later record the origin with the install,
+    /// under its installer's lock, and never get here.
     /// </summary>
     async Task RecordOriginAsync(string device, string id, HandheldOrigin origin, CancellationToken cancellationToken)
     {
