@@ -654,7 +654,7 @@ sealed partial class CardPage
         return Ui.Stack(8, Ui.Subtitle(S.AddFromFavorites), list, Ui.Row(8, openFile));
     }
 
-    Task<IReadOnlyList<InstallSource>> ResolveCardRuntimesAsync(IReadOnlyList<string> specs, IReadOnlyList<StoreRuntimePackage>? offers, OpenCard open, CardEditor edit)
+    Task<IReadOnlyList<InstallSource>> ResolveCardRuntimesAsync(IReadOnlyList<string> specs, List<StoreRuntimePackage>? offers, OpenCard open, CardEditor edit)
     {
         if (specs.Count == 0 && (offers?.Count ?? 0) == 0) return Task.FromResult<IReadOnlyList<InstallSource>>([]);
         var target = Target;

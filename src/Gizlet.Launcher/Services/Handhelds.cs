@@ -148,7 +148,7 @@ sealed class Handhelds(Launcher launcher)
         }
     }
 
-    async Task PrefetchRuntimesAsync(IReadOnlyList<string> specs, IReadOnlyList<StoreRuntimePackage> offers, CancellationToken cancellationToken)
+    async Task PrefetchRuntimesAsync(List<string> specs, List<StoreRuntimePackage> offers, CancellationToken cancellationToken)
     {
         if (specs.Count == 0 && offers.Count == 0) return;
         try
@@ -184,7 +184,7 @@ sealed class Handhelds(Launcher launcher)
             {
                 if (!Core.Packages.PackageManifest.IsValidId(offer.Id)) throw new GizletException(GizletError.HandheldBadId, offer.Id);
                 channel = ReleaseChannels.Parse(offer.Channel);
-                var package = offer.AsPackage(target.Targets.FirstOrDefault() ?? HandheldTarget.Gnu, target.Tier);
+                var package = offer.AsPackage(target.Targets.Count > 0 ? target.Targets[0] : HandheldTarget.Gnu, target.Tier);
                 install = new StoreInstall
                 {
                     Repo = offer.Repo,
