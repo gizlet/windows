@@ -207,6 +207,7 @@ sealed class DemoCards : ICardSource
         state.UBootLog = null;
         state.LinuxLog = null;
         state.LateLog = null;
+        state.EmmcBootTxt = null;
         return Task.CompletedTask;
     }
 
@@ -396,7 +397,7 @@ sealed class DemoCards : ICardSource
                 virtualFiles[emmcDtb.FileName] = stub;
                 files.Add(new BootLogFile(emmcDtb.FileName, "", vol.RootPath, null, emmcDtb.Size, BootLogFileKind.EmmcDtb, Openable: false, NeedsRedaction: false));
             }
-            AddText("emmc-boot.txt", state.EmmcBootTxt, BootLogFileKind.EmmcBootConfig, needsRedaction: false);
+            AddText("emmc-boot.txt", state.EmmcBootTxt, BootLogFileKind.EmmcBootConfig, needsRedaction: true);
             AddText("gizlet.log", state.LinuxLog, BootLogFileKind.LinuxLog, needsRedaction: true);
             AddText("gizlet-late.log", state.LateLog, BootLogFileKind.LinuxLateLog, needsRedaction: true);
         }
@@ -408,7 +409,7 @@ sealed class DemoCards : ICardSource
                 virtualFiles[stockDtb.FileName] = stub;
                 files.Add(new BootLogFile(stockDtb.FileName, "", vol.RootPath, null, stockDtb.Size, BootLogFileKind.StockDtb, Openable: false, NeedsRedaction: false));
             }
-            AddText("boot.ini", state.StockBootIni, BootLogFileKind.StockBootConfig, needsRedaction: false);
+            AddText("boot.ini", state.StockBootIni, BootLogFileKind.StockBootConfig, needsRedaction: true);
         }
 
         var uboot = state.UBootLog is not null ? CardBootLogs.ParseUBootLog(state.UBootLog) : null;
@@ -430,7 +431,8 @@ sealed class DemoCards : ICardSource
             linux: linux,
             hasLateLog: state.LateLog is not null,
             dtbs: dtbs,
-            stockBootConfigSummary: stockCfg);
+            stockBootConfigSummary: stockCfg,
+            files: files);
 
         return new BootLogReport
         {

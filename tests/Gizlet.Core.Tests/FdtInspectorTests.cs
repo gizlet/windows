@@ -464,6 +464,114 @@ public class FdtInspectorTests
         Assert.Equal(expectedFormatted, summary.PanelPowerSupply.Format());
     }
 
+    [Fact]
+    public void ExtractsLdo9WifiRegulatorsAndUsbControllersForV30AndClones()
+    {
+        // V30-style DTB: LDO_REG9 = vcc_wifi(3300mV), usb@ff300000 dr_mode=host, ehci/ohci status
+        var v30Blob = new FdtBuilder()
+            .BeginNode("")
+                .PropString("model", "Game Console R36S V30")
+                .BeginNode("i2c@ff180000")
+                    .BeginNode("pmic@20")
+                        .PropString("compatible", "rockchip,rk817")
+                        .BeginNode("regulators")
+                            .BeginNode("LDO_REG9")
+                                .PropString("regulator-name", "vcc_wifi")
+                                .PropUInt32("regulator-min-microvolt", 3_300_000)
+                                .PropUInt32("regulator-max-microvolt", 3_300_000)
+                            .EndNode()
+                        .EndNode()
+                    .EndNode()
+                .EndNode()
+                .BeginNode("usb@ff300000")
+                    .PropString("status", "okay")
+                    .PropString("dr_mode", "host")
+                .EndNode()
+                .BeginNode("usb@ff340000")
+                    .PropString("status", "okay")
+                .EndNode()
+                .BeginNode("usb@ff350000")
+                    .PropString("status", "disabled")
+                .EndNode()
+            .EndNode()
+            .Build();
+
+        var v30 = FdtInspector.Inspect(v30Blob, "r36s-v30.dtb");
+        Assert.NotNull(v30);
+        Assert.Equal("vcc_wifi(3300mV)", v30.LdoReg9?.FormatWithName());
+        Assert.Equal<string>(["usb20_otg(host)", "usb_ehci(okay)", "usb_ohci(disabled)"], v30.UsbControllers.Select(u => u.Format()).ToArray());
+        var v30Text = string.Join('\n', v30.FormatStockLines(0));
+        Assert.Contains("ldo9=vcc_wifi(3300mV)", v30Text, StringComparison.Ordinal);
+        Assert.Contains("usb=usb20_otg(host),usb_ehci(okay),usb_ohci(disabled)", v30Text, StringComparison.Ordinal);
+
+        // G80C / R36MAX2-style DTB: LDO_REG9 = vdd1v5_dvp(1500mV), vbus_wifi (GPIO0_PA1 LOW), vcc_host (GPIO0_PB7 HIGH)
+        var cloneBlob = new FdtBuilder()
+            .BeginNode("")
+                .PropString("model", "Game Console G80C")
+                .BeginNode("pinctrl")
+                    .BeginNode("gpio@ff040000")
+                        .PropUInt32("phandle", 10)
+                        .PropEmpty("gpio-controller")
+                    .EndNode()
+                .EndNode()
+                .BeginNode("vbus-wifi")
+                    .PropUInt32("phandle", 21)
+                    .PropString("compatible", "regulator-fixed")
+                    .PropString("regulator-name", "vbus_wifi")
+                    .PropUInt32("gpio", 10, 1, 0) // GPIO0_PA1 LOW (no enable-active-high)
+                .EndNode()
+                .BeginNode("vcc5v0-host")
+                    .PropUInt32("phandle", 22)
+                    .PropString("compatible", "regulator-fixed")
+                    .PropString("regulator-name", "vcc_host")
+                    .PropEmpty("enable-active-high")
+                    .PropUInt32("gpio", 10, 15, 0) // GPIO0_PB7 HIGH
+                .EndNode()
+                .BeginNode("disabled-wifi")
+                    .PropString("compatible", "regulator-fixed")
+                    .PropString("regulator-name", "wifi_unused")
+                    .PropString("status", "disabled")
+                .EndNode()
+                .BeginNode("i2c@ff180000")
+                    .BeginNode("pmic@20")
+                        .PropString("compatible", "rockchip,rk817")
+                        .BeginNode("regulators")
+                            .BeginNode("LDO_REG9")
+                                .PropString("regulator-name", "vdd1v5_dvp")
+                                .PropUInt32("regulator-min-microvolt", 1_500_000)
+                                .PropUInt32("regulator-max-microvolt", 1_500_000)
+                            .EndNode()
+                        .EndNode()
+                    .EndNode()
+                .EndNode()
+                .BeginNode("syscon@ff2c0000")
+                    .BeginNode("usb2phy@100")
+                        .BeginNode("otg-port")
+                            .PropUInt32("phandle", 30)
+                            .PropUInt32("vbus-supply", 22)
+                        .EndNode()
+                    .EndNode()
+                .EndNode()
+                .BeginNode("usb@ff300000")
+                    .PropString("status", "okay")
+                    .PropString("dr_mode", "host")
+                    .PropUInt32("phys", 30)
+                .EndNode()
+            .EndNode()
+            .Build();
+
+        var clone = FdtInspector.Inspect(cloneBlob, "g80c.dtb");
+        Assert.NotNull(clone);
+        Assert.Equal("vdd1v5_dvp(1500mV)", clone.LdoReg9?.FormatWithName());
+        Assert.Equal<string>(["&vbus_wifi(GPIO0_PA1 LOW)", "&vcc_host(GPIO0_PB7 HIGH)"], clone.WifiRegulators.Select(r => r.Format()).ToArray());
+        Assert.Equal<string>(["usb20_otg(host,vbus=vcc_host)"], clone.UsbControllers.Select(u => u.Format()).ToArray());
+        var cloneText = string.Join('\n', clone.FormatStockLines(0));
+        Assert.Contains("ldo9=vdd1v5_dvp(1500mV)", cloneText, StringComparison.Ordinal);
+        Assert.Contains("usb=usb20_otg(host,vbus=vcc_host)", cloneText, StringComparison.Ordinal);
+        Assert.Contains("wifi_reg=&vbus_wifi(GPIO0_PA1 LOW),&vcc_host(GPIO0_PB7 HIGH)", cloneText, StringComparison.Ordinal);
+        Assert.Contains("ldo9=vdd1v5_dvp(1500mV)", clone.FormatCompactLine(), StringComparison.Ordinal);
+    }
+
     static uint NextUInt(ref uint state)
     {
         state ^= state << 13;

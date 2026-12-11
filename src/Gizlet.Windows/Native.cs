@@ -24,6 +24,7 @@ static unsafe partial class Native
     public const uint ObjCaseInsensitive = 0x00000040;
     public const uint FileOpen = 0x00000001;
     public const uint FileOpenIf = 0x00000003;
+    public const uint FileDirectoryFile = 0x00000001;
     public const uint FileSynchronousIoNonalert = 0x00000020;
     public const uint FileNonDirectoryFile = 0x00000040;
     public const uint FileOpenReparsePoint = 0x00200000;
@@ -34,6 +35,9 @@ static unsafe partial class Native
     public const int FileDispositionInfoClass = 4;
     public const int StatusObjectNameNotFound = unchecked((int)0xC0000034);
     public const int StatusNoSuchFile = unchecked((int)0xC000000F);
+    public const int StatusNotADirectory = unchecked((int)0xC0000103);
+    public const int StatusDirectoryNotEmpty = unchecked((int)0xC0000101);
+    public const int ErrorDirNotEmpty = 145;
 
     public const uint IoctlStorageQueryProperty = 0x002D1400;
     public const uint IoctlStorageGetDeviceNumber = 0x002D1080;

@@ -25,6 +25,8 @@ public enum BootLogFileKind
     LinuxLateLog,
     EmmcDtb,
     EmmcBootConfig,
+    OtherLog,
+    DiagnosticSnapshot,
     StockDtb,
     StockBootConfig,
 }
@@ -83,6 +85,8 @@ public sealed record LinuxLogData
     public string? Backlight { get; init; }
     public string? Audio { get; init; }
     public string? Usb { get; init; }
+    public IReadOnlyList<string> WifiPower { get; init; } = [];
+    public IReadOnlyList<string> IwdErrors { get; init; } = [];
     public string? FailedUnits { get; init; }
     public string? DataReady { get; init; }
     public IReadOnlyList<string> DiagSummaryLines { get; init; } = [];
@@ -135,13 +139,18 @@ public static partial class CardBootLogs
     public const string DiagSafeFileName = "diag-safe";
     public const int MaxSummaryLength = 4000;
     public const int MaxBundleFileBytes = 2 * 1024 * 1024;
+    public const int MaxBundleTotalBytes = 10 * 1024 * 1024;
+    public const int MaxDiagnosticsFiles = 32;
+    public const string DiagnosticsDirName = "diagnostics";
     public const int MaxLogReadBytes = 4 * 1024 * 1024;
     public const int MaxDmesgKeyLines = 20;
     public const string SummaryStart = "--- GIZLET BOOT LOG v2 ---";
     public const string SummaryEnd = "--- END GIZLET BOOT LOG ---";
 
+    const int MaxRootExtraLogs = 64;
+    const int MaxSummaryFilesListLength = 320;
     const int MaxStockDtbsPerDir = 16;
-    const int MaxStockDtbsInspected = 6;
+    const int MaxStockDtbsInspected = 8;
     const int MaxDiagSummaryLines = 64;
 
     public static IReadOnlyList<string> KnownForceFlags { get; } =
@@ -152,9 +161,21 @@ public static partial class CardBootLogs
         "force-r36max-1024",
     ];
 
-    public static IReadOnlyList<string> ClearableLogFiles { get; } = ["uboot.log", "gizlet.log", "gizlet-late.log"];
+    public static IReadOnlyList<string> ClearableLogFiles { get; } = ["uboot.log", "gizlet.log", "gizlet-late.log", "emmc-boot.txt"];
 
-    static readonly string[] EmmcDtbNames = ["emmc-0.dtb", "emmc-1.dtb", "emmc-2.dtb", "emmc-3.dtb"];
+    static readonly HashSet<string> ExcludedExactNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "setup.ini",
+        "authorized_keys",
+        "image",
+        "boot.scr",
+        "features",
+        "diag-safe",
+    };
+
+    static readonly string[] ExcludedExtensions = [".key", ".pem", ".p12", ".pfx"];
+    static readonly string[] RootExtraLogExtensions = [".log", ".txt"];
+    static readonly string[] DiagnosticSnapshotExtensions = [".log", ".txt", ".json", ".ini", ".csv"];
     static readonly string[] HaltStages = ["low-battery", "load-failed", "booti-returned"];
     static readonly string[] SingleValueKeys = ["model=", "bootargs=", "gpio0_safe=", "gpio2_map=", "gpio3_map=", "panel="];
     static readonly string[] StockDtbSubdirs = ["dtb", "boot"];
@@ -180,6 +201,17 @@ public static partial class CardBootLogs
         "es8316",
         "rk817-codec",
         "usb ",
+        "dwc2",
+        "rtl8",
+        "aic8800",
+        "brcm",
+        "cfg80211",
+        "mac80211",
+        "wlan",
+        "rfkill",
+        "firmware",
+        "bluetooth",
+        "iwd",
         "Oops",
         "BUG:",
         "Kernel panic",
@@ -188,6 +220,55 @@ public static partial class CardBootLogs
         "error",
         "timeout",
     ];
+
+    /// <summary>Returns <see langword="true"/> when <paramref name="fileName"/> (basename) must never be listed, exported, previewed, or deleted.</summary>
+    public static bool IsExcludedFileName(string fileName)
+    {
+        if (string.IsNullOrEmpty(fileName) || fileName is "." or "..") return true;
+        if (fileName.IndexOfAny(['/', '\\', '\0']) >= 0) return true;
+        if (fileName.StartsWith('.')) return true;
+        if (ExcludedExactNames.Contains(fileName)) return true;
+        if (fileName.StartsWith("force-", StringComparison.OrdinalIgnoreCase)) return true;
+        foreach (var ext in ExcludedExtensions)
+        {
+            if (fileName.EndsWith(ext, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>Returns <see langword="true"/> when a root filename on <c>GIZLETBOOT</c> is an <c>emmc-*.dtb</c> dump.</summary>
+    public static bool IsEmmcDtbFileName(string fileName) =>
+        !IsExcludedFileName(fileName)
+        && fileName.StartsWith("emmc-", StringComparison.OrdinalIgnoreCase)
+        && fileName.EndsWith(".dtb", StringComparison.OrdinalIgnoreCase)
+        && fileName.Length > "emmc-.dtb".Length;
+
+    /// <summary>Returns <see langword="true"/> when a root filename on <c>GIZLETBOOT</c> is eligible for <see cref="ClearOldLogs"/>.</summary>
+    public static bool IsClearableRootFileName(string fileName) =>
+        !IsExcludedFileName(fileName)
+        && (fileName.EndsWith(".log", StringComparison.OrdinalIgnoreCase)
+            || fileName.Equals("emmc-boot.txt", StringComparison.OrdinalIgnoreCase)
+            || IsEmmcDtbFileName(fileName));
+
+    static bool IsAllowedRootExtraLogName(string fileName)
+    {
+        if (IsExcludedFileName(fileName)) return false;
+        foreach (var ext in RootExtraLogExtensions)
+        {
+            if (fileName.EndsWith(ext, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
+    static bool IsAllowedDiagnosticSnapshotName(string fileName)
+    {
+        if (IsExcludedFileName(fileName)) return false;
+        foreach (var ext in DiagnosticSnapshotExtensions)
+        {
+            if (fileName.EndsWith(ext, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
 
     static readonly EnumerationOptions SafeTopLevelOptions = new()
     {
@@ -206,7 +287,13 @@ public static partial class CardBootLogs
     [GeneratedRegex(@"(\biwctl\b[^\r\n]*?\bconnect[ \t]+)(?!\[REDACTED\]|[ \t])[^\r\n]*", RegexOptions.IgnoreCase)]
     private static partial Regex IwctlConnectRegex();
 
-    [GeneratedRegex(@"(\b(?:psk|passphrase|password|passwd|wpa_passphrase|secret|token)\s*[=:]\s*)(?!\[hidden\]|\[REDACTED\])(?:""[^""\r\n]*""|'[^'\r\n]*'|[^\s,;]+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(""[A-Za-z0-9_.-]*(?:psk|passphrase|password|passwd|wpa_passphrase|wifi_pass|secret|token)""\s*:\s*"")(?!\[hidden\]""|\[REDACTED\]"")(?:\\.|[^""\\\r\n])*""", RegexOptions.IgnoreCase)]
+    private static partial Regex JsonSecretKeyValueRegex();
+
+    [GeneratedRegex(@"(""(?:e?ssid|network_name)""\s*:\s*"")(?!\[REDACTED\]"")(?:\\.|[^""\\\r\n])*""", RegexOptions.IgnoreCase)]
+    private static partial Regex JsonSsidKeyValueRegex();
+
+    [GeneratedRegex(@"(\b(?:psk|wifi_psk|passphrase|wpa_passphrase|wifi_passphrase|password|boot_password|ssh_password|passwd|wifi_pass|secret|token|auth_token)\s*[=:]\s*)(?!\[hidden\]|\[REDACTED\])(?:""[^""\r\n]*""|'[^'\r\n]*'|[^\s,;]+)", RegexOptions.IgnoreCase)]
     private static partial Regex SecretKeyValueRegex();
 
     [GeneratedRegex(@"(\b(?:ssid|essid|network_name)\s*[=:]\s*)(?!\[REDACTED\])(?:""[^""\r\n]*""|'[^'\r\n]*'|[^\s,;]+)", RegexOptions.IgnoreCase)]
@@ -271,57 +358,107 @@ public static partial class CardBootLogs
     static BootLogReport InspectGizletCard(BootLogVolume bootVolume, IReadOnlyList<BootLogVolume> allVolumes, string clientApp)
     {
         var files = new List<BootLogFile>();
+        var claimedRoot = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var dtbs = new List<FdtSummary>();
         UBootLogData? uboot = null;
         string? gizletLogText = null;
         string? gizletLateText = null;
 
-        // 1. uboot.log (redact on export/mirror because legacy `env export` logs can carry ethaddr/ipaddr/tokens)
-        if (TryFindFile(bootVolume, "uboot.log", BootLogFileKind.UBootLog, openable: true, needsRedaction: true) is { } ubootFile)
+        BootLogFile? AddCore(string name, BootLogFileKind kind)
         {
-            files.Add(ubootFile);
+            if (TryFindFile(bootVolume, name, kind, openable: true, needsRedaction: true) is not { } file) return null;
+            claimedRoot.Add(file.Name);
+            files.Add(file);
+            return file;
+        }
+
+        // P0: Core boot logs and eMMC boot config (all redacted on export/mirror).
+        if (AddCore("uboot.log", BootLogFileKind.UBootLog) is { } ubootFile)
+        {
             if (TryReadTextSafe(bootVolume.RootPath, ubootFile.FullPath, MaxBundleFileBytes) is { } text)
             {
                 uboot = ParseUBootLog(text);
             }
         }
 
-        // 2. emmc-0.dtb .. emmc-3.dtb
-        foreach (var dtbName in EmmcDtbNames)
+        if (AddCore("gizlet.log", BootLogFileKind.LinuxLog) is { } linuxFile)
         {
-            if (TryFindFile(bootVolume, dtbName, BootLogFileKind.EmmcDtb, openable: false, needsRedaction: false) is { } dtbFile)
-            {
-                files.Add(dtbFile);
-                if (FdtInspector.InspectFile(dtbFile.FullPath, dtbFile.Name) is { } dtbSummary)
-                {
-                    dtbs.Add(dtbSummary);
-                }
-            }
-        }
-
-        // 3. emmc-boot.txt
-        if (TryFindFile(bootVolume, "emmc-boot.txt", BootLogFileKind.EmmcBootConfig, openable: true, needsRedaction: false) is { } emmcBoot)
-        {
-            files.Add(emmcBoot);
-        }
-
-        // 4. gizlet.log
-        if (TryFindFile(bootVolume, "gizlet.log", BootLogFileKind.LinuxLog, openable: true, needsRedaction: true) is { } linuxFile)
-        {
-            files.Add(linuxFile);
             gizletLogText = TryReadTextSafe(bootVolume.RootPath, linuxFile.FullPath, MaxLogReadBytes);
         }
 
-        // 5. gizlet-late.log
         var hasLate = false;
-        if (TryFindFile(bootVolume, "gizlet-late.log", BootLogFileKind.LinuxLateLog, openable: true, needsRedaction: true) is { } lateFile)
+        if (AddCore("gizlet-late.log", BootLogFileKind.LinuxLateLog) is { } lateFile)
         {
-            files.Add(lateFile);
             hasLate = true;
             gizletLateText = TryReadTextSafe(bootVolume.RootPath, lateFile.FullPath, MaxLogReadBytes);
         }
 
-        var linux = gizletLogText is not null ? ParseLinuxLog(gizletLogText, gizletLateText) : null;
+        _ = AddCore("emmc-boot.txt", BootLogFileKind.EmmcBootConfig);
+
+        // Enumerate remaining root regular files once.
+        var rootCandidates = EnumerateSafeFiles(bootVolume, subDir: "");
+
+        // P1: emmc-*.dtb (case-insensitive, sorted by name).
+        foreach (var candidate in rootCandidates
+            .Where(c => !claimedRoot.Contains(c.BaseName) && IsEmmcDtbFileName(c.BaseName))
+            .OrderBy(c => c.BaseName, StringComparer.OrdinalIgnoreCase))
+        {
+            claimedRoot.Add(candidate.BaseName);
+            var dtbFile = new BootLogFile(
+                Name: candidate.RelativeName,
+                FullPath: candidate.FullPath,
+                VolumeRoot: bootVolume.RootPath,
+                VolumeMountPoint: bootVolume.MountPoint,
+                Size: candidate.Size,
+                Kind: BootLogFileKind.EmmcDtb,
+                Openable: false,
+                NeedsRedaction: false);
+            files.Add(dtbFile);
+            if (FdtInspector.InspectFile(dtbFile.FullPath, dtbFile.Name) is { } dtbSummary)
+            {
+                dtbs.Add(dtbSummary);
+            }
+        }
+
+        // P2: Additional root *.log / *.txt files (newest first, explicit exclusions applied).
+        foreach (var candidate in rootCandidates
+            .Where(c => !claimedRoot.Contains(c.BaseName) && IsAllowedRootExtraLogName(c.BaseName))
+            .OrderByDescending(c => c.LastWriteUtc)
+            .ThenBy(c => c.RelativeName, StringComparer.OrdinalIgnoreCase)
+            .Take(MaxRootExtraLogs))
+        {
+            files.Add(new BootLogFile(
+                Name: candidate.RelativeName,
+                FullPath: candidate.FullPath,
+                VolumeRoot: bootVolume.RootPath,
+                VolumeMountPoint: bootVolume.MountPoint,
+                Size: candidate.Size,
+                Kind: BootLogFileKind.OtherLog,
+                Openable: true,
+                NeedsRedaction: true));
+        }
+
+        // P3: diagnostics/ depth-1 text snapshots (newest first, max 32 files, no recursion, no reparse points).
+        foreach (var candidate in EnumerateSafeFiles(bootVolume, subDir: DiagnosticsDirName)
+            .Where(c => IsAllowedDiagnosticSnapshotName(c.BaseName))
+            .OrderByDescending(c => c.LastWriteUtc)
+            .ThenBy(c => c.RelativeName, StringComparer.OrdinalIgnoreCase)
+            .Take(MaxDiagnosticsFiles))
+        {
+            files.Add(new BootLogFile(
+                Name: candidate.RelativeName,
+                FullPath: candidate.FullPath,
+                VolumeRoot: bootVolume.RootPath,
+                VolumeMountPoint: bootVolume.MountPoint,
+                Size: candidate.Size,
+                Kind: BootLogFileKind.DiagnosticSnapshot,
+                Openable: true,
+                NeedsRedaction: true));
+        }
+
+        var linux = (gizletLogText is not null || gizletLateText is not null)
+            ? ParseLinuxLog(gizletLogText ?? "", gizletLateText)
+            : null;
         var hasUBoot = files.Any(f => f.Kind == BootLogFileKind.UBootLog);
         var hasLinux = files.Any(f => f.Kind == BootLogFileKind.LinuxLog);
         var stage = ClassifyStage(isGizletCard: true, hasUBoot, uboot, hasLinux);
@@ -336,7 +473,8 @@ public static partial class CardBootLogs
             linux: linux,
             hasLateLog: hasLate,
             dtbs: dtbs,
-            stockBootConfigSummary: null);
+            stockBootConfigSummary: null,
+            files: files);
 
         return new BootLogReport
         {
@@ -352,6 +490,47 @@ public static partial class CardBootLogs
             Overrides = overrides,
             Summary = summary,
         };
+    }
+
+    sealed record DiscoveredFile(string BaseName, string RelativeName, string FullPath, long Size, DateTime LastWriteUtc);
+
+    static List<DiscoveredFile> EnumerateSafeFiles(BootLogVolume volume, string subDir)
+    {
+        var results = new List<DiscoveredFile>();
+        if (string.IsNullOrWhiteSpace(volume.RootPath) || !Directory.Exists(volume.RootPath)) return results;
+
+        string searchDir;
+        string actualPrefix;
+        if (subDir.Length == 0)
+        {
+            searchDir = volume.RootPath;
+            actualPrefix = "";
+        }
+        else
+        {
+            if (!TryFindSubdirectorySafe(volume.RootPath, subDir, out searchDir, out actualPrefix))
+            {
+                return results;
+            }
+        }
+
+        try
+        {
+            foreach (var fullPath in Directory.EnumerateFiles(searchDir, "*", SafeTopLevelOptions))
+            {
+                var baseName = Path.GetFileName(fullPath);
+                if (string.IsNullOrEmpty(baseName) || baseName.StartsWith('.')) continue;
+                var relName = actualPrefix.Length == 0 ? baseName : $"{actualPrefix}/{baseName}";
+                if (!TryResolveSafeFile(volume.RootPath, relName, out var safeFull)) continue;
+                var info = new FileInfo(safeFull);
+                if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0 || info.LinkTarget is not null) continue;
+                results.Add(new DiscoveredFile(baseName, relName, safeFull, info.Length, info.LastWriteTimeUtc));
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SecurityException)
+        {
+        }
+        return results;
     }
 
     static BootLogReport InspectStockCard(IReadOnlyList<BootLogVolume> volumes, string clientApp)
@@ -377,7 +556,7 @@ public static partial class CardBootLogs
 
             foreach (var cfgRel in StockBootConfigPaths)
             {
-                if (TryFindFile(volume, cfgRel, BootLogFileKind.StockBootConfig, openable: true, needsRedaction: false) is { } cfgFile)
+                if (TryFindFile(volume, cfgRel, BootLogFileKind.StockBootConfig, openable: true, needsRedaction: true) is { } cfgFile)
                 {
                     configFiles.Add(cfgFile);
                     if (TryReadTextSafe(volume.RootPath, cfgFile.FullPath, 256 * 1024) is { } cfgText)
@@ -467,7 +646,8 @@ public static partial class CardBootLogs
             linux: null,
             hasLateLog: false,
             dtbs: dtbs,
-            stockBootConfigSummary: bootCfgSummary);
+            stockBootConfigSummary: bootCfgSummary,
+            files: allFiles);
 
         return new BootLogReport
         {
@@ -683,8 +863,10 @@ public static partial class CardBootLogs
         string? failedUnits = null;
         string? dataReady = null;
         var diagSummaryLines = new List<string>();
-        var dmesgKey = new List<string>();
-        var dmesgSeen = new HashSet<string>(StringComparer.Ordinal);
+        var bootDmesgLines = new List<string>();
+        var lateDmesgLines = new List<string>();
+        var wifiPower = new List<string>();
+        var iwdErrors = new List<string>();
         var failedList = new List<string>();
 
         var section = "";
@@ -765,19 +947,7 @@ public static partial class CardBootLogs
             }
             else if (section.Equals("dmesg", StringComparison.OrdinalIgnoreCase))
             {
-                if (dsiProbe is null && (trimmed.Contains("display ID", StringComparison.OrdinalIgnoreCase)
-                    || trimmed.Contains("panel-generic-dsi", StringComparison.OrdinalIgnoreCase)))
-                {
-                    var colon = trimmed.IndexOf("panel-generic-dsi", StringComparison.OrdinalIgnoreCase);
-                    dsiProbe = Redact(colon >= 0 ? trimmed[colon..] : trimmed);
-                }
-
-                if (dmesgKey.Count < MaxDmesgKeyLines && IsKeyDmesgLine(trimmed))
-                {
-                    var redacted = Redact(trimmed);
-                    if (redacted.Length > 180) redacted = string.Concat(redacted.AsSpan(0, 177), "...");
-                    if (dmesgSeen.Add(redacted)) dmesgKey.Add(redacted);
-                }
+                bootDmesgLines.Add(trimmed);
             }
         }
 
@@ -786,15 +956,81 @@ public static partial class CardBootLogs
             drmStatus = $"{drmStatus}({drmEnabled})";
         }
 
-        // Supplement audio / USB / failed units from gizlet-late.log when available.
+        // Supplement audio / USB / regulators / unit logs / failed units / late dmesg from gizlet-late.log.
         if (!string.IsNullOrWhiteSpace(lateLogText))
         {
-            ParseLateLogSupplements(lateLogText, ref audio, ref usb, failedList);
+            ParseLateLogSupplements(lateLogText, ref audio, ref usb, failedList, wifiPower, iwdErrors, lateDmesgLines);
         }
 
-        if (failedUnits is null && failedList.Count > 0)
+        // Prefer gizlet-late.log dmesg (captures post-boot USB / Wi-Fi / firmware events), falling back to gizlet.log.
+        var primaryDmesg = lateDmesgLines.Count > 0 ? lateDmesgLines : bootDmesgLines;
+        foreach (var source in new[] { primaryDmesg, bootDmesgLines })
         {
-            failedUnits = string.Join(',', failedList);
+            foreach (var trimmed in source)
+            {
+                if (machineModel is null && trimmed.Contains("] Machine model: ", StringComparison.Ordinal))
+                {
+                    var idx = trimmed.IndexOf("] Machine model: ", StringComparison.Ordinal);
+                    var parsedModel = trimmed[(idx + "] Machine model: ".Length)..].Trim();
+                    if (parsedModel.Length > 0) machineModel = parsedModel;
+                }
+                if (dsiProbe is null && (trimmed.Contains("display ID", StringComparison.OrdinalIgnoreCase)
+                    || trimmed.Contains("panel-generic-dsi", StringComparison.OrdinalIgnoreCase)))
+                {
+                    var colon = trimmed.IndexOf("panel-generic-dsi", StringComparison.OrdinalIgnoreCase);
+                    dsiProbe = Redact(colon >= 0 ? trimmed[colon..] : trimmed);
+                }
+            }
+            if (machineModel is not null && dsiProbe is not null) break;
+        }
+
+        var dmesgKey = new List<string>();
+        var dmesgSeen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var trimmed in primaryDmesg)
+        {
+            if (dmesgKey.Count >= MaxDmesgKeyLines) break;
+            if (!IsKeyDmesgLine(trimmed)) continue;
+            var redacted = Redact(trimmed);
+            if (redacted.Length > 180) redacted = string.Concat(redacted.AsSpan(0, 177), "...");
+            if (dmesgSeen.Add(redacted)) dmesgKey.Add(redacted);
+        }
+
+        if (failedList.Count > 0)
+        {
+            var mergedFailed = new List<string>();
+            if (!string.IsNullOrWhiteSpace(failedUnits) && !failedUnits.Equals("none", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (var item in failedUnits.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    if (!mergedFailed.Contains(item, StringComparer.Ordinal)) mergedFailed.Add(item);
+                }
+            }
+            foreach (var unit in failedList)
+            {
+                if (!mergedFailed.Contains(unit, StringComparer.Ordinal)) mergedFailed.Add(unit);
+            }
+            if (mergedFailed.Count > 0) failedUnits = string.Join(',', mergedFailed);
+        }
+
+        // Keep diagSummaryLines consistent when gizlet-late.log supersedes early values.
+        for (var i = 0; i < diagSummaryLines.Count; i++)
+        {
+            var eq = diagSummaryLines[i].IndexOf('=');
+            if (eq <= 0) continue;
+            var key = diagSummaryLines[i][..eq].Trim();
+            var val = diagSummaryLines[i][(eq + 1)..].Trim();
+            if (key == "usb" && !string.IsNullOrWhiteSpace(usb) && !usb.Equals("none", StringComparison.OrdinalIgnoreCase))
+            {
+                diagSummaryLines[i] = $"usb={usb}";
+            }
+            else if (key == "audio" && val.Equals("none", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(audio))
+            {
+                diagSummaryLines[i] = $"audio={audio}";
+            }
+            else if (key == "failed_units" && !string.IsNullOrWhiteSpace(failedUnits) && !failedUnits.Equals("none", StringComparison.OrdinalIgnoreCase))
+            {
+                diagSummaryLines[i] = $"failed_units={failedUnits}";
+            }
         }
 
         return new LinuxLogData
@@ -809,6 +1045,8 @@ public static partial class CardBootLogs
             Backlight = backlight,
             Audio = audio,
             Usb = usb,
+            WifiPower = wifiPower,
+            IwdErrors = iwdErrors,
             FailedUnits = failedUnits,
             DataReady = dataReady,
             DiagSummaryLines = diagSummaryLines,
@@ -835,7 +1073,14 @@ public static partial class CardBootLogs
         return false;
     }
 
-    static void ParseLateLogSupplements(string lateLogText, ref string? audio, ref string? usb, List<string> failedList)
+    static void ParseLateLogSupplements(
+        string lateLogText,
+        ref string? audio,
+        ref string? usb,
+        List<string> failedList,
+        List<string> wifiPower,
+        List<string> iwdErrors,
+        List<string> lateDmesgLines)
     {
         var section = "";
         var usbDevices = new List<string>();
@@ -874,11 +1119,21 @@ public static partial class CardBootLogs
                 {
                     var rest = trimmed[(colon + 1)..].Trim();
                     var parts = rest.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                    if (parts.Length > 0 && parts[0].Contains(':'))
+                    if (parts.Length > 0 && parts[0].Length == 9 && parts[0][4] == ':')
                     {
-                        usbDevices.Add(Redact(parts[0]));
+                        var tail = string.Join(' ', parts.Skip(1).Where(t => !t.StartsWith("speed=", StringComparison.OrdinalIgnoreCase)).Take(3));
+                        var summary = tail.Length == 0 ? parts[0] : $"{parts[0]}({tail})";
+                        usbDevices.Add(Redact(summary));
                     }
                 }
+            }
+            else if (section.Equals("regulators", StringComparison.OrdinalIgnoreCase))
+            {
+                ParseWifiPowerRegulatorLine(trimmed, wifiPower);
+            }
+            else if (section.Equals("unit logs", StringComparison.OrdinalIgnoreCase))
+            {
+                ParseIwdUnitErrorLine(trimmed, iwdErrors);
             }
             else if (section.Equals("failed units", StringComparison.OrdinalIgnoreCase))
             {
@@ -888,10 +1143,107 @@ public static partial class CardBootLogs
                     if (unit.Length > 0 && !failedList.Contains(unit)) failedList.Add(unit);
                 }
             }
+            else if (section.Equals("dmesg", StringComparison.OrdinalIgnoreCase))
+            {
+                lateDmesgLines.Add(trimmed);
+            }
         }
 
-        if (audio is null && soundCards.Count > 0) audio = string.Join(',', soundCards);
-        if (usb is null) usb = usbDevices.Count > 0 ? string.Join(',', usbDevices.Distinct(StringComparer.OrdinalIgnoreCase)) : "none";
+        if ((audio is null || audio.Equals("none", StringComparison.OrdinalIgnoreCase)) && soundCards.Count > 0)
+        {
+            audio = string.Join(',', soundCards.Distinct(StringComparer.OrdinalIgnoreCase));
+        }
+        if (usbDevices.Count > 0)
+        {
+            usb = string.Join(',', usbDevices.Distinct(StringComparer.OrdinalIgnoreCase));
+        }
+        else if (usb is null)
+        {
+            usb = "none";
+        }
+    }
+
+    static void ParseWifiPowerRegulatorLine(string line, List<string> target)
+    {
+        // Format: "vcc_wifi: state=enabled uV=3300000 users=1"
+        var colon = line.IndexOf(':');
+        if (colon <= 0) return;
+        var name = line[..colon].Trim();
+        if (name.Length == 0) return;
+        var relevant = name.Equals("vcc_wifi", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("otg_switch", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("vcc_host", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("wifi", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("vbus", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("otg_switch", StringComparison.OrdinalIgnoreCase);
+        if (!relevant) return;
+
+        string? state = null;
+        int? microvolts = null;
+        foreach (var token in line[(colon + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (token.StartsWith("state=", StringComparison.Ordinal))
+            {
+                var val = token["state=".Length..];
+                if (val.Length > 0) state = val;
+            }
+            else if (token.StartsWith("uV=", StringComparison.Ordinal)
+                && int.TryParse(token.AsSpan("uV=".Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out var uv)
+                && uv > 0)
+            {
+                microvolts = uv;
+            }
+        }
+        var st = state ?? "unknown";
+        var formatted = microvolts is { } mv
+            ? string.Create(CultureInfo.InvariantCulture, $"{name}:{st}({mv / 1000}mV)")
+            : $"{name}:{st}";
+        if (!target.Contains(formatted, StringComparer.Ordinal))
+        {
+            target.Add(formatted);
+        }
+    }
+
+    static readonly string[] IwdErrorSignals =
+    [
+        "fail", "error", "unable", "could not", "cannot", "denied",
+        "timeout", "no wireless", "exited", "rfkill", "crash",
+        "segfault", "not found", "unsupported", "refused", "abort",
+    ];
+
+    static void ParseIwdUnitErrorLine(string line, List<string> target)
+    {
+        if (target.Count >= 3) return;
+        var mentionsIwd = line.Contains("iwd[", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("iwd.service", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("iwd:", StringComparison.OrdinalIgnoreCase);
+        if (!mentionsIwd) return;
+        var isError = false;
+        foreach (var sig in IwdErrorSignals)
+        {
+            if (line.Contains(sig, StringComparison.OrdinalIgnoreCase))
+            {
+                isError = true;
+                break;
+            }
+        }
+        if (!isError) return;
+
+        var concise = line;
+        if (concise.StartsWith('['))
+        {
+            var close = concise.IndexOf(']');
+            if (close > 0 && close + 1 < concise.Length)
+            {
+                concise = concise[(close + 1)..].Trim();
+            }
+        }
+        concise = Redact(concise);
+        if (concise.Length > 120) concise = concise[..120];
+        if (concise.Length > 0 && !target.Contains(concise, StringComparer.Ordinal))
+        {
+            target.Add(concise);
+        }
     }
 
     /// <summary>
@@ -903,6 +1255,8 @@ public static partial class CardBootLogs
         if (string.IsNullOrEmpty(text)) return text;
         var result = PassphraseRegex().Replace(text, "$1[REDACTED]");
         result = SshPasswordRegex().Replace(result, "$1[REDACTED]");
+        result = JsonSecretKeyValueRegex().Replace(result, "$1[REDACTED]\"");
+        result = JsonSsidKeyValueRegex().Replace(result, "$1[REDACTED]\"");
         result = SecretKeyValueRegex().Replace(result, "$1[REDACTED]");
         result = SsidKeyValueRegex().Replace(result, "$1[REDACTED]");
         result = IwctlConnectRegex().Replace(result, "$1[REDACTED]");
@@ -916,6 +1270,139 @@ public static partial class CardBootLogs
         return result;
     }
 
+    static string RedactFileText(string text, string fileName, string? csvHeaderOverride = null)
+    {
+        var redacted = fileName.EndsWith(".csv", StringComparison.OrdinalIgnoreCase)
+            ? RedactCsvSensitiveColumns(text, csvHeaderOverride)
+            : text;
+        return Redact(redacted);
+    }
+
+    static readonly string[] SensitiveCsvHeaderKeywords =
+    [
+        "psk", "passphrase", "password", "passwd", "wifi_pass", "secret", "token", "ssid", "network_name",
+    ];
+
+    static string RedactCsvSensitiveColumns(string csv, string? headerOverride = null)
+    {
+        if (string.IsNullOrEmpty(csv)) return csv;
+        var lines = csv.Split('\n');
+        var dataStartIndex = 0;
+        HashSet<int>? sensitiveCols = null;
+
+        void CollectSensitiveColumns(string headerRow)
+        {
+            var headerCells = ParseCsvRow(headerRow);
+            for (var col = 0; col < headerCells.Count; col++)
+            {
+                var name = headerCells[col].Trim().TrimStart('\uFEFF');
+                foreach (var kw in SensitiveCsvHeaderKeywords)
+                {
+                    if (name.Contains(kw, StringComparison.OrdinalIgnoreCase))
+                    {
+                        sensitiveCols ??= [];
+                        sensitiveCols.Add(col);
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(headerOverride))
+        {
+            CollectSensitiveColumns(headerOverride.TrimEnd('\r'));
+            dataStartIndex = 0;
+        }
+        else
+        {
+            var headerIndex = -1;
+            for (var i = 0; i < lines.Length; i++)
+            {
+                var trimmed = lines[i].TrimEnd('\r');
+                if (string.IsNullOrWhiteSpace(trimmed)) continue;
+                headerIndex = i;
+                CollectSensitiveColumns(trimmed);
+                break;
+            }
+            if (headerIndex < 0) return csv;
+            dataStartIndex = headerIndex + 1;
+        }
+
+        if (sensitiveCols is null) return csv;
+
+        for (var i = dataStartIndex; i < lines.Length; i++)
+        {
+            var hasCr = lines[i].EndsWith('\r');
+            var raw = hasCr ? lines[i][..^1] : lines[i];
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            var cells = ParseCsvRow(raw);
+            var changed = false;
+            for (var col = 0; col < cells.Count; col++)
+            {
+                if (sensitiveCols.Contains(col) && !string.IsNullOrWhiteSpace(cells[col]))
+                {
+                    cells[col] = "[REDACTED]";
+                    changed = true;
+                }
+            }
+            if (changed)
+            {
+                lines[i] = string.Join(',', cells.Select(EscapeCsvCell)) + (hasCr ? "\r" : "");
+            }
+        }
+        return string.Join('\n', lines);
+    }
+
+    static List<string> ParseCsvRow(string line)
+    {
+        var cells = new List<string>();
+        var current = new StringBuilder();
+        var inQuotes = false;
+        for (var i = 0; i < line.Length; i++)
+        {
+            var c = line[i];
+            if (inQuotes)
+            {
+                if (c == '"')
+                {
+                    if (i + 1 < line.Length && line[i + 1] == '"')
+                    {
+                        current.Append('"');
+                        i++;
+                    }
+                    else
+                    {
+                        inQuotes = false;
+                    }
+                }
+                else
+                {
+                    current.Append(c);
+                }
+            }
+            else if (c == ',')
+            {
+                cells.Add(current.ToString());
+                current.Clear();
+            }
+            else if (c == '"' && current.Length == 0)
+            {
+                inQuotes = true;
+            }
+            else
+            {
+                current.Append(c);
+            }
+        }
+        cells.Add(current.ToString());
+        return cells;
+    }
+
+    static string EscapeCsvCell(string value) =>
+        value.IndexOfAny([',', '"', '\r', '\n']) >= 0
+            ? "\"" + value.Replace("\"", "\"\"", StringComparison.Ordinal) + "\""
+            : value;
+
     /// <summary>Formats a <c>--- GIZLET BOOT LOG v2 ---</c> summary strictly within 4,000 characters and fully redacted.</summary>
     public static string FormatSummary(
         string clientApp,
@@ -926,7 +1413,8 @@ public static partial class CardBootLogs
         LinuxLogData? linux,
         bool hasLateLog,
         IReadOnlyList<FdtSummary> dtbs,
-        string? stockBootConfigSummary)
+        string? stockBootConfigSummary,
+        IReadOnlyList<BootLogFile>? files = null)
     {
         ArgumentNullException.ThrowIfNull(overrides);
         ArgumentNullException.ThrowIfNull(dtbs);
@@ -941,6 +1429,10 @@ public static partial class CardBootLogs
             $"stage={StageCode(stage)}",
             $"overrides={(overrides.AllFlags.Count > 0 ? string.Join(',', overrides.AllFlags) : "none")}",
         };
+        if (files is not null)
+        {
+            headerLines.Add($"files={FormatSummaryFilesList(files)}");
+        }
 
         var ubootLines = new List<string>();
         var linuxLines = new List<string>();
@@ -1016,6 +1508,34 @@ public static partial class CardBootLogs
         // Assemble and enforce strict <= 4000 char budget, trimming lowest-priority lines first.
         var body = AssembleTrimmedBody(headerLines, ubootLines, linuxLines, dmesgLines, stockLines);
         return FinalizeSummary(body);
+    }
+
+    static string FormatSummaryFilesList(IReadOnlyList<BootLogFile> files)
+    {
+        if (files.Count == 0) return "none";
+        var shown = new List<string>();
+        var used = 0;
+        for (var i = 0; i < files.Count; i++)
+        {
+            var name = files[i].Name;
+            var added = shown.Count == 0 ? name.Length : 1 + name.Length;
+            if (shown.Count > 0 && used + added > MaxSummaryFilesListLength)
+            {
+                var remaining = files.Count - i;
+                return string.Create(CultureInfo.InvariantCulture, $"{string.Join(',', shown)},+{remaining} more");
+            }
+            if (shown.Count == 0 && name.Length > MaxSummaryFilesListLength)
+            {
+                var truncated = name[..MaxSummaryFilesListLength];
+                var remaining = files.Count - 1;
+                return remaining > 0
+                    ? string.Create(CultureInfo.InvariantCulture, $"{truncated},+{remaining} more")
+                    : truncated;
+            }
+            shown.Add(name);
+            used += added;
+        }
+        return string.Join(',', shown);
     }
 
     static void BuildUBootSummaryLines(UBootLogData uboot, IReadOnlyList<FdtSummary> dtbs, List<string> target)
@@ -1138,6 +1658,8 @@ public static partial class CardBootLogs
         }
 
         if (!string.IsNullOrWhiteSpace(linux.DataReady)) target.Add($"data={linux.DataReady}");
+        if (linux.WifiPower.Count > 0) target.Add($"wifi_power={string.Join(',', linux.WifiPower)}");
+        if (linux.IwdErrors.Count > 0) target.Add($"iwd_err={string.Join("; ", linux.IwdErrors)}");
     }
 
     static string AssembleTrimmedBody(
@@ -1255,8 +1777,8 @@ public static partial class CardBootLogs
     }
 
     /// <summary>
-    /// Exports a <c>.zip</c> diagnostic bundle containing <c>summary.txt</c> plus discovered log/DTB/config
-    /// files (max 2 MiB per file, with <c>uboot.log</c>, <c>gizlet.log</c>, and <c>gizlet-late.log</c> redacted).
+    /// Exports a <c>.zip</c> diagnostic bundle containing <c>summary.txt</c> plus discovered log/DTB/snapshot
+    /// files (max 2 MiB tail per text file, all text files redacted, total uncompressed payload capped at 10 MiB).
     /// </summary>
     public static void ExportZipBundle(BootLogReport report, string destinationPath)
     {
@@ -1266,21 +1788,18 @@ public static partial class CardBootLogs
         var dir = Path.GetDirectoryName(destinationPath);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
+        var (summaryBytes, fileEntries) = CollectBudgetedPayloads(report);
+
         var tempPath = string.Create(CultureInfo.InvariantCulture, $"{destinationPath}.{Guid.NewGuid():N}.tmp");
         try
         {
             using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             using (var archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: false, Encoding.UTF8))
             {
-                WriteZipEntry(archive, "summary.txt", Encoding.UTF8.GetBytes(report.Summary));
-
-                var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "summary.txt" };
-                foreach (var file in report.Files)
+                WriteZipEntry(archive, "summary.txt", summaryBytes);
+                foreach (var entry in fileEntries)
                 {
-                    var data = ReadExportPayload(report, file);
-                    if (data is null) continue;
-                    var entryName = UniqueZipEntryName(NormalizeZipPath(file.Name), usedNames);
-                    WriteZipEntry(archive, entryName, data);
+                    WriteZipEntry(archive, entry.EntryName, entry.Data);
                 }
             }
             File.Move(tempPath, destinationPath, overwrite: true);
@@ -1295,11 +1814,75 @@ public static partial class CardBootLogs
         }
     }
 
+    sealed record BudgetedPayload(string EntryName, string DisplayName, BootLogFile File, byte[] Data);
+
+    static (byte[] SummaryBytes, List<BudgetedPayload> Entries) CollectBudgetedPayloads(BootLogReport report)
+    {
+        var initialSummaryBytes = Encoding.UTF8.GetByteCount(report.Summary);
+        var entries = new List<BudgetedPayload>();
+        var skippedNames = new List<string>();
+        var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "summary.txt" };
+        var usedFileBytes = 0;
+        var budgetExhausted = false;
+
+        foreach (var file in report.Files)
+        {
+            if (budgetExhausted)
+            {
+                skippedNames.Add(file.Name);
+                continue;
+            }
+
+            var data = ReadExportPayload(report, file);
+            if (data is null) continue;
+
+            if (initialSummaryBytes + usedFileBytes + data.Length > MaxBundleTotalBytes)
+            {
+                budgetExhausted = true;
+                skippedNames.Add(file.Name);
+                continue;
+            }
+
+            var entryName = UniqueZipEntryName(NormalizeZipPath(file.Name), usedNames);
+            entries.Add(new BudgetedPayload(entryName, file.Name, file, data));
+            usedFileBytes += data.Length;
+        }
+
+        var summaryBytes = BuildBundleSummaryBytes(report.Summary, skippedNames);
+        while (summaryBytes.Length + usedFileBytes > MaxBundleTotalBytes && entries.Count > 0)
+        {
+            var dropped = entries[^1];
+            entries.RemoveAt(entries.Count - 1);
+            usedFileBytes -= dropped.Data.Length;
+            skippedNames.Insert(0, dropped.DisplayName);
+            summaryBytes = BuildBundleSummaryBytes(report.Summary, skippedNames);
+        }
+
+        return (summaryBytes, entries);
+    }
+
+    static byte[] BuildBundleSummaryBytes(string baseSummary, List<string> skippedNames)
+    {
+        if (skippedNames.Count == 0) return Encoding.UTF8.GetBytes(baseSummary);
+        var skippedLine = "bundle_skipped=" + Redact(string.Join(',', skippedNames));
+        string text;
+        if (baseSummary.EndsWith($"\n{SummaryEnd}", StringComparison.Ordinal))
+        {
+            var body = baseSummary[..^(SummaryEnd.Length + 1)];
+            text = $"{body}\n{skippedLine}\n{SummaryEnd}";
+        }
+        else
+        {
+            text = $"{baseSummary}\n{skippedLine}";
+        }
+        return Encoding.UTF8.GetBytes(text);
+    }
+
     /// <summary>
     /// Prepares a File Explorer-browsable folder for <paramref name="report"/>.
     /// If the volume has a drive-letter <c>MountPoint</c>, returns it directly; if the volume only
-    /// has a <c>\\?\Volume{GUID}\</c> path (or is a demo card), mirrors the read-only files (with
-    /// <c>gizlet.log</c> / <c>gizlet-late.log</c> redacted) into <c>%TEMP%\GizletBootLogs\&lt;timestamp&gt;\</c>.
+    /// has a <c>\\?\Volume{GUID}\</c> path (or is a demo card), mirrors the read-only files (all text
+    /// files redacted and subject to the 10 MiB total budget) into <c>%TEMP%\GizletBootLogs\&lt;timestamp&gt;\</c>.
     /// </summary>
     public static BootLogReveal PrepareRevealDirectory(BootLogReport report, BootLogFile? focusFile = null, string? tempBaseDirectory = null)
     {
@@ -1326,27 +1909,26 @@ public static partial class CardBootLogs
         var mirrorDir = Path.Combine(baseTemp, "GizletBootLogs", stamp);
         Directory.CreateDirectory(mirrorDir);
 
+        var (summaryBytes, budgetedEntries) = CollectBudgetedPayloads(report);
         var summaryPath = Path.Combine(mirrorDir, "summary.txt");
-        File.WriteAllText(summaryPath, report.Summary, Encoding.UTF8);
+        File.WriteAllBytes(summaryPath, summaryBytes);
 
         var mirrored = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var usedRelative = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "summary.txt" };
         string? firstMirrored = null;
         string? focusMirrored = null;
 
-        foreach (var file in report.Files)
+        foreach (var entry in budgetedEntries)
         {
-            var data = ReadExportPayload(report, file);
-            if (data is null) continue;
-            var safeRel = SafeMirrorRelativePath(file.Name, usedRelative);
+            var safeRel = SafeMirrorRelativePath(entry.File.Name, usedRelative);
             var dest = Path.Combine(mirrorDir, safeRel);
             var destDir = Path.GetDirectoryName(dest);
             if (!string.IsNullOrEmpty(destDir)) Directory.CreateDirectory(destDir);
-            File.WriteAllBytes(dest, data);
-            mirrored[file.Name] = dest;
+            File.WriteAllBytes(dest, entry.Data);
+            mirrored[entry.File.Name] = dest;
             firstMirrored ??= dest;
-            if (focusFile is not null && string.Equals(file.Name, focusFile.Name, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(file.FullPath, focusFile.FullPath, StringComparison.OrdinalIgnoreCase))
+            if (focusFile is not null && string.Equals(entry.File.Name, focusFile.Name, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(entry.File.FullPath, focusFile.FullPath, StringComparison.OrdinalIgnoreCase))
             {
                 focusMirrored = dest;
             }
@@ -1366,7 +1948,7 @@ public static partial class CardBootLogs
         {
             if (file.NeedsRedaction)
             {
-                var redacted = Redact(Encoding.UTF8.GetString(virtualBytes));
+                var redacted = RedactFileText(Encoding.UTF8.GetString(virtualBytes), file.Name);
                 return TrimBytesToLimit(Encoding.UTF8.GetBytes(redacted), MaxBundleFileBytes);
             }
             return virtualBytes.Length <= MaxBundleFileBytes ? virtualBytes : null;
@@ -1382,10 +1964,32 @@ public static partial class CardBootLogs
 
             if (file.NeedsRedaction)
             {
-                var text = TryReadTextSafe(file.VolumeRoot, file.FullPath, MaxLogReadBytes);
+                var isCsv = file.Name.EndsWith(".csv", StringComparison.OrdinalIgnoreCase);
+                var text = TryReadTailTextSafe(file.VolumeRoot, file.FullPath, MaxBundleFileBytes + 65_536, preserveHeaderLine: isCsv, out var csvHeader);
                 if (text is null) return null;
-                var redactedBytes = Encoding.UTF8.GetBytes(Redact(text));
-                return TrimBytesToLimit(redactedBytes, MaxBundleFileBytes);
+                var redactedBodyBytes = Encoding.UTF8.GetBytes(RedactFileText(text, file.Name, csvHeader));
+                if (!string.IsNullOrEmpty(csvHeader))
+                {
+                    var headerPrefix = Encoding.UTF8.GetBytes(Redact(csvHeader) + "\n");
+                    if (headerPrefix.Length < MaxBundleFileBytes / 4)
+                    {
+                        var bodyLimit = MaxBundleFileBytes - headerPrefix.Length;
+                        var trimmedTail = TrimBytesToLimit(redactedBodyBytes, bodyLimit);
+                        if (redactedBodyBytes.Length > bodyLimit)
+                        {
+                            var nl = Array.IndexOf(trimmedTail, (byte)'\n');
+                            if (nl >= 0 && nl + 1 < trimmedTail.Length)
+                            {
+                                trimmedTail = trimmedTail[(nl + 1)..];
+                            }
+                        }
+                        var combined = new byte[headerPrefix.Length + trimmedTail.Length];
+                        headerPrefix.CopyTo(combined, 0);
+                        trimmedTail.CopyTo(combined, headerPrefix.Length);
+                        return combined;
+                    }
+                }
+                return TrimBytesToLimit(redactedBodyBytes, MaxBundleFileBytes);
             }
 
             if (info.Length > MaxBundleFileBytes) return null;
@@ -1536,16 +2140,60 @@ public static partial class CardBootLogs
         }
     }
 
-    /// <summary>Deletes old log files (<c>uboot.log</c>, <c>gizlet.log</c>, <c>gizlet-late.log</c>) from <c>GIZLETBOOT</c>. Refuses non-Gizlet volumes.</summary>
+    /// <summary>
+    /// Deletes old diagnostic log/dump files (root <c>*.log</c>, <c>emmc-*.dtb</c>, <c>emmc-boot.txt</c>,
+    /// and regular files inside <c>diagnostics/</c>) from <c>GIZLETBOOT</c>. Refuses non-Gizlet volumes
+    /// and never follows symlinks/reparse points or removes protected files.
+    /// </summary>
     public static void ClearOldLogs(BootLogVolume volume)
     {
         EnsureGizletBootWritable(volume);
-        foreach (var name in ClearableLogFiles)
+
+        // 1. Delete clearable root files (skipping symlinks/reparse points and excluded/system files).
+        try
         {
-            if (!TryResolveSafePath(volume.RootPath, name, out var path)) continue;
-            if (!File.Exists(path)) continue;
-            EnsureNotLinkOrDirectory(path);
-            File.Delete(path);
+            foreach (var existing in Directory.EnumerateFiles(volume.RootPath, "*", SafeTopLevelOptions).ToList())
+            {
+                var name = Path.GetFileName(existing);
+                if (!IsClearableRootFileName(name)) continue;
+                if (!TryResolveSafeFile(volume.RootPath, name, out var safePath)) continue;
+                EnsureNotLinkOrDirectory(safePath);
+                File.Delete(safePath);
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SecurityException)
+        {
+        }
+
+        // 2. Clean regular non-excluded files inside diagnostics/ (depth=1 only, never follow reparse points).
+        if (TryFindSubdirectorySafe(volume.RootPath, DiagnosticsDirName, out var diagDir, out var actualDiagName))
+        {
+            try
+            {
+                foreach (var existing in Directory.EnumerateFiles(diagDir, "*", SafeTopLevelOptions).ToList())
+                {
+                    var name = Path.GetFileName(existing);
+                    if (IsExcludedFileName(name)) continue;
+                    var rel = $"{actualDiagName}/{name}";
+                    if (!TryResolveSafeFile(volume.RootPath, rel, out var safePath)) continue;
+                    EnsureNotLinkOrDirectory(safePath);
+                    File.Delete(safePath);
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or SecurityException)
+            {
+            }
+
+            try
+            {
+                if (!Directory.EnumerateFileSystemEntries(diagDir).Any())
+                {
+                    Directory.Delete(diagDir, recursive: false);
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or SecurityException)
+            {
+            }
         }
     }
 
@@ -1625,6 +2273,91 @@ public static partial class CardBootLogs
         {
             return null;
         }
+    }
+
+    static string? TryReadTailTextSafe(string volumeRoot, string fullPath, int maxBytes, bool preserveHeaderLine, out string? headerLine)
+    {
+        headerLine = null;
+        if (!IsSafeInsideRoot(volumeRoot, fullPath)) return null;
+        try
+        {
+            var info = new FileInfo(fullPath);
+            if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0 || info.LinkTarget is not null) return null;
+            using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var length = stream.Length;
+            var trimmedHead = length > maxBytes;
+            if (trimmedHead)
+            {
+                if (preserveHeaderLine)
+                {
+                    // Read the original CSV header row before seeking to the tail so column-based redaction stays intact.
+                    var headLen = (int)Math.Min(length, 16_384);
+                    var headBuf = new byte[headLen];
+                    var headRead = stream.ReadAtLeast(headBuf, headLen, throwOnEndOfStream: false);
+                    var headText = Encoding.UTF8.GetString(headBuf, 0, headRead);
+                    foreach (var rawLine in headText.Split('\n'))
+                    {
+                        var candidate = rawLine.TrimEnd('\r');
+                        if (!string.IsNullOrWhiteSpace(candidate))
+                        {
+                            headerLine = candidate;
+                            break;
+                        }
+                    }
+                }
+                stream.Seek(length - maxBytes, SeekOrigin.Begin);
+            }
+            var toRead = (int)Math.Min(length, maxBytes);
+            var buffer = new byte[toRead];
+            var read = stream.ReadAtLeast(buffer, toRead, throwOnEndOfStream: false);
+            var start = 0;
+            if (trimmedHead)
+            {
+                // Drop any partial first line when seeking mid-file so redaction never misses a split token.
+                var nl = Array.IndexOf(buffer, (byte)'\n', 0, Math.Min(read, 65_536));
+                if (nl >= 0 && nl + 1 < read)
+                {
+                    start = nl + 1;
+                }
+                else
+                {
+                    // Advance past UTF-8 continuation bytes (10xxxxxx) so we never split a multi-byte character.
+                    while (start < read && (buffer[start] & 0xC0) == 0x80) start++;
+                }
+            }
+            return Encoding.UTF8.GetString(buffer, start, read - start);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            return null;
+        }
+    }
+
+    static bool TryFindSubdirectorySafe(string volumeRoot, string subDirName, out string resolvedPath, out string actualName)
+    {
+        resolvedPath = "";
+        actualName = "";
+        if (string.IsNullOrWhiteSpace(volumeRoot) || string.IsNullOrWhiteSpace(subDirName) || !Directory.Exists(volumeRoot))
+        {
+            return false;
+        }
+        try
+        {
+            foreach (var dir in Directory.EnumerateDirectories(volumeRoot, "*", SafeTopLevelOptions))
+            {
+                var name = Path.GetFileName(dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                if (!string.Equals(name, subDirName, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!TryResolveSafePath(volumeRoot, name, out var candidate)) return false;
+                if (!Directory.Exists(candidate) || IsReparsePointOrLink(candidate)) return false;
+                resolvedPath = candidate;
+                actualName = name;
+                return true;
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SecurityException)
+        {
+        }
+        return false;
     }
 
     internal static bool TryResolveSafeFile(string volumeRoot, string relativePath, out string resolvedPath)
