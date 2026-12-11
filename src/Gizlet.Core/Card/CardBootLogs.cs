@@ -1270,10 +1270,10 @@ public static partial class CardBootLogs
         return result;
     }
 
-    static string RedactFileText(string text, string fileName)
+    static string RedactFileText(string text, string fileName, string? csvHeaderOverride = null)
     {
         var redacted = fileName.EndsWith(".csv", StringComparison.OrdinalIgnoreCase)
-            ? RedactCsvSensitiveColumns(text)
+            ? RedactCsvSensitiveColumns(text, csvHeaderOverride)
             : text;
         return Redact(redacted);
     }
@@ -1283,22 +1283,19 @@ public static partial class CardBootLogs
         "psk", "passphrase", "password", "passwd", "wifi_pass", "secret", "token", "ssid", "network_name",
     ];
 
-    static string RedactCsvSensitiveColumns(string csv)
+    static string RedactCsvSensitiveColumns(string csv, string? headerOverride = null)
     {
         if (string.IsNullOrEmpty(csv)) return csv;
         var lines = csv.Split('\n');
-        var headerIndex = -1;
+        var dataStartIndex = 0;
         HashSet<int>? sensitiveCols = null;
 
-        for (var i = 0; i < lines.Length; i++)
+        void CollectSensitiveColumns(string headerRow)
         {
-            var trimmed = lines[i].TrimEnd('\r');
-            if (string.IsNullOrWhiteSpace(trimmed)) continue;
-            headerIndex = i;
-            var headerCells = ParseCsvRow(trimmed);
+            var headerCells = ParseCsvRow(headerRow);
             for (var col = 0; col < headerCells.Count; col++)
             {
-                var name = headerCells[col].Trim();
+                var name = headerCells[col].Trim().TrimStart('\uFEFF');
                 foreach (var kw in SensitiveCsvHeaderKeywords)
                 {
                     if (name.Contains(kw, StringComparison.OrdinalIgnoreCase))
@@ -1309,12 +1306,31 @@ public static partial class CardBootLogs
                     }
                 }
             }
-            break;
         }
 
-        if (sensitiveCols is null || headerIndex < 0) return csv;
+        if (!string.IsNullOrWhiteSpace(headerOverride))
+        {
+            CollectSensitiveColumns(headerOverride.TrimEnd('\r'));
+            dataStartIndex = 0;
+        }
+        else
+        {
+            var headerIndex = -1;
+            for (var i = 0; i < lines.Length; i++)
+            {
+                var trimmed = lines[i].TrimEnd('\r');
+                if (string.IsNullOrWhiteSpace(trimmed)) continue;
+                headerIndex = i;
+                CollectSensitiveColumns(trimmed);
+                break;
+            }
+            if (headerIndex < 0) return csv;
+            dataStartIndex = headerIndex + 1;
+        }
 
-        for (var i = headerIndex + 1; i < lines.Length; i++)
+        if (sensitiveCols is null) return csv;
+
+        for (var i = dataStartIndex; i < lines.Length; i++)
         {
             var hasCr = lines[i].EndsWith('\r');
             var raw = hasCr ? lines[i][..^1] : lines[i];
@@ -1948,10 +1964,32 @@ public static partial class CardBootLogs
 
             if (file.NeedsRedaction)
             {
-                var text = TryReadTailTextSafe(file.VolumeRoot, file.FullPath, MaxBundleFileBytes + 65_536);
+                var isCsv = file.Name.EndsWith(".csv", StringComparison.OrdinalIgnoreCase);
+                var text = TryReadTailTextSafe(file.VolumeRoot, file.FullPath, MaxBundleFileBytes + 65_536, preserveHeaderLine: isCsv, out var csvHeader);
                 if (text is null) return null;
-                var redactedBytes = Encoding.UTF8.GetBytes(RedactFileText(text, file.Name));
-                return TrimBytesToLimit(redactedBytes, MaxBundleFileBytes);
+                var redactedBodyBytes = Encoding.UTF8.GetBytes(RedactFileText(text, file.Name, csvHeader));
+                if (!string.IsNullOrEmpty(csvHeader))
+                {
+                    var headerPrefix = Encoding.UTF8.GetBytes(Redact(csvHeader) + "\n");
+                    if (headerPrefix.Length < MaxBundleFileBytes / 4)
+                    {
+                        var bodyLimit = MaxBundleFileBytes - headerPrefix.Length;
+                        var trimmedTail = TrimBytesToLimit(redactedBodyBytes, bodyLimit);
+                        if (redactedBodyBytes.Length > bodyLimit)
+                        {
+                            var nl = Array.IndexOf(trimmedTail, (byte)'\n');
+                            if (nl >= 0 && nl + 1 < trimmedTail.Length)
+                            {
+                                trimmedTail = trimmedTail[(nl + 1)..];
+                            }
+                        }
+                        var combined = new byte[headerPrefix.Length + trimmedTail.Length];
+                        headerPrefix.CopyTo(combined, 0);
+                        trimmedTail.CopyTo(combined, headerPrefix.Length);
+                        return combined;
+                    }
+                }
+                return TrimBytesToLimit(redactedBodyBytes, MaxBundleFileBytes);
             }
 
             if (info.Length > MaxBundleFileBytes) return null;
@@ -2237,8 +2275,9 @@ public static partial class CardBootLogs
         }
     }
 
-    static string? TryReadTailTextSafe(string volumeRoot, string fullPath, int maxBytes)
+    static string? TryReadTailTextSafe(string volumeRoot, string fullPath, int maxBytes, bool preserveHeaderLine, out string? headerLine)
     {
+        headerLine = null;
         if (!IsSafeInsideRoot(volumeRoot, fullPath)) return null;
         try
         {
@@ -2249,6 +2288,23 @@ public static partial class CardBootLogs
             var trimmedHead = length > maxBytes;
             if (trimmedHead)
             {
+                if (preserveHeaderLine)
+                {
+                    // Read the original CSV header row before seeking to the tail so column-based redaction stays intact.
+                    var headLen = (int)Math.Min(length, 16_384);
+                    var headBuf = new byte[headLen];
+                    var headRead = stream.ReadAtLeast(headBuf, headLen, throwOnEndOfStream: false);
+                    var headText = Encoding.UTF8.GetString(headBuf, 0, headRead);
+                    foreach (var rawLine in headText.Split('\n'))
+                    {
+                        var candidate = rawLine.TrimEnd('\r');
+                        if (!string.IsNullOrWhiteSpace(candidate))
+                        {
+                            headerLine = candidate;
+                            break;
+                        }
+                    }
+                }
                 stream.Seek(length - maxBytes, SeekOrigin.Begin);
             }
             var toRead = (int)Math.Min(length, maxBytes);

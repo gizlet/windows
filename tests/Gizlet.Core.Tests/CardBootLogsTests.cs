@@ -878,6 +878,57 @@ public class CardBootLogsTests
     }
 
     [Fact]
+    public void RedactsOversizedCsvPreservingHeaderMetadataInZipAndMirror()
+    {
+        using var cardTemp = new TempDirectory();
+        using var outTemp = new TempDirectory();
+        using var revealTemp = new TempDirectory();
+        var diagDir = cardTemp.Combine("diagnostics");
+        Directory.CreateDirectory(diagDir);
+
+        var sb = new StringBuilder();
+        sb.Append("ssid,password,mac,channel\n");
+        const string row = "HomeNetwork,Q7j9v2b4,aa:bb:cc:dd:ee:ff,6\n";
+        while (Encoding.UTF8.GetByteCount(sb.ToString()) < CardBootLogs.MaxBundleFileBytes + 128 * 1024)
+        {
+            sb.Append(row);
+        }
+        sb.Append("TailWifiSSID,TailSecret999,11:22:33:44:55:66,11\n");
+        File.WriteAllText(Path.Combine(diagDir, "wifi.csv"), sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+        var vol = new BootLogVolume(cardTemp.Path, MountPoint: null, CardBootLogs.GizletBootLabel);
+        var report = CardBootLogs.Inspect([vol], ClientApp);
+
+        var zipPath = outTemp.Combine("oversized-csv.zip");
+        CardBootLogs.ExportZipBundle(report, zipPath);
+        using (var archive = ZipFile.OpenRead(zipPath))
+        {
+            var entry = archive.GetEntry("diagnostics/wifi.csv");
+            Assert.NotNull(entry);
+            Assert.True(entry.Length <= CardBootLogs.MaxBundleFileBytes);
+            using var reader = new StreamReader(entry.Open(), Encoding.UTF8);
+            var text = reader.ReadToEnd();
+            Assert.StartsWith("ssid,password,mac,channel\n", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("HomeNetwork", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("Q7j9v2b4", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("TailWifiSSID", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("TailSecret999", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("aa:bb:cc:dd:ee:ff", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("11:22:33:44:55:66", text, StringComparison.Ordinal);
+            Assert.Contains("[REDACTED],[REDACTED],[MAC],11", text, StringComparison.Ordinal);
+        }
+
+        var mirror = CardBootLogs.PrepareRevealDirectory(report, tempBaseDirectory: revealTemp.Path);
+        Assert.True(mirror.MirroredFiles.TryGetValue("diagnostics/wifi.csv", out var mirroredCsv));
+        var mirroredText = File.ReadAllText(mirroredCsv);
+        Assert.StartsWith("ssid,password,mac,channel\n", mirroredText, StringComparison.Ordinal);
+        Assert.DoesNotContain("HomeNetwork", mirroredText, StringComparison.Ordinal);
+        Assert.DoesNotContain("Q7j9v2b4", mirroredText, StringComparison.Ordinal);
+        Assert.DoesNotContain("TailWifiSSID", mirroredText, StringComparison.Ordinal);
+        Assert.DoesNotContain("TailSecret999", mirroredText, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ClearOldLogsCleansExtraLogsAndDiagnosticsWhilePreservingProtectedFilesAndSymlinks()
     {
         using var temp = new TempDirectory();
