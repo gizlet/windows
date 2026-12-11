@@ -1385,6 +1385,9 @@ static class S
     public static string ConnectedEncrypted => T("Connected · encrypted", "已连接 · 加密", "接続済み · 暗号化", "已連線 · 加密");
     public static string DataStorage => T("Data", "数据", "データ", "資料");
     public static string FreeOn(string where, string size) => T($"{where} {size} free", $"{where} 剩余 {size}", $"{where} 空き {size}", $"{where} 剩餘 {size}");
+    public static string Battery(int percent, bool charging) => charging
+        ? T($"Battery {percent}%, charging", $"电量 {percent}%，充电中", $"バッテリー {percent}%・充電中", $"電量 {percent}%，充電中")
+        : T($"Battery {percent}%", $"电量 {percent}%", $"バッテリー {percent}%", $"電量 {percent}%");
     public static string Disconnect => T("Disconnect", "断开", "切断", "中斷連線");
     public static string Disconnected => T("Disconnected", "已断开", "切断しました", "已中斷連線");
     public static string DisconnectedBody => T("This PC's session on the handheld has ended. Connect again to manage it.", "这台电脑在掌机上的连接已结束。重新连接即可继续管理。",
@@ -1449,10 +1452,10 @@ static class S
     public static string TransferCancelled => T("Cancelled. What was copied before stays.", "已取消。已经拷贝的部分会保留。", "キャンセルしました。コピー済みの分はそのまま残ります。", "已取消。已經拷貝的部分會保留。");
     public static string OpenFolderHint => T("Double-click a folder, or select it and press Enter, to open it.", "双击文件夹，或选中后按 Enter，即可打开。",
         "フォルダーはダブルクリックするか、選んで Enter キーを押すと開きます。", "按兩下資料夾，或選取後按 Enter，即可開啟。");
-    public static string NotCurrentRelease(string tag) => T($"{tag} is no longer what the Store installs on its channel. The builds were read again; choose again.",
-        $"{tag} 已不是商店在这个通道上安装的版本。已重新读取构建列表，请重新选择。",
-        $"{tag} はもうこのチャンネルでストアがインストールするバージョンではありません。ビルド一覧を読み直したので、もう一度選んでください。",
-        $"{tag} 已不是商店在這個通道上安裝的版本。已重新讀取建置清單，請重新選擇。");
+    public static string NotCurrentRelease(string tag) => T($"The Store no longer keeps {tag}. The builds were read again; choose again.",
+        $"商店已不再保留 {tag}。已重新读取构建列表，请重新选择。",
+        $"ストアにはもう {tag} がありません。ビルド一覧を読み直したので、もう一度選んでください。",
+        $"商店已不再保留 {tag}。已重新讀取建置清單，請重新選擇。");
     public static string FolderEmpty => T("This folder is empty.", "这个文件夹是空的。", "このフォルダーは空です。", "這個資料夾是空的。");
     public static string Replace => T("Replace", "替换", "置き換える", "取代");
     public static string ReplaceTitle(string name) => T($"“{name}” already exists", $"已经有「{name}」", $"「{name}」はすでにあります", $"已經有「{name}」");

@@ -10,7 +10,7 @@ using Microsoft.UI.Dispatching;
 namespace Gizlet.Launcher.Services;
 
 /// <summary>The release a channel gives now is not the one asked for: the page showing it is out of date.</summary>
-sealed class ReleaseMovedException(string tag) : Exception($"{tag} is no longer the newest on its channel")
+sealed class ReleaseMovedException(string tag) : Exception($"{tag} is no longer in the Store")
 {
     public string Tag { get; } = tag;
 }
@@ -328,17 +328,26 @@ sealed class LanHandhelds : IDisposable
     }
 
     /// <summary>
-    /// Downloads a gizlet's newest handheld package on <paramref name="channel"/> from the Store, checks it as
-    /// the handheld will, and installs it on the handheld.
+    /// Downloads a gizlet's newest handheld package on <paramref name="channel"/> from the Store, or the
+    /// release <paramref name="tag"/> when one was chosen, checks it as the handheld will, and installs it on
+    /// the handheld, recorded as a Store install on <paramref name="channel"/>.
     /// </summary>
-    /// <param name="tag">The release the package must be, when one was chosen: another throws <see cref="ReleaseMovedException"/>.</param>
+    /// <param name="tag">The release to install, such as a spare development build: one the Store no longer keeps throws <see cref="ReleaseMovedException"/>.</param>
     public async Task<HandheldInstalled> InstallFromStoreAsync(HandheldClient client, string repo, ReleaseChannel channel, IProgress<double>? progress = null,
         string? tag = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(client);
         var store = launcher.Store;
-        var install = await store.HandheldInstallAsync(repo, channel, cancellationToken);
-        if (tag is not null && install.Tag != tag) throw new ReleaseMovedException(tag);
+        StoreInstall install;
+        try
+        {
+            install = tag is null ? await store.HandheldInstallAsync(repo, channel, cancellationToken)
+                : await store.HandheldReleaseAsync(repo, tag, channel, cancellationToken);
+        }
+        catch (GizletException e) when (tag is not null && e.Error == GizletError.StoreNoPackage)
+        {
+            throw new ReleaseMovedException(tag);
+        }
         var file = await store.DownloadAsync(install.Package!, launcher.Layout.Downloads,
             progress is null ? null : new Progress<double>(p => progress.Report(p * 0.5)), cancellationToken);
         try

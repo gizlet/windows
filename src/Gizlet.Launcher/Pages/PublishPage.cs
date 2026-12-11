@@ -677,10 +677,10 @@ sealed class PublishPage : LauncherPage
                 actions.Children.Add(install);
             }
         }
-        // The newest dev build and the stable release are what the Store gives a handheld on their channels.
-        ReleaseChannel? handheldChannel = build.IsStable ? build.Role == "stable" ? ReleaseChannel.Stable : null
-            : latest is not null && build.Build == latest.Build ? ReleaseChannel.Dev : null;
-        if (!failed && build.Status == HostedBuild.Ready && handheldChannel is { } channel && build.Platforms.Contains(HostedPlatforms.GizletOs) && Launcher.Lan.SignedIn)
+        // Every ready build the Store keeps can go on a handheld, recorded on its own channel: the newest and
+        // the spare dev build, the stable release and the one before it.
+        var channel = build.IsStable ? ReleaseChannel.Stable : ReleaseChannel.Dev;
+        if (!failed && build.Status == HostedBuild.Ready && build.Platforms.Contains(HostedPlatforms.GizletOs) && Launcher.Lan.SignedIn)
         {
             actions.Children.Add(HandheldMenu(key, build, channel));
         }
@@ -709,7 +709,7 @@ sealed class PublishPage : LauncherPage
                     IsEnabled = state == Core.Lan.HandheldState.OnNetwork,
                     Icon = new FontIcon { Glyph = "\uE7FC" },
                 };
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(item, $"InstallOnHandheld:{build.Build}:{device.Id}");
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(item, $"InstallOnHandheld:{build.Tag}:{device.Id}");
                 item.Click += (_, _) => _ = InstallOnHandheldAsync(device, key, build, channel);
                 menu.Items.Add(item);
             }
@@ -721,7 +721,8 @@ sealed class PublishPage : LauncherPage
         };
         var button = new DropDownButton { Content = Ui.Row(8, Ui.Glyph("\uE7FC", 14), new TextBlock { Text = S.InstallOnHandheld }), Flyout = menu };
         Ui.AutomationName(button, S.InstallOnHandheld);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(button, $"InstallOnHandheld:{build.Build}");
+        // By tag: a stable release shares its build number with the dev build it was published from.
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(button, $"InstallOnHandheld:{build.Tag}");
         return button;
     }
 
@@ -732,7 +733,7 @@ sealed class PublishPage : LauncherPage
         try
         {
             var client = await lan.ConnectAsync(device);
-            // The row's own release, or nothing: the channel may have moved on since the page was read.
+            // The row's own release, whether or not it is the newest on its channel.
             var installed = await lan.InstallFromStoreAsync(client, key.ToString(), channel,
                 new Progress<double>(p => Say(S.InstallingOnHandheld(build.Tag, device.Shown, p), InfoBarSeverity.Informational)), build.Tag);
             Say(S.InstalledOnNamedHandheld(installed.Name, installed.Version, device.Shown));

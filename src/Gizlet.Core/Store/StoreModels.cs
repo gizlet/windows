@@ -104,6 +104,18 @@ public sealed record StoreInstall
     public StorePackage? Package { get; init; }
 }
 
+/// <summary>One release of a gizlet, as <c>GET /v1/gizlets/{repo}/releases/{tag}</c> describes it.</summary>
+public sealed record StoreRelease
+{
+    public string Repo { get; init; } = "";
+    public string Tag { get; init; } = "";
+    public string Version { get; init; } = "";
+
+    /// <summary><c>pending</c>, <c>mirroring</c>, <c>checking</c>, <c>ready</c> or <c>failed</c>.</summary>
+    public string Status { get; init; } = "";
+    public List<StorePackage> Packages { get; init; } = [];
+}
+
 /// <summary>An installed Store gizlet, asked about on the channel it follows.</summary>
 public sealed record StoreInstalled(string Repo, long RepositoryId, string Id, string Version, ReleaseChannel Channel = ReleaseChannel.Stable);
 

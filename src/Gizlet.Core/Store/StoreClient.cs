@@ -112,6 +112,34 @@ public sealed class StoreClient
     }
 
     /// <summary>
+    /// The handheld package of one release of a gizlet, <paramref name="tag"/>, which need not be the newest on
+    /// <paramref name="channel"/> (a spare development build, the previous stable release): what the channel
+    /// installs says what the gizlet is, and the release's own packages give the file. A release the Store no
+    /// longer keeps, or that has no handheld package, is <see cref="GizletError.StoreNoPackage"/>.
+    /// </summary>
+    public async Task<StoreInstall> HandheldReleaseAsync(string repo, string tag, ReleaseChannel channel, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(tag);
+        var install = await HandheldInstallAsync(repo, channel, cancellationToken).ConfigureAwait(false);
+        if (install.Tag == tag) return install;
+        var release = await GetAsync<StoreRelease>($"v1/gizlets/{RepoPath(repo)}/releases/{Uri.EscapeDataString(tag)}", cancellationToken).ConfigureAwait(false);
+        if (release.Status != "ready") throw new GizletException(GizletError.StoreNotReady, $"{repo} {tag}");
+        var package = HandheldPackageOf(release.Packages) ?? throw new GizletException(GizletError.StoreNoPackage, $"{repo} {tag}");
+        return install with { Tag = release.Tag.Length > 0 ? release.Tag : tag, Version = release.Version, Package = Rewrite(package) };
+    }
+
+    /// <summary>
+    /// The package an R36 card takes among a release's: the lite <c>aarch64-unknown-linux-gnu</c> one, else the
+    /// lite static <c>-musl</c> one, with its size, SHA-256 and address known; null when there is none.
+    /// </summary>
+    public static StorePackage? HandheldPackageOf(IEnumerable<StorePackage> packages)
+    {
+        ArgumentNullException.ThrowIfNull(packages);
+        var complete = packages.Where(p => p.Tier == "lite" && p is { Url: not null, Sha256: not null, Size: not null }).ToList();
+        return complete.FirstOrDefault(p => p.Target == "aarch64-unknown-linux-gnu") ?? complete.FirstOrDefault(p => p.Target == "aarch64-unknown-linux-musl");
+    }
+
+    /// <summary>
     /// The package to install from <paramref name="channel"/>: the best target the gizlet has for
     /// this machine. A channel with nothing to install answers 404 (<see cref="GizletError.StoreNoPackage"/>).
     /// </summary>

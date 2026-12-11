@@ -66,6 +66,13 @@ public static class HandheldOrigins
             && github == origin.RepositoryId;
     }
 
+    /// <summary>Whether the handheld follows the dev channel for <paramref name="id"/>: such an app is marked Dev.</summary>
+    public static bool FollowsDev(IReadOnlyDictionary<string, ReleaseChannel> channels, string id)
+    {
+        ArgumentNullException.ThrowIfNull(channels);
+        return channels.TryGetValue(id, out var channel) && channel == ReleaseChannel.Dev;
+    }
+
     /// <summary>The channel the handheld follows for each Store install: <c>"channel": "dev"</c>, else stable.</summary>
     public static Dictionary<string, ReleaseChannel> Channels(ReadOnlySpan<byte> file)
     {

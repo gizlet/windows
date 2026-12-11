@@ -550,6 +550,10 @@ function Walk-Handhelds($process, [string]$suffix) {
     Snap $process "handhelds$suffix"
     Use-Element $process 'HandheldOpen:demo-a1b2' 3
     $null = Wait-Element $process 'HandheldUninstall:io.gizlet.overeaten' 20
+    # The demo handheld reports its battery, and follows the dev channel for Recettear.
+    $null = Wait-Element $process 'HandheldBattery' 10
+    $null = Wait-Element $process 'HandheldDev:io.gizlet.recettear' 20
+    if (Find-Element $process 'HandheldDev:io.gizlet.overeaten') { throw 'An app on the stable channel is marked Dev' }
     Snap $process "handheld-apps$suffix"
     Use-Element $process 'HandheldTab:files' 3
     $null = Wait-Element $process 'HandheldFiles' 20
@@ -677,11 +681,14 @@ try {
             $null = Wait-Element $running 'PublishSwitcher' 20
             $null = Wait-Element $running 'PublishStable:6'
             Snap $running "publish-console-$theme"
-            # Install on handheld on the newest dev build: the demo handhelds, the one on this network to choose.
-            $menu = Wait-Element $running 'InstallOnHandheld:6'
+            # Install on handheld on every ready build: the spare dev build and the previous stable release too.
+            foreach ($tag in 'v0.1.1-dev.5', 'v0.1.1', 'v0.1.0') { $null = Wait-Element $running "InstallOnHandheld:$tag" }
+            if (Find-Element $running 'InstallOnHandheld:v0.1.2-dev.7') { throw 'A failed build offers Install on handheld' }
+            # On the newest dev build: the demo handhelds, the one on this network to choose.
+            $menu = Wait-Element $running 'InstallOnHandheld:v0.1.2-dev.6'
             $found = $null
-            if ($menu.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$found)) { $found.Expand() } else { Use-Element $running 'InstallOnHandheld:6' }
-            $null = Wait-Element $running 'InstallOnHandheld:6:demo-a1b2' 15
+            if ($menu.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$found)) { $found.Expand() } else { Use-Element $running 'InstallOnHandheld:v0.1.2-dev.6' }
+            $null = Wait-Element $running 'InstallOnHandheld:v0.1.2-dev.6:demo-a1b2' 15
             Start-Sleep -Seconds 1
             Snap-Screen "publish-install-on-handheld-$theme"
             Press $running '{ESC}' 1
