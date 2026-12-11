@@ -318,6 +318,20 @@ public class HandheldTests
         // A release the Store no longer keeps.
         Assert.Equal(GizletError.StoreNoPackage, (await Assert.ThrowsAsync<GizletException>(() =>
             store.HandheldReleaseAsync("gizlet.io/idy/recettear-rust", "v0.0.9-dev.1", ReleaseChannel.Dev, ct))).Error);
+
+        // Neither channel has a handheld package now (the newest releases dropped it), but the chosen release
+        // still has one: the gizlet's Store entry says what it is, its repository id unknown.
+        var dropped = new Server(uri => uri.AbsolutePath.EndsWith("/install", StringComparison.Ordinal) ? null
+            : uri.AbsolutePath.EndsWith("/releases/v0.1.0-dev.4", StringComparison.Ordinal) ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(release) }
+            : uri.AbsolutePath.EndsWith("/v1/gizlets/gizlet.io/idy/recettear-rust", StringComparison.Ordinal)
+                ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"repo":"gizlet.io/idy/recettear-rust","id":"io.gizlet.recettear","name":"Recettear","kind":"app"}""") }
+            : null);
+        var older = await new StoreClient(new HttpClient(dropped), Packages.WindowsTarget.Current)
+            .HandheldReleaseAsync("gizlet.io/idy/recettear-rust", "v0.1.0-dev.4", ReleaseChannel.Dev, ct);
+        Assert.Equal(("io.gizlet.recettear", "app", 0L), (older.Id, older.Kind, older.RepositoryId));
+        Assert.Equal(("v0.1.0-dev.4", "r-4.gzl"), (older.Tag, older.Package!.File));
+        // Both channels and both targets were asked before the release.
+        Assert.Equal(4, dropped.Asked.Count(u => u.AbsolutePath.EndsWith("/install", StringComparison.Ordinal)));
     }
 
     [Fact]
