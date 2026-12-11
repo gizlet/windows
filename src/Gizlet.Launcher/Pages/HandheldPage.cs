@@ -269,7 +269,8 @@ sealed class HandheldPage : LauncherPage
             if (this.info?.System.Battery is { } battery)
             {
                 var level = Pill(S.Battery(battery.Shown, battery.Charging), Tone.Neutral);
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(level, "HandheldBattery");
+                // On its text: a pill's Border has no automation peer of its own.
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(level.Child, "HandheldBattery");
                 chips.Children.Add(level);
             }
             info.Children.Add(chips);
@@ -538,7 +539,7 @@ sealed class HandheldPage : LauncherPage
         if (HandheldOrigins.FollowsDev(channels, program.Id))
         {
             var dev = Pill(S.ChannelDev, Tone.Caution);
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(dev, $"HandheldDev:{program.Id}");
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(dev.Child, $"HandheldDev:{program.Id}");
             name.Children.Add(dev);
         }
         var meta = Ui.Secondary(string.Join(" · ", new[]
