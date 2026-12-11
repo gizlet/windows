@@ -153,8 +153,7 @@ sealed partial class CardPage
                 else
                 {
                     var reveal = await EnsureRevealAsync(file);
-                    if (reveal.MirroredFiles.TryGetValue(file.Name, out var mirrored)) openPath = mirrored;
-                    else openPath = reveal.SelectFilePath;
+                    reveal.MirroredFiles.TryGetValue(file.Name, out openPath);
                 }
                 if (string.IsNullOrWhiteSpace(openPath) || !File.Exists(openPath))
                 {

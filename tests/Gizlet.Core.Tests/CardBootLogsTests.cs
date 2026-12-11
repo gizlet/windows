@@ -591,7 +591,7 @@ public class CardBootLogsTests
         File.WriteAllText(cardTemp.Combine("extra-notes.txt"), "notes ssid=MyRootSSID\n");
         File.WriteAllText(Path.Combine(diagDir, "wifi.log"), "wifi --passphrase SnapWifiPass mac=11:22:33:44:55:66\n");
         File.WriteAllText(Path.Combine(diagDir, "audio.json"), """{"passphrase": "Json\"WifiPass", "password": "prefix\"LeakedSecret99", "ssid": "Json\"HomeNet", "ip": "192.168.5.6", "channel": 6}""");
-        File.WriteAllText(Path.Combine(diagDir, "metrics.csv"), "k,v\nmac,aa:bb:cc:dd:ee:ff\n");
+        File.WriteAllText(Path.Combine(diagDir, "metrics.csv"), "ssid,password,mac,channel\nHomeNetwork,SecretCsvPass,aa:bb:cc:dd:ee:ff,6\n");
         File.WriteAllText(Path.Combine(diagDir, "probe.ini"), @"user_path=C:\Users\alice\test" + "\n");
 
         // Excluded files in root and diagnostics/
@@ -674,6 +674,12 @@ public class CardBootLogsTests
             Assert.DoesNotContain("192.168.5.6", jsonText, StringComparison.Ordinal);
             Assert.Contains("\"channel\": 6", jsonText, StringComparison.Ordinal);
             Assert.Equal(jsonText, CardBootLogs.Redact(jsonText));
+
+            var csvText = ReadEntry("diagnostics/metrics.csv");
+            Assert.DoesNotContain("HomeNetwork", csvText, StringComparison.Ordinal);
+            Assert.DoesNotContain("SecretCsvPass", csvText, StringComparison.Ordinal);
+            Assert.DoesNotContain("aa:bb:cc:dd:ee:ff", csvText, StringComparison.Ordinal);
+            Assert.Contains(",6", csvText, StringComparison.Ordinal);
 
             Assert.DoesNotContain("alice", ReadEntry("diagnostics/probe.ini"), StringComparison.Ordinal);
         }

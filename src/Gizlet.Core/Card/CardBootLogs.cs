@@ -1270,6 +1270,123 @@ public static partial class CardBootLogs
         return result;
     }
 
+    static string RedactFileText(string text, string fileName)
+    {
+        var redacted = fileName.EndsWith(".csv", StringComparison.OrdinalIgnoreCase)
+            ? RedactCsvSensitiveColumns(text)
+            : text;
+        return Redact(redacted);
+    }
+
+    static readonly string[] SensitiveCsvHeaderKeywords =
+    [
+        "psk", "passphrase", "password", "passwd", "wifi_pass", "secret", "token", "ssid", "network_name",
+    ];
+
+    static string RedactCsvSensitiveColumns(string csv)
+    {
+        if (string.IsNullOrEmpty(csv)) return csv;
+        var lines = csv.Split('\n');
+        var headerIndex = -1;
+        HashSet<int>? sensitiveCols = null;
+
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var trimmed = lines[i].TrimEnd('\r');
+            if (string.IsNullOrWhiteSpace(trimmed)) continue;
+            headerIndex = i;
+            var headerCells = ParseCsvRow(trimmed);
+            for (var col = 0; col < headerCells.Count; col++)
+            {
+                var name = headerCells[col].Trim();
+                foreach (var kw in SensitiveCsvHeaderKeywords)
+                {
+                    if (name.Contains(kw, StringComparison.OrdinalIgnoreCase))
+                    {
+                        sensitiveCols ??= [];
+                        sensitiveCols.Add(col);
+                        break;
+                    }
+                }
+            }
+            break;
+        }
+
+        if (sensitiveCols is null || headerIndex < 0) return csv;
+
+        for (var i = headerIndex + 1; i < lines.Length; i++)
+        {
+            var hasCr = lines[i].EndsWith('\r');
+            var raw = hasCr ? lines[i][..^1] : lines[i];
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            var cells = ParseCsvRow(raw);
+            var changed = false;
+            for (var col = 0; col < cells.Count; col++)
+            {
+                if (sensitiveCols.Contains(col) && !string.IsNullOrWhiteSpace(cells[col]))
+                {
+                    cells[col] = "[REDACTED]";
+                    changed = true;
+                }
+            }
+            if (changed)
+            {
+                lines[i] = string.Join(',', cells.Select(EscapeCsvCell)) + (hasCr ? "\r" : "");
+            }
+        }
+        return string.Join('\n', lines);
+    }
+
+    static List<string> ParseCsvRow(string line)
+    {
+        var cells = new List<string>();
+        var current = new StringBuilder();
+        var inQuotes = false;
+        for (var i = 0; i < line.Length; i++)
+        {
+            var c = line[i];
+            if (inQuotes)
+            {
+                if (c == '"')
+                {
+                    if (i + 1 < line.Length && line[i + 1] == '"')
+                    {
+                        current.Append('"');
+                        i++;
+                    }
+                    else
+                    {
+                        inQuotes = false;
+                    }
+                }
+                else
+                {
+                    current.Append(c);
+                }
+            }
+            else if (c == ',')
+            {
+                cells.Add(current.ToString());
+                current.Clear();
+            }
+            else if (c == '"' && current.Length == 0)
+            {
+                inQuotes = true;
+            }
+            else
+            {
+                current.Append(c);
+            }
+        }
+        cells.Add(current.ToString());
+        return cells;
+    }
+
+    static string EscapeCsvCell(string value) =>
+        value.IndexOfAny([',', '"', '\r', '\n']) >= 0
+            ? "\"" + value.Replace("\"", "\"\"", StringComparison.Ordinal) + "\""
+            : value;
+
     /// <summary>Formats a <c>--- GIZLET BOOT LOG v2 ---</c> summary strictly within 4,000 characters and fully redacted.</summary>
     public static string FormatSummary(
         string clientApp,
@@ -1815,7 +1932,7 @@ public static partial class CardBootLogs
         {
             if (file.NeedsRedaction)
             {
-                var redacted = Redact(Encoding.UTF8.GetString(virtualBytes));
+                var redacted = RedactFileText(Encoding.UTF8.GetString(virtualBytes), file.Name);
                 return TrimBytesToLimit(Encoding.UTF8.GetBytes(redacted), MaxBundleFileBytes);
             }
             return virtualBytes.Length <= MaxBundleFileBytes ? virtualBytes : null;
@@ -1833,7 +1950,7 @@ public static partial class CardBootLogs
             {
                 var text = TryReadTailTextSafe(file.VolumeRoot, file.FullPath, MaxBundleFileBytes + 65_536);
                 if (text is null) return null;
-                var redactedBytes = Encoding.UTF8.GetBytes(Redact(text));
+                var redactedBytes = Encoding.UTF8.GetBytes(RedactFileText(text, file.Name));
                 return TrimBytesToLimit(redactedBytes, MaxBundleFileBytes);
             }
 
