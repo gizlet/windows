@@ -603,7 +603,7 @@ static class S
     public static string NoCardApps => T("No apps on this card yet.", "卡上还没有应用。", "このカードにはまだアプリがありません。", "卡上還沒有應用。");
     public static string FromFile => T("installed from a file", "文件安装", "ファイルからインストール", "檔案安裝");
     public static string Service => T("Service", "服务", "サービス", "服務");
-    public static string Runtime => T("Runtime", "运行时", "ランタイム", "執行時期");
+    public static string RuntimeKind => T("Runtime", "运行时", "ランタイム", "執行時期");
     public static string SharedRuntimes => T("Shared runtimes", "共享运行时", "共有ランタイム", "共有執行時期");
     public static string UsedByApps(int count) => T(count == 1 ? "used by 1 app" : $"used by {count} apps", $"被 {count} 个应用使用", $"{count} 個のアプリで使用中", $"被 {count} 個應用使用");
     public static string RuntimeRequired(string name, string why) => T($"“{name}” needs a shared runtime: {why}", $"「{name}」需要共享运行时：{why}", $"「{name}」には共有ランタイムが必要です：{why}", $"「{name}」需要共有執行時期：{why}");

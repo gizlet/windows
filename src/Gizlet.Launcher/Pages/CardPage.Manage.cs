@@ -439,7 +439,7 @@ sealed partial class CardPage
         return grid;
     }
 
-    static string Kind(string kind, string? category) => kind == "service" ? S.Service : kind == "runtime" ? S.Runtime : category == "game" ? S.Game : S.App;
+    static string Kind(string kind, string? category) => kind == "service" ? S.Service : kind == "runtime" ? S.RuntimeKind : category == "game" ? S.Game : S.App;
 
     /// <summary><c>owner/repo</c> for a GitHub gizlet; a hosted one's whole <c>gizlet.io/…</c> key.</summary>
     static string RepoName(string repo) => RepoKey.TryParse(repo, out var key) ? key.Display : repo;
@@ -486,7 +486,7 @@ sealed partial class CardPage
             var origin = info!.OriginFor(runtime.Id);
             var update = UpdateFor(runtime);
             var pending = Editor?.PendingFor(runtime.Id) ?? Pending.None;
-            var parts = new List<string> { runtime.Version, S.Runtime, origin is null ? S.FromFile : RepoName(origin.Repo) };
+            var parts = new List<string> { runtime.Version, S.RuntimeKind, origin is null ? S.FromFile : RepoName(origin.Repo) };
             if (runtime.Dependents.Count > 0) parts.Add(S.UsedByApps(runtime.Dependents.Count));
             if (update is { } u && pending != Pending.Update) parts.Add(S.NewVersion(u.Version));
             var (tag, onCard) = PendingTags(runtime.Id, pending);
@@ -643,7 +643,7 @@ sealed partial class CardPage
             // One already on the card says so under its row.
             var source = install.InInbox || install.Change.IsStore ? null : S.FromFile;
             var (installTag, installOnCard) = PendingTags(install.Id, Editor!.PendingFor(install.Id));
-            var detail = string.Join(" · ", new[] { install.Change.Version, install.Change.Kind == "service" ? S.Service : install.Change.Kind == "runtime" ? S.Runtime : S.App, S.Size(install.Change.Size), source }.OfType<string>());
+            var detail = string.Join(" · ", new[] { install.Change.Version, install.Change.Kind == "service" ? S.Service : install.Change.Kind == "runtime" ? S.RuntimeKind : S.App, S.Size(install.Change.Size), source }.OfType<string>());
             list.Children.Add(Ui.Card(Item(Ui.AppIcon(null, null, name, 40), name, detail,
                 installTag, [UndoAction(install.Id)], onCard: installOnCard), 12));
         }
