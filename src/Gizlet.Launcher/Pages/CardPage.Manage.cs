@@ -612,7 +612,11 @@ sealed partial class CardPage
             else if (cached is not null)
             {
                 if (cached.IsRuntime) continue;
-                detail = string.Join(" · ", cached.Version, Kind(cached.Kind, cached.Category), S.Size(cached.Size));
+                var breakdown = BreakdownFor(cached);
+                var sizeText = breakdown.HasMissingRuntimes
+                    ? S.WriteBreakdown(breakdown.AppBytes, breakdown.RuntimeBytes, breakdown.RuntimeCount, breakdown.UnknownRuntimeCount)
+                    : S.Size(cached.Size);
+                detail = string.Join(" · ", cached.Version, Kind(cached.Kind, cached.Category), sizeText);
                 if (pending == Pending.Install) actions.Add(UndoAction(favorite.Id));
                 else if (fetching.Contains(favorite.Id)) actions.Add(new ProgressRing { IsActive = true, Width = 20, Height = 20 });
                 else actions.Add(Action(S.Get, $"CardInstall:{favorite.Id}", () => _ = AddFavoriteAsync(cached)));
@@ -652,6 +656,21 @@ sealed partial class CardPage
         openFile.IsEnabled = running is null;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(openFile, "CardOpenGzl");
         return Ui.Stack(8, Ui.Subtitle(S.AddFromFavorites), list, Ui.Row(8, openFile));
+    }
+
+    RuntimeResolver.WriteSizeBreakdown BreakdownFor(CachedPackage cached)
+    {
+        var edit = Editor;
+        return RuntimeResolver.ComputeBreakdown(
+            [cached],
+            Launcher.Handhelds.Cache,
+            Target,
+            onCard: (spec, minVersion) =>
+                info?.FindRuntime(spec, minVersion) is { } installedRuntime && edit?.PendingFor(installedRuntime.Id) != Pending.Uninstall
+                    ? installedRuntime.RuntimeDependencies
+                    : null,
+            staged: edit is null ? null : (spec, minVersion) => edit.Installs.FirstOrDefault(i => i.MatchesRuntime(spec, minVersion)),
+            language: S.Language);
     }
 
     Task<IReadOnlyList<InstallSource>> ResolveCardRuntimesAsync(IReadOnlyList<string> specs, List<StoreRuntimePackage>? offers, OpenCard open, CardEditor edit)
@@ -923,6 +942,11 @@ sealed partial class CardPage
             summary = S.ChangesBar(Editor.Summary, Editor.Changed);
             var check = Editor.Space();
             space = !check.Fits ? S.SpaceShort(check.Missing) : check.Adding > 0 ? S.SpaceNeeded(check.Adding, check.Free) : S.SpaceFree(check.Free);
+            var stagedBreakdown = RuntimeResolver.ComputeStagedBreakdown(Editor);
+            if (stagedBreakdown.RuntimeCount > 0 && stagedBreakdown.AppBytes > 0)
+            {
+                space = $"{S.StagedWriteBreakdown(stagedBreakdown.AppBytes, stagedBreakdown.RuntimeBytes, stagedBreakdown.RuntimeCount)} · {space}";
+            }
             write.IsEnabled = running is null && card?.Session.Busy != true && !Editor.Blocked && Editor.Changed && check.Fits;
         }
         var summaryText = Ui.Strong(summary);

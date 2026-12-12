@@ -17,6 +17,155 @@ public static class RuntimeResolver
         IReadOnlyList<(string Spec, StoreRuntimePackage? Offer)> Missing);
 
     /// <summary>
+    /// Package write-size breakdown: app payload size vs. missing shared runtimes that also need to be
+    /// written to the card (or downloaded first when not yet cached on this PC).
+    /// </summary>
+    public sealed record WriteSizeBreakdown(
+        long AppBytes,
+        long RuntimeBytes,
+        int RuntimeCount,
+        int UnknownRuntimeCount)
+    {
+        public long TotalBytes => AppBytes + RuntimeBytes;
+        public bool HasMissingRuntimes => RuntimeCount > 0 || UnknownRuntimeCount > 0;
+    }
+
+    /// <summary>
+    /// Computes the combined app + missing shared-runtime write size for <paramref name="packages"/>,
+    /// deduplicating shared runtimes across multiple packages and omitting runtimes already present on
+    /// the card (<paramref name="onCard"/>) or already staged (<paramref name="staged"/>).
+    /// </summary>
+    public static WriteSizeBreakdown ComputeBreakdown(
+        IEnumerable<CachedPackage> packages,
+        HandheldCache cache,
+        HandheldTarget target,
+        Func<string, string?, IReadOnlyList<string>?>? onCard = null,
+        Func<string, string?, InstallSource?>? staged = null,
+        string language = "en")
+    {
+        ArgumentNullException.ThrowIfNull(packages);
+        ArgumentNullException.ThrowIfNull(cache);
+        ArgumentNullException.ThrowIfNull(target);
+
+        var list = packages.ToList();
+        long appBytes = 0;
+        var chosenIds = new HashSet<string>(list.Select(p => p.Id), StringComparer.OrdinalIgnoreCase);
+        var byKey = new Dictionary<string, (string? Version, long? Size)>(StringComparer.OrdinalIgnoreCase);
+        var aliasToKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        static int CompareOptVersion(string? a, string? b)
+        {
+            var hasA = !string.IsNullOrWhiteSpace(a);
+            var hasB = !string.IsNullOrWhiteSpace(b);
+            if (!hasA && !hasB) return 0;
+            if (hasA && !hasB) return 1;
+            if (!hasA) return -1;
+            return GizletVersion.Compare(a!, b!);
+        }
+
+        void Record(string primary, string? alias, string? version, long? size)
+        {
+            if (chosenIds.Contains(primary) || (alias is { Length: > 0 } && chosenIds.Contains(alias))) return;
+            string canonical;
+            if (aliasToKey.TryGetValue(primary, out var existingKey))
+            {
+                canonical = existingKey;
+            }
+            else if (alias is { Length: > 0 } && aliasToKey.TryGetValue(alias, out var aliasKey))
+            {
+                canonical = aliasKey;
+            }
+            else
+            {
+                canonical = primary;
+            }
+            aliasToKey[primary] = canonical;
+            if (alias is { Length: > 0 }) aliasToKey[alias] = canonical;
+            if (!byKey.TryGetValue(canonical, out var existing))
+            {
+                byKey[canonical] = (version, size);
+                return;
+            }
+            var cmp = CompareOptVersion(version, existing.Version);
+            if (cmp > 0)
+            {
+                byKey[canonical] = (version, size);
+            }
+            else if (cmp == 0 && existing.Size is null && size is not null)
+            {
+                byKey[canonical] = (existing.Version, size);
+            }
+        }
+
+        foreach (var pkg in list)
+        {
+            appBytes += pkg.Size;
+            var specs = pkg.RuntimeDeps ?? [];
+            var offers = pkg.Runtimes ?? [];
+            if (specs.Count == 0 && offers.Count == 0) continue;
+            var plan = Check(specs, offers, cache, target, onCard, staged, language);
+            foreach (var rt in plan.Ready)
+            {
+                // Skip runtimes already staged at a version satisfying this requirement; they are already accounted for in staged changes.
+                if (staged is not null && staged(rt.Id, rt.Change.Version) is not null) continue;
+                Record(rt.Id, rt.Change.Repo, rt.Change.Version, rt.Change.Size);
+            }
+            foreach (var (spec, offer) in plan.Missing)
+            {
+                var key = VisitKey(spec, offer);
+                var trimmedSpec = spec.Trim();
+                var alias = offer?.Repo is { Length: > 0 } r && !string.Equals(r, key, StringComparison.OrdinalIgnoreCase)
+                    ? r
+                    : (!string.Equals(trimmedSpec, key, StringComparison.OrdinalIgnoreCase) ? trimmedSpec : null);
+                Record(key, alias, offer?.Version, offer?.Size is { } size and > 0 ? size : null);
+            }
+        }
+
+        long runtimeBytes = 0;
+        var runtimeCount = 0;
+        var unknownRuntimeCount = 0;
+        foreach (var entry in byKey.Values)
+        {
+            if (entry.Size is { } size)
+            {
+                runtimeBytes += size;
+                runtimeCount++;
+            }
+            else
+            {
+                unknownRuntimeCount++;
+            }
+        }
+
+        return new WriteSizeBreakdown(appBytes, runtimeBytes, runtimeCount, unknownRuntimeCount);
+    }
+
+    /// <summary>
+    /// Computes the app vs. shared-runtime breakdown for newly staged installs on <paramref name="editor"/>.
+    /// </summary>
+    public static WriteSizeBreakdown ComputeStagedBreakdown(CardEditor editor)
+    {
+        ArgumentNullException.ThrowIfNull(editor);
+        long appBytes = 0;
+        long runtimeBytes = 0;
+        var runtimeCount = 0;
+        foreach (var install in editor.Installs)
+        {
+            if (install.InInbox) continue;
+            if (install.IsRuntime)
+            {
+                runtimeBytes += install.Change.Size;
+                runtimeCount++;
+            }
+            else
+            {
+                appBytes += install.Change.Size;
+            }
+        }
+        return new WriteSizeBreakdown(appBytes, runtimeBytes, runtimeCount, 0);
+    }
+
+    /// <summary>
     /// Computes which runtime dependencies are already ready (installed, staged, or cached on this PC)
     /// and which still need to be downloaded from the Store.
     /// </summary>

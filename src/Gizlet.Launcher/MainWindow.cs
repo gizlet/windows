@@ -14,8 +14,9 @@ using Windows.System;
 namespace Gizlet.Launcher;
 
 /// <summary>
-/// The window: Mica behind a title bar of its own, a Fluent side bar (Apps, Store, TF card,
-/// Publish, the account's handhelds, the current profile and Settings) and the Launcher update banner.
+/// The window: Mica behind a title bar of its own, a Fluent side bar (Discover, Games, Apps,
+/// Library, Updates, TF card, Gizlets, Logs, the account's handhelds, the current profile and
+/// Settings) and the Launcher update banner.
 /// </summary>
 sealed partial class MainWindow : Window
 {
@@ -166,11 +167,14 @@ sealed partial class MainWindow : Window
         };
 
         navigation.MenuItems.Clear();
-        navigation.MenuItems.Add(Item("apps", S.Apps, "\uE71D"));
-        navigation.MenuItems.Add(Item("store", S.Store, "\uE719"));
+        navigation.MenuItems.Add(Item("discover", S.Discover, "\uE734"));
+        navigation.MenuItems.Add(Item("games", S.Games, "\uE7FC"));
+        navigation.MenuItems.Add(Item("store-apps", S.Apps, "\uE71D"));
+        navigation.MenuItems.Add(new NavigationViewItemHeader { Content = S.OnThisPc });
+        navigation.MenuItems.Add(Item("apps", S.Library, "\uE8F1"));
         navigation.MenuItems.Add(Item("updates", S.Updates, "\uE895"));
         navigation.MenuItems.Add(Item("flash", S.Flash, "\uE88E"));
-        navigation.MenuItems.Add(Item("publish", S.Publish, "\uE898"));
+        navigation.MenuItems.Add(Item("publish", S.Publish, "\uE7B8"));
         navigation.MenuItems.Add(Item("logs", S.Logs, "\uE9D9"));
         handheldItems.Clear();
         handheldsShown = null;
@@ -247,18 +251,22 @@ sealed partial class MainWindow : Window
     {
         var item = new NavigationViewItem { Content = text, Tag = tag, Icon = new FontIcon { Glyph = glyph } };
         Ui.AutomationName(item, text);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(item, $"Nav:{tag}");
         return item;
     }
 
     public void Navigate(string tag)
     {
+        if (tag == "store") tag = "discover";
         if (pages.TryGetValue(current, out var old) && current != tag) old.Hidden();
         current = tag;
         if (!pages.TryGetValue(tag, out var page))
         {
             page = tag switch
             {
-                "store" => new StorePage(launcher),
+                "discover" => new StorePage(launcher, StoreMode.Discover),
+                "games" => new StorePage(launcher, StoreMode.Games),
+                "store-apps" => new StorePage(launcher, StoreMode.Apps),
                 "updates" => new UpdatesPage(launcher),
                 "flash" => new CardPage(launcher),
                 "publish" => new PublishPage(launcher),
@@ -280,6 +288,7 @@ sealed partial class MainWindow : Window
 
     public T Page<T>(string tag) where T : LauncherPage
     {
+        if (tag == "store") tag = "discover";
         Navigate(tag);
         return (T)pages[tag];
     }
@@ -298,7 +307,7 @@ sealed partial class MainWindow : Window
         }
         root.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
         Add(VirtualKey.Number1, VirtualKeyModifiers.Control, () => Navigate("apps"));
-        Add(VirtualKey.Number2, VirtualKeyModifiers.Control, () => Navigate("store"));
+        Add(VirtualKey.Number2, VirtualKeyModifiers.Control, () => Navigate("discover"));
         Add(VirtualKey.Number3, VirtualKeyModifiers.Control, () => Navigate("flash"));
         Add(VirtualKey.Number4, VirtualKeyModifiers.Control, () => Navigate("logs"));
         Add(VirtualKey.Number5, VirtualKeyModifiers.Control, () => Navigate("updates"));
@@ -307,7 +316,7 @@ sealed partial class MainWindow : Window
         Add((VirtualKey)188, VirtualKeyModifiers.Control, () => Navigate("settings"));
         Add(VirtualKey.F, VirtualKeyModifiers.Control, () =>
         {
-            if (!pages.TryGetValue(current, out var page) || !page.FocusSearch()) Page<StorePage>("store").FocusSearch();
+            if (!pages.TryGetValue(current, out var page) || !page.FocusSearch()) Page<StorePage>("discover").FocusSearch();
         });
         Add(VirtualKey.O, VirtualKeyModifiers.Control, () => _ = Page<AppsPage>("apps").ImportAsync());
         Add(VirtualKey.F5, VirtualKeyModifiers.None, () =>

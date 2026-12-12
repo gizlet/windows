@@ -198,7 +198,6 @@ sealed partial class CardPage
         head.Children.Add(toggle);
         list.Children.Add(Ui.Card(head, 12));
         toggle.IsEnabled = running is null;
-        long bytes = 0;
         var count = 0;
         var chosenForSize = new List<CachedPackage>();
         foreach (var (id, name, package, why, color) in choices)
@@ -208,7 +207,6 @@ sealed partial class CardPage
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(box, $"CardShip:{id}");
             if (package is not null && shipped.Contains(id) && shipFavorites)
             {
-                bytes += package.Size;
                 count++;
                 chosenForSize.Add(package);
             }
@@ -232,7 +230,15 @@ sealed partial class CardPage
                 declined.Add(id);
                 DispatcherQueue.TryEnqueue(Build);
             };
-            var detail = why ?? string.Join(" · ", new[] { package!.IsService ? S.Service : null, package.Version, S.Size(package.Size), package.IsService ? S.ConfirmWhenChecked : null }.OfType<string>());
+            string? sizeLabel = null;
+            if (package is not null)
+            {
+                var rowBreakdown = RuntimeResolver.ComputeBreakdown([package], Launcher.Handhelds.Cache, HandheldTarget.R36, language: S.Language);
+                sizeLabel = rowBreakdown.HasMissingRuntimes
+                    ? S.WriteBreakdown(rowBreakdown.AppBytes, rowBreakdown.RuntimeBytes, rowBreakdown.RuntimeCount, rowBreakdown.UnknownRuntimeCount)
+                    : S.Size(package.Size);
+            }
+            var detail = why ?? string.Join(" · ", new[] { package!.IsService ? S.Service : null, package.Version, sizeLabel, package.IsService ? S.ConfirmWhenChecked : null }.OfType<string>());
             var tag = why is null ? Ui.Badge(S.SystemDownloaded) : why == S.NeedsFull || why == S.NotForThisHandheld ? Ui.Badge(S.CannotInstallHere) : null;
             var row = new Grid { ColumnSpacing = 12, Opacity = package is null || !shipFavorites ? 0.55 : 1 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -243,27 +249,18 @@ sealed partial class CardPage
             row.Children.Add(item);
             list.Children.Add(Ui.Card(row, 8));
         }
-        if (shipFavorites && chosenForSize.Count > 0)
-        {
-            var extraRuntimeBytes = new Dictionary<string, long>(StringComparer.Ordinal);
-            var chosenIds = chosenForSize.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
-            foreach (var pkg in chosenForSize)
-            {
-                if (pkg.RuntimeDeps is not { Count: > 0 } deps) continue;
-                var plan = RuntimeResolver.Check(deps, pkg.Runtimes, Launcher.Handhelds.Cache, HandheldTarget.R36, onCard: null, staged: null, S.Language);
-                foreach (var rt in plan.Ready)
-                {
-                    if (!chosenIds.Contains(rt.Id)) extraRuntimeBytes.TryAdd(rt.Id, rt.Change.Size);
-                }
-            }
-            bytes += extraRuntimeBytes.Values.Sum();
-        }
+        var eraseBreakdown = shipFavorites && chosenForSize.Count > 0
+            ? RuntimeResolver.ComputeBreakdown(chosenForSize, Launcher.Handhelds.Cache, HandheldTarget.R36, language: S.Language)
+            : new RuntimeResolver.WriteSizeBreakdown(0, 0, 0, 0);
         var more = new HyperlinkButton { Content = S.MoreInStore, Padding = new Thickness(0) };
-        more.Click += (_, _) => Window.Navigate("store");
+        more.Click += (_, _) => Window.Navigate("discover");
         var sum = new Grid();
         sum.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         sum.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        sum.Children.Add(Ui.Secondary(shipFavorites ? S.SelectedApps(count, bytes) : S.NoAppsWritten, "BodyTextBlockStyle"));
+        var sumText = !shipFavorites ? S.NoAppsWritten
+            : eraseBreakdown.HasMissingRuntimes ? S.SelectedAppsWithRuntimes(count, eraseBreakdown.AppBytes, eraseBreakdown.RuntimeBytes, eraseBreakdown.RuntimeCount, eraseBreakdown.UnknownRuntimeCount)
+            : S.SelectedApps(count, eraseBreakdown.TotalBytes);
+        sum.Children.Add(Ui.Secondary(sumText, "BodyTextBlockStyle"));
         Grid.SetColumn(more, 1);
         sum.Children.Add(more);
         list.Children.Add(sum);

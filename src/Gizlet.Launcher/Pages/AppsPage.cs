@@ -28,7 +28,7 @@ sealed class AppsPage : LauncherPage
         var header = new Grid();
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        header.Children.Add(Ui.Title(S.Apps));
+        header.Children.Add(Ui.Title(S.Library));
         var actions = Ui.Row(8, check, import);
         Grid.SetColumn(actions, 1);
         header.Children.Add(actions);

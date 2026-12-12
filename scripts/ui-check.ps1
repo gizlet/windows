@@ -161,11 +161,11 @@ function Publish-Routes {
         ('{"build":5,"tag":"v0.1.1","version":"0.1.1","channel":"stable","status":"ready","role":"stable","is_stable":true,"is_previous_stable":false,"promotable":false,"platforms":[' + $all + '],"created_at":"2026-12-08T03:00:00Z"}'),
         ('{"build":4,"tag":"v0.1.0","version":"0.1.0","channel":"stable","status":"ready","role":"previous_stable","is_stable":false,"is_previous_stable":true,"promotable":true,"platforms":[' + $all + '],"created_at":"2026-12-07T03:00:00Z"}')
     ) -join ','
-    $listJson = '{"gizlets":[{"repo":"' + $repo + '","owner":"idy","slug":"recettear-rust","id":"io.gizlet.recettear","name":"Recettear","version":"0.1.2","next_build":8,"hosted":true,"can_manage":true}]}'
-    $manageJson = '{"kind":"hosted","can_manage":true,"repo":"' + $repo + '","owner":"idy","slug":"recettear-rust","id":"io.gizlet.recettear","name":"Recettear","repository_id":1000000000042,' +
-        '"version":"0.1.2","next_build":8,"stable_tag":"v0.1.1","previous_stable_tag":"v0.1.0","stable":"v0.1.1","dev":"v0.1.2-dev.6","github":null,"short_link":"k3x9","share_url":"https://gizlet.io/idy/recettear-rust","visibility":"listed","latest_art":[],"builds":[' + $builds + ']}'
+    $listJson = '{"gizlets":[{"repo":"' + $repo + '","owner":"idy","slug":"recettear-rust","id":"io.gizlet.recettear","name":"Recettear","kind":"app","category":"game","platform":"native","version":"0.1.2","next_build":8,"hosted":true,"can_manage":true,"gizlet_id":"k3x9"}]}'
+    $manageJson = '{"kind":"hosted","can_manage":true,"repo":"' + $repo + '","owner":"idy","slug":"recettear-rust","id":"io.gizlet.recettear","name":"Recettear","gizlet_kind":"app","category":"game","platform":"native","repository_id":1000000000042,' +
+        '"version":"0.1.2","next_build":8,"stable_tag":"v0.1.1","previous_stable_tag":"v0.1.0","stable":"v0.1.1","dev":"v0.1.2-dev.6","github":null,"short_link":"k3x9","gizlet_id":"k3x9","share_url":"https://gizlet.io/idy/recettear-rust","visibility":"listed","latest_art":[],"builds":[' + $builds + ']}'
     @{
-        'GET /api/v1/me' = '{"user":{"name":"Yan","handle":"idy"}}'
+        'GET /api/v1/me' = '{"user":{"name":"Yan","handle":"idy","link_min_length":6}}'
         'GET /api/v1/me/gizlets' = $listJson
         'GET /api/v1/hosted' = $listJson
         "GET /api/v1/gizlets/$repo/manage" = $manageJson
@@ -685,6 +685,9 @@ try {
     if (-not [Gizlet.Win]::MoveWindow($storeWindow, $storeRect.Left, $storeRect.Top, 720, $storeHeight, $true)) { throw 'Cannot narrow the Store window' }
     Snap $running '2-store-narrow'
     if (-not [Gizlet.Win]::MoveWindow($storeWindow, $storeRect.Left, $storeRect.Top, ($storeRect.Right - $storeRect.Left), $storeHeight, $true)) { throw 'Cannot restore the Store window' }
+    Use-Element $running 'Nav:games' 8
+    $null = Wait-Element $running 'StorePlatform:all' 15
+    Snap $running '2-games'
     Walk-Card $running '' @('Dark', 'Light')
     Press $running '^4' 4; Snap $running '4-logs'
     Press $running '^5' 4; Snap $running 'updates'
@@ -764,6 +767,7 @@ try {
             Snap $running "publish-console-builds-$theme"
             Scroll-Page $running 'PublishScroll' 0
             Use-Element $running 'PublishTab:settings'
+            $null = Wait-Element $running 'PublishGizletId'
             $null = Wait-Element $running 'PublishDelete'
             Snap $running "publish-console-settings-$theme"
             Walk-Handhelds $running "-$theme"
