@@ -87,7 +87,7 @@ public sealed class ProjectScanner
     readonly Lock gate = new();
 
     public async Task<ProjectScan> ScanAsync(string folder, string gizletToml, TomlInspection toml,
-        IProgress<double>? progress = null, IReadOnlySet<string>? reusableArt = null, CancellationToken cancellationToken = default)
+        IProgress<double>? progress = null, CancellationToken cancellationToken = default, IReadOnlySet<string>? reusableArt = null)
     {
         ArgumentNullException.ThrowIfNull(toml);
         folder = Path.GetFullPath(folder);

@@ -510,6 +510,28 @@ public class PublishTests
     }
 
     [Fact]
+    public async Task QueuedWorkersNeverMaskAPermanentUploadError()
+    {
+        using var temp = Project();
+        var scan = await CompleteScan(temp);
+        var windows = scan.Packages.Single(p => p.Platform == "windows");
+        var patchedWindows = PatchedZip.Open(windows.FullPath, "0.2.0-dev.10");
+        const int partSize = 64;
+        var parts = (int)((patchedWindows.Size + partSize - 1) / partSize);
+        Assert.True(parts > 4, $"expected > 4 parts to queue workers, got {parts}");
+        var server = new PublishServer(asked => (asked.Method.Method, asked.Path) switch
+        {
+            ("POST", PublishServer.H + "/builds") => PublishServer.Json($$"""{"build":10,"version":"0.2.0-dev.10","tag":"v0.2.0-dev.10","status":"reserved","part_size":{{partSize}},"upload_token":"gzu_b10","missing_art":[]}""", HttpStatusCode.Created),
+            ("PUT", PublishServer.H + "/builds/10/packages") => PublishServer.Json($$"""{"build":10,"status":"uploading","part_size":{{partSize}},"missing":[{"sha256":"{{patchedWindows.Sha256}}","size":{{patchedWindows.Size}},"parts":{{parts}}}]}"""),
+            ("PUT", var p) when p.EndsWith("/2", StringComparison.Ordinal) => PublishServer.Error(HttpStatusCode.Gone, "build_expired"),
+            ("PUT", _) => new HttpResponseMessage(HttpStatusCode.NoContent),
+            _ => new HttpResponseMessage(HttpStatusCode.NotFound),
+        });
+        var error = await Assert.ThrowsAsync<PublishException>(() => new BuildUploader(server.Client(), Key) { Delay = NoWait, MaxConcurrency = 3 }.RunAsync(scan, cancellationToken: Ct));
+        Assert.Equal(PublishErrors.BuildExpired, error.Code);
+    }
+
+    [Fact]
     public async Task AnOpenThatNeverReachedTheServerIsSentAgain()
     {
         using var temp = Project();

@@ -53,11 +53,20 @@ public class PatchedZipTests
     {
         using var outStream = new MemoryStream();
         using var cdStream = new MemoryStream();
-        Span<byte> buf4 = stackalloc byte[4];
-        Span<byte> buf2 = stackalloc byte[2];
 
-        void U16(Stream s, ushort v) { BinaryPrimitives.WriteUInt16LittleEndian(buf2, v); s.Write(buf2); }
-        void U32(Stream s, uint v) { BinaryPrimitives.WriteUInt32LittleEndian(buf4, v); s.Write(buf4); }
+        static void U16(Stream s, ushort v)
+        {
+            Span<byte> buf = stackalloc byte[2];
+            BinaryPrimitives.WriteUInt16LittleEndian(buf, v);
+            s.Write(buf);
+        }
+
+        static void U32(Stream s, uint v)
+        {
+            Span<byte> buf = stackalloc byte[4];
+            BinaryPrimitives.WriteUInt32LittleEndian(buf, v);
+            s.Write(buf);
+        }
 
         foreach (var (name, body, mode, useDeflate, useDd) in items)
         {

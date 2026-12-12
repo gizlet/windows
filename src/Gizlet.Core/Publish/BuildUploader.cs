@@ -235,9 +235,11 @@ public sealed class BuildUploader(Func<PublishClient> clientFactory, RepoKey key
             Exception? firstError = null;
             var tasks = work.Select(async item =>
             {
-                await pool.WaitAsync(failFast.Token).ConfigureAwait(false);
+                var acquired = false;
                 try
                 {
+                    await pool.WaitAsync(failFast.Token).ConfigureAwait(false);
+                    acquired = true;
                     long partSent = 0;
                     void Count(long bytes)
                     {
@@ -283,7 +285,7 @@ public sealed class BuildUploader(Func<PublishClient> clientFactory, RepoKey key
                 }
                 finally
                 {
-                    pool.Release();
+                    if (acquired) pool.Release();
                 }
             }).ToList();
 
