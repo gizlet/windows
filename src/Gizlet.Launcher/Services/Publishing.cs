@@ -212,12 +212,13 @@ sealed class Publishing
     }
 
     /// <summary>
-    /// An answer that the token is no longer good signs out, saying so, when it is about the sign-in
-    /// in use: one asked for before signing out, or before signing in again, changes nothing.
+    /// An answer that the account token is no longer good signs out, saying so, when it is about the
+    /// sign-in in use. A 401 from a per-build <c>upload_token</c> never signs out the account.
     /// </summary>
     /// <param name="session">The <see cref="HostedSelection.Session"/> the request was made in.</param>
     bool Expired(PublishException e, long session)
     {
+        if (e.UploadTokenAuth) return false;
         if (e.Code != PublishErrors.Unauthorized && e.Status != 401) return false;
         if (token is not null && session == selection.Session) SignOut(S.SessionExpired);
         return true;
@@ -252,7 +253,7 @@ sealed class Publishing
         {
             var client = Client();
             var account = Account ?? await client.MeAsync();
-            var gizlets = await client.ListAsync();
+            var gizlets = await client.ListManagedAsync();
             // Signed out, or in again, meanwhile: this answer is the old sign-in's, and is dropped below.
             if (session != selection.Session) throw new OperationCanceledException();
             Account = account;
@@ -261,7 +262,7 @@ sealed class Publishing
             var pick = Selected?.ToString() is { } shown && keys.Contains(shown) ? shown
                 : settings.Selected is { } remembered && keys.Contains(remembered) ? remembered
                 : keys.FirstOrDefault();
-            var key = RepoKey.TryParse(pick, out var parsed) && parsed.IsHosted ? parsed : null;
+            var key = RepoKey.TryParse(pick, out var parsed) ? parsed : null;
             if (key != Selected)
             {
                 Scan = null;
@@ -271,7 +272,7 @@ sealed class Publishing
             if (key is not null)
             {
                 var ticket = selection.Ask(key);
-                selection.Apply(ticket, await client.BuildsAsync(key));
+                selection.Apply(ticket, await client.ManageAsync(key));
             }
             LoadError = null;
         }
@@ -317,7 +318,7 @@ sealed class Publishing
         var ticket = selection.Ask(key);
         try
         {
-            if (selection.Apply(ticket, await Client().BuildsAsync(key))) LoadError = null;
+            if (selection.Apply(ticket, await Client().ManageAsync(key))) LoadError = null;
         }
         catch (PublishException e)
         {
@@ -363,7 +364,8 @@ sealed class Publishing
         {
             var text = await Task.Run(() => GizletToml.Read(folder), cancel.Token);
             var toml = await Client().InspectAsync(text, cancel.Token);
-            var scan = await scanner.ScanAsync(folder, text, toml, cancellationToken: cancel.Token);
+            var reusable = State is { } st && st.Repo == key.ToString() ? st.ReusableArtPaths : null;
+            var scan = await scanner.ScanAsync(folder, text, toml, reusableArt: reusable, cancellationToken: cancel.Token);
             if (!cancel.IsCancellationRequested && key == Selected) Scan = scan;
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
@@ -459,7 +461,7 @@ sealed class Publishing
     /// <summary>Uploads the scanned folder as a new build, then waits for its checks.</summary>
     public async Task UploadAsync()
     {
-        if (Job is not null || Selected is not { } key || Scan is not { Complete: true } scan || State is not { } state || scan.Toml.Id != state.Id) return;
+        if (Job is not null || Selected is not { } key || Scan is not { Complete: true } scan || State is not { } state || (state.Id.Length > 0 && scan.Toml.Id != state.Id)) return;
         var job = new PublishJob(PublishJobKind.Upload, key, state.Name);
         var fingerprint = scan.Fingerprint;
         var session = selection.Session;
@@ -489,7 +491,7 @@ sealed class Publishing
             var result = await job.Uploader.RunAsync(scan, new Callback<UploadProgress>(progress => OnProgress(job, progress)), job.Cancellation.Token);
             selection.Apply(selection.Ask(key), result.State);
             var ready = result.Build.Status == HostedBuild.Ready;
-            Notify(new PublishNotice(ready ? S.BuildReady(result.Build.Build, result.Build.Tag) : S.BuildFailedShort(result.Build.Build), !ready, key, ready));
+            Notify(new PublishNotice(ready ? S.BuildReady(result.Build.Build, result.Build.Tag) : S.BuildFailedShort(result.Build.Build, result.Build.Tag), !ready, key, ready));
         }
         catch (OperationCanceledException) when (job.Cancellation.IsCancellationRequested)
         {
@@ -497,7 +499,13 @@ sealed class Publishing
         catch (PublishException e)
         {
             App.Log($"Upload of {key} stopped: {e.Message}");
-            if (!Expired(e, session) && session == selection.Session) JobMessage = S.PublishError(e, host: Host);
+            if (!Expired(e, session) && session == selection.Session)
+            {
+                var shown = e.UploadTokenAuth && e.Status == 401
+                    ? new PublishException(410, PublishErrors.BuildExpired, e.Detail, uploadTokenAuth: true)
+                    : e;
+                JobMessage = S.PublishError(shown, host: Host);
+            }
         }
         finally
         {
@@ -514,13 +522,13 @@ sealed class Publishing
     public void StopUpload() => Job?.Cancellation.Cancel();
 
     /// <summary>
-    /// Publishes a kept dev build of <paramref name="key"/> as the next stable version, then waits for
-    /// its checks. Only a build shown for that gizlet now is sent.
+    /// Synchronously points the <c>stable</c> channel at any ready release of <paramref name="key"/>
+    /// (or rolls back to <c>previous_stable</c>), returning immediately on <c>200 OK</c>.
     /// </summary>
-    public async Task PromoteAsync(RepoKey key, HostedBuild build)
+    public async Task SetStableAsync(RepoKey key, HostedBuild build)
     {
         if (Job is not null || !selection.Shows(key, build) || State is not { } state) return;
-        var job = new PublishJob(PublishJobKind.Stable, key, state.Name) { Build = build.Build, Tag = "v" + build.BaseVersion };
+        var job = new PublishJob(PublishJobKind.Stable, key, state.Name) { Build = build.Build, Tag = build.Tag };
         var session = selection.Session;
         Job = job;
         JobMessage = null;
@@ -529,25 +537,18 @@ sealed class Publishing
         try
         {
             var capturedToken = token;
-            PublishClient ActiveClient() => new(launcher.Http, launcher.Site, capturedToken);
-            var release = await ActiveClient().PublishStableAsync(key, build.Build, job.Cancellation.Token);
-            job.Tag = release.Tag;
-            Raise();
-            var (entry, after) = await HostedPolling.WaitAsync(ActiveClient, key, s => s.Builds.FirstOrDefault(b => b.IsStable && b.Tag == release.Tag),
-                Task.Delay, TimeSpan.FromSeconds(3), TimeSpan.FromMinutes(30), s => OnUi(() =>
-                {
-                    if (selection.Apply(selection.Ask(key), s)) Raise();
-                }), job.Cancellation.Token);
-            selection.Apply(selection.Ask(key), after);
-            var ready = entry.Status == HostedBuild.Ready;
-            Notify(new PublishNotice(ready ? S.StableLive(entry.Version, after.Version) : S.StableFailedShort(entry.Version), !ready, key, ready));
+            var release = await new PublishClient(launcher.Http, launcher.Site, capturedToken).SetStableAsync(key, build.Tag, job.Cancellation.Token);
+            if (session != selection.Session) return;
+            var resolved = release.ResolvedTag;
+            var message = build.IsPreviousStable ? S.StableRolledBack(resolved) : S.StableSwitched(resolved);
+            Notify(new PublishNotice(message, false, key, true));
         }
         catch (OperationCanceledException) when (job.Cancellation.IsCancellationRequested)
         {
         }
         catch (PublishException e)
         {
-            if (!Expired(e, session) && session == selection.Session) JobMessage = S.PublishError(e, version: state.Version, host: Host);
+            if (!Expired(e, session) && session == selection.Session) JobMessage = S.PublishError(e, host: Host);
         }
         finally
         {
@@ -556,25 +557,6 @@ sealed class Publishing
             Raise();
         }
         if (key == Selected && token is not null) await RefreshStateAsync(key);
-    }
-
-    /// <summary>Raises the next stable version; null when done, else what went wrong.</summary>
-    public async Task<string?> SetVersionAsync(string version)
-    {
-        if (Selected is not { } key || State is not { } state) return null;
-        var session = selection.Session;
-        try
-        {
-            var changed = await Client().SetVersionAsync(key, version);
-            selection.Update(key, s => s with { Version = changed.Version, NextBuild = changed.NextBuild });
-            Notice = new PublishNotice(S.VersionChanged(changed.Version), false, key, false);
-            Raise();
-            return null;
-        }
-        catch (PublishException e)
-        {
-            return Expired(e, session) ? S.SessionExpired : S.PublishError(e, version: state.Version, host: Host);
-        }
     }
 
     /// <summary>Failed builds and releases put away with Got it.</summary>
@@ -603,7 +585,7 @@ sealed class Publishing
             if (install.Tag != build.Tag || install.Package is null)
             {
                 _ = RefreshStateAsync(key);
-                return (S.NotNewestDev(build.Build), false);
+                return (S.NotNewestDev(build.Build, build.Tag), false);
             }
             launcher.AppUpdates.Remember(gizlet);
             var app = await launcher.InstallFromStoreAsync(install.Package, new AppOrigin(install.Repo, install.RepositoryId, install.Tag),

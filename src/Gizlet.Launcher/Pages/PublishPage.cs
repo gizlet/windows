@@ -135,11 +135,12 @@ sealed class PublishPage : LauncherPage
             body.Children.Add(EmptyPanel());
             return;
         }
+        if (!state.IsHosted && publishing.Tab == "github") publishing.Tab = "builds";
         body.Children.Add(Header(state));
-        body.Children.Add(Tabs());
+        body.Children.Add(Tabs(state));
         switch (publishing.Tab)
         {
-            case "github":
+            case "github" when state.IsHosted:
                 body.Children.Add(GithubTab(state));
                 if (searching && repoSearch.Parent is not null)
                 {
@@ -153,8 +154,7 @@ sealed class PublishPage : LauncherPage
             default:
                 body.Children.Add(VersionBar(state));
                 body.Children.Add(UploadCard(state));
-                body.Children.Add(BuildList(state, dev: true));
-                body.Children.Add(BuildList(state, dev: false));
+                body.Children.Add(BuildList(state));
                 break;
         }
         ShowProgress();
@@ -268,7 +268,7 @@ sealed class PublishPage : LauncherPage
             var item = new ToggleMenuFlyoutItem { Text = gizlet.Name, IsChecked = gizlet.Repo == state.Repo };
             item.Click += (_, _) =>
             {
-                if (RepoKey.TryParse(gizlet.Repo, out var key) && key.IsHosted) _ = publishing.SelectAsync(key);
+                if (RepoKey.TryParse(gizlet.Repo, out var key)) _ = publishing.SelectAsync(key);
             };
             menu.Items.Add(item);
         }
@@ -303,7 +303,7 @@ sealed class PublishPage : LauncherPage
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var art = Ui.AppIcon(publishing.Summary?.IconUrl is { } icon && Launcher.Site.AllowsScheme(icon) ? Launcher.Site.AssetUri(icon) : null, null, state.Name, 68);
+        var art = Ui.AppIcon(publishing.Summary?.EffectiveIconUrl is { } icon && Launcher.Site.AllowsScheme(icon) ? Launcher.Site.AssetUri(icon) : null, null, state.Name, 68);
         art.VerticalAlignment = VerticalAlignment.Center;
         grid.Children.Add(art);
         var names = Ui.Stack(0, switcher, key, visibility);
@@ -330,10 +330,13 @@ sealed class PublishPage : LauncherPage
         _ => Tone.Neutral,
     };
 
-    SelectorBar Tabs()
+    SelectorBar Tabs(HostedState state)
     {
         var bar = new SelectorBar();
-        foreach (var (tab, label, glyph) in new[] { ("builds", S.TabBuilds, "\uE7B8"), ("github", S.TabGithub, "\uE943"), ("settings", S.Settings, "\uE713") })
+        var items = new List<(string Tab, string Label, string Glyph)> { ("builds", S.TabBuilds, "\uE7B8") };
+        if (state.IsHosted) items.Add(("github", S.TabGithub, "\uE943"));
+        items.Add(("settings", S.Settings, "\uE713"));
+        foreach (var (tab, label, glyph) in items)
         {
             var item = new SelectorBarItem { Text = label, Tag = tab, IsSelected = publishing.Tab == tab, Icon = new FontIcon { Glyph = glyph } };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(item, $"PublishTab:{tab}");
@@ -350,17 +353,17 @@ sealed class PublishPage : LauncherPage
 
     // --- The Build tab ---------------------------------------------------------------------------
 
-    /// <summary>The next stable version, with New version…, and the next build: two tiles side by side.</summary>
+    /// <summary>Current stable pointer and the next build: two tiles side by side.</summary>
     Grid VersionBar(HostedState state)
     {
-        var change = Ui.Button(S.NewVersionButton, () => _ = NewVersionAsync(state), "\uE70F");
-        change.IsEnabled = publishing.Job is not { Kind: PublishJobKind.Stable };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(change, "PublishNewVersion");
         var grid = new Grid { ColumnSpacing = 12 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.Children.Add(Stat("\uE8EC", S.NextStableLabel, state.Version, null, change));
-        var next = Stat("\uE7B8", S.NextBuildLabel, $"#{state.NextBuild}", $"v{state.Version}-dev.{state.NextBuild}", null);
+        var stableDetail = state.PreviousStableTag is { Length: > 0 } prev ? S.PreviousStableDetail(prev) : null;
+        grid.Children.Add(Stat("\uE930", S.CurrentStableLabel, state.EffectiveStableTag ?? "—", stableDetail, null));
+        var baseVersion = publishing.Scan?.Toml.Version is { Length: > 0 } scannedVersion ? scannedVersion
+            : state.Version.Length > 0 ? state.Version : "0.1.0";
+        var next = Stat("\uE7B8", S.NextBuildLabel, $"#{state.NextBuild}", $"v{baseVersion}-dev.{state.NextBuild}", null);
         Grid.SetColumn(next, 1);
         grid.Children.Add(next);
         return grid;
@@ -481,14 +484,14 @@ sealed class PublishPage : LauncherPage
             return Ui.Card(stack, 20);
         }
         if (publishing.Scan is not { } scan) return Ui.Card(stack, 20);
-        if (scan.Toml.Id != state.Id)
+        if (state.Id.Length > 0 && scan.Toml.Id != state.Id)
         {
             stack.Children.Add(Notice(S.IdMismatch(scan.Toml.Id, state.Name, state.Id)));
             return Ui.Card(stack, 20);
         }
-        if (publishing.Uploaded is { } uploaded && uploaded.Same(scan.Fingerprint, state.Version))
+        if (publishing.Uploaded is { } uploaded && uploaded.Same(scan.Fingerprint))
         {
-            var failed = state.Builds.Any(b => !b.IsStable && b.Build == uploaded.Build && b.Status == HostedBuild.Failed);
+            var failed = state.Builds.Any(b => b.Build == uploaded.Build && b.Status == HostedBuild.Failed);
             stack.Children.Add(failed ? Notice(S.SameAsFailedBuild(uploaded.Build)) : Notice(S.SameAsBuild(uploaded.Build), Tone.Neutral, "\uE73E"));
             return Ui.Card(stack, 20);
         }
@@ -517,10 +520,11 @@ sealed class PublishPage : LauncherPage
         var footer = new Grid { ColumnSpacing = 12 };
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var what = Ui.Secondary(S.UploadWhat(scan.Packages.Count, scan.Files.Count, S.PublishSize(scan.Bytes)), "BodyTextBlockStyle");
+        var what = Ui.Secondary(S.UploadWhat(scan.Packages.Count, scan.Files.Count, scan.ReusedFiles.Count, S.PublishSize(scan.Bytes)), "BodyTextBlockStyle");
         what.VerticalAlignment = VerticalAlignment.Center;
         footer.Children.Add(what);
-        var upload = Ui.Button(S.UploadAs(state.NextBuild, state.Version), () => _ = publishing.UploadAsync(), "\uE898", accent: true);
+        var uploadVersion = scan.Toml.Version is { Length: > 0 } tomlVer ? tomlVer : (state.Version.Length > 0 ? state.Version : "0.1.0");
+        var upload = Ui.Button(S.UploadAs(state.NextBuild, uploadVersion), () => _ = publishing.UploadAsync(), "\uE898", accent: true);
         upload.IsEnabled = scan.Complete && publishing.Job is null;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(upload, "PublishUpload");
         Grid.SetColumn(upload, 1);
@@ -562,21 +566,24 @@ sealed class PublishPage : LauncherPage
         }
         if (uploadLine is not null)
         {
-            uploadLine.Text = progress?.Stage == UploadStage.Submitting && job.Build is { } build
-                ? S.SubmittingBuild(build)
-                : S.UploadingBuild(job.Build, S.PublishSize(progress?.Sent ?? 0), S.PublishSize(progress?.Total ?? 0));
+            uploadLine.Text = progress?.Stage switch
+            {
+                UploadStage.Patching when job.Build is { } pb => S.PatchingBuild(pb),
+                UploadStage.Submitting when job.Build is { } sb => S.SubmittingBuild(sb),
+                _ => S.UploadingBuild(job.Build, S.PublishSize(progress?.Sent ?? 0), S.PublishSize(progress?.Total ?? 0)),
+            };
         }
     }
 
-    StackPanel BuildList(HostedState state, bool dev)
+    StackPanel BuildList(HostedState state)
     {
-        var builds = state.Builds.Where(b => b.IsStable != dev && !(b.Status == HostedBuild.Failed && publishing.IsDismissed(b)))
+        var builds = state.Builds.Where(b => !(b.Status == HostedBuild.Failed && publishing.IsDismissed(b)))
             .OrderBy(b => b.IsSettled ? b.Status == HostedBuild.Failed ? 1 : 2 : 0)
             .ThenByDescending(b => b.CreatedAt ?? DateTimeOffset.MinValue)
-            .ThenByDescending(b => b.Build)
+            .ThenByDescending(b => b.Build ?? 0)
             .ToList();
-        var latest = state.Builds.FirstOrDefault(b => !b.IsStable && b.Role == "latest")
-            ?? state.Builds.FirstOrDefault(b => !b.IsStable && b.Status == HostedBuild.Ready);
+        var latest = state.Builds.FirstOrDefault(b => b.Role == "latest")
+            ?? state.Builds.FirstOrDefault(b => b.Status == HostedBuild.Ready);
         var rows = new StackPanel();
         void Add(UIElement row)
         {
@@ -584,35 +591,37 @@ sealed class PublishPage : LauncherPage
             rows.Children.Add(row);
         }
         var shown = builds.Count;
-        // A build being checked or a stable release just asked for, before the state lists it.
-        if (publishing.Job is { Checking: true } job && job.Key == publishing.Selected && (job.Kind == PublishJobKind.Stable) != dev
+        // A build being checked just after submit, before the manage state lists it.
+        if (publishing.Job is { Kind: PublishJobKind.Upload, Checking: true } job && job.Key == publishing.Selected
             && job.Tag is { } jobTag && !builds.Any(b => b.Tag == jobTag))
         {
             shown++;
-            Add(Row(RepoKey.Parse(state.Repo), new HostedBuild
+            Add(Row(RepoKey.Parse(state.Repo), state, new HostedBuild
             {
-                Build = job.Build ?? 0,
+                Build = job.Build,
                 Tag = jobTag,
                 Version = jobTag.TrimStart('v'),
-                Channel = dev ? "dev" : "stable",
+                Channel = "dev",
                 Status = HostedBuild.Checking,
                 Role = "pending",
-                Source = dev ? new BuildSource { Kind = "windows" } : null,
+                Source = new BuildSource { Kind = "windows" },
             }, latest));
         }
         var key = RepoKey.Parse(state.Repo);
-        foreach (var build in builds) Add(Row(key, build, latest));
-        if (rows.Children.Count == 0) rows.Children.Add(EmptyRow(dev ? "\uE90F" : "\uE930", dev ? S.NoDevBuilds : S.NoStable));
-        return Ui.Stack(10, SectionHeader(dev ? S.DevBuilds : S.StableReleases, shown, dev ? S.DevBuildsHelp : S.StableHelp), Ui.Card(rows, 0));
+        foreach (var build in builds) Add(Row(key, state, build, latest));
+        if (rows.Children.Count == 0) rows.Children.Add(EmptyRow("\uE90F", S.NoBuildsYet));
+        return Ui.Stack(10, SectionHeader(S.AllBuilds, shown, S.AllBuildsHelp), Ui.Card(rows, 0));
     }
 
     /// <param name="key">The gizlet the build was shown for: what its buttons act on.</param>
-    Grid Row(RepoKey key, HostedBuild build, HostedBuild? latest)
+    Grid Row(RepoKey key, HostedState state, HostedBuild build, HostedBuild? latest)
     {
         var failed = build.Status == HostedBuild.Failed;
         var tone = !build.IsSettled ? Tone.Accent
             : failed ? Tone.Critical
-            : build.Role switch { "latest" => Tone.Caution, "stable" => Tone.Success, _ => Tone.Neutral };
+            : build.IsStablePointer ? Tone.Success
+            : build.Role == "latest" ? Tone.Caution
+            : Tone.Neutral;
         var grid = new Grid { ColumnSpacing = 14, Padding = new Thickness(16, 12, 16, 12) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -623,16 +632,18 @@ sealed class PublishPage : LauncherPage
         tag.FontFamily = Mono();
         tag.IsTextSelectionEnabled = true;
         var status = !build.IsSettled ? S.Role(build.Status == HostedBuild.Uploading ? "uploading" : "checking")
-            : failed ? S.Role("failed") : S.Role(build.Role);
+            : failed ? S.Role("failed")
+            : build.IsStablePointer ? S.Role("stable")
+            : build.IsPreviousStable ? S.Role("previous_stable")
+            : S.Role(build.Role);
         var info = Ui.Stack(5, Ui.Row(8, tag, Pill(status, tone)));
-        var meta = build.IsStable ? S.PublishedFrom(build.Build)
-            : string.Join(" · ", new[]
-            {
-                $"#{build.Build}",
-                S.BuildSource(build.Source?.Kind ?? ""),
-                build.Source?.Commit is { Length: > 0 } commit ? commit[..Math.Min(7, commit.Length)] : "",
-                build.CreatedAt is { } at ? S.DayTime(at) : "",
-            }.Where(part => part.Length > 0));
+        var meta = string.Join(" · ", new[]
+        {
+            build.Build is { } n ? $"#{n}" : "",
+            S.BuildSource(build.Source?.Kind ?? ""),
+            build.Source?.Commit is { Length: > 0 } commit ? commit[..Math.Min(7, commit.Length)] : "",
+            build.CreatedAt is { } at ? S.DayTime(at) : "",
+        }.Where(part => part.Length > 0));
         if (meta.Length > 0) info.Children.Add(Ui.Secondary(meta));
         if (build.Status == HostedBuild.Ready)
         {
@@ -643,7 +654,7 @@ sealed class PublishPage : LauncherPage
         if (!build.IsSettled) info.Children.Add(new ProgressBar { IsIndeterminate = true, MaxWidth = 320, HorizontalAlignment = HorizontalAlignment.Left });
         if (failed)
         {
-            var why = Notice(build.IsStable ? S.StableFailed(build.Version) : S.BuildFailed(build.Build, build.ErrorText), Tone.Critical, "\uE783");
+            var why = Notice(S.BuildFailed(build.Build, build.Tag, build.ErrorText), Tone.Critical, "\uE783");
             why.Margin = new Thickness(0, 3, 0, 0);
             info.Children.Add(why);
         }
@@ -655,16 +666,19 @@ sealed class PublishPage : LauncherPage
         {
             actions.Children.Add(Ui.Button(S.GotIt, () => publishing.Dismiss(build)));
         }
-        else if (!build.IsStable && build.Status == HostedBuild.Ready)
+        else if (build.Status == HostedBuild.Ready)
         {
-            if (build.Promotable)
+            if (build.CanSetStable)
             {
-                var promote = Ui.Button(S.PublishStable(build.BaseVersion), () => _ = PromoteAsync(key, build, latest), "\uE930", accent: true);
-                promote.IsEnabled = publishing.Job is not { Kind: PublishJobKind.Stable };
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(promote, $"PublishStable:{build.Build}");
+                var label = build.IsPreviousStable ? S.RollBackToStable : S.SetAsStable;
+                var glyph = build.IsPreviousStable ? "\uE7A7" : "\uE930";
+                var promote = Ui.Button(label, () => _ = SetStableAsync(key, state, build), glyph, accent: !build.IsPreviousStable);
+                promote.IsEnabled = publishing.Job is null;
+                var autoId = build.Build is { } bn ? $"PublishStable:{bn}" : $"PublishStable:{build.Tag}";
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(promote, autoId);
                 actions.Children.Add(promote);
             }
-            if (latest is not null && build.Build == latest.Build && build.Platforms.Contains(HostedPlatforms.Windows))
+            if (latest is not null && build.Tag == latest.Tag && build.Platforms.Contains(HostedPlatforms.Windows))
             {
                 Button? install = null;
                 install = Ui.Button(S.InstallHere, async () =>
@@ -677,9 +691,8 @@ sealed class PublishPage : LauncherPage
                 actions.Children.Add(install);
             }
         }
-        // Every ready build the Store keeps can go on a handheld, recorded on its own channel: the newest and
-        // the spare dev build, the stable release and the one before it.
-        var channel = build.IsStable ? ReleaseChannel.Stable : ReleaseChannel.Dev;
+        // Keep current and previous stable releases on the stable channel when installed to a handheld.
+        var channel = (build.IsStablePointer || build.IsPreviousStable) ? ReleaseChannel.Stable : ReleaseChannel.Dev;
         if (!failed && build.Status == HostedBuild.Ready && build.Platforms.Contains(HostedPlatforms.GizletOs) && Launcher.Lan.SignedIn)
         {
             actions.Children.Add(HandheldMenu(key, build, channel));
@@ -749,89 +762,19 @@ sealed class PublishPage : LauncherPage
         }
     }
 
-    /// <summary>The icon of a build's row: a hammer for dev builds, a seal for the current stable, a clock for the one before.</summary>
-    static string BuildGlyph(HostedBuild build) => build.Status == HostedBuild.Failed ? "\uE783" : build.Role switch
-    {
-        "stable" => "\uE930",
-        "previous_stable" => "\uE81C",
-        _ => build.IsStable ? "\uE930" : "\uE90F",
-    };
+    /// <summary>The icon of a build's row: a seal for the current stable, a clock for the previous stable, a hammer for other builds.</summary>
+    static string BuildGlyph(HostedBuild build) => build.Status == HostedBuild.Failed ? "\uE783"
+        : build.IsStablePointer ? "\uE930"
+        : build.IsPreviousStable ? "\uE81C"
+        : "\uE90F";
 
-    async Task PromoteAsync(RepoKey key, HostedBuild build, HostedBuild? latest)
+    async Task SetStableAsync(RepoKey key, HostedState state, HostedBuild build)
     {
-        var next = HostedVersion.TryParse(build.BaseVersion, out var version) ? version.NextPatch.ToString() : "";
-        var text = S.PromoteBody(build.Build, build.Tag, build.BaseVersion, next);
-        if (latest is not null && latest.Build != build.Build) text += "\n\n" + S.PromoteSpare(latest.Build);
-        if (!await Ui.ConfirmAsync(XamlRoot, S.PublishStable(build.BaseVersion), text, S.PublishStable(build.BaseVersion))) return;
-        await publishing.PromoteAsync(key, build);
-    }
-
-    async Task NewVersionAsync(HostedState state)
-    {
-        if (!HostedVersion.TryParse(state.Version, out var current)) return;
-        var minor = new RadioButton { Content = S.VersionMinor(current.NextMinor.ToString()), GroupName = "next-version", IsChecked = true };
-        var major = new RadioButton { Content = S.VersionMajor(current.NextMajor.ToString()), GroupName = "next-version" };
-        var custom = new RadioButton { Content = S.VersionCustom, GroupName = "next-version" };
-        var typed = new TextBox { PlaceholderText = new HostedVersion(current.Major, current.Minor + 2, 0).ToString(), Width = 140 };
-        Ui.AutomationName(typed, S.VersionCustom);
-        var note = Ui.Secondary("", "BodyTextBlockStyle");
-        var dialog = new ContentDialog
-        {
-            XamlRoot = XamlRoot,
-            Title = S.NewVersionTitle,
-            Content = Ui.Stack(12, Ui.Text(S.NewVersionBody(current.ToString())), minor, major, Ui.Row(8, custom, typed), note),
-            PrimaryButtonText = S.ChangeVersion,
-            CloseButtonText = S.Cancel,
-            DefaultButton = ContentDialogButton.Primary,
-        };
-        HostedVersion? Target() => minor.IsChecked == true ? current.NextMinor
-            : major.IsChecked == true ? current.NextMajor
-            : HostedVersion.TryParse(typed.Text, out var chosen) ? chosen : null;
-        void Check()
-        {
-            if (Target() is not { } target)
-            {
-                note.Text = S.VersionFormat;
-                dialog.IsPrimaryButtonEnabled = false;
-                dialog.PrimaryButtonText = S.ChangeVersion;
-                return;
-            }
-            var higher = target > current;
-            note.Text = higher ? S.VersionNextBuild(target.ToString(), state.NextBuild) : S.VersionMustBeHigher(current.ToString());
-            dialog.IsPrimaryButtonEnabled = higher;
-            dialog.PrimaryButtonText = higher ? S.ChangeVersionTo(target.ToString()) : S.ChangeVersion;
-        }
-        minor.Checked += (_, _) => Check();
-        major.Checked += (_, _) => Check();
-        custom.Checked += (_, _) => Check();
-        typed.TextChanged += (_, _) =>
-        {
-            custom.IsChecked = true;
-            Check();
-        };
-        dialog.PrimaryButtonClick += async (_, args) =>
-        {
-            var deferral = args.GetDeferral();
-            try
-            {
-                if (Target() is not { } target || target <= current)
-                {
-                    args.Cancel = true;
-                    return;
-                }
-                if (await publishing.SetVersionAsync(target.ToString()) is { } error)
-                {
-                    note.Text = error;
-                    args.Cancel = true;
-                }
-            }
-            finally
-            {
-                deferral.Complete();
-            }
-        };
-        Check();
-        await dialog.ShowAsync();
+        var title = build.IsPreviousStable ? S.RollBackTitle(build.Tag) : S.SetStableTitle(build.Tag);
+        var body = build.IsPreviousStable ? S.RollBackBody(build.Tag, state.EffectiveStableTag) : S.SetStableBody(build.Tag, state.EffectiveStableTag);
+        var confirm = build.IsPreviousStable ? S.RollBackToStable : S.SetAsStable;
+        if (!await Ui.ConfirmAsync(XamlRoot, title, body, confirm)) return;
+        await publishing.SetStableAsync(key, build);
     }
 
     async Task ChooseFolderAsync()
@@ -983,7 +926,7 @@ sealed class PublishPage : LauncherPage
             Ui.AutomationName(yaml, S.WorkflowHelp);
             var ci = state.Builds.FirstOrDefault(b => b.Source?.Kind == "github-actions");
             stack.Children.Add(Ui.Card(Ui.Stack(14, bound, Divider(), Ui.Text(S.WorkflowHelp), yaml,
-                Ui.Row(12, Ui.Button(S.Copy, () => Copy(Workflow()), "\uE8C8"), Ui.Secondary(ci is null ? S.NoCiBuild : S.LastCiBuild(ci.Build), "BodyTextBlockStyle"))), 20));
+                Ui.Row(12, Ui.Button(S.Copy, () => Copy(Workflow()), "\uE8C8"), Ui.Secondary(ci is null ? S.NoCiBuild : S.LastCiBuild(ci.Build, ci.Tag), "BodyTextBlockStyle"))), 20));
             return stack;
         }
 
@@ -1148,6 +1091,8 @@ sealed class PublishPage : LauncherPage
         Add("\uE8EC", "id", state.Id, S.IdFixed, null);
         var link = state.ShortLink is { Length: > 0 } ? publishing.ShortLinkText : null;
         Add("\uE71B", S.ShortLink, link ?? "—", link is null ? S.ShortLinkLater : null, link is null ? null : Ui.Button(S.CopyShortLink, () => Copy(link), "\uE71B"));
+
+        if (!state.IsHosted) return Ui.Stack(16, Ui.Card(rows, 0));
 
         var delete = Ui.Button(S.DeleteEllipsis, () => _ = DeleteAsync(state), "\uE74D");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(delete, "PublishDelete");

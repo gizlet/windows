@@ -910,7 +910,7 @@ static class S
         "用 GitHub Actions 發佈的 gizlet 繼續由 GitHub 發佈，不在這裡管理。");
     public static string NewGizlet => T("New gizlet", "新建 gizlet", "新しい gizlet", "新增 gizlet");
     public static string NewGizletMenu => T("+ New gizlet", "＋ 新建 gizlet", "＋ 新しい gizlet", "＋ 新增 gizlet");
-    public static string ChooseGizlet => T("Choose a hosted gizlet", "选择托管 gizlet", "ホスト型 gizlet を選択", "選擇託管 gizlet");
+    public static string ChooseGizlet => T("Choose a gizlet", "选择 gizlet", "gizlet を選択", "選擇 gizlet");
     public static string VisibilityNoBuild => T("No installable build yet", "还没有可安装的 build", "インストールできるビルドはまだありません", "還沒有可安裝的 build");
     public static string VisibilityAwaiting => T("Published, awaiting editorial listing", "已发布，等待编辑上架", "公開済み・編集部の掲載待ち", "已發佈，等待編輯上架");
     public static string VisibilityPublished => T("Published", "已发布", "公開済み", "已發佈");
@@ -924,9 +924,10 @@ static class S
     public static string TabGithub => T("GitHub repository", "GitHub 仓库", "GitHub リポジトリ", "GitHub 倉庫");
 
     // Publish: the Build tab.
+    public static string CurrentStableLabel => T("Current stable", "当前正式版", "現在の安定版", "目前正式版");
     public static string NextStableLabel => T("Next stable", "下一正式版", "次の安定版", "下一正式版");
     public static string NextBuildLabel => T("Next build", "下一个 build", "次のビルド", "下一個 build");
-    public static string NewVersionButton => T("New version…", "新版本…", "新しいバージョン…", "新版本…");
+    public static string PreviousStableDetail(string tag) => T($"previous: {tag}", $"上一个：{tag}", $"前回：{tag}", $"上一個：{tag}");
     public static string ProjectFolderLabel => T("Project folder", "项目文件夹", "プロジェクトフォルダー", "專案資料夾");
     public static string NoFolderTitle(string name) => T($"This PC has no project folder for {name} yet.", $"这台电脑上还没有记下 {name} 的项目文件夹。",
         $"この PC には {name} のプロジェクトフォルダーがまだ登録されていません。", $"這台電腦上還沒有記下 {name} 的專案資料夾。");
@@ -947,13 +948,18 @@ static class S
         _ => platform,
     };
     public static string PackageNotFound => T("Not found", "没找到", "見つかりません", "沒找到");
-    public static string UploadWhat(int packages, int files, string size) => T(
-        $"{packages} {(packages == 1 ? "package" : "packages")} and {files} store {(files == 1 ? "file" : "files")}, {size}; only what gizlet.io does not have yet is sent",
-        $"{packages} 个包和 {files} 个商店文件，共 {size}；只传服务器上还没有的",
-        $"パッケージ {packages} 個とストア用ファイル {files} 個、合計 {size}。サーバーにまだないものだけを送信します",
-        $"{packages} 個包和 {files} 個商店檔案，共 {size}；只傳伺服器上還沒有的");
+    public static string UploadWhat(int packages, int files, int reused, string size) => reused > 0
+        ? T($"{packages} {(packages == 1 ? "package" : "packages")}, {files} local and {reused} reused store {(files + reused == 1 ? "file" : "files")}, {size}; only what gizlet.io does not have yet is sent",
+            $"{packages} 个包、{files} 个本地商店文件（复用 {reused} 个），共 {size}；只传服务器上还没有的",
+            $"パッケージ {packages} 個、ローカルのストア用ファイル {files} 個（再利用 {reused} 個）、合計 {size}。サーバーにまだないものだけを送信します",
+            $"{packages} 個包、{files} 個本機商店檔案（重用 {reused} 個），共 {size}；只傳伺服器上還沒有的")
+        : T($"{packages} {(packages == 1 ? "package" : "packages")} and {files} store {(files == 1 ? "file" : "files")}, {size}; only what gizlet.io does not have yet is sent",
+            $"{packages} 个包和 {files} 个商店文件，共 {size}；只传服务器上还没有的",
+            $"パッケージ {packages} 個とストア用ファイル {files} 個、合計 {size}。サーバーにまだないものだけを送信します",
+            $"{packages} 個包和 {files} 個商店檔案，共 {size}；只傳伺服器上還沒有的");
     public static string UploadAs(int build, string version) => T($"Upload as build #{build} (v{version}-dev.{build})", $"上传为 build #{build}（v{version}-dev.{build}）",
         $"ビルド #{build} としてアップロード（v{version}-dev.{build}）", $"上傳為 build #{build}（v{version}-dev.{build}）");
+    public static string PatchingBuild(int build) => T($"Preparing build #{build}…", $"正在准备 build #{build}…", $"ビルド #{build} を準備中…", $"正在準備 build #{build}…");
     public static string UploadingBuild(int? build, string sent, string total) => build is { } n
         ? T($"Uploading build #{n}: {sent} / {total}", $"上传 build #{n}：{sent} / {total}", $"ビルド #{n} をアップロード中：{sent} / {total}", $"上傳 build #{n}：{sent} / {total}")
         : T("Opening a build…", "正在开始一个 build…", "ビルドを準備中…", "正在開始一個 build…");
@@ -984,14 +990,12 @@ static class S
     public static string NoToml(string folder) => T($"{folder} has no gizlet.toml.", $"{folder} 里没有 gizlet.toml。", $"{folder} に gizlet.toml がありません。", $"{folder} 裡沒有 gizlet.toml。");
     public static string BadToml(string? message) => T($"gizlet.toml is not valid: {message}", $"gizlet.toml 无效：{message}", $"gizlet.toml が無効です：{message}", $"gizlet.toml 無效：{message}");
 
-    public static string DevBuilds => T("Dev builds", "开发版", "開発版", "開發版");
-    public static string DevBuildsHelp => T("The newest 2 are kept: the newest for the dev channel, the one before as a spare", "保留最新 2 个：最新的给 dev 通道，上一个备用",
-        "最新の 2 つを保持します。最新のものは dev チャンネル用、その前のものは予備です", "保留最新 2 個：最新的給 dev 通道，上一個備用");
-    public static string StableReleases => T("Stable releases", "正式版", "安定版", "正式版");
-    public static string StableHelp => T("The newest 2 are kept", "保留最新 2 个", "最新の 2 つを保持します", "保留最新 2 個");
-    public static string NoDevBuilds => T("Your first build shows up here once it is uploaded.", "上传第一个 build 后显示在这里。", "最初のビルドをアップロードするとここに表示されます。", "上傳第一個 build 後顯示在這裡。");
-    public static string NoStable => T("No stable release yet. Choose Publish stable on a dev build's row.", "还没有正式版。在开发版那一行点「发布正式版」。",
-        "安定版はまだありません。開発版の行で「安定版を公開」を選んでください。", "還沒有正式版。在開發版那一行點「發佈正式版」。");
+    public static string AllBuilds => T("Builds & releases", "构建与版本", "ビルドとリリース", "建置與版本");
+    public static string AllBuildsHelp => T("Any ready release can be set as stable instantly, or rolled back to the previous stable.",
+        "任何已就绪的版本都可以即时设为正式版，也可以随时回滚到上一个正式版。",
+        "準備完了のリリースは即座に安定版へ切り替えたり、前の安定版へロールバックしたりできます。",
+        "任何已就緒的版本都可以即時設為正式版，也可以隨時回滾到上一個正式版。");
+    public static string NoBuildsYet => T("Your first build shows up here once it is uploaded.", "上传第一个 build 后显示在这里。", "最初のビルドをアップロードするとここに表示されます。", "上傳第一個 build 後顯示在這裡。");
     public static string Role(string role) => role switch
     {
         "latest" => T("Newest dev build", "最新开发版", "最新の開発版", "最新開發版"),
@@ -1002,25 +1006,50 @@ static class S
         "uploading" => T("Uploading", "上传中", "アップロード中", "上傳中"),
         _ => T("Checking", "检查中", "チェック中", "檢查中"),
     };
-    public static string PublishStable(string version) => T($"Publish stable {version}", $"发布正式版 {version}", $"安定版 {version} を公開", $"發佈正式版 {version}");
+    public static string SetAsStable => T("Set as stable", "设为正式版", "安定版に設定", "設為正式版");
+    public static string RollBackToStable => T("Roll back to stable", "回滚为正式版", "安定版にロールバック", "回滾為正式版");
+    public static string SetStableTitle(string tag) => T($"Set {tag} as stable?", $"将 {tag} 设为正式版？", $"{tag} を安定版に設定しますか？", $"將 {tag} 設為正式版？");
+    public static string SetStableBody(string tag, string? current) => current is { Length: > 0 }
+        ? T($"The stable channel switches immediately from {current} to {tag}. No packages are rebuilt; {current} stays as the previous stable so you can roll back anytime.",
+            $"stable 通道会立即从 {current} 切换到 {tag}，无需重新打包。{current} 会保留为上一个正式版，随时可回滚。",
+            $"安定版チャンネルが {current} から {tag} へ即座に切り替わります。再パッケージは不要で、{current} は前の安定版として残り、いつでもロールバックできます。",
+            $"stable 通道會立即從 {current} 切換到 {tag}，無需重新打包。{current} 會保留為上一個正式版，隨時可回滾。")
+        : T($"The stable channel points immediately to {tag}. Handhelds, Macs, and PCs on the stable channel receive this release.",
+            $"stable 通道会立即指向 {tag}，stable 通道上的掌机、Mac 和 Windows 会收到此版本。",
+            $"安定版チャンネルが即座に {tag} を指すようになり、安定版チャンネルの携帯ゲーム機・Mac・Windows に届きます。",
+            $"stable 通道會立即指向 {tag}，stable 通道上的掌機、Mac 和 Windows 會收到此版本。");
+    public static string RollBackTitle(string tag) => T($"Roll back stable to {tag}?", $"将正式版回滚至 {tag}？", $"安定版を {tag} にロールバックしますか？", $"將正式版回滾至 {tag}？");
+    public static string RollBackBody(string tag, string? current) => current is { Length: > 0 }
+        ? T($"The stable channel switches immediately back from {current} to {tag}.",
+            $"stable 通道会立即从 {current} 切回 {tag}。",
+            $"安定版チャンネルが {current} から {tag} へ即座に戻ります。",
+            $"stable 通道會立即從 {current} 切回 {tag}。")
+        : T($"The stable channel switches immediately back to {tag}.",
+            $"stable 通道会立即切回 {tag}。",
+            $"安定版チャンネルが即座に {tag} に戻ります。",
+            $"stable 通道會立即切回 {tag}。");
+    public static string StableSwitched(string tag) => T($"Stable channel now points to {tag}.", $"正式版已切换至 {tag}。", $"安定版チャンネルを {tag} に切り替えました。", $"正式版已切換至 {tag}。");
+    public static string StableRolledBack(string tag) => T($"Rolled stable back to {tag}.", $"已将正式版回滚至 {tag}。", $"安定版を {tag} にロールバックしました。", $"已將正式版回滾至 {tag}。");
     public static string InstallHere => T("Install on this PC", "在这台电脑上安装", "この PC にインストール", "在這台電腦上安裝");
     public static string InstalledDev(string tag) => T($"{tag} is installed on this PC from the dev channel.", $"已按 dev 通道在这台电脑上安装 {tag}。",
         $"{tag} を dev チャンネルでこの PC にインストールしました。", $"已按 dev 通道在這台電腦上安裝 {tag}。");
-    public static string NotNewestDev(int build) => T($"Build #{build} is no longer the newest dev build, so nothing was installed. The list is up to date again; install from the newest build's row.",
-        $"build #{build} 已经不是最新的开发版，没有安装。列表已经刷新，请在最新 build 那一行安装。",
-        $"ビルド #{build} はもう最新の開発版ではないため、インストールしませんでした。一覧を更新したので、最新のビルドの行からインストールしてください。",
-        $"build #{build} 已經不是最新的開發版，沒有安裝。列表已經重新整理，請在最新 build 那一行安裝。");
+    public static string NotNewestDev(int? build, string tag)
+    {
+        var label = build is { } n ? $"#{n}" : tag;
+        return T($"Build {label} is no longer the newest dev build, so nothing was installed. The list is up to date again; install from the newest build's row.",
+            $"build {label} 已经不是最新的开发版，没有安装。列表已经刷新，请在最新 build 那一行安装。",
+            $"ビルド {label} はもう最新の開発版ではないため、インストールしませんでした。一覧を更新したので、最新のビルドの行からインストールしてください。",
+            $"build {label} 已經不是最新的開發版，沒有安裝。列表已經重新整理，請在最新 build 那一行安裝。");
+    }
     public static string GotIt => T("Got it", "知道了", "OK", "知道了");
-    public static string BuildFailed(int build, string? error) => T(
-        $"Build #{build} did not pass its checks: {error ?? "see its page"}. Fix it, package again and upload; build number #{build} is not used again.",
-        $"build #{build} 没通过检查：{error ?? "详见页面"}。修好后重新打包再上传；build 号 #{build} 不会再用。",
-        $"ビルド #{build} はチェックに通りませんでした：{error ?? "ページを参照"}。直してパッケージを作り直し、もう一度アップロードしてください。ビルド番号 #{build} は再利用されません。",
-        $"build #{build} 沒通過檢查：{error ?? "詳見頁面"}。修好後重新打包再上傳；build 號 #{build} 不會再用。");
-    public static string StableFailed(string version) => T($"Stable {version} did not pass its checks; the next stable is still {version}. You can publish another dev build.",
-        $"正式版 {version} 没通过检查，下一正式版还是 {version}。可以换一个开发版再发。",
-        $"安定版 {version} はチェックに通りませんでした。次の安定版は {version} のままです。別の開発版を公開できます。",
-        $"正式版 {version} 沒通過檢查，下一正式版還是 {version}。可以換一個開發版再發。");
-    public static string PublishedFrom(int build) => T($"Published from build #{build}", $"由 build #{build} 发布", $"ビルド #{build} から公開", $"由 build #{build} 發佈");
+    public static string BuildFailed(int? build, string tag, string? error)
+    {
+        var label = build is { } n ? $"#{n}" : tag;
+        return T($"Build {label} did not pass its checks: {error ?? "see its page"}. Fix it, package again and upload; build number {label} is not used again.",
+            $"build {label} 没通过检查：{error ?? "详见页面"}。修好后重新打包再上传；build 号 {label} 不会再用。",
+            $"ビルド {label} はチェックに通りませんでした：{error ?? "ページを参照"}。直してパッケージを作り直し、もう一度アップロードしてください。ビルド番号 {label} は再利用されません。",
+            $"build {label} 沒通過檢查：{error ?? "詳見頁面"}。修好後重新打包再上傳；build 號 {label} 不會再用。");
+    }
     public static string BuildSource(string kind) => kind switch
     {
         "web" => T("Web", "网页", "Web", "網頁"),
@@ -1029,40 +1058,23 @@ static class S
         "script" => T("Script", "脚本", "スクリプト", "腳本"),
         "api-key" => T("API key", "API key", "API キー", "API key"),
         "github-actions" => "GitHub Actions",
+        "github" => "GitHub Release",
         _ => kind,
     };
 
-    public static string PromoteBody(int build, string tag, string version, string next) => T(
-        $"Build #{build} ({tag}) is published as stable {version}, as it is:\n• Handhelds, Macs and PCs on the stable channel get this version.\n• Only the version in the packages changes; every other byte is build #{build}'s.\n• Once it is live, the next stable becomes {next}.",
-        $"把 build #{build}（{tag}）原样发布为正式版 {version}：\n• stable 通道的掌机、Mac、Windows 会收到这个版本。\n• 包里只改版本号，其他字节和 build #{build} 一样。\n• 上线后下一正式版变成 {next}。",
-        $"ビルド #{build}（{tag}）をそのまま安定版 {version} として公開します：\n• stable チャンネルの携帯ゲーム機、Mac、Windows にこのバージョンが届きます。\n• パッケージで変わるのはバージョン番号だけで、ほかのバイトはビルド #{build} と同じです。\n• 公開されると、次の安定版は {next} になります。",
-        $"把 build #{build}（{tag}）原樣發佈為正式版 {version}：\n• stable 通道的掌機、Mac、Windows 會收到這個版本。\n• 包裡只改版本號，其他位元組和 build #{build} 一樣。\n• 上線後下一正式版變成 {next}。");
-    public static string PromoteSpare(int latest) => T($"This is the spare build. The newest, build #{latest}, is not affected and stays a dev build.",
-        $"这是备用的 build。最新的 build #{latest} 不受影响，继续留在开发版里。",
-        $"これは予備のビルドです。最新のビルド #{latest} には影響せず、開発版のまま残ります。",
-        $"這是備用的 build。最新的 build #{latest} 不受影響，繼續留在開發版裡。");
-
-    public static string NewVersionTitle => T("New version", "新版本", "新しいバージョン", "新版本");
-    public static string NewVersionBody(string version) => T($"The next stable is {version}; it goes up by a patch after each stable release. To move to a new minor or major version, change it here.",
-        $"现在的下一正式版是 {version}，每次发布正式版后会自动 +1 patch。要跳到新的 minor 或 major，在这里改。",
-        $"現在の次の安定版は {version} です。安定版を公開するたびに patch が 1 つ上がります。新しい minor や major に進むときはここで変更します。",
-        $"現在的下一正式版是 {version}，每次發佈正式版後會自動 +1 patch。要跳到新的 minor 或 major，在這裡改。");
-    public static string VersionMinor(string version) => T($"{version}  New features (minor)", $"{version}  新功能（minor）", $"{version}  新機能（minor）", $"{version}  新功能（minor）");
-    public static string VersionMajor(string version) => T($"{version}  Major version (major)", $"{version}  大版本（major）", $"{version}  メジャーバージョン（major）", $"{version}  大版本（major）");
-    public static string VersionCustom => T("Your own", "自己填", "自分で入力", "自己填");
     public static string VersionFormat => T("Enter X.Y.Z, such as 0.4.0.", "填 X.Y.Z，比如 0.4.0。", "X.Y.Z の形で入力してください（例：0.4.0）。", "填 X.Y.Z，比如 0.4.0。");
     public static string VersionMustBeHigher(string version) => T($"It must be higher than {version}.", $"要比现在的 {version} 高。", $"現在の {version} より大きくしてください。", $"要比現在的 {version} 高。");
-    public static string VersionNextBuild(string version, int build) => T($"The next build is v{version}-dev.{build}. Builds already made do not change.",
-        $"下一个 build 是 v{version}-dev.{build}。已有的 build 不变。", $"次のビルドは v{version}-dev.{build} です。既存のビルドは変わりません。", $"下一個 build 是 v{version}-dev.{build}。已有的 build 不變。");
-    public static string ChangeVersionTo(string version) => T($"Change to {version}", $"改为 {version}", $"{version} に変更", $"改為 {version}");
-    public static string ChangeVersion => T("Change version", "改版本", "バージョンを変更", "改版本");
-    public static string VersionChanged(string version) => T($"The next stable is now {version}.", $"下一正式版改成 {version}。", $"次の安定版を {version} に変更しました。", $"下一正式版改成 {version}。");
 
-    public static string BuildReady(int build, string tag) => T($"Build #{build} is ready: {tag}.", $"build #{build} 已就绪：{tag}。", $"ビルド #{build} の準備ができました：{tag}。", $"build #{build} 已就緒：{tag}。");
-    public static string BuildFailedShort(int build) => T($"Build #{build} did not pass its checks.", $"build #{build} 没通过检查。", $"ビルド #{build} はチェックに通りませんでした。", $"build #{build} 沒通過檢查。");
-    public static string StableLive(string version, string next) => T($"Stable {version} is live. The next stable is {next}.", $"正式版 {version} 已上线。下一正式版是 {next}。",
-        $"安定版 {version} を公開しました。次の安定版は {next} です。", $"正式版 {version} 已上線。下一正式版是 {next}。");
-    public static string StableFailedShort(string version) => T($"Stable {version} did not pass its checks.", $"正式版 {version} 没通过检查。", $"安定版 {version} はチェックに通りませんでした。", $"正式版 {version} 沒通過檢查。");
+    public static string BuildReady(int? build, string tag)
+    {
+        var label = build is { } n ? $"#{n}" : tag;
+        return T($"Build {label} is ready: {tag}.", $"build {label} 已就绪：{tag}。", $"ビルド {label} の準備ができました：{tag}。", $"build {label} 已就緒：{tag}。");
+    }
+    public static string BuildFailedShort(int? build, string tag)
+    {
+        var label = build is { } n ? $"#{n}" : tag;
+        return T($"Build {label} did not pass its checks.", $"build {label} 没通过检查。", $"ビルド {label} はチェックに通りませんでした。", $"build {label} 沒通過檢查。");
+    }
     public static string StillChecking => T("The checks have not finished after 30 minutes. Choose Refresh (F5) later to see how they ended.",
         "检查了 30 分钟还没完成。稍后按 F5 刷新，看看结果。",
         "30 分経ってもチェックが終わっていません。あとで F5 で更新して結果を確認してください。",
@@ -1143,7 +1155,11 @@ static class S
         "push のたびにビルドをアップロードするには、リポジトリのワークフローにこの job を追加します。skill の assets/hosted-ci.yml が 4 プラットフォームのパッケージ作成を含む完全なテンプレートです。",
         "讓推送也上傳 build：在倉庫的工作流程裡加上這個 job。skill 的 assets/hosted-ci.yml 是完整範本，包括四個平台的打包。");
     public static string WorkflowNeedsComment => T("the job that makes the gizlet-packages artifact", "产出 gizlet-packages artifact 的 job", "gizlet-packages artifact を作る job", "產出 gizlet-packages artifact 的 job");
-    public static string LastCiBuild(int build) => T($"Latest: build #{build}, from GitHub Actions.", $"最近一次：build #{build}，来自 GitHub Actions。", $"最新：ビルド #{build}（GitHub Actions から）。", $"最近一次：build #{build}，來自 GitHub Actions。");
+    public static string LastCiBuild(int? build, string tag)
+    {
+        var label = build is { } n ? $"build #{n}" : tag;
+        return T($"Latest: {label}, from GitHub Actions.", $"最近一次：{label}，来自 GitHub Actions。", $"最新：{label}（GitHub Actions から）。", $"最近一次：{label}，來自 GitHub Actions。");
+    }
     public static string NoCiBuild => T("No build from GitHub yet.", "还没有来自 GitHub 的 build。", "GitHub からのビルドはまだありません。", "還沒有來自 GitHub 的 build。");
 
     // Publish: the settings tab.
@@ -1205,12 +1221,30 @@ static class S
             "このサインインではその操作はできません。サインアウトして、ここでもう一度サインインしてください。", "這個登入不能做這件事。登出後在這裡重新登入。"),
         "not_owner" => T("Only the gizlet's owner can do that.", "只有这个 gizlet 的 owner 能做这件事。", "この操作は gizlet の所有者だけができます。", "只有這個 gizlet 的 owner 能做這件事。"),
         "not_bound" => T("That repository is not bound to this gizlet.", "这个仓库没有绑定这个 gizlet。", "そのリポジトリはこの gizlet に紐付けられていません。", "這個倉庫沒有綁定這個 gizlet。"),
-        "bad_part" or "unknown_blob" or "incomplete" => T("The upload no longer matches the open build. Upload again.", "上传和打开的 build 对不上了，请重新上传。",
+        "bad_part" or "unknown_blob" or "incomplete" or "packages_not_registered" or "packages_already_registered" => T("The upload no longer matches the open build. Upload again.", "上传和打开的 build 对不上了，请重新上传。",
             "アップロードが開いたビルドと合わなくなりました。もう一度アップロードしてください。", "上傳和開啟的 build 對不上了，請重新上傳。"),
         "build_expired" => T("The build was not submitted within 24 hours and was dropped. Upload again.", "这个 build 超过 24 小时没有提交，已经作废。请重新上传。",
             "24 時間以内に送信されなかったため、このビルドは破棄されました。もう一度アップロードしてください。", "這個 build 超過 24 小時沒有提交，已經作廢。請重新上傳。"),
-        "not_promotable" => T($"That build can no longer be published as stable: only a kept, ready dev build of {version} can.", $"这个 build 不能发布成正式版了：只有保留着的、已就绪的 {version} 开发版可以。",
-            $"そのビルドはもう安定版として公開できません。公開できるのは、保持されていて準備のできた {version} の開発版だけです。", $"這個 build 不能發佈成正式版了：只有保留著的、已就緒的 {version} 開發版可以。"),
+        "not_promotable" or "not_ready" => T("This release cannot be set as stable yet: choose a ready build. Refresh and try again.",
+            "这个版本还不能设为正式版：请选择已就绪的版本。刷新后再试。",
+            "このリリースは安定版に設定できません。準備完了のビルドを選んでからもう一度お試しください。",
+            "這個版本還不能設為正式版：請選擇已就緒的版本。重新整理後再試。"),
+        "source_not_mirrored" => T("This release's packages are no longer in storage; upload a fresh build first.",
+            "这个版本的包已不在存储中，请先上传一个新的 build。",
+            "このリリースのパッケージはストレージに残っていません。新しいビルドをアップロードしてください。",
+            "這個版本的套件已不在儲存空間中，請先上傳一個新的 build。"),
+        "infected" => T("This build was quarantined by malware checks and cannot be set as stable.",
+            "这个版本未通过安全检查，不能设为正式版。",
+            "このビルドはセキュリティ検査で隔離されたため、安定版に設定できません。",
+            "這個版本未通過安全檢查，不能設為正式版。"),
+        "repeat_infringer" => T("This account is suspended from publishing.",
+            "该账号已被暂停发布权限。",
+            "このアカウントは公開が停止されています。",
+            "該帳號已被暫停發佈權限。"),
+        "bad_request" => T($"The request was rejected ({e.Detail ?? e.Code}). Refresh and try again.",
+            $"请求被拒绝（{e.Detail ?? e.Code}），刷新后再试。",
+            $"リクエストが拒否されました（{e.Detail ?? e.Code}）。更新してからもう一度お試しください。",
+            $"請求被拒絕（{e.Detail ?? e.Code}），重新整理後再試。"),
         "stable_in_progress" => T("A stable release is being checked; wait for it to finish.", "有一个正式版正在检查，等它完成。", "安定版をチェック中です。終わるまでお待ちください。", "有一個正式版正在檢查，等它完成。"),
         "version_not_higher" => VersionMustBeHigher(version ?? ""),
         "github_not_linked" => T("Your Gizlet account is not connected to GitHub yet. Connect it so your permission on the repository can be checked.",

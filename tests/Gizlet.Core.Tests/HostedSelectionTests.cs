@@ -33,7 +33,7 @@ public class HostedSelectionTests
             var answer = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             lock (gate)
             {
-                var path = $"/api/v1/gizlets/{key}/builds";
+                var path = $"/api/v1/gizlets/{key}/manage";
                 if (!held.TryGetValue(path, out var queue)) held[path] = queue = new();
                 queue.Enqueue(answer);
             }
@@ -60,14 +60,14 @@ public class HostedSelectionTests
         selection.Select(A);
         var aAnswer = server.Next(A);
         var aTicket = selection.Ask(A);
-        var aRequest = client.BuildsAsync(A, Ct);
+        var aRequest = client.ManageAsync(A, Ct);
 
         // B is chosen meanwhile, and its state comes first.
         selection.Select(B);
         Assert.Null(selection.State);
         var bAnswer = server.Next(B);
         var bTicket = selection.Ask(B);
-        var bRequest = client.BuildsAsync(B, Ct);
+        var bRequest = client.ManageAsync(B, Ct);
         bAnswer.SetResult(State(B, 4));
         Assert.True(selection.Apply(bTicket, await bRequest));
 
@@ -91,10 +91,10 @@ public class HostedSelectionTests
         selection.Select(A);
         var first = server.Next(A);
         var firstTicket = selection.Ask(A);
-        var firstRequest = client.BuildsAsync(A, Ct);
+        var firstRequest = client.ManageAsync(A, Ct);
         var second = server.Next(A);
         var secondTicket = selection.Ask(A);
-        var secondRequest = client.BuildsAsync(A, Ct);
+        var secondRequest = client.ManageAsync(A, Ct);
 
         second.SetResult(State(A, 11));
         Assert.True(selection.Apply(secondTicket, await secondRequest));
@@ -112,7 +112,7 @@ public class HostedSelectionTests
         selection.Select(A);
         var answer = server.Next(A);
         var ticket = selection.Ask(A);
-        var request = client.BuildsAsync(A, Ct);
+        var request = client.ManageAsync(A, Ct);
         selection.Reset();
         selection.Select(A);
         answer.SetResult(State(A, 9));

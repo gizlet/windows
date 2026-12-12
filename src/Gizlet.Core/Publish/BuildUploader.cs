@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using Gizlet.Core.Store;
 
 namespace Gizlet.Core.Publish;
@@ -5,6 +6,7 @@ namespace Gizlet.Core.Publish;
 public enum UploadStage
 {
     Opening,
+    Patching,
     Uploading,
 
     /// <summary>The site stopped answering; the upload goes on by itself once it does.</summary>
@@ -40,13 +42,14 @@ public sealed record UploadProgress
 public sealed record UploadResult(OpenedBuild Opened, HostedBuild Build, HostedState State);
 
 /// <summary>
-/// Uploads a scanned project as a new build of a hosted gizlet: opens the build, sends only the
-/// blobs the gizlet has not stored (each in the server's <c>part_size</c> parts), submits it and
-/// waits for its checks. A part that fails is sent again; when the site stops answering the
-/// upload waits and goes on by itself (or at <see cref="ResumeNow"/>), as the parts already sent
-/// are kept for 24 hours. Parts and the submit may be sent twice, as the API answers them the
-/// same; opening a build may not, as each one opened takes a build number and a turn of the daily
-/// quota, so it is sent again only when it never reached the server.
+/// Uploads a scanned project through the 4-step zero-copy protocol:
+/// 1. <c>POST H/builds</c> reserves build #N and returns <c>upload_token</c>.
+/// 2. Zero-copy patches each <c>.gzl</c> to <c>opened.Version</c> via <see cref="PatchedZip"/> and
+///    registers final SHA-256s via <c>PUT H/builds/{n}/packages</c>.
+/// 3. Uploads missing blobs in 16 MiB parts concurrently (default 3 workers) with <c>upload_token</c>
+///    and exponential backoff retries.
+/// 4. Submits via <c>POST H/builds/{n}/submit</c> (retrying missing blobs on <c>409 incomplete</c>)
+///    and polls <c>GET H/manage</c> until checks settle.
 /// </summary>
 public sealed class BuildUploader(Func<PublishClient> clientFactory, RepoKey key)
 {
@@ -57,8 +60,17 @@ public sealed class BuildUploader(Func<PublishClient> clientFactory, RepoKey key
 
     public Func<TimeSpan, CancellationToken, Task> Delay { get; init; } = Task.Delay;
 
-    /// <summary>Quick retries of a failed request before the upload counts as interrupted.</summary>
-    public IReadOnlyList<TimeSpan> RetryDelays { get; init; } = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(8)];
+    /// <summary>Maximum concurrent part uploads (default 3).</summary>
+    public int MaxConcurrency { get; init; } = 3;
+
+    /// <summary>Exponential backoff retries of a failed request before the upload counts as interrupted.</summary>
+    public IReadOnlyList<TimeSpan> RetryDelays { get; init; } =
+    [
+        TimeSpan.FromSeconds(2),
+        TimeSpan.FromSeconds(4),
+        TimeSpan.FromSeconds(8),
+        TimeSpan.FromSeconds(16),
+    ];
 
     /// <summary>How often an interrupted upload tries again.</summary>
     public TimeSpan ResumeEvery { get; init; } = TimeSpan.FromSeconds(20);
@@ -80,113 +92,263 @@ public sealed class BuildUploader(Func<PublishClient> clientFactory, RepoKey key
         lock (gate) resume.TrySetResult();
     }
 
+    sealed record BlobSource(string FullPath, long SourceSize, DateTime Modified, long UploadSize, PatchedZip? Patched, IReadOnlyList<string> Platforms);
+
     public async Task<UploadResult> RunAsync(ProjectScan scan, IProgress<UploadProgress>? progress = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(scan);
         if (!scan.Complete) throw new InvalidOperationException("the scan is missing files or packages");
         var report = progress ?? new Callback<UploadProgress>(_ => { });
-        var platforms = scan.Packages.Select(p => p.Platform).Distinct().ToDictionary(p => p, _ => (Sent: 0L, Total: 0L));
-        UploadProgress Snapshot(UploadStage stage, OpenedBuild? build, long sent, long total, PublishException? why = null) => new()
-        {
-            Stage = stage,
-            Build = build?.Build,
-            Tag = build?.Tag,
-            Sent = sent,
-            Total = total,
-            Platforms = new Dictionary<string, (long, long)>(platforms.Select(p => KeyValuePair.Create(p.Key, (p.Value.Sent, p.Value.Total)))),
-            Interruption = why,
-        };
+        var progressGate = new Lock();
+        var platforms = scan.Packages.Select(p => p.Platform).Distinct(StringComparer.Ordinal).ToDictionary(p => p, _ => (Sent: 0L, Total: 0L), StringComparer.Ordinal);
+        long sent = 0;
+        long total = 0;
 
-        report.Report(Snapshot(UploadStage.Opening, null, 0, 0));
-        // An open whose answer was lost may have made a build whose missing blobs only that answer
-        // lists: it is not sent again blindly, and the upload stops so it can be started afresh.
+        UploadProgress Snapshot(UploadStage stage, OpenedBuild? build, PublishException? why = null)
+        {
+            lock (progressGate)
+            {
+                return new UploadProgress
+                {
+                    Stage = stage,
+                    Build = build?.Build,
+                    Tag = build?.Tag,
+                    Sent = sent,
+                    Total = total,
+                    Platforms = new Dictionary<string, (long, long)>(platforms, StringComparer.Ordinal),
+                    Interruption = why,
+                };
+            }
+        }
+
+        // Step 1: Reserve build #N and receive per-build upload_token.
+        report.Report(Snapshot(UploadStage.Opening, null));
         var opened = await PersistAsync(() => clientFactory().OpenBuildAsync(key, scan.Request(), cancellationToken),
-            e => report.Report(Snapshot(UploadStage.Interrupted, null, 0, 0, e)), cancellationToken,
+            e => report.Report(Snapshot(UploadStage.Interrupted, null, e)), cancellationToken,
             retry: e => e.Unsent || e.Refused).ConfigureAwait(false);
         Opened?.Invoke(opened);
-        if (opened.PartSize <= 0 && opened.Missing.Count > 0) throw new PublishException(201, PublishErrors.Server, "no part_size");
-
-        long sent = 0;
-        var total = opened.Missing.Sum(m => m.Size);
-        foreach (var blob in opened.Missing)
+        if (string.IsNullOrEmpty(opened.UploadToken))
         {
-            foreach (var platform in Owners(scan, blob.Sha256))
-            {
-                var p = platforms[platform];
-                platforms[platform] = (p.Sent, p.Total + blob.Size);
-            }
+            throw new PublishException(201, PublishErrors.Server, "no upload_token in open-build answer");
         }
-        report.Report(Snapshot(UploadStage.Uploading, opened, sent, total));
 
-        async Task SendAsync(MissingBlob blob)
+        // Step 2: Zero-copy patch each .gzl package to opened.Version and register packages.
+        report.Report(Snapshot(UploadStage.Patching, opened));
+        var patchedPackages = new List<(ScannedPackage Package, PatchedZip Patched)>(scan.Packages.Count);
+        foreach (var pkg in scan.Packages)
         {
-            var source = Source(scan, blob.Sha256) ?? throw new PublishException(0, PublishErrors.SourceChanged, $"{blob.Sha256} is not in the project");
-            if (source.Size != blob.Size) throw new PublishException(0, PublishErrors.SourceChanged, $"{source.Path} is {source.Size} bytes, not {blob.Size}");
-            var owners = Owners(scan, blob.Sha256).ToList();
-            var parts = Math.Max(1, blob.Parts);
-            for (var part = 1; part <= parts; part++)
+            var info = new FileInfo(pkg.FullPath);
+            if (!info.Exists || info.Length != pkg.Size || info.LastWriteTimeUtc != pkg.Modified)
             {
-                var offset = (part - 1) * opened.PartSize;
-                var length = part < parts ? opened.PartSize : blob.Size - offset;
-                if (length <= 0 || offset + length > blob.Size) throw new PublishException(201, PublishErrors.Server, $"{blob.Sha256} has no part {part} of {parts}");
-                long partSent = 0;
-                void Count(long bytes)
+                throw new PublishException(0, PublishErrors.SourceChanged, $"{pkg.FullPath} changed");
+            }
+            PatchedZip patched;
+            try
+            {
+                patched = await Task.Run(() => PatchedZip.Open(pkg.FullPath, opened.Version), cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                throw new PublishException(0, PublishErrors.SourceChanged, e.Message, inner: e);
+            }
+            patchedPackages.Add((pkg, patched));
+        }
+
+        var packagePayload = patchedPackages
+            .Select(p => new BuildPackage(p.Package.Target, p.Package.Tier, p.Patched.Size, p.Patched.Sha256))
+            .ToList();
+
+        var registered = await PersistAsync(
+            () => clientFactory().RegisterPackagesAsync(key, opened.Build, packagePayload, opened.UploadToken, cancellationToken),
+            e => report.Report(Snapshot(UploadStage.Interrupted, opened, e)), cancellationToken).ConfigureAwait(false);
+
+        var partSize = registered.PartSize > 0 ? registered.PartSize : opened.PartSize;
+        var missingBlobs = registered.Missing.DistinctBy(m => m.Sha256, StringComparer.Ordinal).ToList();
+        if (partSize <= 0 && missingBlobs.Count > 0) throw new PublishException(200, PublishErrors.Server, "no part_size");
+
+        // Index local sources by final uploaded SHA-256.
+        var sources = new Dictionary<string, BlobSource>(StringComparer.Ordinal);
+        foreach (var group in patchedPackages.GroupBy(p => p.Patched.Sha256, StringComparer.Ordinal))
+        {
+            var first = group.First();
+            sources[group.Key] = new BlobSource(
+                first.Package.FullPath,
+                first.Package.Size,
+                first.Package.Modified,
+                first.Patched.Size,
+                first.Patched,
+                group.Select(p => p.Package.Platform).Distinct(StringComparer.Ordinal).ToList());
+        }
+        foreach (var file in scan.Files)
+        {
+            sources.TryAdd(file.Sha256, new BlobSource(file.FullPath, file.Size, file.Modified, file.Size, null, []));
+        }
+
+        lock (progressGate)
+        {
+            total = missingBlobs.Sum(m => m.Size);
+            foreach (var blob in missingBlobs)
+            {
+                if (sources.TryGetValue(blob.Sha256, out var src))
                 {
-                    partSent += bytes;
-                    sent += bytes;
-                    foreach (var platform in owners)
+                    foreach (var platform in src.Platforms)
                     {
                         var p = platforms[platform];
-                        platforms[platform] = (p.Sent + bytes, p.Total);
+                        platforms[platform] = (p.Sent, p.Total + blob.Size);
                     }
-                    report.Report(Snapshot(UploadStage.Uploading, opened, sent, total));
                 }
-                var thisPart = part;
-                await PersistAsync(async () =>
-                {
-                    // What a failed attempt sent is sent again.
-                    Count(-partSent);
-                    var file = new FileInfo(source.Path);
-                    if (!file.Exists || file.Length != blob.Size) throw new PublishException(0, PublishErrors.SourceChanged, $"{source.Path} changed");
-                    return await clientFactory().UploadPartAsync(key, blob.Sha256, thisPart, source.Path, offset, length, new Callback<long>(Count), cancellationToken).ConfigureAwait(false);
-                }, e => report.Report(Snapshot(UploadStage.Interrupted, opened, sent, total, e)), cancellationToken).ConfigureAwait(false);
             }
         }
+        report.Report(Snapshot(UploadStage.Uploading, opened));
 
-        foreach (var blob in opened.Missing) await SendAsync(blob).ConfigureAwait(false);
+        async Task SendBlobsAsync(IReadOnlyList<MissingBlob> blobsToSend)
+        {
+            var work = new List<(MissingBlob Blob, BlobSource Source, int Part, long Offset, long Length)>();
+            foreach (var blob in blobsToSend)
+            {
+                if (!sources.TryGetValue(blob.Sha256, out var src))
+                {
+                    throw new PublishException(0, PublishErrors.SourceChanged, $"{blob.Sha256} is not in the project");
+                }
+                if (src.UploadSize != blob.Size)
+                {
+                    throw new PublishException(0, PublishErrors.SourceChanged, $"{src.FullPath} is {src.UploadSize} bytes, not {blob.Size}");
+                }
+                var parts = Math.Max(1, blob.Parts);
+                for (var part = 1; part <= parts; part++)
+                {
+                    var offset = (part - 1) * partSize;
+                    var length = part < parts ? partSize : blob.Size - offset;
+                    if (length <= 0 || offset + length > blob.Size)
+                    {
+                        throw new PublishException(200, PublishErrors.Server, $"{blob.Sha256} has no part {part} of {parts}");
+                    }
+                    work.Add((blob, src, part, offset, length));
+                }
+            }
+            if (work.Count == 0) return;
 
-        report.Report(Snapshot(UploadStage.Submitting, opened, sent, total));
+            var concurrency = Math.Max(1, MaxConcurrency);
+            using var pool = new SemaphoreSlim(concurrency, concurrency);
+            using var failFast = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var errorGate = new Lock();
+            Exception? firstError = null;
+            var tasks = work.Select(async item =>
+            {
+                await pool.WaitAsync(failFast.Token).ConfigureAwait(false);
+                try
+                {
+                    long partSent = 0;
+                    void Count(long bytes)
+                    {
+                        lock (progressGate)
+                        {
+                            partSent += bytes;
+                            sent += bytes;
+                            foreach (var platform in item.Source.Platforms)
+                            {
+                                var p = platforms[platform];
+                                platforms[platform] = (p.Sent + bytes, p.Total);
+                            }
+                        }
+                        report.Report(Snapshot(UploadStage.Uploading, opened));
+                    }
+
+                    await PersistAsync(async () =>
+                    {
+                        if (partSent != 0) Count(-partSent);
+                        var file = new FileInfo(item.Source.FullPath);
+                        if (!file.Exists || file.Length != item.Source.SourceSize
+                            || (item.Source.Modified != default && file.LastWriteTimeUtc != item.Source.Modified))
+                        {
+                            throw new PublishException(0, PublishErrors.SourceChanged, $"{item.Source.FullPath} changed");
+                        }
+                        if (item.Source.Patched is { } patched)
+                        {
+                            return await clientFactory().UploadPatchedPartAsync(key, opened.Build, item.Blob.Sha256, item.Part,
+                                patched, item.Offset, item.Length, opened.UploadToken, new Callback<long>(Count), failFast.Token).ConfigureAwait(false);
+                        }
+                        return await clientFactory().UploadPartAsync(key, opened.Build, item.Blob.Sha256, item.Part,
+                            item.Source.FullPath, item.Offset, item.Length, opened.UploadToken, new Callback<long>(Count), failFast.Token).ConfigureAwait(false);
+                    }, e => report.Report(Snapshot(UploadStage.Interrupted, opened, e)), failFast.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (failFast.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                {
+                    // Sibling worker already recorded a non-cancellation error and cancelled failFast.
+                }
+                catch (Exception e)
+                {
+                    lock (errorGate) firstError ??= e;
+                    await failFast.CancelAsync().ConfigureAwait(false);
+                }
+                finally
+                {
+                    pool.Release();
+                }
+            }).ToList();
+
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+            if (firstError is not null) ExceptionDispatchInfo.Capture(firstError).Throw();
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        // Step 3: Upload missing blobs concurrently (3 workers by default).
+        await SendBlobsAsync(missingBlobs).ConfigureAwait(false);
+
+        // Step 4: Submit the build, re-uploading any blobs listed in 409 incomplete.
+        report.Report(Snapshot(UploadStage.Submitting, opened));
         for (var round = 0; ; round++)
         {
             try
             {
-                await PersistAsync(() => clientFactory().SubmitAsync(key, opened.Build, cancellationToken),
-                    e => report.Report(Snapshot(UploadStage.Interrupted, opened, sent, total, e)), cancellationToken).ConfigureAwait(false);
+                await PersistAsync(() => clientFactory().SubmitAsync(key, opened.Build, opened.UploadToken, cancellationToken),
+                    e => report.Report(Snapshot(UploadStage.Interrupted, opened, e)), cancellationToken).ConfigureAwait(false);
                 break;
             }
             catch (PublishException e) when (e.Code == PublishErrors.Incomplete && round < 3)
             {
-                // Parts the server lost or never got: send those blobs again, whole.
-                var again = opened.Missing.Where(m => e.Missing.Contains(m.Sha256, StringComparer.Ordinal)).ToList();
+                var again = missingBlobs.Where(m => e.Missing.Contains(m.Sha256, StringComparer.Ordinal)).ToList();
+                if (again.Count == 0)
+                {
+                    // Also handle blobs originally deduped that the server now reports missing.
+                    again = e.Missing
+                        .Where(sources.ContainsKey)
+                        .Select(sha =>
+                        {
+                            var src = sources[sha];
+                            var pCount = partSize > 0 ? (int)((src.UploadSize + partSize - 1) / partSize) : 1;
+                            return new MissingBlob { Sha256 = sha, Size = src.UploadSize, Parts = Math.Max(1, pCount) };
+                        })
+                        .ToList();
+                }
                 if (again.Count == 0) throw;
-                foreach (var blob in again) await SendAsync(blob).ConfigureAwait(false);
+                lock (progressGate)
+                {
+                    foreach (var blob in again)
+                    {
+                        sent = Math.Max(0, sent - blob.Size);
+                        if (sources.TryGetValue(blob.Sha256, out var src))
+                        {
+                            foreach (var platform in src.Platforms)
+                            {
+                                var p = platforms[platform];
+                                platforms[platform] = (Math.Max(0, p.Sent - blob.Size), Math.Max(p.Total, blob.Size));
+                            }
+                        }
+                    }
+                }
+                await SendBlobsAsync(again).ConfigureAwait(false);
             }
         }
         Submitted?.Invoke(opened);
 
-        report.Report(Snapshot(UploadStage.Checking, opened, sent, total));
+        report.Report(Snapshot(UploadStage.Checking, opened));
         var (build, state) = await HostedPolling.WaitAsync(clientFactory, key,
-            s => s.Builds.FirstOrDefault(b => !b.IsStable && (b.Build == opened.Build || b.Tag == opened.Tag)),
+            s => s.Builds.FirstOrDefault(b => b.Build == opened.Build || string.Equals(b.Tag, opened.Tag, StringComparison.Ordinal)),
             Delay, PollEvery, CheckTimeout, cancellationToken: cancellationToken).ConfigureAwait(false);
         return new UploadResult(opened, build, state);
     }
 
-    /// <summary>
-    /// Runs <paramref name="step"/> until it works: a failure that may pass (and that
-    /// <paramref name="retry"/> allows, when given) is tried again after the <see cref="RetryDelays"/>,
-    /// then every <see cref="ResumeEvery"/> (reported through <paramref name="interrupted"/>) until it
-    /// answers; any other failure ends the upload.
-    /// </summary>
     async Task<T> PersistAsync<T>(Func<Task<T>> step, Action<PublishException> interrupted, CancellationToken cancellationToken,
         Func<PublishException, bool>? retry = null)
     {
@@ -204,11 +366,13 @@ public sealed class BuildUploader(Func<PublishClient> clientFactory, RepoKey key
                     await Delay(RetryDelays[attempt++], cancellationToken).ConfigureAwait(false);
                     continue;
                 }
-                // A new signal before saying so, so a ResumeNow answering it is never lost.
                 Task signal;
                 lock (gate)
                 {
-                    resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    if (resume.Task.IsCompleted)
+                    {
+                        resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    }
                     signal = resume.Task;
                 }
                 interrupted(e);
@@ -225,28 +389,11 @@ public sealed class BuildUploader(Func<PublishClient> clientFactory, RepoKey key
         await stop.CancelAsync().ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
     }
-
-    /// <summary>The local file with this sha256: a store file or a package.</summary>
-    static (string Path, long Size)? Source(ProjectScan scan, string sha256)
-    {
-        if (scan.Packages.FirstOrDefault(p => p.Sha256 == sha256) is { } package) return (package.FullPath, package.Size);
-        if (scan.Files.FirstOrDefault(f => f.Sha256 == sha256) is { } file) return (file.FullPath, file.Size);
-        return null;
-    }
-
-    /// <summary>The platforms whose packages are this blob; none for a store file.</summary>
-    static IEnumerable<string> Owners(ProjectScan scan, string sha256) =>
-        scan.Packages.Where(p => p.Sha256 == sha256).Select(p => p.Platform).Distinct();
 }
 
-/// <summary>Waits for a build or release of a hosted gizlet to be ready or to fail its checks.</summary>
+/// <summary>Waits for a build of a gizlet to be ready or to fail its checks.</summary>
 public static class HostedPolling
 {
-    /// <summary>
-    /// Asks for the state every <paramref name="every"/> until <paramref name="pick"/> finds the entry
-    /// ready or failed. A request that fails is asked again at the next turn. Throws
-    /// <see cref="PublishErrors.CheckTimeout"/> after <paramref name="timeout"/>.
-    /// </summary>
     public static Task<(HostedBuild Build, HostedState State)> WaitAsync(PublishClient client, RepoKey key,
         Func<HostedState, HostedBuild?> pick, Func<TimeSpan, CancellationToken, Task> delay, TimeSpan every, TimeSpan timeout,
         Action<HostedState>? seen = null, CancellationToken cancellationToken = default)
@@ -267,7 +414,7 @@ public static class HostedPolling
         {
             try
             {
-                var state = await clientFactory().BuildsAsync(key, cancellationToken).ConfigureAwait(false);
+                var state = await clientFactory().ManageAsync(key, cancellationToken).ConfigureAwait(false);
                 seen?.Invoke(state);
                 if (pick(state) is { IsSettled: true } build) return (build, state);
             }

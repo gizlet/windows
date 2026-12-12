@@ -8,13 +8,11 @@ using Gizlet.Core.Store;
 namespace Gizlet.Core.Publish;
 
 /// <summary>
-/// The hosted publishing API (gizlet/gizlet's docs/hosted-publish.md) on the active site, as the
-/// Launcher's publish console uses it: device sign-in with <c>client_id</c> <c>gizlet-desktop</c>,
-/// the account, and creating, uploading, releasing and binding hosted gizlets; and the account's
-/// handhelds with the tickets that open them over Wi-Fi. Every request says
-/// it comes from Windows (<c>X-Gizlet-Client: windows</c>), so builds record it; requests that need
-/// the account carry the token as <c>Authorization: Bearer</c>. A token works on gizlet.io and every
-/// mirror, so the site may change between requests.
+/// The unified publishing API (gizlet/gizlet's docs/hosted-publish.md) on the active site, for both
+/// hosted (<c>gizlet.io/*</c>) and GitHub-linked (<c>github.com/*</c>) gizlets: device sign-in with
+/// <c>client_id</c> <c>gizlet-desktop</c>, the account, 4-step zero-copy builds with per-build
+/// <c>upload_token</c>, synchronous stable pointer switches, hosted GitHub binding, and handhelds.
+/// Every request sends <c>X-Gizlet-Client: windows</c>.
 /// </summary>
 public sealed class PublishClient
 {
@@ -22,6 +20,7 @@ public sealed class PublishClient
     public const string ClientHeader = "X-Gizlet-Client";
     public const string ClientName = "windows";
     const string DeviceGrant = "urn:ietf:params:oauth:grant-type:device_code";
+    static readonly TimeSpan PartTimeout = TimeSpan.FromSeconds(120);
 
     readonly HttpClient http;
     readonly Uri api;
@@ -71,7 +70,7 @@ public sealed class PublishClient
                 if (code is { Length: > 0 }) return (null, code);
             }
         }
-        throw Failure(response, json);
+        throw Failure(response, json, uploadTokenAuth: false);
     }
 
     public async Task<GizletAccount> MeAsync(CancellationToken cancellationToken = default)
@@ -80,7 +79,7 @@ public sealed class PublishClient
         return me.User ?? throw new PublishException(200, PublishErrors.Server, "no user in /me");
     }
 
-    // --- Hosted gizlets ----------------------------------------------------------------------------
+    // --- Publishing (hosted & GitHub-linked) -------------------------------------------------------
 
     /// <summary>Reads a <c>gizlet.toml</c> on the server, which stores nothing; no account needed.</summary>
     public Task<TomlInspection> InspectAsync(string gizletToml, CancellationToken cancellationToken = default) =>
@@ -89,40 +88,89 @@ public sealed class PublishClient
     public async Task<IReadOnlyList<HostedSummary>> ListAsync(CancellationToken cancellationToken = default) =>
         (await SendAsync<HostedList>(HttpMethod.Get, "v1/hosted", null, cancellationToken).ConfigureAwait(false)).Gizlets;
 
+    /// <summary>
+    /// Lists all gizlets this account can manage (both <c>gizlet.io/*</c> and <c>github.com/*</c>)
+    /// via <c>GET /api/v1/me/gizlets</c>, falling back to <c>GET /api/v1/hosted</c> when unavailable.
+    /// </summary>
+    public async Task<IReadOnlyList<HostedSummary>> ListManagedAsync(CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var answer = await SendAsync<HostedList>(HttpMethod.Get, "v1/me/gizlets", null, cancellationToken).ConfigureAwait(false);
+            return answer.Gizlets.Where(g => g.CanManage).ToList();
+        }
+        catch (PublishException e) when (e.Status == 404 || e.Code == PublishErrors.Scope)
+        {
+            return await ListAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     public Task<HostedState> CreateAsync(string slug, string id, string name, string? version, CancellationToken cancellationToken = default) =>
         SendAsync<HostedState>(HttpMethod.Post, "v1/hosted", new { slug, id, name, version }, cancellationToken);
 
-    public Task<HostedState> BuildsAsync(RepoKey key, CancellationToken cancellationToken = default) =>
-        SendAsync<HostedState>(HttpMethod.Get, $"{Hosted(key)}/builds", null, cancellationToken);
+    /// <summary>Reads management state from <c>GET H/manage</c> for either <c>gizlet.io/*</c> or <c>github.com/*</c>.</summary>
+    public Task<HostedState> ManageAsync(RepoKey key, CancellationToken cancellationToken = default) =>
+        SendAsync<HostedState>(HttpMethod.Get, $"{GizletPath(key)}/manage", null, cancellationToken);
 
+    /// <summary>Step 1: Reserves build #N and receives per-build <c>upload_token</c>.</summary>
     public Task<OpenedBuild> OpenBuildAsync(RepoKey key, OpenBuildRequest build, CancellationToken cancellationToken = default) =>
-        SendAsync<OpenedBuild>(HttpMethod.Post, $"{Hosted(key)}/builds", build, cancellationToken);
+        SendAsync<OpenedBuild>(HttpMethod.Post, $"{GizletPath(key)}/builds", build, cancellationToken);
+
+    /// <summary>Step 2: Registers final zero-copy patched package SHA-256s using <paramref name="uploadToken"/>.</summary>
+    public Task<RegisteredPackages> RegisterPackagesAsync(RepoKey key, int build, IReadOnlyList<BuildPackage> packages, string uploadToken, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(packages);
+        ArgumentException.ThrowIfNullOrEmpty(uploadToken);
+        return SendAsync<RegisteredPackages>(HttpMethod.Put, $"{GizletPath(key)}/builds/{build}/packages",
+            new RegisterPackagesRequest { Packages = [.. packages] }, cancellationToken, bearerOverride: uploadToken, uploadTokenAuth: true);
+    }
 
     /// <summary>
-    /// Uploads part <paramref name="part"/> (from 1) of a missing blob: <paramref name="length"/> bytes
-    /// of <paramref name="path"/> from <paramref name="offset"/>. True once the blob is whole.
+    /// Step 3: Uploads part <paramref name="part"/> (from 1) of a missing store file: <paramref name="length"/> bytes
+    /// of <paramref name="path"/> from <paramref name="offset"/>, using <paramref name="uploadToken"/> and a 120 s timeout.
     /// </summary>
-    public async Task<bool> UploadPartAsync(RepoKey key, string sha256, int part, string path, long offset, long length,
-        IProgress<long>? progress = null, CancellationToken cancellationToken = default)
+    public Task<bool> UploadPartAsync(RepoKey key, int build, string sha256, int part, string path, long offset, long length,
+        string uploadToken, IProgress<long>? progress = null, CancellationToken cancellationToken = default) =>
+        UploadPartContentAsync(key, build, sha256, part, () => new FilePartContent(path, offset, length, progress), uploadToken, cancellationToken);
+
+    /// <summary>
+    /// Step 3: Uploads part <paramref name="part"/> (from 1) of a missing zero-copy patched package,
+    /// using <paramref name="uploadToken"/> and a 120 s timeout.
+    /// </summary>
+    public Task<bool> UploadPatchedPartAsync(RepoKey key, int build, string sha256, int part, PatchedZip patched, long offset, long length,
+        string uploadToken, IProgress<long>? progress = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(patched);
+        return UploadPartContentAsync(key, build, sha256, part, () => new PatchedPartContent(patched, offset, length, progress), uploadToken, cancellationToken);
+    }
+
+    async Task<bool> UploadPartContentAsync(RepoKey key, int build, string sha256, int part, Func<HttpContent> createContent, string uploadToken, CancellationToken cancellationToken)
     {
         if (!IsSha256(sha256)) throw new ArgumentException($"not a sha256: {sha256}", nameof(sha256));
         ArgumentOutOfRangeException.ThrowIfLessThan(part, 1);
-        using var request = Request(HttpMethod.Put, $"{Hosted(key)}/blobs/{sha256}/{part}");
-        request.Content = new FilePartContent(path, offset, length, progress);
-        using var response = await SendRawAsync(request, cancellationToken).ConfigureAwait(false);
+        ArgumentException.ThrowIfNullOrEmpty(uploadToken);
+        using var request = Request(HttpMethod.Put, $"{GizletPath(key)}/builds/{build}/blobs/{sha256}/{part}", bearerOverride: uploadToken);
+        request.Content = createContent();
+        using var partTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        partTimeout.CancelAfter(PartTimeout);
+        using var response = await SendRawAsync(request, partTimeout.Token, callerCancellation: cancellationToken, uploadTokenAuth: true).ConfigureAwait(false);
         if (response.StatusCode is HttpStatusCode.NoContent) return false;
         if (response.StatusCode is HttpStatusCode.Created or HttpStatusCode.OK) return true;
-        throw Failure(response, await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false));
+        throw Failure(response, await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false), uploadTokenAuth: true);
     }
 
-    public Task<SubmittedBuild> SubmitAsync(RepoKey key, int build, CancellationToken cancellationToken = default) =>
-        SendAsync<SubmittedBuild>(HttpMethod.Post, $"{Hosted(key)}/builds/{build}/submit", new { }, cancellationToken);
+    /// <summary>Step 4: Submits the build using <paramref name="uploadToken"/> (or account token when omitted).</summary>
+    public Task<SubmittedBuild> SubmitAsync(RepoKey key, int build, string? uploadToken = null, CancellationToken cancellationToken = default) =>
+        SendAsync<SubmittedBuild>(HttpMethod.Post, $"{GizletPath(key)}/builds/{build}/submit", new { }, cancellationToken,
+            bearerOverride: string.IsNullOrEmpty(uploadToken) ? null : uploadToken,
+            uploadTokenAuth: !string.IsNullOrEmpty(uploadToken));
 
-    public Task<StableRelease> PublishStableAsync(RepoKey key, int build, CancellationToken cancellationToken = default) =>
-        SendAsync<StableRelease>(HttpMethod.Post, $"{Hosted(key)}/stable", new { build }, cancellationToken);
-
-    public Task<VersionChange> SetVersionAsync(RepoKey key, string version, CancellationToken cancellationToken = default) =>
-        SendAsync<VersionChange>(HttpMethod.Put, $"{Hosted(key)}/version", new { version }, cancellationToken);
+    /// <summary>Step 5: Synchronously points the <c>stable</c> channel at any ready release (<c>200 OK</c>).</summary>
+    public Task<StableRelease> SetStableAsync(RepoKey key, string tag, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(tag);
+        return SendAsync<StableRelease>(HttpMethod.Post, $"{GizletPath(key)}/stable", new { tag }, cancellationToken);
+    }
 
     public async Task<GithubRepos> GithubReposAsync(string? query = null, CancellationToken cancellationToken = default)
     {
@@ -131,16 +179,16 @@ public sealed class PublishClient
         return await SendAsync<GithubRepos>(HttpMethod.Get, path, null, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Binds <paramref name="repo"/> (<c>owner/repo</c>); a session or <c>gizlet-desktop</c> token only.</summary>
+    /// <summary>Binds <paramref name="repo"/> (<c>owner/repo</c>); hosted gizlets only.</summary>
     public Task<HostedGithub> BindAsync(RepoKey key, string repo, CancellationToken cancellationToken = default) =>
-        SendAsync<HostedGithub>(HttpMethod.Put, $"{Hosted(key)}/github", new { repo }, cancellationToken);
+        SendAsync<HostedGithub>(HttpMethod.Put, $"{HostedOnly(key)}/github", new { repo }, cancellationToken);
 
     public Task UnbindAsync(RepoKey key, CancellationToken cancellationToken = default) =>
-        SendNoContentAsync(HttpMethod.Delete, $"{Hosted(key)}/github", null, cancellationToken);
+        SendNoContentAsync(HttpMethod.Delete, $"{HostedOnly(key)}/github", null, cancellationToken);
 
     /// <summary>Deletes a hosted gizlet for good; <paramref name="confirm"/> is its slug.</summary>
     public Task DeleteAsync(RepoKey key, string confirm, CancellationToken cancellationToken = default) =>
-        SendNoContentAsync(HttpMethod.Delete, Hosted(key), new { confirm }, cancellationToken);
+        SendNoContentAsync(HttpMethod.Delete, HostedOnly(key), new { confirm }, cancellationToken);
 
     // --- Handhelds -----------------------------------------------------------------------------------
 
@@ -148,11 +196,6 @@ public sealed class PublishClient
     public async Task<IReadOnlyList<Lan.AccountDevice>> DevicesAsync(CancellationToken cancellationToken = default) =>
         (await SendAsync<DeviceList>(HttpMethod.Get, "v1/me/devices", null, cancellationToken).ConfigureAwait(false)).Devices;
 
-    /// <summary>
-    /// A ticket for the handheld <paramref name="deviceId"/> (its session id) to trade for a session:
-    /// gizlet.io signs it only for the account's own handheld with Wi-Fi access on, for the nonce the
-    /// handheld gave. <paramref name="name"/> is how the handheld lists this PC.
-    /// </summary>
     public async Task<string> LanTicketAsync(string deviceId, string nonce, string? name, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(deviceId);
@@ -165,28 +208,38 @@ public sealed class PublishClient
 
     // --- Requests ----------------------------------------------------------------------------------
 
-    /// <summary><c>H</c>: <c>v1/gizlets/gizlet.io/{owner}/{slug}</c>.</summary>
-    static string Hosted(RepoKey key) =>
-        key.IsHosted ? $"v1/gizlets/{key.ApiPath}" : throw new ArgumentException($"{key} is not a hosted gizlet", nameof(key));
+    static string GizletPath(RepoKey key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        return $"v1/gizlets/{key.ApiPath}";
+    }
 
-    HttpRequestMessage Request(HttpMethod method, string path, bool authorize = true)
+    static string HostedOnly(RepoKey key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        return key.IsHosted ? $"v1/gizlets/{key.ApiPath}" : throw new ArgumentException($"{key} is not a hosted gizlet", nameof(key));
+    }
+
+    HttpRequestMessage Request(HttpMethod method, string path, bool authorize = true, string? bearerOverride = null)
     {
         var uri = new Uri(api, path);
         if (!Site.AllowsScheme(uri)) throw new PublishException(0, PublishErrors.Network, $"HTTPS required: {uri}");
         var request = new HttpRequestMessage(method, uri);
         request.Headers.TryAddWithoutValidation(ClientHeader, ClientName);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        if (authorize && Token is { Length: > 0 } token) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        var auth = bearerOverride ?? (authorize ? Token : null);
+        if (auth is { Length: > 0 }) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", auth);
         return request;
     }
 
-    async Task<T> SendAsync<T>(HttpMethod method, string path, object? body, CancellationToken cancellationToken, bool authorize = true)
+    async Task<T> SendAsync<T>(HttpMethod method, string path, object? body, CancellationToken cancellationToken,
+        bool authorize = true, string? bearerOverride = null, bool uploadTokenAuth = false)
     {
-        using var request = Request(method, path, authorize);
+        using var request = Request(method, path, authorize, bearerOverride);
         if (body is not null) request.Content = JsonContent.Create(body, body.GetType(), options: JsonFile.Compact);
-        using var response = await SendRawAsync(request, cancellationToken).ConfigureAwait(false);
+        using var response = await SendRawAsync(request, cancellationToken, uploadTokenAuth: uploadTokenAuth).ConfigureAwait(false);
         var json = await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode) throw Failure(response, json);
+        if (!response.IsSuccessStatusCode) throw Failure(response, json, uploadTokenAuth);
         try
         {
             return json is { } value
@@ -205,33 +258,35 @@ public sealed class PublishClient
         if (body is not null) request.Content = JsonContent.Create(body, body.GetType(), options: JsonFile.Compact);
         using var response = await SendRawAsync(request, cancellationToken).ConfigureAwait(false);
         if (response.IsSuccessStatusCode) return;
-        throw Failure(response, await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false));
+        throw Failure(response, await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false), uploadTokenAuth: false);
     }
 
-    async Task<HttpResponseMessage> SendRawAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    async Task<HttpResponseMessage> SendRawAsync(HttpRequestMessage request, CancellationToken requestCancellation,
+        CancellationToken? callerCancellation = null, bool uploadTokenAuth = false)
     {
+        var caller = callerCancellation ?? requestCancellation;
         HttpResponseMessage response;
         try
         {
-            response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            response = await http.SendAsync(request, requestCancellation).ConfigureAwait(false);
         }
         catch (HttpRequestException e)
         {
-            throw new PublishException(0, PublishErrors.Network, e.Message, inner: e);
+            throw new PublishException(0, PublishErrors.Network, e.Message, inner: e, uploadTokenAuth: uploadTokenAuth);
         }
-        catch (TaskCanceledException e) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException e) when (!caller.IsCancellationRequested)
         {
-            // HttpClient's own timeout, not the caller cancelling.
-            throw new PublishException(0, PublishErrors.Network, e.Message, inner: e);
+            // HttpClient timeout or per-part 120 s timeout, not the caller cancelling.
+            throw new PublishException(0, PublishErrors.Network, e.Message, inner: e, uploadTokenAuth: uploadTokenAuth);
         }
         catch (IOException e)
         {
-            throw new PublishException(0, PublishErrors.Network, e.Message, inner: e);
+            throw new PublishException(0, PublishErrors.Network, e.Message, inner: e, uploadTokenAuth: uploadTokenAuth);
         }
         if (response.RequestMessage?.RequestUri is { } final && !Site.AllowsScheme(final))
         {
             response.Dispose();
-            throw new PublishException(0, PublishErrors.Network, $"HTTPS required: {final}");
+            throw new PublishException(0, PublishErrors.Network, $"HTTPS required: {final}", uploadTokenAuth: uploadTokenAuth);
         }
         return response;
     }
@@ -260,7 +315,7 @@ public sealed class PublishClient
     }
 
     /// <summary>The API's <c>{"error": {"code", "message"}}</c>, else a code from the status.</summary>
-    static PublishException Failure(HttpResponseMessage response, JsonElement? json)
+    static PublishException Failure(HttpResponseMessage response, JsonElement? json, bool uploadTokenAuth)
     {
         var status = (int)response.StatusCode;
         if (json is { ValueKind: JsonValueKind.Object } root && root.TryGetProperty("error", out var error))
@@ -268,9 +323,9 @@ public sealed class PublishClient
             if (error.ValueKind == JsonValueKind.Object && error.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String)
             {
                 var message = error.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() : null;
-                return new PublishException(status, code.GetString()!, message, error);
+                return new PublishException(status, code.GetString()!, message, error, uploadTokenAuth: uploadTokenAuth);
             }
-            if (error.ValueKind == JsonValueKind.String) return new PublishException(status, error.GetString()!, null, root);
+            if (error.ValueKind == JsonValueKind.String) return new PublishException(status, error.GetString()!, null, root, uploadTokenAuth: uploadTokenAuth);
         }
         var fallback = response.StatusCode switch
         {
@@ -278,7 +333,7 @@ public sealed class PublishClient
             HttpStatusCode.NotFound => PublishErrors.NotFound,
             _ => PublishErrors.Server,
         };
-        return new PublishException(status, fallback, response.ReasonPhrase);
+        return new PublishException(status, fallback, response.ReasonPhrase, uploadTokenAuth: uploadTokenAuth);
     }
 
     sealed record MeAnswer
@@ -335,6 +390,37 @@ sealed class FilePartContent : HttpContent
             progress?.Report(read);
         }
     }
+
+    protected override bool TryComputeLength(out long length)
+    {
+        length = this.length;
+        return true;
+    }
+}
+
+/// <summary>A range of a zero-copy <see cref="PatchedZip"/> as a request body, streamed as it is sent.</summary>
+sealed class PatchedPartContent : HttpContent
+{
+    readonly PatchedZip patched;
+    readonly long offset;
+    readonly long length;
+    readonly IProgress<long>? progress;
+
+    public PatchedPartContent(PatchedZip patched, long offset, long length, IProgress<long>? progress)
+    {
+        this.patched = patched;
+        this.offset = offset;
+        this.length = length;
+        this.progress = progress;
+        Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        Headers.ContentLength = length;
+    }
+
+    protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+        SerializeToStreamAsync(stream, context, CancellationToken.None);
+
+    protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken) =>
+        patched.WriteRangeAsync(offset, length, stream, progress, cancellationToken);
 
     protected override bool TryComputeLength(out long length)
     {

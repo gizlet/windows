@@ -44,10 +44,12 @@ public sealed record PublishProject
 public sealed record UploadedBuild(int Build, string Fingerprint, string? Version = null)
 {
     /// <summary>
-    /// Whether uploading <paramref name="fingerprint"/> now would make the same build again: the
-    /// same files under the same next version. Once the version changes (New version…, or a stable
-    /// release), the same files make a new build.
+    /// Whether uploading <paramref name="fingerprint"/> now would make the same build again.
+    /// Since <c>gizlet.toml</c> (including its <c>version</c>) is hashed into <paramref name="fingerprint"/>,
+    /// any change to files, packages, or version changes the fingerprint.
     /// </summary>
+    public bool Same(string fingerprint) => Fingerprint == fingerprint;
+
     public bool Same(string fingerprint, string nextVersion) => Fingerprint == fingerprint && Version == nextVersion;
 }
 
@@ -84,11 +86,11 @@ public sealed class PublishSettingsStore(string path)
             },
         });
 
-    /// <summary>Only hosted keys, each with a folder.</summary>
+    /// <summary>Valid gizlet keys (<c>gizlet.io/*</c> and <c>github.com/*</c>), each with a project record.</summary>
     static PublishSettings Clean(PublishSettings settings) => settings with
     {
         Projects = (settings.Projects ?? [])
-            .Where(pair => RepoKey.TryParse(pair.Key, out var key) && key.IsHosted && pair.Value is not null)
+            .Where(pair => RepoKey.TryParse(pair.Key, out _) && pair.Value is not null)
             .ToDictionary(pair => pair.Key, pair => pair.Value with { Dismissed = pair.Value.Dismissed ?? [] }, StringComparer.Ordinal),
     };
 }
