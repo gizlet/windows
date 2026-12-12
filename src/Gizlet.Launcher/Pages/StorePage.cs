@@ -510,17 +510,7 @@ sealed class StorePage : LauncherPage
             }
             return Ui.Button(S.Open, () =>
             {
-                if (Launcher.Library.Find(gizlet.Id) is { } app)
-                {
-                    try
-                    {
-                        Launcher.Runner.Start(app);
-                    }
-                    catch (Exception e)
-                    {
-                        Error(e);
-                    }
-                }
+                if (Launcher.Library.Find(gizlet.Id) is { } app) OpenApp(app);
             }, "\uE768");
         }
         if (!source.Runs(gizlet))
@@ -536,6 +526,18 @@ sealed class StorePage : LauncherPage
         return Ui.Button(install == ReleaseChannel.Dev ? S.InstallDev : S.Get, () => _ = InstallAsync(gizlet, install), "\uE896", accent: true);
     }
 
+    void OpenApp(InstalledApp app)
+    {
+        try
+        {
+            Launcher.Runner.Start(app);
+        }
+        catch (Exception e)
+        {
+            Error(e);
+        }
+    }
+
     async Task InstallAsync(StoreGizlet gizlet, ReleaseChannel channel)
     {
         try
@@ -544,7 +546,7 @@ sealed class StorePage : LauncherPage
             status.Severity = InfoBarSeverity.Success;
             status.Title = S.Installed(app.Manifest.NameIn(S.Language));
             status.Message = "";
-            status.ActionButton = Ui.Button(S.Open, () => Launcher.Runner.Start(app));
+            status.ActionButton = Ui.Button(S.Open, () => OpenApp(app));
             status.IsOpen = true;
         }
         catch (OperationCanceledException e) when (e is not TaskCanceledException)
