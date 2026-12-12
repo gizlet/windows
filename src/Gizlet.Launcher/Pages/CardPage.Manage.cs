@@ -102,12 +102,12 @@ sealed partial class CardPage
         if (info?.OriginFor(package.Id) is not { } origin) return null;
         var cached = Launcher.Handhelds.Cache.Find(package.Id);
         if (cached is not null && !string.Equals(cached.Repo, origin.Repo, StringComparison.OrdinalIgnoreCase)) cached = null;
-        // An app on the stable channel never gets a development release, from the Store or from this PC.
-        if (cached is not null && origin.UpdateChannel == ReleaseChannel.Stable && GizletVersion.IsPrerelease(cached.Version)) cached = null;
         if (updates.TryGetValue(package.Id, out var update) && update.Version is { } version)
         {
             return (version, cached is not null && cached.Version == version ? cached : null, update);
         }
+        // Offline fallback: without Store channel metadata, avoid offering a prerelease cache entry on the stable channel.
+        if (cached is not null && origin.UpdateChannel == ReleaseChannel.Stable && GizletVersion.IsPrerelease(cached.Version)) cached = null;
         if (cached is not null && GizletVersion.Compare(cached.Version, package.Version) > 0 && Target.Runs(cached.Target) && Target.RunsTier(cached.Tier))
         {
             return (cached.Version, cached, null);

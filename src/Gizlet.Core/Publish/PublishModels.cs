@@ -22,6 +22,7 @@ public sealed record GizletAccount
     public Uri? Image { get; init; }
 
     /// <summary>The account's name, else its handle.</summary>
+    [JsonIgnore]
     public string Shown => string.IsNullOrWhiteSpace(Name) ? Handle : Name!;
 }
 
@@ -80,7 +81,10 @@ public sealed record HostedSummary
     public bool? Hosted { get; init; }
     public bool CanManage { get; init; } = true;
 
+    [JsonIgnore]
     public bool IsHosted => Hosted ?? Repo.StartsWith("gizlet.io/", StringComparison.Ordinal);
+
+    [JsonIgnore]
     public Uri? EffectiveIconUrl => IconUrl ?? DeviceIconUrl;
 }
 
@@ -123,13 +127,17 @@ public sealed record HostedState
     /// <summary>Newest first.</summary>
     public List<HostedBuild> Builds { get; init; } = [];
 
+    [JsonIgnore]
     public bool IsHosted => !string.Equals(Kind, "github", StringComparison.Ordinal) && Repo.StartsWith("gizlet.io/", StringComparison.Ordinal);
 
+    [JsonIgnore]
     public string? EffectiveStableTag => StableTag ?? Stable;
 
+    [JsonIgnore]
     public HashSet<string> ReusableArtPaths => LatestArt.Select(a => a.Path).ToHashSet(StringComparer.Ordinal);
 
     /// <summary>Whether a release can be installed: a stable or a dev one is ready.</summary>
+    [JsonIgnore]
     public bool HasRelease => EffectiveStableTag is not null || Dev is not null || Builds.Any(b => b.Status == HostedBuild.Ready);
 }
 
@@ -184,16 +192,27 @@ public sealed record HostedBuild
     public JsonElement? Error { get; init; }
     public DateTimeOffset? CreatedAt { get; init; }
 
+    [JsonIgnore]
     public bool IsStablePointer => IsStableFlag ?? string.Equals(Role, "stable", StringComparison.Ordinal);
+
+    [JsonIgnore]
     public bool IsPreviousStable => IsPreviousStableFlag ?? string.Equals(Role, "previous_stable", StringComparison.Ordinal);
+
+    [JsonIgnore]
     public bool IsStable => IsStablePointer;
+
+    [JsonIgnore]
     public bool CanSetStable => Status == Ready && !IsStablePointer;
+
+    [JsonIgnore]
     public bool IsSettled => Status is Ready or Failed;
 
     /// <summary>The version without its <c>-dev.N</c> part.</summary>
+    [JsonIgnore]
     public string BaseVersion => Version.Split('-', 2)[0];
 
     /// <summary>Why the build failed its checks, as the Store says it.</summary>
+    [JsonIgnore]
     public string? ErrorText => Error switch
     {
         { ValueKind: JsonValueKind.String } text => text.GetString(),
@@ -285,6 +304,7 @@ public sealed record StableRelease
     public string Status { get; init; } = "ready";
     public string? Tag { get; init; }
 
+    [JsonIgnore]
     public string ResolvedTag => !string.IsNullOrEmpty(Stable) ? Stable : Tag ?? "";
 }
 
