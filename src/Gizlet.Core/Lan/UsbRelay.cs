@@ -550,11 +550,10 @@ public sealed class UsbRelaySession : IAsyncDisposable
         {
             Client = client;
             Cts = cts;
-            WriteQueue = Channel.CreateBounded<(ReadOnlyMemory<byte> Data, bool Fin)>(new BoundedChannelOptions(64)
+            WriteQueue = Channel.CreateUnbounded<(ReadOnlyMemory<byte> Data, bool Fin)>(new UnboundedChannelOptions
             {
                 SingleReader = true,
                 SingleWriter = false,
-                FullMode = BoundedChannelFullMode.Wait,
             });
         }
 
@@ -563,6 +562,7 @@ public sealed class UsbRelaySession : IAsyncDisposable
         public Channel<(ReadOnlyMemory<byte> Data, bool Fin)> WriteQueue { get; }
         public SemaphoreSlim CreditSignal { get; } = new(0);
         public long SendCredit = UsbRelayProto.InitialWindow;
+        public long QueuedBytes;
         public long ConsumedSinceCredit;
         public int UpstreamEof;
         public int DownstreamEof;
@@ -610,6 +610,7 @@ public sealed class UsbRelaySession : IAsyncDisposable
     readonly ConcurrentDictionary<uint, UdpForwardState> udpStreams = new();
     readonly CancellationTokenSource lifetime = new();
     CancellationTokenSource sharingCts = new();
+    bool sessionClosed;
     TcpClient? relayClient;
     NetworkStream? relayStream;
     Task? runTask;
@@ -728,6 +729,14 @@ public sealed class UsbRelaySession : IAsyncDisposable
         }
         finally
         {
+            CancellationTokenSource toCancel;
+            lock (policyGate)
+            {
+                sessionClosed = true;
+                toCancel = sharingCts;
+            }
+            try { await toCancel.CancelAsync().ConfigureAwait(false); } catch (ObjectDisposedException) { }
+            try { await lifetime.CancelAsync().ConfigureAwait(false); } catch (ObjectDisposedException) { }
             CloseAllForwarded();
             relayClient = null;
             relayStream = null;
@@ -821,7 +830,7 @@ public sealed class UsbRelaySession : IAsyncDisposable
     {
         lock (policyGate)
         {
-            if (!shareInternet || lifetime.IsCancellationRequested)
+            if (sessionClosed || !shareInternet || lifetime.IsCancellationRequested)
             {
                 sharingToken = default;
                 return false;
@@ -871,7 +880,7 @@ public sealed class UsbRelaySession : IAsyncDisposable
         TcpForwardState? state = null;
         lock (policyGate)
         {
-            if (!shareInternet || sharingToken.IsCancellationRequested || lifetime.IsCancellationRequested)
+            if (sessionClosed || !shareInternet || sharingToken.IsCancellationRequested || lifetime.IsCancellationRequested)
             {
                 upstream.Dispose();
             }
@@ -911,6 +920,7 @@ public sealed class UsbRelaySession : IAsyncDisposable
                 if (data.Length > 0)
                 {
                     await net.WriteAsync(data, token).ConfigureAwait(false);
+                    Interlocked.Add(ref state.QueuedBytes, -data.Length);
                     var consumed = Interlocked.Add(ref state.ConsumedSinceCredit, data.Length);
                     if (consumed >= UsbRelayProto.WindowUpdateThreshold)
                     {
@@ -927,7 +937,7 @@ public sealed class UsbRelaySession : IAsyncDisposable
                     Interlocked.Exchange(ref state.DownstreamEof, 1);
                     if (Volatile.Read(ref state.UpstreamEof) != 0)
                     {
-                        CloseTcpStream(streamId);
+                        CloseTcpStream(streamId, state);
                     }
                     return;
                 }
@@ -938,7 +948,7 @@ public sealed class UsbRelaySession : IAsyncDisposable
         }
         catch (Exception e) when (e is IOException or SocketException or ObjectDisposedException)
         {
-            CloseTcpStream(streamId);
+            CloseTcpStream(streamId, state);
             if (!lifetime.IsCancellationRequested)
             {
                 await SafeSendAsync(UsbRelayFrame.TcpClose(streamId, rst: true), lifetime.Token).ConfigureAwait(false);
@@ -968,7 +978,7 @@ public sealed class UsbRelaySession : IAsyncDisposable
                     await SafeSendAsync(UsbRelayFrame.TcpClose(streamId, rst: false), lifetime.Token).ConfigureAwait(false);
                     if (Volatile.Read(ref state.DownstreamEof) != 0)
                     {
-                        CloseTcpStream(streamId);
+                        CloseTcpStream(streamId, state);
                     }
                     return;
                 }
@@ -980,11 +990,11 @@ public sealed class UsbRelaySession : IAsyncDisposable
         }
         catch (OperationCanceledException)
         {
-            CloseTcpStream(streamId);
+            CloseTcpStream(streamId, state);
         }
         catch (Exception e) when (e is IOException or SocketException or ObjectDisposedException)
         {
-            CloseTcpStream(streamId);
+            CloseTcpStream(streamId, state);
             if (!lifetime.IsCancellationRequested)
             {
                 await SafeSendAsync(UsbRelayFrame.TcpClose(streamId, rst: true), lifetime.Token).ConfigureAwait(false);
@@ -997,10 +1007,20 @@ public sealed class UsbRelaySession : IAsyncDisposable
         if (!tcpStreams.TryGetValue(streamId, out var state)) return;
         var fin = (flags & UsbRelayProto.FlagFin) != 0;
         if (payload.Length == 0 && !fin) return;
+        if (payload.Length > 0)
+        {
+            var queued = Interlocked.Add(ref state.QueuedBytes, payload.Length);
+            if (queued > UsbRelayProto.InitialWindow + UsbRelayProto.MaxChunk)
+            {
+                // Exceeded advertised byte receive window; reset this stream without blocking the relay loop.
+                CloseTcpStream(streamId, state);
+                _ = SafeSendAsync(UsbRelayFrame.TcpClose(streamId, rst: true), ct);
+                return;
+            }
+        }
         if (!state.WriteQueue.Writer.TryWrite((payload, fin)))
         {
-            // Bounded queue overflow means the peer ignored flow-control window; reset this stream without blocking the relay loop.
-            CloseTcpStream(streamId);
+            CloseTcpStream(streamId, state);
             _ = SafeSendAsync(UsbRelayFrame.TcpClose(streamId, rst: true), ct);
         }
     }
@@ -1008,14 +1028,15 @@ public sealed class UsbRelaySession : IAsyncDisposable
     void HandleTcpClose(uint streamId, byte flags)
     {
         if (!tcpStreams.TryGetValue(streamId, out var state)) return;
-        if ((flags & UsbRelayProto.FlagRst) != 0 || Volatile.Read(ref state.UpstreamEof) != 0)
+        if ((flags & UsbRelayProto.FlagRst) != 0)
         {
-            CloseTcpStream(streamId);
+            CloseTcpStream(streamId, state);
             return;
         }
+        // Always enqueue graceful FIN behind queued outbound bytes so the writer drains before closing.
         if (!state.WriteQueue.Writer.TryWrite((ReadOnlyMemory<byte>.Empty, true)))
         {
-            CloseTcpStream(streamId);
+            CloseTcpStream(streamId, state);
         }
     }
 
@@ -1027,9 +1048,16 @@ public sealed class UsbRelaySession : IAsyncDisposable
         try { state.CreditSignal.Release(); } catch (ObjectDisposedException) { }
     }
 
-    void CloseTcpStream(uint streamId)
+    void CloseTcpStream(uint streamId, TcpForwardState? expected = null)
     {
-        if (tcpStreams.TryRemove(streamId, out var state)) state.Dispose();
+        if (expected is not null)
+        {
+            if (tcpStreams.TryRemove(new KeyValuePair<uint, TcpForwardState>(streamId, expected))) expected.Dispose();
+        }
+        else if (tcpStreams.TryRemove(streamId, out var state))
+        {
+            state.Dispose();
+        }
     }
 
     async Task HandleUdpDgramAsync(uint streamId, ReadOnlyMemory<byte> payload, CancellationToken ct)
@@ -1039,33 +1067,38 @@ public sealed class UsbRelaySession : IAsyncDisposable
         if (!AllowLoopbackForTests && UsbRelayProto.IsBlockedAddress(target.Address, UsbInterfaceScanner.LocalAddresses())) return;
 
         var data = payload[consumed..];
-        if (!udpStreams.TryGetValue(streamId, out var state) || state.Family != target.AddressFamily)
+        UdpForwardState? state = null;
+        UdpForwardState? started = null;
+        UdpForwardState? replaced = null;
+        lock (policyGate)
         {
-            CloseUdpStream(streamId);
-            UdpForwardState? created = null;
-            lock (policyGate)
-            {
-                if (shareInternet && !sharingToken.IsCancellationRequested && !lifetime.IsCancellationRequested)
-                {
-                    var client = new UdpClient(target.AddressFamily);
-                    var cts = CancellationTokenSource.CreateLinkedTokenSource(ct, sharingToken);
-                    created = new UdpForwardState(client, target.AddressFamily, cts);
-                    if (!udpStreams.TryAdd(streamId, created))
-                    {
-                        created.Dispose();
-                        created = null;
-                    }
-                }
-            }
-            if (created is not null)
-            {
-                state = created;
-                _ = Task.Run(() => PumpUdpReceiveAsync(streamId, created), created.Cts.Token);
-            }
-            else if (!udpStreams.TryGetValue(streamId, out state))
+            if (sessionClosed || !shareInternet || sharingToken.IsCancellationRequested || lifetime.IsCancellationRequested)
             {
                 return;
             }
+            if (udpStreams.TryGetValue(streamId, out var existing) && existing.Family == target.AddressFamily)
+            {
+                state = existing;
+            }
+            else
+            {
+                if (existing is not null && udpStreams.TryRemove(new KeyValuePair<uint, UdpForwardState>(streamId, existing)))
+                {
+                    replaced = existing;
+                }
+                var bindAddr = target.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any;
+                var client = new UdpClient(new IPEndPoint(bindAddr, 0));
+                var cts = CancellationTokenSource.CreateLinkedTokenSource(ct, sharingToken);
+                var created = new UdpForwardState(client, target.AddressFamily, cts);
+                udpStreams[streamId] = created;
+                state = created;
+                started = created;
+            }
+        }
+        replaced?.Dispose();
+        if (started is not null)
+        {
+            _ = Task.Run(() => PumpUdpReceiveAsync(streamId, started), started.Cts.Token);
         }
 
         state.LastActivityUtc = DateTimeOffset.UtcNow;
@@ -1101,13 +1134,20 @@ public sealed class UsbRelaySession : IAsyncDisposable
         }
         finally
         {
-            CloseUdpStream(streamId);
+            CloseUdpStream(streamId, state);
         }
     }
 
-    void CloseUdpStream(uint streamId)
+    void CloseUdpStream(uint streamId, UdpForwardState? expected = null)
     {
-        if (udpStreams.TryRemove(streamId, out var state)) state.Dispose();
+        if (expected is not null)
+        {
+            if (udpStreams.TryRemove(new KeyValuePair<uint, UdpForwardState>(streamId, expected))) expected.Dispose();
+        }
+        else if (udpStreams.TryRemove(streamId, out var state))
+        {
+            state.Dispose();
+        }
     }
 
     void CleanupIdleUdp()
@@ -1172,6 +1212,7 @@ public sealed class UsbRelaySession : IAsyncDisposable
         CancellationTokenSource toDispose;
         lock (policyGate)
         {
+            sessionClosed = true;
             toDispose = sharingCts;
         }
         await toDispose.CancelAsync().ConfigureAwait(false);

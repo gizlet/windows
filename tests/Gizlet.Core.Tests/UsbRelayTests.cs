@@ -234,6 +234,73 @@ public class UsbRelayTests
         }
     }
 
+    [Fact]
+    public async Task RelaySessionAcceptsSmallFrameBurstWithinAdvertisedByteWindowAndHalfClose()
+    {
+        using var relayListener = new TcpListener(IPAddress.Loopback, 0);
+        relayListener.Start();
+        using var upstreamListener = new TcpListener(IPAddress.Loopback, 0);
+        upstreamListener.Start();
+        try
+        {
+            var relayPort = ((IPEndPoint)relayListener.LocalEndpoint).Port;
+            var upstreamPort = ((IPEndPoint)upstreamListener.LocalEndpoint).Port;
+
+            using var received = new MemoryStream();
+            var upstreamTask = Task.Run(async () =>
+            {
+                using var c = await upstreamListener.AcceptTcpClientAsync(Ct);
+                // Half-close server->client direction immediately while continuing to read upload.
+                c.Client.Shutdown(SocketShutdown.Send);
+                await Task.Delay(50, Ct);
+                var s = c.GetStream();
+                var buf = new byte[4096];
+                while (true)
+                {
+                    var n = await s.ReadAsync(buf, Ct);
+                    if (n == 0) break;
+                    received.Write(buf, 0, n);
+                }
+            }, Ct);
+
+            await using var session = new UsbRelaySession(
+                new IPEndPoint(IPAddress.Loopback, relayPort), "Test PC", shareInternet: true,
+                _ => { }, _ => { }) { AllowLoopbackForTests = true };
+            session.Start();
+
+            using var serverConn = await relayListener.AcceptTcpClientAsync(Ct);
+            var stream = serverConn.GetStream();
+            _ = await UsbRelayFrame.ReadAsync(stream, Ct); // HELLO
+            await UsbRelayFrame.HelloAck(new UsbHelloAck(1, "r36-burst", "R36S", false, "", null, "fe80::2")).WriteAsync(stream, Ct);
+
+            var openPayload = UsbRelayProto.EncodeTarget(IPAddress.Loopback, (ushort)upstreamPort);
+            await new UsbRelayFrame(UsbRelayProto.TypeTcpOpen, 0, 9, openPayload).WriteAsync(stream, Ct);
+            var openAck = await ReadTypeAsync(stream, UsbRelayProto.TypeTcpOpenAck, Ct);
+            Assert.Equal(UsbRelayProto.AckOk, openAck.Payload.Span[0]);
+
+            // Wait for upstream FIN so UpstreamEof is set before our upload burst + graceful FIN.
+            var upstreamFin = await ReadTypeAsync(stream, UsbRelayProto.TypeTcpClose, Ct);
+            Assert.Equal(UsbRelayProto.FlagFin, upstreamFin.Flags);
+
+            // Send 120 small frames (more than 64 frames, well inside 262,144 byte window), then graceful FIN.
+            var chunk = new byte[64];
+            Array.Fill(chunk, (byte)'Z');
+            for (var i = 0; i < 120; i++)
+            {
+                await UsbRelayFrame.TcpData(9, chunk).WriteAsync(stream, Ct);
+            }
+            await UsbRelayFrame.TcpClose(9, rst: false).WriteAsync(stream, Ct);
+
+            await upstreamTask;
+            Assert.Equal(120 * 64, received.Length);
+        }
+        finally
+        {
+            relayListener.Stop();
+            upstreamListener.Stop();
+        }
+    }
+
     static async Task<UsbRelayFrame> ReadTypeAsync(Stream stream, byte expectedType, CancellationToken ct)
     {
         while (true)
