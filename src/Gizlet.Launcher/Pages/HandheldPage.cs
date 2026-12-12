@@ -247,8 +247,9 @@ sealed class HandheldPage : LauncherPage
         });
     }
 
-    Grid Header(AccountDevice device)
+    StackPanel Header(AccountDevice device)
     {
+        var usb = lan.UsbFor(device);
         var grid = new Grid { ColumnSpacing = 16 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -257,7 +258,10 @@ sealed class HandheldPage : LauncherPage
         grid.Children.Add(tile);
         var meta = Ui.Secondary(string.Join(" · ", new[] { HandheldsPage.Meta(device), lan.AddressOf(device)?.ToString() ?? "" }.Where(s => s.Length > 0)), wrap: false);
         meta.FontFamily = Mono();
-        var info = Ui.Stack(4, Ui.Title(device.Shown), meta);
+        var titleRow = usb is not null
+            ? (UIElement)Ui.Row(8, Ui.Title(device.Shown), Pill("USB", Tone.Accent))
+            : Ui.Title(device.Shown);
+        var info = Ui.Stack(4, titleRow, meta);
         if (Client is not null)
         {
             var chips = Ui.Row(6, Pill(S.ConnectedEncrypted, Tone.Success));
@@ -285,7 +289,29 @@ sealed class HandheldPage : LauncherPage
             Grid.SetColumn(disconnect, 2);
             grid.Children.Add(disconnect);
         }
-        return grid;
+        var header = Ui.Stack(10, grid);
+        if (usb is not null)
+        {
+            var bar = new Grid { ColumnSpacing = 12 };
+            bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            bar.Children.Add(Ui.Row(8, ToneGlyph("\uE88E", Tone.Accent), Ui.Text(lan.ShareInternetOverUsb ? S.UsbSharingOn : S.UsbSharingOff, wrap: false)));
+            var toggle = new ToggleSwitch
+            {
+                IsOn = lan.ShareInternetOverUsb,
+                OnContent = null,
+                OffContent = null,
+                MinWidth = 0,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            Ui.AutomationName(toggle, S.SharePcInternet);
+            toggle.Toggled += (_, _) => lan.SetShareInternetOverUsb(toggle.IsOn);
+            var toggleRow = Ui.Row(8, Ui.Secondary(S.SharePcInternet, wrap: false), toggle);
+            Grid.SetColumn(toggleRow, 1);
+            bar.Children.Add(toggleRow);
+            header.Children.Add(Ui.Card(bar, 12));
+        }
+        return header;
     }
 
     /// <summary>The three steps of opening it, done, going on or to come.</summary>

@@ -1513,6 +1513,27 @@ static class S
     public static string HandheldLog => T("Log", "日志", "ログ", "日誌");
     public static string ShowLog => T("Show log", "显示日志", "ログを表示", "顯示日誌");
 
+    // USB reverse network sharing
+    public static string ConnectedViaUsb => T("Connected via USB", "已通过 USB 连接", "USB で接続済み", "已透過 USB 連線");
+    public static string SharePcInternet => T("Share this PC's internet", "共享本机网络给掌机", "この PC のインターネットを共有", "共享本機網路給掌機");
+    public static string UsbSharingOn => T("Connected via USB · Sharing internet", "已通过 USB 连接 · 正在共享网络", "USB で接続済み · インターネット共有中", "已透過 USB 連線 · 正在共享網路");
+    public static string UsbSharingOff => T("Connected via USB · Internet sharing off", "已通过 USB 连接 · 未共享网络", "USB で接続済み · インターネット共有オフ", "已透過 USB 連線 · 未共享網路");
+    public static string UsbSignedOutHint => T(
+        "Internet sharing works without signing in. Sign in to Gizlet below to manage apps and files over USB.",
+        "无需登录即可共享网络。登录后可通过 USB 管理应用和文件。",
+        "サインインせずにインターネット共有を使えます。USB でアプリやファイルを管理するには下でサインインしてください。",
+        "無需登入即可共享網路。登入後可透過 USB 管理應用與檔案。");
+    public static string UsbHandheldUnsignedHint => T(
+        "Not signed in on the handheld yet — open Settings → Remote Connection on the handheld to sign in using this PC's internet.",
+        "掌机尚未登录 — 可直接用这台电脑共享的网络，在掌机的 设置 → 远程连接 里登录。",
+        "携帯ゲーム機はまだサインインしていません。この PC の共有インターネットを使って、携帯ゲーム機の 設定 → リモート接続 からサインインできます。",
+        "掌機尚未登入 — 可直接用這台電腦共享的網路，在掌機的 設定 → 遠端連線 裡登入。");
+    public static string UsbOtherAccountHint => T(
+        "Signed in to another Gizlet account — internet sharing only.",
+        "已登录其他 Gizlet 账号 — 仅共享网络。",
+        "別の Gizlet アカウントでサインイン済み — インターネット共有のみ。",
+        "已登入其他 Gizlet 帳號 — 僅共享網路。");
+
     public static string Size(long bytes) =>
         bytes >= 1_000_000_000 ? string.Create(CultureInfo.CurrentCulture, $"{bytes / 1e9:0.#} GB") : string.Create(CultureInfo.CurrentCulture, $"{bytes / 1e6:0} MB");
 

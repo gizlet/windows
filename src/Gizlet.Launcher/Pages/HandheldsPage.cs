@@ -62,13 +62,16 @@ sealed class HandheldsPage : LauncherPage
     {
         body.Children.Clear();
         actions.Visibility = lan.SignedIn ? Visibility.Visible : Visibility.Collapsed;
+        var unmatchedUsb = lan.UnmatchedUsbHandhelds;
         if (!lan.SignedIn)
         {
+            if (unmatchedUsb.Count > 0) body.Children.Add(UsbSection(unmatchedUsb));
             body.Children.Add(Launcher.Publishing.Pending is { } pending ? CodePanel(pending) : SignInPanel());
             return;
         }
         if (lan.Devices is not { } devices)
         {
+            if (unmatchedUsb.Count > 0) body.Children.Add(UsbSection(unmatchedUsb));
             body.Children.Add(lan.Error is { } error
                 ? Ui.Card(Ui.Stack(12, Ui.Text(error), Ui.Button(S.Retry, () => _ = lan.RefreshAsync(force: true), "\uE72C")))
                 : Ui.Row(12, new ProgressRing { IsActive = true, Width = 20, Height = 20 }, Ui.Text(S.Loading)));
@@ -76,6 +79,7 @@ sealed class HandheldsPage : LauncherPage
         }
         if (devices.Count == 0)
         {
+            if (unmatchedUsb.Count > 0) body.Children.Add(UsbSection(unmatchedUsb));
             body.Children.Add(NoneYet());
             return;
         }
@@ -84,6 +88,7 @@ sealed class HandheldsPage : LauncherPage
         summary.Children.Add(Ui.Secondary(lan.Searching ? $"{S.HandheldsOnAccount(devices.Count)} · {S.SearchingNetwork}" : S.HandheldsOnAccount(devices.Count), "BodyTextBlockStyle"));
         body.Children.Add(summary);
         if (lan.Error is { } failed) body.Children.Add(Notice(failed, Tone.Critical, "\uE783"));
+        if (unmatchedUsb.Count > 0) body.Children.Add(UsbSection(unmatchedUsb));
         var rows = new StackPanel();
         foreach (var device in devices)
         {
@@ -99,16 +104,77 @@ sealed class HandheldsPage : LauncherPage
         }
     }
 
-    Grid Row(AccountDevice device)
+    StackPanel UsbSection(IReadOnlyList<UsbHandheld> items)
+    {
+        var header = new Grid { ColumnSpacing = 12 };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.Children.Add(Ui.Row(8, ToneGlyph("\uE88E", Tone.Accent), Ui.Strong(S.ConnectedViaUsb, wrap: false)));
+        var shareRow = ShareInternetRow();
+        Grid.SetColumn(shareRow, 1);
+        header.Children.Add(shareRow);
+
+        var rows = new StackPanel();
+        foreach (var usb in items)
+        {
+            if (rows.Children.Count > 0) rows.Children.Add(Divider(70));
+            rows.Children.Add(UsbRow(usb));
+        }
+        return Ui.Stack(8, header, Ui.Card(rows, 0));
+    }
+
+    Grid UsbRow(UsbHandheld usb)
+    {
+        var grid = new Grid { ColumnSpacing = 14, Padding = new Thickness(16, 12, 16, 12) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Place(grid, Tile("\uE7FC", Tone.Accent, 40), 0);
+        var titleRow = Ui.Row(6, Ui.Strong(usb.DisplayName, wrap: false), Pill("USB", Tone.Accent));
+        var info = Ui.Stack(3, titleRow);
+        if (usb.Model.Length > 0 && !string.Equals(usb.Model, usb.DisplayName, StringComparison.Ordinal))
+        {
+            info.Children.Add(Ui.Secondary(usb.Model, wrap: false));
+        }
+        var hint = !lan.SignedIn ? S.UsbSignedOutHint : !usb.SignedIn ? S.UsbHandheldUnsignedHint : S.UsbOtherAccountHint;
+        info.Children.Add(Ui.Secondary(hint));
+        Place(grid, info, 1);
+        var statusText = lan.ShareInternetOverUsb ? S.UsbSharingOn : S.UsbSharingOff;
+        var status = Ui.Row(7, Dot(Tone.Success), ToneText(statusText, Tone.Success));
+        status.VerticalAlignment = VerticalAlignment.Center;
+        Place(grid, status, 2);
+        return grid;
+    }
+
+    StackPanel ShareInternetRow()
+    {
+        var toggle = new ToggleSwitch
+        {
+            IsOn = lan.ShareInternetOverUsb,
+            OnContent = null,
+            OffContent = null,
+            MinWidth = 0,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Ui.AutomationName(toggle, S.SharePcInternet);
+        toggle.Toggled += (_, _) => lan.SetShareInternetOverUsb(toggle.IsOn);
+        return Ui.Row(8, Ui.Secondary(S.SharePcInternet, wrap: false), toggle);
+    }
+
+    StackPanel Row(AccountDevice device)
     {
         var state = lan.StateOf(device);
-        var grid = new Grid { ColumnSpacing = 14, Padding = new Thickness(16, 12, 16, 12) };
+        var usb = lan.UsbFor(device);
+        var grid = new Grid { ColumnSpacing = 14 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Place(grid, Tile("\uE7FC", Tone.Neutral, 40), 0);
-        var info = Ui.Stack(2, Ui.Strong(device.Shown, wrap: false), Ui.Secondary(Meta(device), wrap: false));
+        var titleRow = usb is not null
+            ? (UIElement)Ui.Row(6, Ui.Strong(device.Shown, wrap: false), Pill("USB", Tone.Accent))
+            : Ui.Strong(device.Shown, wrap: false);
+        var info = Ui.Stack(2, titleRow, Ui.Secondary(Meta(device), wrap: false));
         if (Hint(state) is { } hint)
         {
             var line = Ui.Secondary(hint);
@@ -122,7 +188,22 @@ sealed class HandheldsPage : LauncherPage
         open.MinWidth = 76;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(open, $"HandheldOpen:{device.Id}");
         Place(grid, open, 3);
-        return grid;
+
+        var wrapper = new StackPanel { Spacing = 8, Padding = new Thickness(16, 12, 16, 12) };
+        wrapper.Children.Add(grid);
+        if (usb is not null)
+        {
+            var usbBar = new Grid { ColumnSpacing = 12, Margin = new Thickness(54, 0, 0, 0) };
+            usbBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            usbBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var usbStatus = Ui.Row(6, ToneGlyph("\uE88E", Tone.Accent), Ui.Secondary(lan.ShareInternetOverUsb ? S.UsbSharingOn : S.UsbSharingOff, wrap: false));
+            usbBar.Children.Add(usbStatus);
+            var toggle = ShareInternetRow();
+            Grid.SetColumn(toggle, 1);
+            usbBar.Children.Add(toggle);
+            wrapper.Children.Add(usbBar);
+        }
+        return wrapper;
     }
 
     /// <summary>Model and Gizlet OS version.</summary>
