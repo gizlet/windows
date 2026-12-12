@@ -550,7 +550,7 @@ sealed class LanHandhelds : IDisposable
         if (usbMonitor is { } monitor)
         {
             usbMonitor = null;
-            _ = monitor.DisposeAsync();
+            _ = monitor.DisposeAsync().AsTask();
         }
         Forget();
     }
