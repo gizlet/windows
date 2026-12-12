@@ -44,7 +44,7 @@ sealed class PublishPage : LauncherPage
     CancellationTokenSource? linkCheckCancel;
     string? linkDraftRepo;
     string? linkDraft;
-    bool linkBusy;
+    readonly HashSet<string> busyLinkRepos = new(StringComparer.Ordinal);
 
     public PublishPage(Services.Launcher launcher) : base(launcher)
     {
@@ -384,7 +384,7 @@ sealed class PublishPage : LauncherPage
     }
 
     /// <summary>Type-adapted configuration summary for Runtime, Runner/Emulator games, Services, and Games.</summary>
-    Border? TypeConfigCard(HostedState state)
+    static Border? TypeConfigCard(HostedState state)
     {
         if (!state.HasTypeDetails) return null;
         var rows = new StackPanel { Spacing = 8 };
@@ -1184,10 +1184,13 @@ sealed class PublishPage : LauncherPage
 
     Grid GizletIdRow(HostedState state)
     {
+        var targetRepo = state.Repo;
+        var targetSession = publishing.Session;
         var currentId = state.EffectiveGizletId ?? "";
-        if (!string.Equals(linkDraftRepo, state.Repo, StringComparison.Ordinal))
+        var busy = busyLinkRepos.Contains(targetRepo);
+        if (!string.Equals(linkDraftRepo, targetRepo, StringComparison.Ordinal))
         {
-            linkDraftRepo = state.Repo;
+            linkDraftRepo = targetRepo;
             linkDraft = currentId;
         }
         var minLength = publishing.LinkMinLength;
@@ -1206,7 +1209,7 @@ sealed class PublishPage : LauncherPage
             FontFamily = Mono(),
             MinWidth = 180,
             MaxLength = GizletLinkValidation.MaxLength,
-            IsReadOnly = !state.CanManage || linkBusy,
+            IsReadOnly = !state.CanManage || busy,
         };
         Ui.AutomationName(input, S.GizletIdLabel);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(input, "PublishGizletId");
@@ -1217,13 +1220,17 @@ sealed class PublishPage : LauncherPage
         GizletLinkStatus? remoteStatus = null;
         string? checkedValue = null;
 
+        bool IsCurrentTarget() =>
+            publishing.Session == targetSession && string.Equals(publishing.State?.Repo, targetRepo, StringComparison.Ordinal);
+
         void UpdateButtons()
         {
+            var isBusy = busyLinkRepos.Contains(targetRepo);
             var normalized = GizletLinkValidation.Normalize(input.Text);
             var changed = !string.Equals(normalized, currentId, StringComparison.Ordinal);
             var localProblem = GizletLinkValidation.Validate(normalized, minLength);
             var blocked = remoteStatus is GizletLinkStatus.Taken or GizletLinkStatus.Reserved or GizletLinkStatus.TooShort or GizletLinkStatus.Invalid;
-            saveBtn.IsEnabled = state.CanManage && !linkBusy && changed && localProblem is null && !(checkedValue == normalized && blocked);
+            saveBtn.IsEnabled = state.CanManage && !isBusy && changed && localProblem is null && !(checkedValue == normalized && blocked);
         }
 
         var actions = Ui.Row(8);
@@ -1235,28 +1242,31 @@ sealed class PublishPage : LauncherPage
             {
                 var removeBtn = Ui.Button(S.Remove, () => { }, "\uE74D");
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(removeBtn, "PublishGizletIdRemove");
-                removeBtn.IsEnabled = !linkBusy;
+                removeBtn.IsEnabled = !busy;
                 removeBtn.Click += async (_, _) =>
                 {
-                    if (linkBusy) return;
-                    linkBusy = true;
+                    if (!RepoKey.TryParse(targetRepo, out var key) || !busyLinkRepos.Add(targetRepo)) return;
                     input.IsReadOnly = true;
                     removeBtn.IsEnabled = false;
                     saveBtn.IsEnabled = false;
                     try
                     {
-                        await publishing.RemoveLinkAsync();
-                        linkDraft = "";
-                        Say(S.GizletIdRemoved);
+                        var removed = await publishing.RemoveLinkAsync(key);
+                        if (removed && IsCurrentTarget())
+                        {
+                            linkDraftRepo = targetRepo;
+                            linkDraft = "";
+                            Say(S.GizletIdRemoved);
+                        }
                     }
                     catch (PublishException e)
                     {
-                        Say(S.PublishError(e, host: publishing.Host), InfoBarSeverity.Error);
+                        if (IsCurrentTarget()) Say(S.PublishError(e, host: publishing.Host), InfoBarSeverity.Error);
                     }
                     finally
                     {
-                        linkBusy = false;
-                        Render();
+                        busyLinkRepos.Remove(targetRepo);
+                        if (IsCurrentTarget()) Render();
                     }
                 };
                 actions.Children.Add(removeBtn);
@@ -1272,8 +1282,8 @@ sealed class PublishPage : LauncherPage
             try
             {
                 await Task.Delay(350, cts.Token);
-                var result = await publishing.CheckLinkAsync(candidate, cts.Token);
-                if (cts.IsCancellationRequested || !string.Equals(GizletLinkValidation.Normalize(input.Text), candidate, StringComparison.Ordinal)) return;
+                var result = await publishing.CheckLinkAsync(candidate, targetRepo, cts.Token);
+                if (cts.IsCancellationRequested || !IsCurrentTarget() || !string.Equals(GizletLinkValidation.Normalize(input.Text), candidate, StringComparison.Ordinal)) return;
                 remoteStatus = result.Status;
                 checkedValue = candidate;
                 statusNote.Text = result.Status switch
@@ -1292,13 +1302,17 @@ sealed class PublishPage : LauncherPage
             }
             catch (PublishException e)
             {
-                if (!cts.IsCancellationRequested) statusNote.Text = S.PublishError(e, host: publishing.Host);
+                if (!cts.IsCancellationRequested && IsCurrentTarget()) statusNote.Text = S.PublishError(e, host: publishing.Host);
             }
         }
 
         input.TextChanged += (_, _) =>
         {
-            linkDraft = input.Text;
+            if (IsCurrentTarget())
+            {
+                linkDraftRepo = targetRepo;
+                linkDraft = input.Text;
+            }
             var normalized = GizletLinkValidation.Normalize(input.Text);
             remoteStatus = null;
             checkedValue = null;
@@ -1327,27 +1341,27 @@ sealed class PublishPage : LauncherPage
         saveBtn.Click += async (_, _) =>
         {
             var normalized = GizletLinkValidation.Normalize(input.Text);
-            if (linkBusy || GizletLinkValidation.Validate(normalized, minLength) is not null) return;
-            linkBusy = true;
+            if (GizletLinkValidation.Validate(normalized, minLength) is not null || !RepoKey.TryParse(targetRepo, out var key) || !busyLinkRepos.Add(targetRepo)) return;
             input.IsReadOnly = true;
             saveBtn.IsEnabled = false;
             try
             {
-                var saved = await publishing.SaveLinkAsync(normalized);
-                if (saved is not null)
+                var saved = await publishing.SaveLinkAsync(key, normalized);
+                if (saved is not null && IsCurrentTarget())
                 {
+                    linkDraftRepo = targetRepo;
                     linkDraft = saved.Id;
                     Say(S.GizletIdSaved(publishing.Host, saved.Id));
                 }
             }
             catch (PublishException e)
             {
-                Say(S.PublishError(e, host: publishing.Host), InfoBarSeverity.Error);
+                if (IsCurrentTarget()) Say(S.PublishError(e, host: publishing.Host), InfoBarSeverity.Error);
             }
             finally
             {
-                linkBusy = false;
-                Render();
+                busyLinkRepos.Remove(targetRepo);
+                if (IsCurrentTarget()) Render();
             }
         };
 

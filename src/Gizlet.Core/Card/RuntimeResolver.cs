@@ -64,8 +64,8 @@ public static class RuntimeResolver
             var plan = Check(specs, offers, cache, target, onCard, staged, language);
             foreach (var rt in plan.Ready)
             {
-                // Skip runtimes already staged in the card editor; they are already accounted for in staged changes.
-                if (staged is not null && staged(rt.Id, null) is not null) continue;
+                // Skip runtimes already staged at a version satisfying this requirement; they are already accounted for in staged changes.
+                if (staged is not null && staged(rt.Id, rt.Change.Version) is not null) continue;
                 if (!seenReadyIds.Add(rt.Id)) continue;
                 if (rt.Change.Repo is { Length: > 0 } rtRepo) seenReadyIds.Add(rtRepo);
                 runtimeBytes += rt.Change.Size;
