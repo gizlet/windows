@@ -81,6 +81,22 @@ public class HostedStoreTests
     }
 
     [Fact]
+    public async Task SearchKeepsTheApiDefaultOrderAcrossPages()
+    {
+        var handler = new Server(request => request.RequestUri!.Query.Contains("cursor=2", StringComparison.Ordinal)
+            ? Json("""{"gizlets":[{"repo":"github.com/owner/b","name":"B","fame":0}]}""")
+            : Json("""
+                {"gizlets":[{"repo":"gizlet.io/owner/z","name":"Z","fame":100},
+                            {"repo":"github.com/owner/a","name":"A","fame":90}],"next_cursor":"2"}
+                """));
+        var store = new StoreClient(new HttpClient(handler), new WindowsTarget(System.Runtime.InteropServices.Architecture.X64));
+        var first = await store.SearchAsync("game", limit: 2, cancellationToken: Ct);
+        var second = await store.SearchAsync("game", first.NextCursor, 2, Ct);
+        Assert.Equal(["Z", "A", "B"], first.Gizlets.Concat(second.Gizlets).Select(g => g.Name));
+        Assert.All(handler.Requests, request => Assert.DoesNotContain("sort=", request.Query, StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task AHostedGizletInstallsAndUpdatesUnderItsKey()
     {
         var package = new TestPackage { Id = "io.gizlet.rocket-snail", Version = "0.2.0-dev.9" }.Build();

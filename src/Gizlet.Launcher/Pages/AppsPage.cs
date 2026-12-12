@@ -54,6 +54,20 @@ sealed class AppsPage : LauncherPage
     {
         body.Children.Clear();
         var apps = Launcher.Library.List();
+        var installed = apps.ToDictionary(app => app.Id, StringComparer.Ordinal);
+        var editable = Launcher.Settings.EditableFavorites(installed.ContainsKey).ToList();
+        var favorites = editable.Where(installed.ContainsKey).Select(id => installed[id]).ToList();
+        if (favorites.Count > 0 || editable.Count > 1)
+        {
+            var heading = Ui.Row(12, Ui.Subtitle(S.Favorites));
+            if (editable.Count > 1)
+            {
+                var reorder = Ui.Button(S.Reorder, () => _ = FavoriteOrderDialog.ShowAsync(XamlRoot, Launcher, installed));
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(reorder, "ReorderFavorites");
+                heading.Children.Add(reorder);
+            }
+            body.Children.Add(favorites.Count > 0 ? Section(heading, favorites) : Ui.Stack(8, heading, Ui.Secondary(S.NoInstalledFavorites)));
+        }
         if (apps.Count == 0)
         {
             body.Children.Add(Ui.Card(Ui.Stack(12,
@@ -62,16 +76,14 @@ sealed class AppsPage : LauncherPage
                     Ui.Button(S.ImportPackage, () => _ = ImportAsync(), "\uE8E5"))), 24));
             return;
         }
-        var favorites = apps.Where(a => Launcher.IsFavorite(a.Id)).ToList();
-        if (favorites.Count > 0) body.Children.Add(Section(S.Favorites, favorites));
-        body.Children.Add(Section(S.AllApps, apps));
+        body.Children.Add(Section(Ui.Subtitle(S.AllApps), apps));
     }
 
-    StackPanel Section(string title, IEnumerable<InstalledApp> apps)
+    StackPanel Section(FrameworkElement heading, IEnumerable<InstalledApp> apps)
     {
         var list = new StackPanel { Spacing = 4 };
         foreach (var app in apps) list.Children.Add(Tile(app));
-        return Ui.Stack(8, Ui.Subtitle(title), list);
+        return Ui.Stack(8, heading, list);
     }
 
     Border Tile(InstalledApp app)

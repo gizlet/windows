@@ -161,6 +161,15 @@ sealed class Launcher : IDisposable
 
     public bool IsFavorite(string id) => Settings.Favorites.Contains(id);
 
+    /// <summary>Publish the order only after a successful write. Membership and downloads stay as they are.</summary>
+    public void SaveFavoriteOrder(string profileId, IEnumerable<string> draft)
+    {
+        if (profileId != Profile.Id) throw new GizletException(GizletError.ProfileNotFound, profileId);
+        var installed = Library.List().Select(app => app.Id).ToHashSet(StringComparer.Ordinal);
+        Settings = Profiles.SaveFavoriteOrder(profileId, draft, installed);
+        RaiseAppsChanged();
+    }
+
     /// <summary>Stars or unstars an installed app; a Store install's handheld package follows.</summary>
     public void ToggleFavorite(string id)
     {
