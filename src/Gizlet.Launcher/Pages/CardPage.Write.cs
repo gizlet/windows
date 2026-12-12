@@ -247,7 +247,7 @@ sealed partial class CardPage
                 onCard: i => edit.Card.Packages.Any(p => p.Id == i.Id && p.IsService));
             foreach (var (source, package) in read)
             {
-                if (source.Change.Kind != package.Kind && edit.InstallOf(source.Id) == source) edit.Install(source with { Change = source.Change with { Kind = package.Kind } });
+                if (source.Change.Kind != package.Kind && edit.InstallOf(source.Id) == source) edit.UpdateChange(source.Id, source.Change with { Kind = package.Kind });
             }
         }
         catch (Exception e)
@@ -314,6 +314,10 @@ sealed partial class CardPage
             var handheld = edit.InboxChanges;
             var first = at;
             var made = await CardWrite.RunAsync(open.Client, edit, From, (step, i) => StepTo(first + WriteStepAt(edit, step, i)), StepProgress(), state, token);
+            foreach (var gc in made.Where(d => d.GcRuntimes is { Count: > 0 }))
+            {
+                App.Log($"Card: removed unused runtimes after uninstalling {gc.Change.Id}: {string.Join(", ", gc.GcRuntimes!)}");
+            }
             at = first + WriteSteps(edit).Count;
             StepTo(at);
             // Said by name while the card's info is still here.

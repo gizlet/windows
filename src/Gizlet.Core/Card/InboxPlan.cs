@@ -19,7 +19,7 @@ public sealed partial record PlanChange
     public required string Op { get; init; }
     /// <summary>The app or service, for uninstall and install.</summary>
     public string? Id { get; init; }
-    /// <summary><c>app</c> or <c>service</c>.</summary>
+    /// <summary><c>app</c>, <c>service</c> or <c>runtime</c>.</summary>
     public string? Kind { get; init; }
     /// <summary>The package's name in the inbox, for install.</summary>
     public string? File { get; init; }
@@ -107,11 +107,11 @@ public sealed partial record PlanChange
     /// <summary>Whether the change is well formed, as the handheld checks it.</summary>
     public bool Valid => Op switch
     {
-        Uninstall => Id is not null && Packages.PackageManifest.IsValidId(Id) && Kind is "app" or "service",
-        Install => Id is not null && Packages.PackageManifest.IsValidId(Id) && Kind is "app" or "service"
+        Uninstall => Id is not null && Packages.PackageManifest.IsValidId(Id) && Kind is "app" or "service" or "runtime",
+        Install => Id is not null && Packages.PackageManifest.IsValidId(Id) && Kind is "app" or "service" or "runtime"
             && File is { Length: > 0 } file && IsPlainName(file) && file.EndsWith(".gzl", StringComparison.Ordinal)
             && Version is { Length: > 0 } && Size > 0 && Sha256 is { Length: 64 } sha && sha.All(Uri.IsHexDigit)
-            && (Repo is null) == (RepositoryId is null) && (Repo is null) == (Channel is null),
+            && (Repo is null) == (Channel is null) && (Repo is not null || RepositoryId is null),
         System => Tag is not null && Dir == SystemDirectory(Tag) && SystemDir().IsMatch(Dir),
         _ => false,
     };

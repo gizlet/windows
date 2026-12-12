@@ -79,7 +79,7 @@ public class HandheldTests
         var noSums = Handheld();
         noSums.OmitChecksums = true;
         Assert.Equal(GizletError.PackageChecksums, Error(noSums, manifest: Lite));
-        Assert.Equal(GizletError.PackageBadManifest, Error(Handheld(), manifest: m => Lite(m).Replace("\"schema\":2", "\"schema\":3", StringComparison.Ordinal)));
+        Assert.Equal(GizletError.PackageBadManifest, Error(Handheld(), manifest: m => Lite(m).Replace("\"schema\":2", "\"schema\":4", StringComparison.Ordinal)));
         Assert.Equal(GizletError.PackageUnreadable, Assert.Throws<GizletException>(() => HandheldPackage.Read(new MemoryStream([1, 2, 3]), HandheldTarget.R36, TestContext.Current.CancellationToken)).Error);
     }
 
@@ -328,7 +328,7 @@ public class HandheldTests
             : null);
         var older = await new StoreClient(new HttpClient(dropped), Packages.WindowsTarget.Current)
             .HandheldReleaseAsync("gizlet.io/idy/recettear-rust", "v0.1.0-dev.4", ReleaseChannel.Dev, ct);
-        Assert.Equal(("io.gizlet.recettear", "app", 0L), (older.Id, older.Kind, older.RepositoryId));
+        Assert.Equal(("io.gizlet.recettear", "app", (long?)null), (older.Id, older.Kind, older.RepositoryId));
         Assert.Equal(("v0.1.0-dev.4", "r-4.gzl"), (older.Tag, older.Package!.File));
         // Both channels and both targets were asked before the release.
         Assert.Equal(4, dropped.Asked.Count(u => u.AbsolutePath.EndsWith("/install", StringComparison.Ordinal)));
@@ -414,5 +414,94 @@ public class HandheldTests
         Assert.Null(images.CachedSystem(OsImages.R36S, "v0.4.4"));
         Assert.Null(await images.DownloadSystemAsync(release with { Manifest = null }, cancellationToken: TestContext.Current.CancellationToken));
         await Assert.ThrowsAsync<GizletException>(() => images.DownloadSystemAsync(release with { Signature = Fixtures.Text("os-v9.9.9-manifest.json.sig") }, cancellationToken: TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public void ReadsSchemaThreeRuntimesAndApps()
+    {
+        var runtime = new TestPackage
+        {
+            Schema = 3,
+            Kind = "runtime",
+            Id = "io.gizlet.retroarch",
+            Target = HandheldTarget.Gnu,
+            Tier = "lite",
+            Entry = null,
+            Rootfs = "rootfs.squashfs",
+            Runtimes = ["io.gizlet.sdl2"],
+            Machine = 0,
+        };
+        var rtInfo = HandheldPackage.Read(new MemoryStream(runtime.Build()), HandheldTarget.R36, TestContext.Current.CancellationToken);
+        Assert.True(rtInfo.IsRuntime);
+        Assert.Equal("rootfs.squashfs", rtInfo.Rootfs);
+        Assert.Equal(["io.gizlet.sdl2"], rtInfo.RuntimeDependencies);
+
+        var runnerApp = new TestPackage
+        {
+            Schema = 3,
+            Kind = "app",
+            Id = "io.gizlet.arcade",
+            Target = HandheldTarget.Gnu,
+            Tier = "lite",
+            Entry = null,
+            Runner = "github.com/gizlet/retroarch",
+            Runtimes = ["io.gizlet.sdl2", "github.com/gizlet/retroarch"],
+            Payload = "game.squashfs",
+            Args = ["--fast"],
+            MountNames = ["romdata"],
+            Platform = "arcade",
+            Machine = 0,
+        };
+        var appInfo = HandheldPackage.Read(new MemoryStream(runnerApp.Build()), HandheldTarget.R36, TestContext.Current.CancellationToken);
+        Assert.Equal("game.squashfs", appInfo.Payload);
+        Assert.Equal(["github.com/gizlet/retroarch", "io.gizlet.sdl2"], appInfo.RuntimeDependencies);
+        Assert.Equal(["romdata"], appInfo.MountNames);
+        Assert.Equal("arcade", appInfo.Platform);
+
+        // Refuses missing rootfs or payload files in the zip.
+        var builtMissing = Rebuild(runtime, m => m.Replace("rootfs.squashfs", "missing.squashfs", StringComparison.Ordinal));
+        Assert.Equal(GizletError.PackageNoEntry,
+            Assert.Throws<GizletException>(() => HandheldPackage.Read(new MemoryStream(builtMissing), HandheldTarget.R36, TestContext.Current.CancellationToken)).Error);
+
+        var badManifest = Rebuild(runtime, m => m.Replace("\"rootfs\":\"rootfs.squashfs\",", "", StringComparison.Ordinal));
+        Assert.Equal(GizletError.PackageBadManifest,
+            Assert.Throws<GizletException>(() => HandheldPackage.Read(new MemoryStream(badManifest), HandheldTarget.R36, TestContext.Current.CancellationToken)).Error);
+    }
+
+    [Fact]
+    public void PruneKeepingRuntimesRetainsReferencedTransitiveRuntimesAndDropsOrphans()
+    {
+        using var temp = new TempDirectory();
+        var cache = new HandheldCache(new DataLayout(temp.Path));
+
+        void Put(CachedPackage pkg)
+        {
+            var part = cache.Download(pkg.Id);
+            File.WriteAllBytes(part, [1, 2, 3]);
+            cache.Add(part, pkg);
+        }
+
+        Put(Cached("io.gizlet.app", "1.0.0") with
+        {
+            RepositoryId = null,
+            RuntimeDeps = ["github.com/gizlet/retroarch"],
+            Runtimes = [new StoreRuntimePackage { Id = "io.gizlet.retroarch", Repo = "github.com/gizlet/retroarch", Version = "1.0.0" }],
+        });
+        Put(Cached("io.gizlet.retroarch", "1.0.0") with
+        {
+            Kind = "runtime",
+            Repo = "github.com/gizlet/retroarch",
+            RepositoryId = null,
+            RuntimeDeps = ["io.gizlet.sdl2"],
+        });
+        Put(Cached("io.gizlet.sdl2", "2.0.0") with { Kind = "runtime", Repo = "github.com/gizlet/sdl2", RepositoryId = null });
+        Put(Cached("io.gizlet.orphan-rt", "1.0.0") with { Kind = "runtime", Repo = "github.com/gizlet/orphan", RepositoryId = null });
+
+        cache.PruneKeepingRuntimes(["io.gizlet.app"]);
+        Assert.Equal(["io.gizlet.app", "io.gizlet.retroarch", "io.gizlet.sdl2"],
+            cache.List().Select(p => p.Id).Order(StringComparer.Ordinal));
+
+        cache.PruneKeepingRuntimes([]);
+        Assert.Empty(cache.List());
     }
 }

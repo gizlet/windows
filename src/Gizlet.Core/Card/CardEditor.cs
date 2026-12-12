@@ -5,8 +5,16 @@ public sealed record InstallSource(PlanChange Change, string? Path, long Unpacke
 {
     public string Id => Change.Id!;
     public bool InInbox => Path is null;
-    /// <summary>A service goes through the card's inbox, for the handheld to install; an app is installed on the card by this PC.</summary>
+    /// <summary>A service goes through the card's inbox, for the handheld to install; an app or runtime is installed on the card by this PC.</summary>
     public bool IsService => Change.Kind == "service";
+    public bool IsRuntime => Change.Kind == "runtime";
+
+    /// <summary>Whether this install is a runtime matching <paramref name="spec"/> (ID or repo) with at least <paramref name="minVersion"/>.</summary>
+    public bool MatchesRuntime(string spec, string? minVersion = null) =>
+        IsRuntime
+        && (string.Equals(Id, spec, StringComparison.OrdinalIgnoreCase)
+            || (Change.Repo is { } repo && string.Equals(repo, spec, StringComparison.OrdinalIgnoreCase)))
+        && (minVersion is null || GizletVersion.Compare(Change.Version ?? "", minVersion) >= 0);
 }
 
 /// <summary>A system update for a card: its signed release files in a local folder, or in the inbox already.</summary>
@@ -56,6 +64,8 @@ public sealed class CardEditor
 
     readonly List<PlanChange> uninstalls = [];
     readonly List<InstallSource> installs = [];
+    readonly Dictionary<string, HashSet<string>> autoStagedRuntimes = new(StringComparer.Ordinal);
+    readonly HashSet<string> manualInstalls = new(StringComparer.Ordinal);
 
     public CardEditor(CardInfo card)
     {
@@ -245,18 +255,82 @@ public sealed class CardEditor
     }
 
     /// <summary>Installs or updates a package, instead of anything else pending for its ID.</summary>
-    public void Install(InstallSource source)
+    public void Install(InstallSource source) => Install(source, []);
+
+    /// <summary>
+    /// Installs or updates <paramref name="source"/> together with any required <paramref name="runtimes"/>
+    /// that are not already staged at the same or newer version; runtimes auto-staged for consumers are
+    /// removed when every consumer is undone.
+    /// </summary>
+    public void Install(InstallSource source, IEnumerable<InstallSource> runtimes)
     {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(runtimes);
         if (source.Change is not { Op: PlanChange.Install, Valid: true }) throw new ArgumentException("Not an install change", nameof(source));
+        var runtimeList = runtimes.ToList();
+        foreach (var runtime in runtimeList)
+        {
+            if (runtime.Change is not { Op: PlanChange.Install, Valid: true }) throw new ArgumentException("Not an install change", nameof(runtimes));
+        }
         Undo(source.Id);
+        foreach (var runtime in runtimeList)
+        {
+            if (string.Equals(runtime.Id, source.Id, StringComparison.Ordinal)) continue;
+            var isManual = manualInstalls.Contains(runtime.Id);
+            var existing = InstallOf(runtime.Id);
+            if (existing is not null && GizletVersion.Compare(existing.Change.Version ?? "", runtime.Change.Version ?? "") >= 0)
+            {
+                if (!isManual) RecordAutoStaged(runtime.Id, source.Id);
+                continue;
+            }
+            if (!isManual) RecordAutoStaged(runtime.Id, source.Id);
+            uninstalls.RemoveAll(c => c.Id == runtime.Id);
+            installs.RemoveAll(i => i.Id == runtime.Id);
+            installs.Add(runtime);
+        }
+        manualInstalls.Add(source.Id);
         installs.Add(source);
     }
 
-    /// <summary>Drops whatever is pending for <paramref name="id"/>.</summary>
+    void RecordAutoStaged(string runtimeId, string consumerId)
+    {
+        if (!autoStagedRuntimes.TryGetValue(runtimeId, out var consumers))
+        {
+            consumers = new HashSet<string>(StringComparer.Ordinal);
+            autoStagedRuntimes[runtimeId] = consumers;
+        }
+        consumers.Add(consumerId);
+    }
+
+    /// <summary>Updates the pending change metadata of an already-staged install without dropping its tracked runtime dependencies.</summary>
+    public void UpdateChange(string id, PlanChange change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        var index = installs.FindIndex(i => i.Id == id);
+        if (index < 0) return;
+        installs[index] = installs[index] with { Change = change };
+    }
+
+    /// <summary>Drops whatever is pending for <paramref name="id"/>, and any auto-staged runtimes left without a consumer.</summary>
     public void Undo(string id)
     {
-        uninstalls.RemoveAll(c => c.Id == id);
-        installs.RemoveAll(i => i.Id == id);
+        var queue = new Queue<string>();
+        queue.Enqueue(id);
+        manualInstalls.Remove(id);
+        autoStagedRuntimes.Remove(id);
+        while (queue.TryDequeue(out var dropping))
+        {
+            uninstalls.RemoveAll(c => c.Id == dropping);
+            installs.RemoveAll(i => i.Id == dropping);
+            foreach (var (runtimeId, consumers) in autoStagedRuntimes.ToList())
+            {
+                if (consumers.Remove(dropping) && consumers.Count == 0)
+                {
+                    autoStagedRuntimes.Remove(runtimeId);
+                    queue.Enqueue(runtimeId);
+                }
+            }
+        }
     }
 
     public void SetSystem(SystemSource? system) => System = system;
@@ -267,24 +341,38 @@ public sealed class CardEditor
 
     public bool Any => uninstalls.Count > 0 || installs.Count > 0 || System is not null;
 
+    static bool IsRuntime(PlanChange change) => change.Kind == "runtime";
+    static bool IsRuntime(InstallSource install) => install.IsRuntime;
+
     /// <summary>
-    /// The app changes this PC makes on the card, one at a time, in the order the handheld would: every
-    /// uninstall, then every install and update.
+    /// The app and runtime changes this PC makes on the card, one at a time, in order:
+    /// non-runtime uninstalls, runtime uninstalls, runtime installs/updates, then other installs/updates.
     /// </summary>
     public IReadOnlyList<AppChange> Apps =>
     [
-        .. uninstalls.Where(c => !ThroughInbox(c)).Select(c => new AppChange(Pending.Uninstall, c.Id!, Card.Packages.FirstOrDefault(p => p.Id == c.Id)?.Name ?? c.Id!, null)),
-        .. installs.Where(i => !ThroughInbox(i)).Select(i => new AppChange(IsInstalled(i.Id) ? Pending.Update : Pending.Install, i.Id, i.Name, i)),
+        .. uninstalls.Where(c => !ThroughInbox(c) && !IsRuntime(c)).Select(ToUninstall),
+        .. uninstalls.Where(c => !ThroughInbox(c) && IsRuntime(c)).Select(ToUninstall),
+        .. installs.Where(i => !ThroughInbox(i) && IsRuntime(i)).Select(ToInstall),
+        .. installs.Where(i => !ThroughInbox(i) && !IsRuntime(i)).Select(ToInstall),
     ];
 
+    AppChange ToUninstall(PlanChange c) =>
+        new(Pending.Uninstall, c.Id!, Card.Packages.FirstOrDefault(p => p.Id == c.Id)?.Name ?? c.Id!, null, c.Kind ?? "app");
+
+    AppChange ToInstall(InstallSource i) =>
+        new(IsInstalled(i.Id) ? Pending.Update : Pending.Install, i.Id, i.Name, i, i.Change.Kind ?? "app");
+
     /// <summary>
-    /// The plan's changes, in the order the handheld makes them (uninstalls, installs, the system): the
-    /// services' and the system's, and the app changes waiting from an older desktop that <paramref name="keep"/> names.
+    /// The plan's changes, in the order the handheld makes them (non-runtime uninstalls, runtime uninstalls,
+    /// runtime installs, other installs, the system): the services' and the system's, and the app changes
+    /// waiting from an older desktop that <paramref name="keep"/> names.
     /// </summary>
     IReadOnlyList<PlanChange> PlanChanges(Func<string, bool> keep) =>
     [
-        .. uninstalls.Where(c => ThroughInbox(c) || (Waiting(c.Id!) && keep(c.Id!))),
-        .. installs.Where(i => ThroughInbox(i) || (Waiting(i.Id) && keep(i.Id))).Select(i => i.Change),
+        .. uninstalls.Where(c => !IsRuntime(c) && (ThroughInbox(c) || (Waiting(c.Id!) && keep(c.Id!)))),
+        .. uninstalls.Where(c => IsRuntime(c) && (ThroughInbox(c) || (Waiting(c.Id!) && keep(c.Id!)))),
+        .. installs.Where(i => IsRuntime(i) && (ThroughInbox(i) || (Waiting(i.Id) && keep(i.Id)))).Select(i => i.Change),
+        .. installs.Where(i => !IsRuntime(i) && (ThroughInbox(i) || (Waiting(i.Id) && keep(i.Id)))).Select(i => i.Change),
         .. System is { } system ? [system.Change] : Array.Empty<PlanChange>(),
     ];
 
@@ -402,15 +490,27 @@ public sealed class CardEditor
         var staging = Card.FreeBytes - InboxAdding;
         var free = staging + first;
         var lowest = Math.Min(staging, free);
-        foreach (var uninstall in uninstalls.Where(c => !ThroughInbox(c))) free += Card.InstalledBytes(uninstall.Id!);
-        foreach (var install in installs.Where(i => !ThroughInbox(i)))
+        foreach (var uninstall in uninstalls.Where(c => !ThroughInbox(c) && !IsRuntime(c))) free += Card.InstalledBytes(uninstall.Id!);
+        foreach (var uninstall in uninstalls.Where(c => !ThroughInbox(c) && IsRuntime(c))) free += Card.InstalledBytes(uninstall.Id!);
+        foreach (var install in installs.Where(i => !ThroughInbox(i) && IsRuntime(i)))
+        {
+            lowest = Math.Min(lowest, free - install.UnpackedBytes);
+            free += Card.InstalledBytes(install.Id) - install.UnpackedBytes;
+        }
+        foreach (var install in installs.Where(i => !ThroughInbox(i) && !IsRuntime(i)))
         {
             lowest = Math.Min(lowest, free - install.UnpackedBytes);
             free += Card.InstalledBytes(install.Id) - install.UnpackedBytes;
         }
         if (DropsWaiting) free += staged.Where(e => !Named(InboxChanges).Contains(e.Name)).Sum(e => e.Bytes) - first;
-        foreach (var uninstall in uninstalls.Where(ThroughInbox)) free += Card.InstalledBytes(uninstall.Id!);
-        foreach (var install in installs.Where(ThroughInbox))
+        foreach (var uninstall in uninstalls.Where(c => ThroughInbox(c) && !IsRuntime(c))) free += Card.InstalledBytes(uninstall.Id!);
+        foreach (var uninstall in uninstalls.Where(c => ThroughInbox(c) && IsRuntime(c))) free += Card.InstalledBytes(uninstall.Id!);
+        foreach (var install in installs.Where(i => ThroughInbox(i) && IsRuntime(i)))
+        {
+            lowest = Math.Min(lowest, free - install.UnpackedBytes);
+            free += install.Change.Size + Card.InstalledBytes(install.Id) - install.UnpackedBytes;
+        }
+        foreach (var install in installs.Where(i => ThroughInbox(i) && !IsRuntime(i)))
         {
             lowest = Math.Min(lowest, free - install.UnpackedBytes);
             free += install.Change.Size + Card.InstalledBytes(install.Id) - install.UnpackedBytes;

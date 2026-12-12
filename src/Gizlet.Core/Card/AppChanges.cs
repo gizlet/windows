@@ -4,13 +4,14 @@ namespace Gizlet.Core.Card;
 /// An app change this PC makes on the card itself: an uninstall (<see cref="Install"/> null), or an install
 /// or update from a package of this PC or of the card's inbox.
 /// </summary>
-public sealed record AppChange(Pending Op, string Id, string Name, InstallSource? Install)
+public sealed record AppChange(Pending Op, string Id, string Name, InstallSource? Install, string Kind = "app")
 {
     public string? Version => Install?.Change.Version;
+    public bool IsRuntime => Kind == "runtime";
 }
 
 /// <summary>An app change made: the version installed and the one it replaced, or for an uninstall, both null.</summary>
-public sealed record AppDone(AppChange Change, string? Version, string? Replaced);
+public sealed record AppDone(AppChange Change, string? Version, string? Replaced, IReadOnlyList<string>? GcRuntimes = null);
 
 /// <summary>
 /// Writing stopped at <see cref="Failed"/>: the changes before it (<see cref="Done"/>) were made and stay
@@ -63,8 +64,8 @@ public static class AppChanges
                 else
                 {
                     // Not there any more is as good as uninstalled.
-                    await client.UninstallAsync(change.Id, cancellationToken).ConfigureAwait(true);
-                    done.Add(new AppDone(change, null, null));
+                    var uninstalled = await client.UninstallAsync(change.Id, change.Kind, cancellationToken).ConfigureAwait(true);
+                    done.Add(new AppDone(change, null, null, uninstalled.GcRuntimes));
                     made?.Invoke(done[^1]);
                 }
             }

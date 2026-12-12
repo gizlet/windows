@@ -372,6 +372,85 @@ public sealed class CardToolTests : IDisposable
         return (path, Install(id, version, path, kind, repo) with { Favorite = favorite });
     }
 
+    (string Path, InstallSource Source) Schema3Package(string id, string version, string kind, string? repo = null, long? repoId = null,
+        string? runner = null, IReadOnlyList<string>? runtimes = null, string? rootfs = null, string? payload = null, bool favorite = false)
+    {
+        var package = new TestPackage
+        {
+            Schema = 3,
+            Id = id,
+            Version = version,
+            Kind = kind,
+            Target = HandheldTarget.Gnu,
+            Tier = "lite",
+            Entry = null,
+            Runner = runner,
+            Runtimes = runtimes,
+            Rootfs = rootfs,
+            Payload = payload,
+            Machine = 0,
+        };
+        var path = package.WriteTo(temp.Combine("handheld"));
+        var info = new FileInfo(path);
+        var sha = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
+        var change = new PlanChange
+        {
+            Op = PlanChange.Install,
+            File = PlanChange.PackageFile(id, version, HandheldTarget.Gnu, "lite"),
+            Id = id,
+            Version = version,
+            Kind = kind,
+            Size = info.Length,
+            Sha256 = sha,
+            Repo = repo,
+            RepositoryId = repoId,
+            Channel = repo is null ? null : "stable",
+            Favorite = favorite,
+        };
+        return (path, new InstallSource(change, path, info.Length * 2, id));
+    }
+
+    [Fact]
+    public async Task InstallsDependsOnAndGarbageCollectsSharedRuntimesOnARealCard()
+    {
+        var tool = RequireTool();
+        var pinned = GizletVersion.Compare(CardTool.Version.TrimStart('v'), "0.4.0") >= 0;
+        if (!pinned) Assert.Skip("this gizlet-card predates runtime support (0.4.0)");
+
+        var image = Image();
+        var ct = TestContext.Current.CancellationToken;
+        using var client = Serve(tool, image);
+        await client.OpenAsync(ct);
+        var info = await client.InfoAsync(ct);
+
+        var (_, rt) = Schema3Package("io.gizlet.retroarch", "1.2.0", "runtime", repo: "gizlet.io/idy/retroarch", repoId: null, rootfs: "rootfs.squashfs", favorite: true);
+        var (_, app) = Schema3Package("io.gizlet.arcade", "1.0.0", "app", repo: "gizlet.io/idy/arcade", repoId: null, runner: "gizlet.io/idy/retroarch", payload: "game.squashfs", favorite: true);
+
+        var editor = new CardEditor(info);
+        editor.Install(app, [rt]);
+        var made = await AppChanges.MakeAsync(client, editor.Apps, cancellationToken: ct);
+        Assert.Equal(["io.gizlet.retroarch", "io.gizlet.arcade"], made.Select(d => d.Change.Id));
+
+        info = await client.InfoAsync(ct);
+        var installedRt = Assert.Single(info.RuntimePackages);
+        Assert.Equal("io.gizlet.retroarch", installedRt.Id);
+        Assert.Equal(["io.gizlet.arcade"], installedRt.Dependents);
+        Assert.Equal("gizlet.io/idy/retroarch", installedRt.Origin!.Repo);
+        Assert.Null(installedRt.Origin.RepositoryId);
+        Assert.False(info.Origins.ContainsKey("io.gizlet.retroarch"));
+        Assert.Equal("gizlet.io/idy/arcade", info.Origins["io.gizlet.arcade"].Repo);
+        Assert.Null(info.Origins["io.gizlet.arcade"].RepositoryId);
+
+        Assert.Equal(CardToolException.Invalid,
+            (await Assert.ThrowsAsync<CardToolException>(() => client.UninstallAsync("io.gizlet.retroarch", "runtime", ct))).Code);
+
+        var uninstalled = await client.UninstallAsync("io.gizlet.arcade", "app", ct);
+        Assert.True(uninstalled.Removed);
+        Assert.Equal(["io.gizlet.retroarch"], uninstalled.GcRuntimes);
+        Assert.Empty((await client.InfoAsync(ct)).RuntimePackages);
+        Assert.True((await client.CloseAsync(ct)).Ok);
+    }
+
     [Fact]
     public async Task InstallsUpdatesAndUninstallsAppsOnARealCard()
     {
@@ -425,8 +504,8 @@ public sealed class CardToolTests : IDisposable
         Assert.Equal("github.com/other/live", (await client.InfoAsync(ct)).Origins["io.gizlet.live"].Repo);
 
         // Uninstalled, then not there.
-        Assert.True(await client.UninstallAsync("io.gizlet.live", ct));
-        Assert.False(await client.UninstallAsync("io.gizlet.live", ct));
+        Assert.True((await client.UninstallAsync("io.gizlet.live", ct)).Removed);
+        Assert.False((await client.UninstallAsync("io.gizlet.live", ct)).Removed);
         info = await client.InfoAsync(ct);
         Assert.DoesNotContain(info.Packages, p => p.Id == "io.gizlet.live");
         Assert.False(info.Origins.ContainsKey("io.gizlet.live"));

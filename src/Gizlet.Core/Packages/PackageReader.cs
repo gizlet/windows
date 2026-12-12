@@ -127,27 +127,30 @@ public static class PackageReader
 
             CheckChecksums(File.ReadAllBytes(PackagePath.Resolve(directory, ChecksumsName)), hashes);
             var manifest = PackageManifest.Parse(File.ReadAllBytes(PackagePath.Resolve(directory, ManifestName)));
-            if (manifest.Kind != "app") throw new GizletException(GizletError.PackageService, manifest.Id);
+            if (manifest.Kind == "service") throw new GizletException(GizletError.PackageService, manifest.Id);
+            if (manifest.Kind != "app") throw new GizletException(GizletError.PackageWrongPlatform, manifest.Id);
             var machine = target.Machine(manifest.Target)
                 ?? throw new GizletException(GizletError.PackageWrongPlatform, manifest.Target);
-            if (!hashes.ContainsKey(manifest.Entry)) throw new GizletException(GizletError.PackageNoEntry, manifest.Entry);
+            if (manifest.Runner is not null || manifest.Rootfs is not null || manifest.Payload is not null || manifest.NonEmptyEntry is not { } entryPath)
+                throw new GizletException(GizletError.PackageWrongPlatform, manifest.Id);
+            if (!hashes.ContainsKey(entryPath)) throw new GizletException(GizletError.PackageNoEntry, entryPath);
             var head = new byte[4096];
             int filled;
-            using (var entryFile = File.OpenRead(PackagePath.Resolve(directory, manifest.Entry)))
+            using (var entryFile = File.OpenRead(PackagePath.Resolve(directory, entryPath)))
             {
                 filled = entryFile.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
             }
             var found = PortableExecutable.Machine(head.AsSpan(0, filled));
-            if (manifest.Entry.EndsWith(".wasm", StringComparison.Ordinal))
+            if (entryPath.EndsWith(".wasm", StringComparison.Ordinal))
             {
                 if (!head.AsSpan(0, filled).StartsWith((ReadOnlySpan<byte>)[0, 97, 115, 109, 1, 0, 0, 0]) ||
-                    new FileInfo(PackagePath.Resolve(directory, manifest.Entry)).Length > 4 * 1024 * 1024)
+                    new FileInfo(PackagePath.Resolve(directory, entryPath)).Length > 4 * 1024 * 1024)
                     throw new GizletException(GizletError.PackageEntryNotExecutable, "Invalid hosted game module");
             }
             else if (found != machine)
             {
                 throw new GizletException(GizletError.PackageEntryNotExecutable,
-                    found is null ? $"{manifest.Entry} is not a Windows executable" : $"{manifest.Entry} is for machine 0x{found:x4}, not 0x{machine:x4}");
+                    found is null ? $"{entryPath} is not a Windows executable" : $"{entryPath} is for machine 0x{found:x4}, not 0x{machine:x4}");
             }
             if (manifest.Icon is not null && !hashes.ContainsKey(manifest.Icon)) manifest = manifest with { Icon = null };
             return new UnpackedPackage(manifest, directory, total);

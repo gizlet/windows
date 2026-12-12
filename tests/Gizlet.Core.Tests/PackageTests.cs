@@ -144,4 +144,71 @@ public class PackageTests
         Assert.Equal(1, manifest.Schema);
         Assert.Throws<GizletException>(() => PackageManifest.Parse("""{"schema":2,"id":"io.gizlet.a","name":"A","version":"0.1.0","target":"x","tier":"lite","entry":"a.exe"}"""u8));
     }
+
+    [Fact]
+    public void ParsesAndValidatesSchemaThreeManifests()
+    {
+        var runnerApp = PackageManifest.Parse("""
+            {"schema":3,"kind":"app","id":"io.gizlet.arcade","name":"Arcade","version":"1.0.0","target":"aarch64-unknown-linux-gnu","tier":"lite",
+             "runner":"github.com/gizlet/retroarch","runtimes":["io.gizlet.sdl2","github.com/gizlet/retroarch"],"payload":"game.squashfs",
+             "args":["--fullscreen"],"mount_names":["bios"],"platform":"arcade"}
+            """u8);
+        Assert.Equal(3, runnerApp.Schema);
+        Assert.True(runnerApp.HasRunner);
+        Assert.Null(runnerApp.NonEmptyEntry);
+        Assert.Equal(["github.com/gizlet/retroarch", "io.gizlet.sdl2"], runnerApp.RuntimeDependencies);
+        Assert.Equal("arcade", runnerApp.Platform);
+        Assert.Equal(["--fullscreen"], runnerApp.Args);
+        Assert.Equal(["bios"], runnerApp.MountNames);
+
+        var runtime = PackageManifest.Parse("""
+            {"schema":3,"kind":"runtime","id":"io.gizlet.retroarch","name":"RetroArch","version":"1.2.0","target":"aarch64-unknown-linux-gnu","tier":"lite",
+             "rootfs":"rootfs.squashfs","runtimes":["io.gizlet.sdl2"]}
+            """u8);
+        Assert.Equal("runtime", runtime.Kind);
+        Assert.Equal("rootfs.squashfs", runtime.Rootfs);
+        Assert.Equal(["io.gizlet.sdl2"], runtime.RuntimeDependencies);
+
+        foreach (var bad in new[]
+        {
+            """{"schema":3,"kind":"runtime","id":"io.gizlet.rt","name":"RT","version":"1.0.0","target":"aarch64-unknown-linux-gnu","tier":"lite"}""",
+            """{"schema":3,"kind":"service","id":"io.gizlet.svc","name":"Svc","version":"1.0.0","target":"aarch64-unknown-linux-gnu","tier":"lite","entry":"bin/s","rootfs":"a.sqfs"}""",
+            """{"schema":3,"kind":"runtime","id":"io.gizlet.rt","name":"RT","version":"1.0.0","target":"aarch64-unknown-linux-gnu","tier":"lite","rootfs":"rt.sqfs","payload":"p.sqfs"}""",
+            """{"schema":3,"kind":"app","id":"io.gizlet.a","name":"A","version":"1.0.0","target":"aarch64-unknown-linux-gnu","tier":"lite","runner":"io.gizlet.r","payload":"dir/p.sqfs"}""",
+            """{"schema":3,"kind":"app","id":"io.gizlet.a","name":"A","version":"1.0.0","target":"aarch64-unknown-linux-gnu","tier":"lite","runner":"io.gizlet.r","mount_names":["dir/b"]}""",
+            """{"schema":3,"kind":"app","id":"io.gizlet.a","name":"A","version":"1.0.0","target":"aarch64-unknown-linux-gnu","tier":"lite","runner":"/bad/dep"}""",
+            """{"schema":3,"kind":"app","id":"io.gizlet.a","name":"A","version":"1.0.0","target":"aarch64-unknown-linux-gnu","tier":"lite","runtimes":["a/../b"],"entry":"bin/a"}""",
+            """{"schema":3,"kind":"app","id":"io.gizlet.a","name":"A","version":"1.0.0","target":"aarch64-unknown-linux-gnu","tier":"lite"}""",
+        })
+        {
+            Assert.Throws<GizletException>(() => PackageManifest.Parse(System.Text.Encoding.UTF8.GetBytes(bad)));
+        }
+    }
+
+    [Fact]
+    public void RefusesRuntimesAndHandheldRunnerPackagesOnWindows()
+    {
+        var runtime = new TestPackage
+        {
+            Schema = 3,
+            Kind = "runtime",
+            Id = "io.gizlet.runtime",
+            Target = "x86_64-pc-windows-msvc",
+            Entry = null,
+            Rootfs = "rootfs.squashfs",
+        };
+        Assert.Equal(GizletError.PackageWrongPlatform, Refused(runtime));
+
+        var runnerApp = new TestPackage
+        {
+            Schema = 3,
+            Kind = "app",
+            Id = "io.gizlet.runner-game",
+            Target = "x86_64-pc-windows-msvc",
+            Entry = null,
+            Runner = "io.gizlet.retroarch",
+            Payload = "game.squashfs",
+        };
+        Assert.Equal(GizletError.PackageWrongPlatform, Refused(runnerApp));
+    }
 }

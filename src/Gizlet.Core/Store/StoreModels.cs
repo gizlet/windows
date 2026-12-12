@@ -29,6 +29,7 @@ public sealed record StoreGizlet
     public Dictionary<string, string> Descriptions { get; init; } = [];
     public string Kind { get; init; } = "app";
     public string? Category { get; init; }
+    public string? Platform { get; init; }
     public string? Color { get; init; }
     public Uri? IconUrl { get; init; }
     public Uri? CoverUrl { get; init; }
@@ -91,17 +92,35 @@ public sealed record StoreSearch
     public string? NextCursor { get; init; }
 }
 
+/// <summary>A shared runtime package returned beside an app install or update.</summary>
+public sealed record StoreRuntimePackage
+{
+    public string Repo { get; init; } = "";
+    public long? RepositoryId { get; init; }
+    public string Id { get; init; } = "";
+    public string Version { get; init; } = "";
+    public string? Tag { get; init; }
+    public Uri? Url { get; init; }
+    public string? Sha256 { get; init; }
+    public long? Size { get; init; }
+    public string? Channel { get; init; }
+
+    public StorePackage AsPackage(string target = "", string tier = "lite") =>
+        new() { File = Id, Target = target, Tier = tier, Url = Url, Sha256 = Sha256, Size = Size };
+}
+
 /// <summary>The package to install, from <c>/install</c>.</summary>
 public sealed record StoreInstall
 {
     public string Repo { get; init; } = "";
-    public long RepositoryId { get; init; }
+    public long? RepositoryId { get; init; }
     public string Id { get; init; } = "";
     public string Name { get; init; } = "";
     public string Kind { get; init; } = "app";
     public string Version { get; init; } = "";
     public string Tag { get; init; } = "";
     public StorePackage? Package { get; init; }
+    public List<StoreRuntimePackage> Runtimes { get; init; } = [];
 }
 
 /// <summary>One release of a gizlet, as <c>GET /v1/gizlets/{repo}/releases/{tag}</c> describes it.</summary>
@@ -114,10 +133,11 @@ public sealed record StoreRelease
     /// <summary><c>pending</c>, <c>mirroring</c>, <c>checking</c>, <c>ready</c> or <c>failed</c>.</summary>
     public string Status { get; init; } = "";
     public List<StorePackage> Packages { get; init; } = [];
+    public List<StoreRuntimePackage> Runtimes { get; init; } = [];
 }
 
 /// <summary>An installed Store gizlet, asked about on the channel it follows.</summary>
-public sealed record StoreInstalled(string Repo, long RepositoryId, string Id, string Version, ReleaseChannel Channel = ReleaseChannel.Stable);
+public sealed record StoreInstalled(string Repo, long? RepositoryId, string Id, string Version, ReleaseChannel Channel = ReleaseChannel.Stable);
 
 /// <summary>One installed gizlet's answer from <c>POST /v1/updates</c>.</summary>
 public sealed record StoreUpdate
@@ -129,7 +149,9 @@ public sealed record StoreUpdate
     public string Status { get; init; } = "";
     public string? Version { get; init; }
     public string? Tag { get; init; }
+    public string? Platform { get; init; }
     public StorePackage? Package { get; init; }
+    public List<StoreRuntimePackage> Runtimes { get; init; } = [];
 
     /// <summary>The channel the question named, echoed back; null from a Store without channels.</summary>
     public string? Channel { get; init; }

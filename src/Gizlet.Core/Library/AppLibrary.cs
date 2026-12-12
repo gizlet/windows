@@ -10,7 +10,7 @@ namespace Gizlet.Core.Library;
 /// channel it follows know which Store entry to ask. Every install overwrites it. The file has the same
 /// layout as on a Gizlet OS card, so fields this version does not know are kept when it is written again.
 /// </summary>
-public sealed record AppOrigin(string Repo, long RepositoryId, string Tag)
+public sealed record AppOrigin(string Repo, long? RepositoryId, string Tag)
 {
     /// <summary>
     /// The update channel as stored, <c>stable</c> or <c>dev</c>, shared by every profile. Missing
@@ -24,12 +24,22 @@ public sealed record AppOrigin(string Repo, long RepositoryId, string Tag)
 
     [JsonIgnore]
     public ReleaseChannel UpdateChannel => ReleaseChannels.Parse(Channel);
+
+    public bool SameSource(string repo, long? repositoryId) =>
+        (RepositoryId, repositoryId) switch
+        {
+            ({ } a, { } b) => a == b,
+            (null, null) => string.Equals(Repo, repo, StringComparison.OrdinalIgnoreCase),
+            _ => false,
+        };
 }
 
 public sealed record InstalledApp(PackageManifest Manifest, string Directory, AppOrigin? Origin)
 {
     public string Id => Manifest.Id;
-    public string EntryPath => PackagePath.Resolve(Directory, Manifest.Entry);
+    public string EntryPath => Manifest.NonEmptyEntry is { } entry
+        ? PackagePath.Resolve(Directory, entry)
+        : throw new GizletException(GizletError.PackageNoEntry, Manifest.Id);
     public string? IconPath => Manifest.Icon is null ? null : PackagePath.Resolve(Directory, Manifest.Icon);
 }
 
@@ -113,7 +123,7 @@ public sealed class AppLibrary(DataLayout layout, WindowsTarget target)
                     throw;
                 }
                 if (origin is null) origins.Remove(id);
-                else origins[id] = origins.TryGetValue(id, out var before) && before.RepositoryId == origin.RepositoryId
+                else origins[id] = origins.TryGetValue(id, out var before) && before.SameSource(origin.Repo, origin.RepositoryId)
                     ? origin with { Channel = origin.Channel ?? before.Channel, Unknown = Merge(before.Unknown, origin.Unknown) }
                     : origin;
                 WriteOrigins(origins);

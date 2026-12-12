@@ -75,8 +75,9 @@ sealed partial class CardPage
     async Task CheckUpdatesAsync(OpenCard open, CardInfo card)
     {
         var questions = card.Packages
-            .Where(p => card.Origins.ContainsKey(p.Id))
-            .Select(p => (new StoreInstalled(card.Origins[p.Id].Repo, card.Origins[p.Id].RepositoryId, p.Id, p.Version, card.Origins[p.Id].UpdateChannel), p.Target ?? HandheldTarget.Gnu))
+            .Select(p => (Package: p, Origin: card.OriginFor(p.Id)))
+            .Where(x => x.Origin is not null)
+            .Select(x => (new StoreInstalled(x.Origin!.Repo, x.Origin.RepositoryId, x.Package.Id, x.Package.Version, x.Origin.UpdateChannel), x.Package.Target ?? HandheldTarget.Gnu))
             .ToList();
         if (questions.Count == 0) return;
         try
@@ -98,7 +99,7 @@ sealed partial class CardPage
     /// <summary>A newer handheld package for <paramref name="package"/>: the Store's, else one downloaded on this PC.</summary>
     (string Version, CachedPackage? Cached, StoreUpdate? Update)? UpdateFor(CardPackage package)
     {
-        if (info is null || !info.Origins.TryGetValue(package.Id, out var origin)) return null;
+        if (info?.OriginFor(package.Id) is not { } origin) return null;
         var cached = Launcher.Handhelds.Cache.Find(package.Id);
         if (cached is not null && !string.Equals(cached.Repo, origin.Repo, StringComparison.OrdinalIgnoreCase)) cached = null;
         // An app on the stable channel never gets a development release, from the Store or from this PC.
@@ -147,7 +148,14 @@ sealed partial class CardPage
             if (files.Parent is Panel previous) previous.Children.Remove(files);
             return Ui.Stack(16, tabs, files, foot);
         }
-        return Ui.Stack(16, tabs, Summary(open), Notices(open), SystemSection(open), AppsSection(), FavoritesSection() ?? new StackPanel(), ChangesBar(eject));
+        var sections = new List<UIElement> { tabs, Summary(open) };
+        if (Notices(open) is { } notices) sections.Add(notices);
+        sections.Add(SystemSection(open));
+        sections.Add(AppsSection());
+        if (RuntimesSection() is { } runtimes) sections.Add(runtimes);
+        if (FavoritesSection() is { } favorites) sections.Add(favorites);
+        sections.Add(ChangesBar(eject));
+        return Ui.Stack(16, [.. sections]);
     }
 
     /// <summary>Why the card's files cannot be changed, at the top of the Files tab; for an older card, with Update system there.</summary>
@@ -189,7 +197,7 @@ sealed partial class CardPage
     Border Summary(OpenCard open)
     {
         var facts = new Grid { ColumnSpacing = 24 };
-        var installed = info?.Packages.Count ?? 0;
+        var installed = info?.UserPackages.Count ?? 0;
         (string Label, string Value)[] items =
         [
             (S.HandheldLabel, info?.Device?.Model ?? open.Disk.Boot.Model ?? S.NotKnown),
@@ -431,7 +439,7 @@ sealed partial class CardPage
         return grid;
     }
 
-    static string Kind(string kind, string? category) => kind == "service" ? S.Service : category == "game" ? S.Game : S.App;
+    static string Kind(string kind, string? category) => kind == "service" ? S.Service : kind == "runtime" ? S.RuntimeKind : category == "game" ? S.Game : S.App;
 
     /// <summary><c>owner/repo</c> for a GitHub gizlet; a hosted one's whole <c>gizlet.io/…</c> key.</summary>
     static string RepoName(string repo) => RepoKey.TryParse(repo, out var key) ? key.Display : repo;
@@ -439,12 +447,12 @@ sealed partial class CardPage
     StackPanel AppsSection()
     {
         var list = new StackPanel { Spacing = 4 };
-        var packages = info?.Packages ?? [];
+        var packages = info?.UserPackages ?? [];
         if (packages.Count == 0) list.Children.Add(Ui.Card(Ui.Secondary(S.NoCardApps, "BodyTextBlockStyle"), 16));
         foreach (var package in packages)
         {
             var name = package.NameIn(S.Language);
-            var origin = info!.Origins.GetValueOrDefault(package.Id);
+            var origin = info!.OriginFor(package.Id);
             var update = UpdateFor(package);
             var pending = Editor?.PendingFor(package.Id) ?? Pending.None;
             var parts = new List<string> { package.Version, Kind(package.Kind, package.Category), origin is null ? S.FromFile : RepoName(origin.Repo) };
@@ -465,6 +473,40 @@ sealed partial class CardPage
             list.Children.Add(Ui.Card(Item(icon, name, string.Join(" · ", parts), tag, [.. actions], dim: !Manageable, onCard), 12));
         }
         return Ui.Stack(8, Ui.Subtitle(S.CardApps), list);
+    }
+
+    StackPanel? RuntimesSection()
+    {
+        var runtimes = info?.RuntimePackages ?? [];
+        if (runtimes.Count == 0) return null;
+        var list = new StackPanel { Spacing = 4 };
+        foreach (var runtime in runtimes)
+        {
+            var name = runtime.NameIn(S.Language);
+            var origin = info!.OriginFor(runtime.Id);
+            var update = UpdateFor(runtime);
+            var pending = Editor?.PendingFor(runtime.Id) ?? Pending.None;
+            var parts = new List<string> { runtime.Version, S.RuntimeKind, origin is null ? S.FromFile : RepoName(origin.Repo) };
+            if (runtime.Dependents.Count > 0) parts.Add(S.UsedByApps(runtime.Dependents.Count));
+            if (update is { } u && pending != Pending.Update) parts.Add(S.NewVersion(u.Version));
+            var (tag, onCard) = PendingTags(runtime.Id, pending);
+            var actions = new List<UIElement>();
+            if (Manageable)
+            {
+                if (fetching.Contains(runtime.Id)) actions.Add(new ProgressRing { IsActive = true, Width = 20, Height = 20 });
+                if (pending != Pending.None) actions.Add(UndoAction(runtime.Id));
+                else
+                {
+                    if (update is { } offer && !fetching.Contains(runtime.Id)) actions.Add(Action(S.Update, $"CardUpdate:{runtime.Id}", () => _ = UpdateAsync(runtime, offer)));
+                    var uninstall = Action(S.Uninstall, $"CardUninstall:{runtime.Id}", () => Uninstall(runtime.Id));
+                    if (runtime.Dependents.Count > 0) uninstall.IsEnabled = false;
+                    actions.Add(uninstall);
+                }
+            }
+            var icon = Ui.DevMarked(Ui.AppIcon(null, runtime.Color, name, 40), origin?.UpdateChannel == ReleaseChannel.Dev);
+            list.Children.Add(Ui.Card(Item(icon, name, string.Join(" · ", parts), tag, [.. actions], dim: !Manageable, onCard), 12));
+        }
+        return Ui.Stack(8, Ui.Subtitle(S.SharedRuntimes), list);
     }
 
     /// <summary>
@@ -526,6 +568,7 @@ sealed partial class CardPage
         {
             if (Launcher.Settings.StoreFavorites.TryGetValue(id, out var favorite))
             {
+                if (favorite.Kind == "runtime") continue;
                 yield return (id, favorite.NameIn(S.Language), favorite.Kind, favorite.Category, favorite.Color, favorite.FullOnly, favorite.Handheld);
             }
             else if (Launcher.Library.Find(id) is { Origin: not null } app)
@@ -568,10 +611,11 @@ sealed partial class CardPage
             }
             else if (cached is not null)
             {
+                if (cached.IsRuntime) continue;
                 detail = string.Join(" · ", cached.Version, Kind(cached.Kind, cached.Category), S.Size(cached.Size));
-                actions.Add(pending == Pending.Install
-                    ? UndoAction(favorite.Id)
-                    : Action(S.Get, $"CardInstall:{favorite.Id}", () => _ = AddAsync(new InstallSource(cached.Change(favorite: true), cached.Path, Math.Max(cached.UnpackedBytes, cached.Size), cached.NameIn(S.Language)), cached.IsService, cached.Capabilities)));
+                if (pending == Pending.Install) actions.Add(UndoAction(favorite.Id));
+                else if (fetching.Contains(favorite.Id)) actions.Add(new ProgressRing { IsActive = true, Width = 20, Height = 20 });
+                else actions.Add(Action(S.Get, $"CardInstall:{favorite.Id}", () => _ = AddFavoriteAsync(cached)));
             }
             else if (state == Handhelds.Status.Downloading)
             {
@@ -599,7 +643,7 @@ sealed partial class CardPage
             // One already on the card says so under its row.
             var source = install.InInbox || install.Change.IsStore ? null : S.FromFile;
             var (installTag, installOnCard) = PendingTags(install.Id, Editor!.PendingFor(install.Id));
-            var detail = string.Join(" · ", new[] { install.Change.Version, install.Change.Kind == "service" ? S.Service : S.App, S.Size(install.Change.Size), source }.OfType<string>());
+            var detail = string.Join(" · ", new[] { install.Change.Version, install.Change.Kind == "service" ? S.Service : install.Change.Kind == "runtime" ? S.RuntimeKind : S.App, S.Size(install.Change.Size), source }.OfType<string>());
             list.Children.Add(Ui.Card(Item(Ui.AppIcon(null, null, name, 40), name, detail,
                 installTag, [UndoAction(install.Id)], onCard: installOnCard), 12));
         }
@@ -610,19 +654,52 @@ sealed partial class CardPage
         return Ui.Stack(8, Ui.Subtitle(S.AddFromFavorites), list, Ui.Row(8, openFile));
     }
 
-    /// <summary>
-    /// Adds an install; a service is confirmed first, as in the Store, so the handheld does not ask again.
-    /// <paramref name="capabilities"/> is what its manifest declares, null when not known.
-    /// </summary>
-    async Task AddAsync(InstallSource install, bool service, IReadOnlyList<string>? capabilities)
+    Task<IReadOnlyList<InstallSource>> ResolveCardRuntimesAsync(IReadOnlyList<string> specs, List<StoreRuntimePackage>? offers, OpenCard open, CardEditor edit)
     {
-        if (Editor is not { } edit) return;
-        if (service && !await ConfirmServiceAsync(install.Name, Unprivileged, capabilities)) return;
-        if (service) Launcher.Flash.Consent.Confirm(install.Change.Sha256!);
-        // The card may have been ejected, or another opened, while the dialog was up.
-        if (Editor != edit) return;
-        edit.Install(install);
+        if (specs.Count == 0 && (offers?.Count ?? 0) == 0) return Task.FromResult<IReadOnlyList<InstallSource>>([]);
+        var target = Target;
+        return RuntimeResolver.ResolveAsync(
+            specs,
+            offers,
+            Launcher.Handhelds.Cache,
+            target,
+            onCard: (spec, minVersion) =>
+                open == card && info?.FindRuntime(spec, minVersion) is { } installedRuntime && edit.PendingFor(installedRuntime.Id) != Pending.Uninstall
+                    ? installedRuntime.RuntimeDependencies
+                    : null,
+            staged: (spec, minVersion) => edit.Installs.FirstOrDefault(i => i.MatchesRuntime(spec, minVersion)),
+            fetch: (spec, offer, t, ct) => Launcher.Handhelds.EnsureRuntimeAsync(spec, offer, t, ct),
+            language: S.Language);
+    }
+
+    async Task AddFavoriteAsync(CachedPackage cached)
+    {
+        if (card is not { } open || Editor is not { } edit || !fetching.Add(cached.Id)) return;
         Build();
+        var name = cached.NameIn(S.Language);
+        try
+        {
+            if (cached.IsService)
+            {
+                if (!await ConfirmServiceAsync(name, Unprivileged, cached.Capabilities)) return;
+                Launcher.Flash.Consent.Confirm(cached.Sha256);
+            }
+            if (card != open || Editor != edit) return;
+            var specs = cached.RuntimeDeps
+                ?? (await Task.Run(() => HandheldPackage.Read(cached.Path, Target))).RuntimeDependencies.ToList();
+            var runtimes = await ResolveCardRuntimesAsync(specs, cached.Runtimes, open, edit);
+            if (card != open || Editor != edit) return;
+            edit.Install(cached.Source(favorite: true, S.Language), runtimes);
+        }
+        catch (Exception e)
+        {
+            if (card == open) Show(InfoBarSeverity.Error, S.RuntimeRequired(name, S.Error(e)));
+        }
+        finally
+        {
+            fetching.Remove(cached.Id);
+            Build();
+        }
     }
 
     /// <summary>
@@ -683,10 +760,40 @@ sealed partial class CardPage
         picker.FileTypeFilter.Add(".gzl");
         var file = await picker.PickSingleFileAsync();
         if (file?.Path is not { Length: > 0 } path) return;
+        if (card is not { } open || Editor is not { } edit) return;
         try
         {
             var target = Target;
             var package = await Task.Run(() => HandheldPackage.Read(path, target));
+            if (card != open || Editor != edit) return;
+            var name = package.NameIn(S.Language);
+            if (package.Kind == "service")
+            {
+                if (!await ConfirmServiceAsync(name, Unprivileged, package.Capabilities)) return;
+                Launcher.Flash.Consent.Confirm(package.Sha256);
+            }
+            if (card != open || Editor != edit) return;
+            IReadOnlyList<InstallSource> runtimes = [];
+            if (package.RuntimeDependencies.Count > 0)
+            {
+                fetching.Add(package.Id);
+                Build();
+                try
+                {
+                    runtimes = await ResolveCardRuntimesAsync(package.RuntimeDependencies, null, open, edit);
+                }
+                catch (Exception e)
+                {
+                    if (card == open) Show(InfoBarSeverity.Error, S.RuntimeRequired(name, S.Error(e)));
+                    return;
+                }
+                finally
+                {
+                    fetching.Remove(package.Id);
+                    Build();
+                }
+            }
+            if (card != open || Editor != edit) return;
             var change = new PlanChange
             {
                 Op = PlanChange.Install,
@@ -697,7 +804,8 @@ sealed partial class CardPage
                 Size = package.Size,
                 Sha256 = package.Sha256,
             };
-            await AddAsync(new InstallSource(change, path, Math.Max(package.UnpackedBytes, package.Size), package.NameIn(S.Language)), package.Kind == "service", package.Capabilities);
+            edit.Install(new InstallSource(change, path, Math.Max(package.UnpackedBytes, package.Size), name), runtimes);
+            Build();
         }
         catch (Exception e)
         {
@@ -712,34 +820,48 @@ sealed partial class CardPage
     /// </remarks>
     async Task UpdateAsync(CardPackage package, (string Version, CachedPackage? Cached, StoreUpdate? Update) offer)
     {
-        if (card is not { } open || Editor is null || info is null || !info.Origins.TryGetValue(package.Id, out var origin)) return;
+        if (card is not { } open || Editor is null || info?.OriginFor(package.Id) is not { } origin) return;
+        if (!fetching.Add(package.Id)) return;
+        Build();
         var channel = origin.UpdateChannel.Name();
         var wasService = package.Kind == "service";
-        if (offer.Cached is { } cached)
-        {
-            var change = cached.Change(favorite: false) with { Channel = channel, Repo = origin.Repo, RepositoryId = cached.RepositoryId };
-            await AddAsync(new InstallSource(change, cached.Path, Math.Max(cached.UnpackedBytes, cached.Size), package.NameIn(S.Language)), service: cached.IsService && !wasService,
-                cached.Capabilities);
-            return;
-        }
-        if (offer.Update is not { Package: { } storePackage } update || !fetching.Add(package.Id)) return;
-        Build();
         var target = Target;
         string? file = null;
         var kept = false;
         try
         {
+            if (offer.Cached is { } cached)
+            {
+                var name = package.NameIn(S.Language);
+                if (cached.IsService && !wasService)
+                {
+                    if (!await ConfirmServiceAsync(name, Unprivileged, cached.Capabilities) || card != open || Editor is null) return;
+                    Launcher.Flash.Consent.Confirm(cached.Sha256);
+                }
+                if (card != open || Editor is not { } edit) return;
+                var specs = cached.RuntimeDeps
+                    ?? (await Task.Run(() => HandheldPackage.Read(cached.Path, target))).RuntimeDependencies.ToList();
+                var runtimeOffers = offer.Update?.Runtimes is { Count: > 0 } updateRuntimes ? updateRuntimes : cached.Runtimes;
+                var runtimes = await ResolveCardRuntimesAsync(specs, runtimeOffers, open, edit);
+                if (card != open || Editor != edit) return;
+                var change = cached.Change(favorite: false) with { Channel = channel, Repo = origin.Repo, RepositoryId = cached.RepositoryId ?? offer.Update?.RepositoryId ?? origin.RepositoryId };
+                edit.Install(new InstallSource(change, cached.Path, Math.Max(cached.UnpackedBytes, cached.Size), name), runtimes);
+                return;
+            }
+            if (offer.Update is not { Package: { } storePackage } update) return;
             var folder = Path.Combine(Launcher.Layout.Downloads, "card");
             file = await Launcher.Store.DownloadAsync(storePackage, folder);
             var checkedPackage = await Task.Run(() => HandheldPackage.Read(file, target));
             if (checkedPackage.Id != package.Id) throw new GizletException(GizletError.HandheldBadId, checkedPackage.Id);
-            if (card != open || Editor is not { } edit) return;
+            if (card != open || Editor is not { } editNow) return;
             if (checkedPackage.Kind == "service" && !wasService)
             {
-                if (!await ConfirmServiceAsync(package.NameIn(S.Language), Unprivileged, checkedPackage.Capabilities) || card != open || Editor != edit) return;
+                if (!await ConfirmServiceAsync(package.NameIn(S.Language), Unprivileged, checkedPackage.Capabilities) || card != open || Editor != editNow) return;
                 Launcher.Flash.Consent.Confirm(checkedPackage.Sha256);
             }
-            var change = new PlanChange
+            var resolvedRuntimes = await ResolveCardRuntimesAsync(checkedPackage.RuntimeDependencies, update.Runtimes, open, editNow);
+            if (card != open || Editor != editNow) return;
+            var planChange = new PlanChange
             {
                 Op = PlanChange.Install,
                 File = checkedPackage.File,
@@ -752,7 +874,7 @@ sealed partial class CardPage
                 RepositoryId = update.RepositoryId ?? origin.RepositoryId,
                 Channel = channel,
             };
-            edit.Install(new InstallSource(change, file, Math.Max(checkedPackage.UnpackedBytes, checkedPackage.Size), package.NameIn(S.Language)));
+            editNow.Install(new InstallSource(planChange, file, Math.Max(checkedPackage.UnpackedBytes, checkedPackage.Size), package.NameIn(S.Language)), resolvedRuntimes);
             // Removed once no pending change names it (undone, written, or the card closed).
             Launcher.Flash.CardDownloads.Add(Path.GetFullPath(file));
             kept = true;

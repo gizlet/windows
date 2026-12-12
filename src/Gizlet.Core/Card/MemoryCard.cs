@@ -33,6 +33,7 @@ public sealed class MemoryCard
     public TimeSpan Step { get; set; }
     public List<(string Kind, JsonObject Manifest)> Packages { get; } = [];
     public JsonObject Origins { get; } = [];
+    public Dictionary<string, JsonObject> RuntimeOrigins { get; } = new(StringComparer.Ordinal);
     public JsonObject? Info { get; set; }
     public JsonObject? Plan { get; set; }
     public JsonObject? Results { get; set; }
@@ -70,10 +71,28 @@ public sealed class MemoryCard
 
     string? BootProfileId => BootProfile ?? Profiles.FirstOrDefault()?.Id;
 
-    public void AddPackage(string kind, string id, string name, string version, string? category = null, string? repo = null, long repositoryId = 0, string channel = "stable", long bytes = 0)
+    public void AddPackage(string kind, string id, string name, string version, string? category = null, string? repo = null, long? repositoryId = 0, string channel = "stable", long bytes = 0,
+        string? runner = null, IReadOnlyList<string>? runtimes = null, string? rootfs = null)
     {
-        Packages.Add((kind, new JsonObject { ["schema"] = 2, ["kind"] = kind, ["id"] = id, ["name"] = name, ["version"] = version, ["category"] = category }));
-        if (repo is not null) Origins[id] = new JsonObject { ["repo"] = repo, ["repository_id"] = repositoryId, ["tag"] = "v" + version, ["channel"] = channel };
+        var manifest = new JsonObject
+        {
+            ["schema"] = (kind == "runtime" || runner is not null || (runtimes?.Count ?? 0) > 0) ? 3 : 2,
+            ["kind"] = kind,
+            ["id"] = id,
+            ["name"] = name,
+            ["version"] = version,
+            ["category"] = category,
+        };
+        if (kind == "runtime") manifest["rootfs"] = rootfs ?? "rootfs.squashfs";
+        if (runner is not null) manifest["runner"] = runner;
+        if (runtimes is { Count: > 0 }) manifest["runtimes"] = new JsonArray(runtimes.Select(r => (JsonNode)r).ToArray());
+        Packages.Add((kind, manifest));
+        if (repo is not null)
+        {
+            var origin = new JsonObject { ["repo"] = repo, ["repository_id"] = repositoryId, ["tag"] = "v" + version, ["channel"] = channel };
+            if (kind == "runtime") RuntimeOrigins[id] = origin;
+            else Origins[id] = origin;
+        }
         PackageBytes[id] = bytes;
     }
 
@@ -150,15 +169,26 @@ public sealed class MemoryCard
             case "open":
                 return new JsonObject { ["state"] = State, ["writable"] = Writable, ["free_bytes"] = FreeBytes, ["block_size"] = 4096, ["uuid"] = "cef58f4f-a7a3-40ac-9cb3-bd8d89aab65f" };
             case "info":
+                var dependents = ComputeRuntimeDependents();
                 return new JsonObject
                 {
                     ["free_bytes"] = FreeBytes,
-                    ["packages"] = new JsonArray(Packages.Select(p => (JsonNode)new JsonObject
+                    ["packages"] = new JsonArray(Packages.Select(p =>
                     {
-                        ["kind"] = p.Kind,
-                        ["id"] = p.Manifest["id"]!.DeepClone(),
-                        ["manifest"] = p.Manifest.DeepClone(),
-                        ["bytes"] = PackageBytes.GetValueOrDefault(Nodes.Text(p.Manifest["id"]) ?? ""),
+                        var pkgId = Nodes.Text(p.Manifest["id"]) ?? "";
+                        var obj = new JsonObject
+                        {
+                            ["kind"] = p.Kind,
+                            ["id"] = p.Manifest["id"]!.DeepClone(),
+                            ["manifest"] = p.Manifest.DeepClone(),
+                            ["bytes"] = PackageBytes.GetValueOrDefault(pkgId),
+                        };
+                        if (p.Kind == "runtime")
+                        {
+                            if (RuntimeOrigins.TryGetValue(pkgId, out var rtOrigin)) obj["origin"] = rtOrigin.DeepClone();
+                            obj["dependents"] = new JsonArray(dependents.GetValueOrDefault(pkgId, []).Select(d => (JsonNode)d).ToArray());
+                        }
+                        return (JsonNode)obj;
                     }).ToArray()),
                     ["origins"] = Origins.DeepClone(),
                     ["info"] = Info?.DeepClone(),
@@ -179,13 +209,29 @@ public sealed class MemoryCard
                 return await InstallAsync(request.Body, progress).ConfigureAwait(false);
             case "uninstall":
                 var app = request.Text(InstallRequest.AppKey)!;
+                var wantKind = request.Text("kind");
+                if (wantKind is not null && wantKind is not ("app" or "service" or "runtime"))
+                    throw new CardToolException(CardToolException.Invalid, "kind must be app, service, or runtime");
+                if (wantKind == "service") throw new CardToolException(CardToolException.Unsupported, "a service is uninstalled by the handheld");
                 var removing = Packages.FindIndex(p => Nodes.Text(p.Manifest["id"]) == app);
                 if (removing < 0) return new JsonObject { ["removed"] = false };
-                if (Packages[removing].Kind == "service") throw new CardToolException(CardToolException.Unsupported, "a service is uninstalled by the handheld");
+                var removingKind = Packages[removing].Kind;
+                if (wantKind is not null && wantKind != removingKind)
+                    throw new CardToolException(CardToolException.Invalid, $"{app} is a {removingKind}, not a {wantKind}");
+                if (removingKind == "service") throw new CardToolException(CardToolException.Unsupported, "a service is uninstalled by the handheld");
+                if (removingKind == "runtime")
+                {
+                    var deps = ComputeRuntimeDependents().GetValueOrDefault(app, []);
+                    if (deps.Count > 0) throw new CardToolException(CardToolException.Invalid, $"{app} is required by {string.Join(", ", deps)}");
+                }
                 Packages.RemoveAt(removing);
                 PackageBytes.Remove(app);
-                Origins.Remove(app);
-                return new JsonObject { ["removed"] = true };
+                if (removingKind == "runtime") RuntimeOrigins.Remove(app);
+                else Origins.Remove(app);
+                var gcRuntimes = removingKind == "runtime" ? [] : CollectUnusedRuntimes();
+                var uninstallResult = new JsonObject { ["removed"] = true };
+                if (gcRuntimes.Count > 0) uninstallResult["gc_runtimes"] = new JsonArray(gcRuntimes.Select(r => (JsonNode)r).ToArray());
+                return uninstallResult;
             case "ls":
                 var folder = Find(request.Text("path")!);
                 if (!folder.IsDirectory) throw new CardToolException(CardToolException.Invalid, "not a folder");
@@ -224,6 +270,7 @@ public sealed class MemoryCard
                 Packages.Clear();
                 PackageBytes.Clear();
                 Origins.Clear();
+                RuntimeOrigins.Clear();
                 Inbox.Clear();
                 InboxSha.Clear();
                 InboxManifests.Clear();
@@ -366,10 +413,14 @@ public sealed class MemoryCard
                 if (package.Id != id) throw new CardToolException(CardToolException.Invalid, $"the package is {package.Id}");
                 manifest = new JsonObject
                 {
-                    ["schema"] = 2, ["kind"] = package.Kind, ["id"] = package.Id, ["name"] = package.Name,
+                    ["schema"] = package.IsRuntime || package.Runner is not null || package.Runtimes.Count > 0 ? 3 : 2,
+                    ["kind"] = package.Kind, ["id"] = package.Id, ["name"] = package.Name,
                     ["names"] = new JsonObject(package.Names.Select(n => KeyValuePair.Create(n.Key, (JsonNode?)n.Value))),
                     ["version"] = package.Version, ["category"] = package.Category, ["color"] = package.Color, ["target"] = package.Target, ["tier"] = package.Tier,
                 };
+                if (package.Rootfs is not null) manifest["rootfs"] = package.Rootfs;
+                if (package.Runner is not null) manifest["runner"] = package.Runner;
+                if (package.Runtimes.Count > 0) manifest["runtimes"] = new JsonArray(package.Runtimes.Select(r => (JsonNode)r).ToArray());
                 unpacked = package.UnpackedBytes;
             }
             else
@@ -378,11 +429,14 @@ public sealed class MemoryCard
                 unpacked = size * 2;
             }
         }
-        if (Nodes.Text(manifest["kind"]) == "service") throw new CardToolException(CardToolException.Unsupported, "a service is installed by the handheld");
+        var kind = Nodes.Text(manifest["kind"]) ?? "app";
+        if (kind == "service") throw new CardToolException(CardToolException.Unsupported, "a service is installed by the handheld");
+        if (kind is not ("app" or "runtime")) throw new CardToolException(CardToolException.Invalid, $"unsupported kind {kind}");
         var installed = Packages.FindIndex(p => Nodes.Text(p.Manifest["id"]) == id);
-        if (installed >= 0 && Packages[installed].Kind == "service") throw new CardToolException(CardToolException.Invalid, $"{id} is installed as a service");
+        if (installed >= 0 && Packages[installed].Kind != kind)
+            throw new CardToolException(CardToolException.Invalid, $"{id} is installed as a {Packages[installed].Kind}");
         if (InstallFails.TryGetValue(id, out var refused)) throw new CardToolException(refused, $"{id} was refused");
-        // As gizlet-card 0.3.1 and the handheld: whatever has the ID is replaced, wherever it came from.
+        // As gizlet-card 0.4.0 and the handheld: whatever has the ID is replaced, wherever it came from.
         var origin = body["origin"] as JsonObject;
         if (unpacked > FreeBytes) throw new CardToolException(CardToolException.NoSpace, "no space") { Needed = unpacked, Free = FreeBytes };
         await progress(0, unpacked, name).ConfigureAwait(false);
@@ -390,22 +444,30 @@ public sealed class MemoryCard
         await progress(unpacked, unpacked, name).ConfigureAwait(false);
         var version = Nodes.Text(manifest["version"]) ?? "?";
         var replaced = installed >= 0 ? Nodes.Text(Packages[installed].Manifest["version"]) : null;
-        if (installed >= 0) Packages[installed] = ("app", manifest);
-        else Packages.Add(("app", manifest));
+        if (installed >= 0) Packages[installed] = (kind, manifest);
+        else Packages.Add((kind, manifest));
         PackageBytes[id] = unpacked;
         if (origin is not null)
         {
-            Origins[id] = new JsonObject
+            var originRecord = new JsonObject
             {
-                ["repo"] = Nodes.Text(origin["repo"]), ["repository_id"] = Nodes.Number(origin["repository_id"]), ["version"] = version,
-                ["tag"] = "v" + version, ["sha256"] = sha, ["channel"] = Nodes.Text(origin["channel"]), ["category"] = Nodes.Text(manifest["category"]),
+                ["repo"] = Nodes.Text(origin["repo"]),
+                ["repository_id"] = origin["repository_id"] is null ? null : Nodes.Number(origin["repository_id"]),
+                ["version"] = version,
+                ["tag"] = "v" + version,
+                ["sha256"] = sha,
+                ["channel"] = Nodes.Text(origin["channel"]),
+                ["category"] = Nodes.Text(manifest["category"]),
             };
+            if (kind == "runtime") RuntimeOrigins[id] = originRecord;
+            else Origins[id] = originRecord;
         }
         else
         {
-            Origins.Remove(id);
+            if (kind == "runtime") RuntimeOrigins.Remove(id);
+            else Origins.Remove(id);
         }
-        var starred = Nodes.Bool(body["favorite"]);
+        var starred = kind != "runtime" && Nodes.Bool(body["favorite"]);
         if (starred)
         {
             var key = BootProfileId ?? "device";
@@ -413,6 +475,82 @@ public sealed class MemoryCard
             if (!stars.Contains(id)) stars.Add(id);
         }
         return new JsonObject { ["id"] = id, ["version"] = version, ["files"] = 3, ["bytes"] = unpacked, ["replaced"] = replaced, ["starred"] = starred };
+    }
+
+    Dictionary<string, List<string>> ComputeRuntimeDependents()
+    {
+        var runtimes = Packages
+            .Where(p => p.Kind == "runtime")
+            .Select(p => (Id: Nodes.Text(p.Manifest["id"]) ?? "", Manifest: p.Manifest, Repo: RuntimeOrigins.TryGetValue(Nodes.Text(p.Manifest["id"]) ?? "", out var o) ? Nodes.Text(o["repo"]) : null))
+            .Where(r => r.Id.Length > 0)
+            .ToList();
+        var result = runtimes.ToDictionary(r => r.Id, _ => new SortedSet<string>(StringComparer.Ordinal), StringComparer.Ordinal);
+        if (runtimes.Count == 0) return result.ToDictionary(p => p.Key, p => p.Value.ToList(), StringComparer.Ordinal);
+
+        int MatchRuntime(string spec)
+        {
+            for (var i = 0; i < runtimes.Count; i++)
+            {
+                if (string.Equals(runtimes[i].Id, spec, StringComparison.Ordinal)
+                    || (runtimes[i].Repo is { } repo && string.Equals(repo, spec, StringComparison.OrdinalIgnoreCase)))
+                    return i;
+            }
+            return -1;
+        }
+
+        static IEnumerable<string> Specs(JsonObject manifest)
+        {
+            if (Nodes.Text(manifest["runner"]) is { Length: > 0 } runner) yield return runner;
+            if (manifest["runtimes"] is JsonArray list)
+            {
+                foreach (var item in list)
+                {
+                    if (Nodes.Text(item) is { Length: > 0 } dep) yield return dep;
+                }
+            }
+        }
+
+        foreach (var consumer in Packages.Where(p => p.Kind != "runtime"))
+        {
+            var cid = Nodes.Text(consumer.Manifest["id"]);
+            if (cid is null) continue;
+            var seen = new HashSet<int>();
+            var queue = new Queue<int>();
+            void EnqueueFrom(JsonObject m)
+            {
+                foreach (var spec in Specs(m))
+                {
+                    var idx = MatchRuntime(spec);
+                    if (idx >= 0 && seen.Add(idx)) queue.Enqueue(idx);
+                }
+            }
+            EnqueueFrom(consumer.Manifest);
+            while (queue.TryDequeue(out var idx))
+            {
+                result[runtimes[idx].Id].Add(cid);
+                EnqueueFrom(runtimes[idx].Manifest);
+            }
+        }
+        return result.ToDictionary(p => p.Key, p => p.Value.ToList(), StringComparer.Ordinal);
+    }
+
+    List<string> CollectUnusedRuntimes()
+    {
+        var removed = new List<string>();
+        while (true)
+        {
+            var unused = ComputeRuntimeDependents().Where(p => p.Value.Count == 0).Select(p => p.Key).Order(StringComparer.Ordinal).ToList();
+            if (unused.Count == 0) break;
+            foreach (var rtId in unused)
+            {
+                Packages.RemoveAll(p => p.Kind == "runtime" && Nodes.Text(p.Manifest["id"]) == rtId);
+                PackageBytes.Remove(rtId);
+                RuntimeOrigins.Remove(rtId);
+                removed.Add(rtId);
+            }
+        }
+        removed.Sort(StringComparer.Ordinal);
+        return removed;
     }
 
     /// <summary>An app's manifest from its Store file name, <c>&lt;id&gt;-&lt;version&gt;-&lt;target&gt;-&lt;tier&gt;.gzl</c>.</summary>

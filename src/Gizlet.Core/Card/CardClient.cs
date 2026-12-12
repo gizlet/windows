@@ -231,9 +231,18 @@ public sealed class CardClient : IDisposable
     public async Task<CardInstall> InstallAsync(InstallRequest install, IProgress<CardProgress>? progress = null, CancellationToken cancellationToken = default) =>
         CardInstall.Parse(install.Id, await RequestAsync("install", install.ToJson(), progress, cancellationToken).ConfigureAwait(false));
 
-    /// <summary>Uninstalls an app from the card, keeping every profile's saves; false when it was not installed.</summary>
-    public async Task<bool> UninstallAsync(string id, CancellationToken cancellationToken = default) =>
-        Nodes.Bool((await RequestAsync("uninstall", new JsonObject { [InstallRequest.AppKey] = id }, cancellationToken: cancellationToken).ConfigureAwait(false))?["removed"]);
+    /// <summary>Uninstalls a package from the card, keeping every profile's saves.</summary>
+    public Task<CardUninstallResult> UninstallAsync(string id, CancellationToken cancellationToken = default) =>
+        UninstallAsync(id, kind: null, cancellationToken);
+
+    /// <summary>Uninstalls a package from the card, optionally asserting its <paramref name="kind"/> (<c>app</c> or <c>runtime</c>).</summary>
+    public async Task<CardUninstallResult> UninstallAsync(string id, string? kind, CancellationToken cancellationToken = default)
+    {
+        var args = new JsonObject { [InstallRequest.AppKey] = id };
+        if (kind is not null) args["kind"] = kind;
+        var result = await RequestAsync("uninstall", args, cancellationToken: cancellationToken).ConfigureAwait(false);
+        return CardUninstallResult.Parse(result);
+    }
 
     public async Task<IReadOnlyList<CardEntry>> ListAsync(string path, CancellationToken cancellationToken = default)
     {
@@ -337,8 +346,16 @@ public sealed record StageFile(string Name, string? Source, long Size, string Sh
     }
 }
 
-/// <summary>Where an app installed from a Store release comes from, recorded in the card's <c>origins.json</c>.</summary>
-public sealed record InstallOrigin(string Repo, long RepositoryId, string Channel);
+/// <summary>Where a package installed from a Store release comes from, recorded in <c>origins.json</c> or <c>origin.json</c>.</summary>
+public sealed record InstallOrigin(string Repo, long? RepositoryId, string Channel);
+
+/// <summary><c>uninstall</c>'s result: whether it was removed, and any unused runtimes garbage-collected with it.</summary>
+public sealed record CardUninstallResult(bool Removed, IReadOnlyList<string> GcRuntimes)
+{
+    internal static CardUninstallResult Parse(JsonNode? result) => new(
+        Nodes.Bool(result?["removed"]),
+        result?["gc_runtimes"] is JsonArray gc ? gc.Select(Nodes.Text).OfType<string>().ToList() : []);
+}
 
 /// <summary>
 /// What <c>install</c> takes: a package of this PC (<see cref="Source"/>) or one already in the card's
@@ -354,7 +371,7 @@ public sealed record InstallRequest(string Id, string? Source, string? Inbox, lo
     public static InstallRequest For(InstallSource install)
     {
         var change = install.Change;
-        var origin = change is { Repo: { } repo, RepositoryId: { } repositoryId } ? new InstallOrigin(repo, repositoryId, change.Channel ?? "stable") : null;
+        var origin = change.Repo is { } repo ? new InstallOrigin(repo, change.RepositoryId, change.Channel ?? "stable") : null;
         return new InstallRequest(install.Id, install.Path, install.Path is null ? change.File : null, change.Size, change.Sha256!, origin, change.Favorite);
     }
 

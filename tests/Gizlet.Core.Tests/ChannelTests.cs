@@ -401,4 +401,51 @@ public class ChannelTests
         Assert.Equal("dev", (string?)Entry(layout, "io.gizlet.test")["channel"]);
         Assert.Equal(ReleaseChannel.Dev, Assert.Single(StoreUpdates.Questions(library.List())).App.Channel);
     }
+
+    [Fact]
+    public async Task DecodesAndRewritesRuntimesAndNullableRepositoryId()
+    {
+        var server = new Server((request, _) => request.RequestUri!.AbsolutePath switch
+        {
+            "/api/v1/gizlets/gizlet.io/idy/arcade/install" => Json("""
+                {"repo":"gizlet.io/idy/arcade","repository_id":null,"id":"io.gizlet.arcade","name":"Arcade","kind":"app","version":"1.0.0","tag":"v1.0.0",
+                 "package":{"file":"arcade.gzl","target":"aarch64-unknown-linux-gnu","tier":"lite","entry":"","size":10,"sha256":"aa","url":"https://gizlet.io/assets/arcade.gzl"},
+                 "runtimes":[{"repo":"gizlet.io/idy/retroarch","repository_id":null,"id":"io.gizlet.retroarch","version":"1.2.0","tag":"v1.2.0",
+                              "url":"https://gizlet.io/assets/retroarch.gzl","sha256":"bb","size":20,"channel":"dev"}]}
+                """),
+            "/api/v1/gizlets/gizlet.io/idy/retroarch/install" => Json("""
+                {"repo":"gizlet.io/idy/retroarch","repository_id":null,"id":"io.gizlet.retroarch","name":"RetroArch","kind":"runtime","version":"1.2.0","tag":"v1.2.0",
+                 "package":{"file":"retroarch.gzl","target":"aarch64-unknown-linux-gnu","tier":"lite","entry":"","size":20,"sha256":"bb","url":"https://gizlet.io/assets/retroarch.gzl"}}
+                """),
+            "/api/v1/updates" => Json("""
+                {"gizlets":[{"repo":"gizlet.io/idy/arcade","repository_id":null,"id":"io.gizlet.arcade","installed":"0.9.0","channel":"stable","status":"update",
+                  "version":"1.0.0","tag":"v1.0.0","platform":"arcade",
+                  "package":{"file":"arcade.gzl","target":"aarch64-unknown-linux-gnu","tier":"lite","entry":"","size":10,"sha256":"aa","url":"https://gizlet.io/assets/arcade.gzl"},
+                  "runtimes":[{"repo":"gizlet.io/idy/retroarch","repository_id":null,"id":"io.gizlet.retroarch","version":"1.2.0","tag":"v1.2.0",
+                               "url":"https://gizlet.io/assets/retroarch.gzl","sha256":"bb","size":20,"channel":"stable"}]}]}
+                """),
+            _ => new HttpResponseMessage(HttpStatusCode.NotFound),
+        });
+        using var http = new HttpClient(server);
+        var mirror = new Sites.GizletSite(new Uri("https://cdn.example.invalid/"), Sites.MirrorTable.Empty, isOverride: true);
+        var store = new StoreClient(http, X64, mirror);
+
+        var appInstall = await store.HandheldInstallAsync("gizlet.io/idy/arcade", ReleaseChannel.Stable);
+        Assert.Null(appInstall.RepositoryId);
+        var rtOffer = Assert.Single(appInstall.Runtimes);
+        Assert.Equal("io.gizlet.retroarch", rtOffer.Id);
+        Assert.Null(rtOffer.RepositoryId);
+        Assert.Equal("https://cdn.example.invalid/assets/retroarch.gzl", rtOffer.Url!.ToString());
+        Assert.Equal("dev", rtOffer.Channel);
+
+        var rtInstall = await store.HandheldInstallAsync("gizlet.io/idy/retroarch", ReleaseChannel.Stable);
+        Assert.Equal("runtime", rtInstall.Kind);
+        Assert.Null(rtInstall.RepositoryId);
+
+        var updates = await store.UpdatesAsync([(new StoreInstalled("gizlet.io/idy/arcade", null, "io.gizlet.arcade", "0.9.0"), "aarch64-unknown-linux-gnu")], "lite");
+        var update = Assert.Single(updates);
+        Assert.Equal("arcade", update.Platform);
+        Assert.Null(update.RepositoryId);
+        Assert.Equal("https://cdn.example.invalid/assets/retroarch.gzl", Assert.Single(update.Runtimes).Url!.ToString());
+    }
 }

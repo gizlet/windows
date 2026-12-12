@@ -28,7 +28,7 @@ public static class AppLaunch
     {
         ArgumentNullException.ThrowIfNull(app);
         var start = new System.Diagnostics.ProcessStartInfo(app.EntryPath) { WorkingDirectory = app.Directory, UseShellExecute = false };
-        if (app.Manifest.Entry.EndsWith(".wasm", StringComparison.Ordinal))
+        if (app.Manifest.Entry?.EndsWith(".wasm", StringComparison.Ordinal) == true)
         {
             start.FileName = Path.Combine(AppContext.BaseDirectory, "gizlet-game-host.exe");
             start.WorkingDirectory = AppContext.BaseDirectory;

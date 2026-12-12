@@ -9,12 +9,20 @@ namespace Gizlet.Core.Tests;
 /// <summary>Builds <c>.gzl</c> packages for tests.</summary>
 sealed class TestPackage
 {
+    public int Schema { get; set; } = 2;
     public string Id { get; set; } = "io.gizlet.test";
     public string Version { get; set; } = "1.0.0";
     public string Target { get; set; } = "x86_64-pc-windows-msvc";
     public string Kind { get; set; } = "app";
     public string Tier { get; set; } = "full";
-    public string Entry { get; set; } = "bin/test.exe";
+    public string? Entry { get; set; } = "bin/test.exe";
+    public string? Rootfs { get; set; }
+    public string? Runner { get; set; }
+    public IReadOnlyList<string>? Runtimes { get; set; }
+    public string? Payload { get; set; }
+    public IReadOnlyList<string>? Args { get; set; }
+    public IReadOnlyList<string>? MountNames { get; set; }
+    public string? Platform { get; set; }
     public ushort Machine { get; set; } = WindowsTarget.MachineAmd64;
     public Dictionary<string, byte[]> Files { get; } = [];
     public List<string> Unlisted { get; } = [];
@@ -34,14 +42,39 @@ sealed class TestPackage
         return image;
     }
 
-    public string Manifest() =>
-        $$"""{"schema":2,"kind":"{{Kind}}","id":"{{Id}}","name":"Test","names":{"zh-CN":"测试"},"version":"{{Version}}","runtime":1,"target":"{{Target}}","tier":"{{Tier}}","entry":"{{Entry}}","icon":"icon.png"}""";
+    public string Manifest()
+    {
+        var obj = new System.Text.Json.Nodes.JsonObject
+        {
+            ["schema"] = Schema,
+            ["kind"] = Kind,
+            ["id"] = Id,
+            ["name"] = "Test",
+            ["names"] = new System.Text.Json.Nodes.JsonObject { ["zh-CN"] = "测试" },
+            ["version"] = Version,
+            ["runtime"] = 1,
+            ["target"] = Target,
+            ["tier"] = Tier,
+            ["icon"] = "icon.png",
+        };
+        if (Entry is not null) obj["entry"] = Entry;
+        if (Rootfs is not null) obj["rootfs"] = Rootfs;
+        if (Runner is not null) obj["runner"] = Runner;
+        if (Runtimes is not null) obj["runtimes"] = new System.Text.Json.Nodes.JsonArray(Runtimes.Select(r => (System.Text.Json.Nodes.JsonNode)r).ToArray());
+        if (Payload is not null) obj["payload"] = Payload;
+        if (Args is not null) obj["args"] = new System.Text.Json.Nodes.JsonArray(Args.Select(a => (System.Text.Json.Nodes.JsonNode)a).ToArray());
+        if (MountNames is not null) obj["mount_names"] = new System.Text.Json.Nodes.JsonArray(MountNames.Select(m => (System.Text.Json.Nodes.JsonNode)m).ToArray());
+        if (Platform is not null) obj["platform"] = Platform;
+        return obj.ToJsonString();
+    }
 
     public byte[] Build()
     {
         var files = new Dictionary<string, byte[]>(Files);
         files.TryAdd("manifest.json", Encoding.UTF8.GetBytes(Manifest()));
-        files.TryAdd(Entry, Pe(Machine));
+        if (Entry is { Length: > 0 } entry) files.TryAdd(entry, Pe(Machine));
+        if (Rootfs is { Length: > 0 } rootfs) files.TryAdd(rootfs, [0x68, 0x73, 0x71, 0x73]);
+        if (Payload is { Length: > 0 } payload) files.TryAdd(payload, [0x68, 0x73, 0x71, 0x73]);
         files.TryAdd("icon.png", [0x89, (byte)'P', (byte)'N', (byte)'G']);
         var checksums = new StringBuilder();
         foreach (var (path, data) in files)
