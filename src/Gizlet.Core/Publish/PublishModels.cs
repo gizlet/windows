@@ -1,5 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+using Gizlet.Core.Store;
 
 namespace Gizlet.Core.Publish;
 
@@ -20,6 +22,11 @@ public sealed record GizletAccount
     public string? Name { get; init; }
     public string Handle { get; init; } = "";
     public Uri? Image { get; init; }
+    public int? LinkMinLength { get; init; }
+
+    /// <summary>Minimum Gizlet ID short-link length allowed for this account (default 6).</summary>
+    [JsonIgnore]
+    public int EffectiveLinkMinLength => Math.Max(1, LinkMinLength ?? 6);
 
     /// <summary>The account's name, else its handle.</summary>
     [JsonIgnore]
@@ -33,11 +40,19 @@ public sealed record TomlInspection
     public string Name { get; init; } = "";
     public string? Version { get; init; }
     public string? Kind { get; init; }
+    public string? Category { get; init; }
+    public string? Platform { get; init; }
     public string? Hosted { get; init; }
 
     /// <summary>Every repository path the file names (icon, cover, screenshots, about pages), to upload or reuse with a build.</summary>
     public List<string> Files { get; init; } = [];
     public List<TomlPackage> Packages { get; init; } = [];
+
+    [JsonIgnore]
+    public string? EffectiveGamePlatform => string.Equals(Category, "game", StringComparison.OrdinalIgnoreCase)
+        && !string.Equals(Kind, "runtime", StringComparison.OrdinalIgnoreCase)
+        ? StoreGamePlatforms.Normalize(Platform) ?? StoreGamePlatforms.Native
+        : null;
 }
 
 /// <summary>One <c>[[packages]]</c> entry and the platform slot it fills.</summary>
@@ -49,6 +64,12 @@ public sealed record TomlPackage
 
     /// <summary><c>gizlet-os</c>, <c>windows</c>, <c>macos</c> or <c>web</c>.</summary>
     public string Platform { get; init; } = "";
+    public string? Runner { get; init; }
+    public List<string> Runtimes { get; init; } = [];
+    public List<string> Args { get; init; } = [];
+    public string? Payload { get; init; }
+    public string? Rootfs { get; init; }
+    public List<string> MountNames { get; init; } = [];
 }
 
 /// <summary>The four platform slots of a build, in the order the publish console lists them.</summary>
@@ -62,6 +83,11 @@ public static class HostedPlatforms
     public static IReadOnlyList<string> All { get; } = [GizletOs, Windows, MacOs, Web];
 }
 
+public sealed record GizletLinkRef
+{
+    public string? Id { get; init; }
+}
+
 /// <summary>A manageable gizlet (<c>gizlet.io/*</c> or <c>github.com/*</c>) as <c>GET /api/v1/me/gizlets</c> or <c>GET /api/v1/hosted</c> lists them.</summary>
 public sealed record HostedSummary
 {
@@ -70,6 +96,9 @@ public sealed record HostedSummary
     public string Slug { get; init; } = "";
     public string Id { get; init; } = "";
     public string Name { get; init; } = "";
+    public string? Kind { get; init; }
+    public string? Category { get; init; }
+    public string? Platform { get; init; }
     public Uri? IconUrl { get; init; }
     public Uri? DeviceIconUrl { get; init; }
     public string? Version { get; init; }
@@ -77,12 +106,32 @@ public sealed record HostedSummary
     public string? Stable { get; init; }
     public string? Dev { get; init; }
     public HostedGithub? Github { get; init; }
+    public HostedGithub? BoundGithub { get; init; }
+    public string? GizletId { get; init; }
+    public GizletLinkRef? Link { get; init; }
     public Uri? ShareUrl { get; init; }
     public bool? Hosted { get; init; }
     public bool CanManage { get; init; } = true;
 
     [JsonIgnore]
     public bool IsHosted => Hosted ?? Repo.StartsWith("gizlet.io/", StringComparison.Ordinal);
+
+    [JsonIgnore]
+    public bool IsRuntime => string.Equals(Kind, "runtime", StringComparison.OrdinalIgnoreCase);
+
+    [JsonIgnore]
+    public bool IsService => string.Equals(Kind, "service", StringComparison.OrdinalIgnoreCase);
+
+    [JsonIgnore]
+    public string? EffectiveGamePlatform => string.Equals(Category, "game", StringComparison.OrdinalIgnoreCase) && !IsRuntime
+        ? StoreGamePlatforms.Normalize(Platform) ?? StoreGamePlatforms.Native
+        : null;
+
+    [JsonIgnore]
+    public HostedGithub? EffectiveGithub => Github ?? BoundGithub;
+
+    [JsonIgnore]
+    public string? EffectiveGizletId => !string.IsNullOrWhiteSpace(GizletId) ? GizletId : !string.IsNullOrWhiteSpace(Link?.Id) ? Link.Id : null;
 
     [JsonIgnore]
     public Uri? EffectiveIconUrl => IconUrl ?? DeviceIconUrl;
@@ -108,6 +157,15 @@ public sealed record HostedState
     public string Slug { get; init; } = "";
     public string Id { get; init; } = "";
     public string Name { get; init; } = "";
+    public string? GizletKind { get; init; }
+    public string? Category { get; init; }
+    public string? Platform { get; init; }
+    public string? Runner { get; init; }
+    public List<string> Runtimes { get; init; } = [];
+    public List<string> Args { get; init; } = [];
+    public string? Payload { get; init; }
+    public string? Rootfs { get; init; }
+    public List<string> MountNames { get; init; } = [];
     public long RepositoryId { get; init; }
 
     /// <summary>Latest base version, <c>X.Y.Z</c>.</summary>
@@ -119,6 +177,8 @@ public sealed record HostedState
     public string? Dev { get; init; }
     public HostedGithub? Github { get; init; }
     public string? ShortLink { get; init; }
+    public string? GizletId { get; init; }
+    public Uri? ShortUrl { get; init; }
     public Uri? ShareUrl { get; init; }
     public string? Visibility { get; init; }
     public string? VisibilityReason { get; init; }
@@ -129,6 +189,25 @@ public sealed record HostedState
 
     [JsonIgnore]
     public bool IsHosted => !string.Equals(Kind, "github", StringComparison.Ordinal) && Repo.StartsWith("gizlet.io/", StringComparison.Ordinal);
+
+    [JsonIgnore]
+    public bool IsRuntime => string.Equals(GizletKind, "runtime", StringComparison.OrdinalIgnoreCase);
+
+    [JsonIgnore]
+    public bool IsService => string.Equals(GizletKind, "service", StringComparison.OrdinalIgnoreCase);
+
+    [JsonIgnore]
+    public string? EffectiveGamePlatform => string.Equals(Category, "game", StringComparison.OrdinalIgnoreCase) && !IsRuntime
+        ? StoreGamePlatforms.Normalize(Platform) ?? StoreGamePlatforms.Native
+        : null;
+
+    [JsonIgnore]
+    public string? EffectiveGizletId => !string.IsNullOrWhiteSpace(GizletId) ? GizletId : !string.IsNullOrWhiteSpace(ShortLink) ? ShortLink : null;
+
+    [JsonIgnore]
+    public bool HasTypeDetails => IsRuntime || IsService || EffectiveGamePlatform is not null
+        || !string.IsNullOrWhiteSpace(Runner) || Runtimes.Count > 0 || Args.Count > 0
+        || !string.IsNullOrWhiteSpace(Payload) || !string.IsNullOrWhiteSpace(Rootfs) || MountNames.Count > 0;
 
     [JsonIgnore]
     public string? EffectiveStableTag => StableTag ?? Stable;
@@ -334,6 +413,55 @@ public sealed record GithubRepo
 
     /// <summary>The hosted gizlet it is bound to, when <see cref="Reason"/> is <c>taken</c>.</summary>
     public string? BoundTo { get; init; }
+}
+
+/// <summary>Response of <c>GET /api/v1/links/{id}</c> or <c>PUT /api/v1/me/gizlets/{repo}/link</c>.</summary>
+public sealed record GizletLinkInfo
+{
+    public string Id { get; init; } = "";
+    public Uri? Url { get; init; }
+    public string? Repo { get; init; }
+    public Uri? ShareUrl { get; init; }
+    public bool? Current { get; init; }
+    public DateTimeOffset? ExpiresAt { get; init; }
+}
+
+public enum GizletLinkStatus
+{
+    Available,
+    OwnedByCurrent,
+    Taken,
+    Reserved,
+    TooShort,
+    Invalid,
+}
+
+public sealed record GizletLinkAvailability(GizletLinkStatus Status, string? Repo = null, Uri? Url = null, string? Message = null);
+
+/// <summary>Client-side format validation for custom Gizlet IDs, matching gizlet.io's link rules.</summary>
+public static partial class GizletLinkValidation
+{
+    public const int MaxLength = 32;
+    public const int DefaultMinLength = 6;
+
+    [GeneratedRegex("^[a-z](?:[a-z0-9]|-(?=[a-z0-9]))*$", RegexOptions.CultureInvariant)]
+    private static partial Regex Pattern();
+
+    public static string Normalize(string? raw) => (raw ?? "").Trim().ToLowerInvariant();
+
+    /// <summary>
+    /// Returns a problem code (<c>empty</c>, <c>too_long</c>, <c>too_short</c>, or <c>bad_link</c>) when
+    /// <paramref name="raw"/> is not a valid Gizlet ID for <paramref name="minLength"/>, or null when valid.
+    /// </summary>
+    public static string? Validate(string? raw, int minLength = DefaultMinLength)
+    {
+        var id = Normalize(raw);
+        if (id.Length == 0) return "empty";
+        if (id.Length > MaxLength) return "too_long";
+        if (id.Length < Math.Max(1, minLength)) return PublishErrors.TooShort;
+        if (!Pattern().IsMatch(id)) return PublishErrors.BadLink;
+        return null;
+    }
 }
 
 /// <summary>Reads <c>github</c> as a repository string (the list) or an object (the state).</summary>

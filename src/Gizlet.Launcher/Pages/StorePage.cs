@@ -1,4 +1,5 @@
 using Gizlet.Core;
+using Gizlet.Core.Card;
 using Gizlet.Core.Library;
 using Gizlet.Core.Store;
 using Microsoft.UI.Xaml;
@@ -10,21 +11,26 @@ using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace Gizlet.Launcher.Pages;
 
+enum StoreMode { Discover, Games, Apps }
+
 /// <summary>
-/// The Gizlet Store, every gizlet of it: featured shelves, search, and a page per gizlet with its
-/// screenshots, controls, update channel and an Install, Update or Open button, or Handheld for one
-/// without a package this PC runs. Every gizlet can be starred (★) for the current profile, the same
-/// favorites as the Apps page; a starred gizlet's handheld package is downloaded for TF cards. Lists
-/// include gizlets with only development releases, labelled Dev; installed apps that follow the dev
+/// The Gizlet Store, split into Discover, Games (with platform filter bar), and Apps shelves,
+/// plus search and a page per gizlet with its screenshots, controls, platform, required runtimes,
+/// update channel and an Install, Update or Open button, or Handheld for one without a package
+/// this PC runs. Every gizlet can be starred (★) for the current profile, the same favorites as
+/// the Library page; a starred gizlet's handheld package is downloaded for TF cards. Lists include
+/// gizlets with only development releases, labelled Dev; installed apps that follow the dev
 /// channel are marked DEV.
 /// </summary>
 sealed class StorePage : LauncherPage
 {
+    readonly StoreMode mode;
     readonly AutoSuggestBox search = new() { QueryIcon = new SymbolIcon(Symbol.Find) };
     readonly Grid content = new();
     readonly InfoBar status = new() { IsClosable = true };
     CancellationTokenSource? loading;
     string query = "";
+    string? selectedPlatform;
     bool catalogue;
     string? cursor;
     StackPanel? results;
@@ -36,8 +42,9 @@ sealed class StorePage : LauncherPage
     /// <summary>Icons and badges that show how an app is installed, built again when apps change.</summary>
     readonly List<(StoreGizlet Gizlet, ContentControl Holder, Func<StoreGizlet, UIElement> Build)> marks = [];
 
-    public StorePage(Services.Launcher launcher) : base(launcher)
+    public StorePage(Services.Launcher launcher, StoreMode mode = StoreMode.Discover) : base(launcher)
     {
+        this.mode = mode;
         source = launcher.Store;
         search.PlaceholderText = S.SearchStore;
         Ui.AutomationName(search, S.SearchStore);
@@ -52,15 +59,29 @@ sealed class StorePage : LauncherPage
         var header = new Grid { ColumnSpacing = 16 };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MaxWidth = 320 });
-        header.Children.Add(Ui.Title(S.Store));
+        header.Children.Add(Ui.Title(PageTitle()));
         Grid.SetColumn(search, 1);
         header.Children.Add(search);
         Content = Ui.Page(Ui.Stack(16, header, status, content));
         launcher.AppsChanged += OnAppsChanged;
         launcher.SiteChanged += OnSiteChanged;
         launcher.Handhelds.Changed += OnHandheldsChanged;
-        _ = LoadFeaturedAsync();
+        _ = LoadModeAsync();
     }
+
+    string PageTitle() => mode switch
+    {
+        StoreMode.Games => S.Games,
+        StoreMode.Apps => S.Apps,
+        _ => S.Discover,
+    };
+
+    string? ShelfCategory => mode switch
+    {
+        StoreMode.Games => "game",
+        StoreMode.Apps => "app",
+        _ => null,
+    };
 
     void OnHandheldsChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(() =>
     {
@@ -125,9 +146,11 @@ sealed class StorePage : LauncherPage
     {
         if (detail is not null) _ = OpenAsync(detail.Repo);
         else if (query.Length > 0) Search(query);
-        else _ = LoadFeaturedAsync();
+        else _ = LoadModeAsync();
         catalogue = false;
     }
+
+    Task LoadModeAsync() => mode == StoreMode.Discover ? LoadFeaturedAsync() : LoadShelfAsync();
 
     CancellationToken Begin()
     {
@@ -201,12 +224,57 @@ sealed class StorePage : LauncherPage
         }
     }
 
+    ScrollViewer PlatformFilterBar()
+    {
+        var row = Ui.Row(6);
+        void AddPill(string? platform, string label)
+        {
+            var active = string.Equals(selectedPlatform, platform, StringComparison.OrdinalIgnoreCase);
+            var button = Ui.Button(label, () =>
+            {
+                if (string.Equals(selectedPlatform, platform, StringComparison.OrdinalIgnoreCase)) return;
+                selectedPlatform = platform;
+                _ = LoadShelfAsync();
+            }, accent: active);
+            button.Padding = new Thickness(12, 5, 12, 5);
+            button.CornerRadius = new CornerRadius(14);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(button, $"StorePlatform:{platform ?? "all"}");
+            row.Children.Add(button);
+        }
+        AddPill(null, S.AllPlatforms);
+        foreach (var platform in StoreGamePlatforms.All) AddPill(platform, S.GamePlatform(platform));
+        return new ScrollViewer
+        {
+            Content = row,
+            HorizontalScrollMode = ScrollMode.Enabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollMode = ScrollMode.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Padding = new Thickness(0, 0, 0, 8),
+        };
+    }
+
+    Task LoadShelfAsync()
+    {
+        detail = null;
+        cursor = null;
+        query = "";
+        catalogue = true;
+        Fresh();
+        results = new StackPanel { Spacing = 4 };
+        var body = new StackPanel { Spacing = 12 };
+        if (mode == StoreMode.Games) body.Children.Add(PlatformFilterBar());
+        body.Children.Add(results);
+        Set(body);
+        return MoreAsync();
+    }
+
     void Search(string text)
     {
         query = text.Trim();
         if (query.Length == 0)
         {
-            _ = LoadFeaturedAsync();
+            _ = LoadModeAsync();
             return;
         }
         ShowList(S.Results(query), query, catalogueMode: false);
@@ -238,10 +306,19 @@ sealed class StorePage : LauncherPage
             source = Launcher.Store;
             // A page may come back empty while later ones do not: keep going until something is found or the catalogue ends.
             var added = 0;
+            var browsingShelf = catalogue && query.Length == 0 && ShelfCategory is not null;
+            var platform = mode == StoreMode.Games ? selectedPlatform : null;
             for (var pages = 0; pages < 10; pages++)
             {
-                var page = await source.SearchAsync(query, cursor, 48, token);
-                foreach (var gizlet in page.Gizlets)
+                var page = browsingShelf
+                    ? await source.BrowseAsync(ShelfCategory, platform, cursor, 48, token)
+                    : await source.SearchAsync(query, cursor, 48, token);
+                IEnumerable<StoreGizlet> items = page.Gizlets;
+                if (browsingShelf && platform is not null)
+                {
+                    items = items.Where(g => string.Equals(g.EffectiveGamePlatform, platform, StringComparison.OrdinalIgnoreCase));
+                }
+                foreach (var gizlet in items)
                 {
                     list.Children.Insert(list.Children.Count - 1, Row(gizlet));
                     added++;
@@ -250,7 +327,12 @@ sealed class StorePage : LauncherPage
                 if (added > 0 || cursor is null) break;
             }
             list.Children.Remove(spinner);
-            if (list.Children.Count == 0) list.Children.Add(Ui.Card(Ui.Text(catalogue ? S.NothingForWindows : S.NothingFound), 24));
+            if (list.Children.Count == 0)
+            {
+                var empty = browsingShelf && platform is not null ? S.NoGamesOnPlatform(S.GamePlatform(platform))
+                    : catalogue ? S.NothingForWindows : S.NothingFound;
+                list.Children.Add(Ui.Card(Ui.Text(empty), 24));
+            }
             if (cursor is not null) list.Children.Add(Ui.Button(S.LoadMore, () => _ = MoreAsync()));
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -259,7 +341,11 @@ sealed class StorePage : LauncherPage
         catch (Exception e)
         {
             list.Children.Remove(spinner);
-            Offline(e, () => Search(query));
+            Offline(e, () =>
+            {
+                if (query.Length > 0) Search(query);
+                else _ = LoadModeAsync();
+            });
         }
     }
 
@@ -277,7 +363,10 @@ sealed class StorePage : LauncherPage
     {
         var name = gizlet.NameIn(S.Language);
         var grid = new Grid { ColumnSpacing = 24 };
-        var heading = gizlet.IsDevOnly() ? Ui.Row(12, Ui.Title(name), Ui.Badge(S.ChannelDev)) : (UIElement)Ui.Title(name);
+        var headingRow = Ui.Row(8, Ui.Title(name));
+        if (gizlet.HasNonNativePlatform) headingRow.Children.Add(Ui.Badge(S.GamePlatform(gizlet.EffectiveGamePlatform!)));
+        if (gizlet.IsDevOnly()) headingRow.Children.Add(Ui.Badge(S.ChannelDev));
+        UIElement heading = headingRow.Children.Count > 1 ? headingRow : Ui.Title(name);
         var text = Ui.Stack(8, heading, Ui.Text(gizlet.DescriptionIn(S.Language) ?? ""), Ui.Row(8, StateButton(gizlet), Marked(gizlet, g => Star(g))));
         text.VerticalAlignment = VerticalAlignment.Center;
         if (gizlet.CoverUrl is { } cover)
@@ -316,7 +405,13 @@ sealed class StorePage : LauncherPage
             var foot = new Grid();
             foot.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             foot.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var kind = Ui.Secondary(string.Join(" · ", new[] { Category(gizlet), gizlet.IsDevOnly() ? S.ChannelDev : null, source.Runs(gizlet) ? null : S.Handheld }.OfType<string>()), wrap: false);
+            var kind = Ui.Secondary(string.Join(" · ", new[]
+            {
+                Category(gizlet),
+                gizlet.HasNonNativePlatform ? S.GamePlatform(gizlet.EffectiveGamePlatform!) : null,
+                gizlet.IsDevOnly() ? S.ChannelDev : null,
+                source.Runs(gizlet) ? null : S.Handheld,
+            }.OfType<string>()), wrap: false);
             kind.VerticalAlignment = VerticalAlignment.Center;
             foot.Children.Add(kind);
             var star = Marked(gizlet, g => Star(g, small: true));
@@ -422,23 +517,31 @@ sealed class StorePage : LauncherPage
     /// <summary>On a gizlet's page: its handheld package, once starred, or how to get it on a handheld.</summary>
     string HandheldText(StoreGizlet gizlet)
     {
-        if (!Core.Card.HandheldTarget.ForHandhelds(gizlet.Targets)) return "";
+        if (!HandheldTarget.ForHandhelds(gizlet.Targets)) return "";
         if (!Launcher.IsFavorite(gizlet.Id)) return S.StarToCard;
         var (state, error, package) = Launcher.Handhelds.For(gizlet.Id);
+        if (state == Services.Handhelds.Status.Ready && package is not null)
+        {
+            var ready = S.HandheldReady(package.Version, package.Size);
+            var breakdown = RuntimeResolver.ComputeBreakdown([package], Launcher.Handhelds.Cache, HandheldTarget.R36, language: S.Language);
+            return breakdown.HasMissingRuntimes
+                ? $"{ready} · {S.WriteBreakdown(breakdown.AppBytes, breakdown.RuntimeBytes, breakdown.RuntimeCount, breakdown.UnknownRuntimeCount)}"
+                : ready;
+        }
         return state switch
         {
             Services.Handhelds.Status.Downloading => S.HandheldDownloading,
-            Services.Handhelds.Status.Ready when package is not null => S.HandheldReady(package.Version, package.Size),
             Services.Handhelds.Status.NoPackage => S.NoHandheldVersion,
             Services.Handhelds.Status.Failed => S.HandheldFailed(error ?? ""),
             _ => S.HandheldWaiting,
         };
     }
 
-    /// <summary>Installed, Update available or Stable available, and Dev for a gizlet with only development releases.</summary>
+    /// <summary>Installed, Update available or Stable available, non-native platform, and Dev for a gizlet with only development releases.</summary>
     StackPanel Badges(StoreGizlet gizlet)
     {
         var badges = Ui.Row(6);
+        if (gizlet.HasNonNativePlatform) badges.Children.Add(Ui.Badge(S.GamePlatform(gizlet.EffectiveGamePlatform!)));
         if (Installed(gizlet) is { } app)
         {
             var offer = Offer(gizlet, app);
@@ -687,7 +790,7 @@ sealed class StorePage : LauncherPage
         {
             detail = null;
             if (query.Length > 0) Search(query);
-            else _ = LoadFeaturedAsync();
+            else _ = LoadModeAsync();
         }, "\uE72B");
         back.KeyboardAccelerators.Add(new KeyboardAccelerator { Key = global::Windows.System.VirtualKey.Left, Modifiers = global::Windows.System.VirtualKeyModifiers.Menu });
         back.KeyboardAccelerators.Add(new KeyboardAccelerator { Key = global::Windows.System.VirtualKey.Back, Modifiers = global::Windows.System.VirtualKeyModifiers.None });
@@ -697,7 +800,8 @@ sealed class StorePage : LauncherPage
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         head.Children.Add(Icon(gizlet, 112));
         var installed = InstalledVersion(gizlet);
-        var facts = $"{Category(gizlet)} · {S.Version(gizlet.Version ?? "?")}" + (gizlet.IsDevOnly() ? $" · {S.DevOnly}" : "") + (source.Runs(gizlet) ? "" : $" · {S.Handheld}") + (installed is not null ? $" · {S.InstalledBadge} {installed}" : "");
+        var platformPart = gizlet.EffectiveGamePlatform is { } gamePlat ? $" · {S.GamePlatform(gamePlat)}" : "";
+        var facts = $"{Category(gizlet)}{platformPart} · {S.Version(gizlet.Version ?? "?")}" + (gizlet.IsDevOnly() ? $" · {S.DevOnly}" : "") + (source.Runs(gizlet) ? "" : $" · {S.Handheld}") + (installed is not null ? $" · {S.InstalledBadge} {installed}" : "");
         var title = Ui.Stack(6, Ui.Title(name), Ui.Secondary(facts, "BodyTextBlockStyle"), Ui.Text(gizlet.DescriptionIn(S.Language) ?? ""));
         if (ChannelRow(gizlet) is { } channelRow) title.Children.Add(channelRow);
         title.Children.Add(Ui.Row(8, StateButton(gizlet), Marked(gizlet, g => Star(g))));
@@ -744,6 +848,13 @@ sealed class StorePage : LauncherPage
         // A hosted gizlet's developer is the Gizlet account in its key, which has no GitHub owner.
         var owner = RepoKey.TryParse(gizlet.Repo, out var key) && key.IsHosted ? key.Owner : gizlet.Owner;
         if (owner is not null) details.Children.Add(Ui.Row(8, Ui.Strong(S.Developer), Ui.Text(owner)));
+        if (gizlet.EffectiveGamePlatform is { } detailPlatform) details.Children.Add(Ui.Row(8, Ui.Strong(S.PlatformLabel), Ui.Text(S.GamePlatform(detailPlatform))));
+        if (gizlet.RuntimeDependencies is { Count: > 0 } runtimeDeps)
+        {
+            var depRow = Ui.Row(6);
+            foreach (var dep in runtimeDeps) depRow.Children.Add(Ui.Badge(dep));
+            details.Children.Add(Ui.Row(8, Ui.Strong(S.RequiredRuntimes), depRow));
+        }
         if (gizlet.License is { } license) details.Children.Add(Ui.Row(8, Ui.Strong(S.License), Ui.Text(license)));
         if (gizlet.ShareUrl is { } share) details.Children.Add(new HyperlinkButton { Content = S.ViewOnWeb, NavigateUri = share, Padding = new Thickness(0) });
         panel.Children.Add(Ui.Stack(8, Ui.Subtitle(S.Details), Ui.Card(details)));

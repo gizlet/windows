@@ -33,7 +33,11 @@ static class S
     };
 
     public static string AppName => T("Gizlet Launcher", "Gizlet 启动器", "Gizletランチャー", "Gizlet 啟動器");
+    public static string Discover => T("Discover", "发现", "見つける", "發現");
+    public static string Games => T("Games", "游戏", "ゲーム", "遊戲");
     public static string Apps => T("Apps", "应用", "アプリ", "應用");
+    public static string OnThisPc => T("On This PC", "本机", "この PC", "本機");
+    public static string Library => T("Library", "游戏库", "ライブラリ", "遊戲庫");
     public static string Store => T("Store", "商店", "ストア", "商店");
     public static string Flash => T("TF card", "TF 卡", "TFカード", "TF 卡");
     public static string Settings => T("Settings", "设置", "設定", "設定");
@@ -42,6 +46,7 @@ static class S
     public static string Retry => T("Try again", "重试", "再試行", "重試");
     public static string Refresh => T("Refresh", "刷新", "更新", "刷新");
     public static string Delete => T("Delete", "删除", "削除", "刪除");
+    public static string Remove => T("Remove", "移除", "削除", "移除");
     public static string Rename => T("Rename", "重命名", "名前を変更", "重新命名");
     public static string Save => T("Save", "保存", "保存", "保存");
     public static string Loading => T("Loading…", "加载中…", "読み込み中…", "加載中…");
@@ -156,6 +161,79 @@ static class S
     public static string LoadMore => T("Load more", "加载更多", "さらに読み込む", "加載更多");
     public static string Game => T("Game", "游戏", "ゲーム", "遊戲");
     public static string App => T("App", "应用", "アプリ", "應用");
+    public static string AllPlatforms => T("All", "全部", "すべて", "全部");
+    public static string PlatformLabel => T("Platform", "平台", "プラットフォーム", "平台");
+    public static string RequiredRuntimes => T("Required runtimes", "所需运行时", "必要なランタイム", "所需執行時期");
+    public static string NoGamesOnPlatform(string platform) => T($"No {platform} games yet.", $"还没有 {platform} 游戏。", $"{platform} のゲームはまだありません。", $"還沒有 {platform} 遊戲。");
+    public static string GamePlatform(string platform) => platform.ToLowerInvariant() switch
+    {
+        StoreGamePlatforms.Native => T("Native", "原生", "ネイティブ", "原生"),
+        StoreGamePlatforms.PortMaster => "PortMaster",
+        StoreGamePlatforms.Nes => "NES",
+        StoreGamePlatforms.Snes => "SNES",
+        StoreGamePlatforms.Gb => "GB",
+        StoreGamePlatforms.Gba => "GBA",
+        StoreGamePlatforms.Pce => "PCE",
+        StoreGamePlatforms.WSwan => "WonderSwan",
+        StoreGamePlatforms.Psp => "PSP",
+        _ => platform,
+    };
+
+    public static string WriteBreakdown(long appBytes, long runtimeBytes, int runtimeCount, int unknownRuntimeCount)
+    {
+        var app = Size(appBytes);
+        if (runtimeBytes > 0 && unknownRuntimeCount > 0)
+        {
+            var rt = Size(runtimeBytes);
+            var total = Size(appBytes + runtimeBytes);
+            return T(
+                $"App {app} + {runtimeCount} missing runtimes {rt} (+{unknownRuntimeCount} to download) = {total}+",
+                $"本体 {app} + 缺失运行时 {rt}（另 {unknownRuntimeCount} 个待下载）= {total}+",
+                $"本体 {app} + 不足ランタイム {rt}（他 {unknownRuntimeCount} 件ダウンロード）= {total}+",
+                $"本體 {app} + 缺失執行時期 {rt}（另 {unknownRuntimeCount} 個待下載）= {total}+");
+        }
+        if (runtimeBytes > 0)
+        {
+            var rt = Size(runtimeBytes);
+            var total = Size(appBytes + runtimeBytes);
+            return T(
+                $"App {app} + {runtimeCount} missing {(runtimeCount == 1 ? "runtime" : "runtimes")} {rt} = {total}",
+                $"本体 {app} + 缺失运行时 {rt}（{runtimeCount} 个）= {total}",
+                $"本体 {app} + 不足ランタイム {rt}（{runtimeCount} 件）= {total}",
+                $"本體 {app} + 缺失執行時期 {rt}（{runtimeCount} 個）= {total}");
+        }
+        if (unknownRuntimeCount > 0)
+        {
+            return T(
+                $"App {app} + {unknownRuntimeCount} missing {(unknownRuntimeCount == 1 ? "runtime" : "runtimes")} to download",
+                $"本体 {app} + 缺失 {unknownRuntimeCount} 个运行时（写入时下载）",
+                $"本体 {app} + 不足ランタイム {unknownRuntimeCount} 件（書き込み時にダウンロード）",
+                $"本體 {app} + 缺失 {unknownRuntimeCount} 個執行時期（寫入時下載）");
+        }
+        return app;
+    }
+
+    public static string StagedWriteBreakdown(long appBytes, long runtimeBytes, int runtimeCount)
+    {
+        var app = Size(appBytes);
+        var rt = Size(runtimeBytes);
+        var total = Size(appBytes + runtimeBytes);
+        return T(
+            $"Write size: apps {app} + {runtimeCount} {(runtimeCount == 1 ? "runtime" : "runtimes")} {rt} = {total}",
+            $"写入体积：本体 {app} + 缺失运行时 {rt}（{runtimeCount} 个）= {total}",
+            $"書き込みサイズ：本体 {app} + ランタイム {rt}（{runtimeCount} 件）= {total}",
+            $"寫入體積：本體 {app} + 缺失執行時期 {rt}（{runtimeCount} 個）= {total}");
+    }
+
+    public static string SelectedAppsWithRuntimes(int count, long appBytes, long runtimeBytes, int runtimeCount, int unknownRuntimeCount)
+    {
+        var breakdown = WriteBreakdown(appBytes, runtimeBytes, runtimeCount, unknownRuntimeCount);
+        return T(
+            count == 1 ? $"1 selected ({breakdown})" : $"{count} selected ({breakdown})",
+            $"已选 {count} 个（{breakdown}）",
+            $"{count} 件選択中（{breakdown}）",
+            $"已選 {count} 個（{breakdown}）");
+    }
 
     // Settings
     public static string Profiles => T("Profiles", "Profiles", "プロフィール", "Profiles");
@@ -883,22 +961,22 @@ static class S
         _ => T("Stock boot config (read-only)", "原厂引导配置（只读）", "純正起動設定（読み取り専用）", "原廠開機設定（唯讀）"),
     };
 
-    // Publish: the publish console for hosted gizlets (gizlet.io/<owner>/<slug>), and the gizlet.io account.
-    public static string Publish => T("Publish", "发布", "公開", "發佈");
+    // Gizlets (formerly Publish): unified console for hosted and GitHub-linked gizlets, and the gizlet.io account.
+    public static string Publish => T("Gizlets", "我的作品", "マイ作品", "我的作品");
     public static string GizletAccount => T("gizlet.io account", "gizlet.io 账号", "gizlet.io アカウント", "gizlet.io 帳號");
     public static string SignInGizlet => T("Sign in to gizlet.io", "登录 gizlet.io", "gizlet.io にサインイン", "登入 gizlet.io");
     public static string SignOut => T("Sign out", "退出", "サインアウト", "登出");
     public static string NotSignedIn => T("Not signed in", "未登录", "未サインイン", "未登入");
     public static string SignedInAs(string name) => T($"Signed in as {name}", $"已登录 {name}", $"{name} としてサインイン中", $"已登入 {name}");
-    public static string AccountHelp => T("Sign in to upload your own gizlets from the Publish page. You sign in in the browser; the Launcher never sees your password.",
-        "登录后可以在「发布」页上传你自己的 gizlet。登录在浏览器里完成，启动器不会看到你的密码。",
-        "サインインすると、「公開」ページから自分の gizlet をアップロードできます。サインインはブラウザーで行い、ランチャーがパスワードを見ることはありません。",
-        "登入後可以在「發佈」頁上傳你自己的 gizlet。登入在瀏覽器裡完成，啟動器不會看到你的密碼。");
-    public static string SignInTitle => T("Sign in to gizlet.io to publish", "登录 gizlet.io 后才能发布", "公開するには gizlet.io にサインインしてください", "登入 gizlet.io 後才能發佈");
-    public static string SignInBody => T("The publish console uploads builds with your Gizlet account. You sign in in the browser; the Launcher never sees your password.",
-        "发布台用你的 Gizlet 账号上传 build。登录在浏览器里完成，启动器不会看到你的密码。",
-        "公開コンソールは Gizlet アカウントでビルドをアップロードします。サインインはブラウザーで行い、ランチャーがパスワードを見ることはありません。",
-        "發佈台用你的 Gizlet 帳號上傳 build。登入在瀏覽器裡完成，啟動器不會看到你的密碼。");
+    public static string AccountHelp => T("Sign in to manage your hosted and GitHub gizlets from the Gizlets page. You sign in in the browser; the Launcher never sees your password.",
+        "登录后可以在「我的作品」页管理你的托管与 GitHub 作品。登录在浏览器里完成，启动器不会看到你的密码。",
+        "サインインすると、「マイ作品」ページからホスト型・GitHub 連携の gizlet を管理できます。サインインはブラウザーで行い、ランチャーがパスワードを見ることはありません。",
+        "登入後可以在「我的作品」頁管理你的託管與 GitHub 作品。登入在瀏覽器裡完成，啟動器不會看到你的密碼。");
+    public static string SignInTitle => T("Sign in to gizlet.io to manage your gizlets", "登录 gizlet.io 管理我的作品", "マイ作品を管理するには gizlet.io にサインインしてください", "登入 gizlet.io 管理我的作品");
+    public static string SignInBody => T("Manage hosted and GitHub gizlets, upload builds, switch stable releases, and edit Gizlet IDs. You sign in in the browser; the Launcher never sees your password.",
+        "统一管理托管与 GitHub 作品，上传 build、切换正式版并编辑 Gizlet ID。登录在浏览器里完成，启动器不会看到你的密码。",
+        "ホスト型と GitHub 連携の gizlet をまとめて管理し、ビルドのアップロード、安定版の切り替え、Gizlet ID の編集ができます。サインインはブラウザーで行い、ランチャーがパスワードを見ることはありません。",
+        "統一管理託管與 GitHub 作品，上傳 build、切換正式版並編輯 Gizlet ID。登入在瀏覽器裡完成，啟動器不會看到你的密碼。");
     public static string ConfirmCodeTitle => T("Confirm this code in the browser", "在浏览器里确认这个代码", "ブラウザーでこのコードを確認してください", "在瀏覽器裡確認這個代碼");
     public static string ConfirmCodeBody(string page) => T($"The browser opened {page}. If the code matches, choose Allow.", $"浏览器已经打开 {page}。代码一致就点「允许」。",
         $"ブラウザーで {page} を開きました。コードが一致したら「許可」を選んでください。", $"瀏覽器已經開啟 {page}。代碼一致就點「允許」。");
@@ -910,15 +988,48 @@ static class S
     public static string SessionExpired => T("Your gizlet.io sign-in is no longer valid. Sign in again.", "gizlet.io 的登录已失效，请重新登录。", "gizlet.io のサインインが無効になりました。もう一度サインインしてください。", "gizlet.io 的登入已失效，請重新登入。");
     public static string TokenNotSaved(string why) => T($"The sign-in could not be kept on this PC: {why}", $"无法在这台电脑上保存登录：{why}", $"この PC にサインインを保存できませんでした：{why}", $"無法在這台電腦上保存登入：{why}");
 
-    public static string NoHostedTitle => T("No hosted gizlets yet", "还没有托管 gizlet", "ホスト型 gizlet はまだありません", "還沒有託管 gizlet");
-    public static string NoHostedBody => T("A hosted gizlet needs no GitHub repository: package it on this PC and upload it from here. You can bind a GitHub repository later.",
-        "托管 gizlet 不需要 GitHub 仓库：在这台电脑上打包，从这里上传。以后也可以绑定一个 GitHub 仓库。",
-        "ホスト型 gizlet には GitHub リポジトリは要りません。この PC でパッケージを作り、ここからアップロードします。あとから GitHub リポジトリを紐付けることもできます。",
-        "託管 gizlet 不需要 GitHub 倉庫：在這台電腦上打包，從這裡上傳。以後也可以綁定一個 GitHub 倉庫。");
-    public static string GithubGizletsElsewhere => T("Gizlets published with GitHub Actions keep publishing from GitHub and are not managed here.",
-        "用 GitHub Actions 发布的 gizlet 继续由 GitHub 发布，不在这里管理。",
-        "GitHub Actions で公開している gizlet は引き続き GitHub から公開され、ここでは管理しません。",
-        "用 GitHub Actions 發佈的 gizlet 繼續由 GitHub 發佈，不在這裡管理。");
+    public static string NoHostedTitle => T("No gizlets yet", "还没有作品", "gizlet はまだありません", "還沒有作品");
+    public static string NoHostedBody => T("Create a hosted gizlet right from a local project folder, or link your GitHub account on gizlet.io to manage GitHub-published gizlets here.",
+        "可以直接从本地项目文件夹新建托管作品，或在 gizlet.io 绑定 GitHub 账号后在这里统一管理 GitHub 作品。",
+        "ローカルのプロジェクトフォルダーからホスト型 gizlet を作成するか、gizlet.io で GitHub を連携して GitHub 公開作品もここで管理できます。",
+        "可以直接從本機專案資料夾新增託管作品，或在 gizlet.io 綁定 GitHub 帳號後在這裡統一管理 GitHub 作品。");
+    public static string GithubGizletsElsewhere => T("Apps, games, services, and shared runtimes all appear here once created or published.",
+        "应用、游戏、后台服务与共享运行时创建或发布后都会出现在这里。",
+        "アプリ、ゲーム、サービス、共有ランタイムはすべてここに表示されます。",
+        "應用、遊戲、背景服務與共享執行時期建立或發佈後都會出現在這裡。");
+    public static string GizletSourceBadge(bool isHosted, bool hasBoundGithub) => isHosted
+        ? (hasBoundGithub ? T("Hosted · GitHub", "托管 · GitHub", "ホスト · GitHub", "託管 · GitHub") : T("Hosted", "托管", "ホスト", "託管"))
+        : "GitHub";
+    public static string GizletTypeBadge(string? gizletKind, string? category, string? effectivePlatform)
+    {
+        if (string.Equals(gizletKind, "runtime", StringComparison.OrdinalIgnoreCase)) return RuntimeKind;
+        if (string.Equals(gizletKind, "service", StringComparison.OrdinalIgnoreCase)) return Service;
+        if (effectivePlatform is { Length: > 0 })
+        {
+            return string.Equals(effectivePlatform, StoreGamePlatforms.Native, StringComparison.OrdinalIgnoreCase)
+                ? Game
+                : GamePlatform(effectivePlatform);
+        }
+        if (string.Equals(category, "game", StringComparison.OrdinalIgnoreCase)) return Game;
+        if (string.Equals(gizletKind, "app", StringComparison.OrdinalIgnoreCase) || string.Equals(category, "app", StringComparison.OrdinalIgnoreCase)) return App;
+        return "";
+    }
+    public static string TypeConfigTitle(bool isRuntime, bool isService) => isRuntime
+        ? T("Runtime configuration", "运行时配置", "ランタイム構成", "執行時期設定")
+        : isService
+            ? T("Service configuration", "服务配置", "サービス構成", "服務設定")
+            : T("Platform & runtime configuration", "平台与运行时配置", "プラットフォームとランタイム構成", "平台與執行時期設定");
+    public static string MountNamesLabel => T("Mount names", "挂载名", "マウント名", "掛載名稱");
+    public static string RootfsLabel => T("Rootfs", "根文件系统", "ルート FS", "根檔案系統");
+    public static string RunnerLabel => T("Runner", "运行器", "ランナー", "執行器");
+    public static string RuntimesLabel => T("Runtimes", "运行时", "ランタイム", "執行時期");
+    public static string PayloadLabel => T("Payload", "载荷", "ペイロード", "載荷");
+    public static string ArgsLabel => T("Launch args", "启动参数", "起動引数", "啟動參數");
+    public static string RuntimeCatalogHiddenNote => T(
+        "Shared runtimes stay hidden from public Store browsing and are installed automatically when a game depends on them.",
+        "共享运行时不会出现在公开商店列表中，当游戏依赖它时会自动随游戏一起安装。",
+        "共有ランタイムは公開ストアの一覧には表示されず、依存するゲームをインストールするときに自動で入ります。",
+        "共享執行時期不會出現在公開商店清單中，當遊戲依賴它時會自動隨遊戲一起安裝。");
     public static string NewGizlet => T("New gizlet", "新建 gizlet", "新しい gizlet", "新增 gizlet");
     public static string NewGizletMenu => T("+ New gizlet", "＋ 新建 gizlet", "＋ 新しい gizlet", "＋ 新增 gizlet");
     public static string ChooseGizlet => T("Choose a gizlet", "选择 gizlet", "gizlet を選択", "選擇 gizlet");
@@ -1179,6 +1290,33 @@ static class S
         "作成後は変更できません。アップロードする gizlet.toml の id はこれと同じでなければなりません", "建立後不能改；上傳的 gizlet.toml 的 id 必須和它一樣");
     public static string ShortLink => T("Short link", "短链", "短縮リンク", "短鏈");
     public static string ShortLinkLater => T("Given once the first build is ready", "第一个 build 就绪后分配", "最初のビルドの準備ができると割り当てられます", "第一個 build 就緒後分配");
+    public static string GizletIdLabel => T("Gizlet ID", "Gizlet ID", "Gizlet ID", "Gizlet ID");
+    public static string GizletIdPlaceholder => T("e.g. my-game", "例如 my-game", "例: my-game", "例如 my-game");
+    public static string GizletIdHint(int minLength) => T(
+        $"Lowercase letters, digits, and hyphens; at least {minLength} characters.",
+        $"小写字母、数字和连字符，至少 {minLength} 个字符。",
+        $"小文字英数字とハイフン（{minLength} 文字以上）。",
+        $"小寫字母、數字和連字號，至少 {minLength} 個字元。");
+    public static string GizletIdChecking => T("Checking availability…", "正在检查可用性…", "利用可能か確認中…", "正在檢查可用性…");
+    public static string GizletIdAvailable(string host, string id) => T($"Available: {host}/{id}", $"可用：{host}/{id}", $"利用可能：{host}/{id}", $"可用：{host}/{id}");
+    public static string GizletIdCurrent => T("Current Gizlet ID for this gizlet.", "当前已绑定到这个作品。", "この gizlet の現在の Gizlet ID です。", "目前已綁定到此作品。");
+    public static string GizletIdTaken => T("That Gizlet ID is already taken.", "这个 Gizlet ID 已被占用。", "この Gizlet ID はすでに使われています。", "這個 Gizlet ID 已被佔用。");
+    public static string GizletIdReserved => T("That Gizlet ID is reserved.", "这个 Gizlet ID 为系统保留词。", "この Gizlet ID は予約されています。", "這個 Gizlet ID 為系統保留詞。");
+    public static string GizletIdTooShort(int minLength) => T($"Must be at least {minLength} characters.", $"至少需要 {minLength} 个字符。", $"{minLength} 文字以上にしてください。", $"至少需要 {minLength} 個字元。");
+    public static string GizletIdInvalid => T("Start with a lowercase letter; use only a-z, 0-9, and single hyphens.", "需以小写字母开头，仅限 a-z、0-9 和单个连字符。",
+        "小文字英字で始め、a-z、0-9、単独のハイフンのみ使えます。", "需以小寫字母開頭，僅限 a-z、0-9 和單個連字號。");
+    public static string GizletIdTooLong => T($"At most {Core.Publish.GizletLinkValidation.MaxLength} characters.", $"最多 {Core.Publish.GizletLinkValidation.MaxLength} 个字符。",
+        $"最大 {Core.Publish.GizletLinkValidation.MaxLength} 文字までです。", $"最多 {Core.Publish.GizletLinkValidation.MaxLength} 個字元。");
+    public static string GizletIdProblem(string code, int minLength) => code switch
+    {
+        "too_short" => GizletIdTooShort(minLength),
+        "too_long" => GizletIdTooLong,
+        "reserved" => GizletIdReserved,
+        "taken" => GizletIdTaken,
+        _ => GizletIdInvalid,
+    };
+    public static string GizletIdSaved(string host, string id) => T($"Saved Gizlet ID: {host}/{id}", $"已保存 Gizlet ID：{host}/{id}", $"Gizlet ID を保存しました：{host}/{id}", $"已儲存 Gizlet ID：{host}/{id}");
+    public static string GizletIdRemoved => T("Removed Gizlet ID.", "已移除 Gizlet ID。", "Gizlet ID を削除しました。", "已移除 Gizlet ID。");
     public static string DeleteGizletTitle => T("Delete this gizlet", "删除这个 gizlet", "この gizlet を削除", "刪除這個 gizlet");
     public static string DeleteGizletBody(string key) => T($"Its page, installs and updates stop. The address {key} is never given to anyone again. Type the slug to confirm.",
         $"页面、安装和更新都会停止。地址 {key} 以后不会再给任何人用。删除前要输入 slug 确认。",
@@ -1262,6 +1400,14 @@ static class S
             "你的 Gizlet 账号还没有连接 GitHub。连接后才能确认你对仓库的权限。",
             "Gizlet アカウントがまだ GitHub に接続されていません。接続すると、リポジトリへの権限を確認できます。",
             "你的 Gizlet 帳號還沒有連接 GitHub。連接後才能確認你對倉庫的權限。"),
+        "github_relink" => T("Reconnect your GitHub account on gizlet.io so your permission can be checked again.",
+            "请在 gizlet.io 重新连接 GitHub 账号以刷新仓库权限。",
+            "権限を再確認するため、gizlet.io で GitHub アカウントを再接続してください。",
+            "請在 gizlet.io 重新連接 GitHub 帳號以重新整理倉庫權限。"),
+        "taken" => GizletIdTaken,
+        "reserved" => GizletIdReserved,
+        "too_short" => GizletIdTooShort(Core.Publish.GizletLinkValidation.DefaultMinLength),
+        "bad_link" => GizletIdInvalid,
         "forbidden" => RepoReason("permission", null),
         "app_not_installed" => RepoReason("app_not_installed", null),
         "repo_taken" => T("That repository is bound to another gizlet, or already published to the Store with GitHub Actions.", "这个仓库已经绑给了别的 gizlet，或者已经用 GitHub Actions 发布到 Store。",

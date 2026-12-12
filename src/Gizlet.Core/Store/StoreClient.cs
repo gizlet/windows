@@ -63,9 +63,9 @@ public sealed class StoreClient
         var featured = await GetAsync<StoreFeatured>($"v1/featured?{ListChannel}", cancellationToken).ConfigureAwait(false);
         return featured with
         {
-            Hero = featured.Hero.Select(Rewrite).ToList(),
+            Hero = featured.Hero.Where(g => !g.IsRuntime).Select(Rewrite).ToList(),
             Sections = featured.Sections
-                .Select(s => s with { Gizlets = s.Gizlets.Select(Rewrite).ToList() })
+                .Select(s => s with { Gizlets = s.Gizlets.Where(g => !g.IsRuntime).Select(Rewrite).ToList() })
                 .Where(s => s.Gizlets.Count > 0)
                 .ToList(),
         };
@@ -76,7 +76,21 @@ public sealed class StoreClient
         var path = $"v1/gizlets?q={Uri.EscapeDataString(query.Trim())}&limit={limit}&{ListChannel}";
         if (cursor is not null) path += $"&cursor={Uri.EscapeDataString(cursor)}";
         var search = await GetAsync<StoreSearch>(path, cancellationToken).ConfigureAwait(false);
-        return search with { Gizlets = search.Gizlets.Select(Rewrite).ToList() };
+        return search with { Gizlets = search.Gizlets.Where(g => !g.IsRuntime).Select(Rewrite).ToList() };
+    }
+
+    /// <summary>
+    /// Browses a Store shelf (<c>category=game</c> or <c>category=app</c>) with an optional game
+    /// <paramref name="platform"/> filter, hiding shared runtime entries defensively.
+    /// </summary>
+    public async Task<StoreSearch> BrowseAsync(string? category = null, string? platform = null, string? cursor = null, int limit = 48, CancellationToken cancellationToken = default)
+    {
+        var parts = new List<string> { $"limit={limit}", ListChannel };
+        if (category is { Length: > 0 }) parts.Add($"category={Uri.EscapeDataString(category)}");
+        if (StoreGamePlatforms.Normalize(platform) is { } normalizedPlatform) parts.Add($"platform={Uri.EscapeDataString(normalizedPlatform)}");
+        if (cursor is not null) parts.Add($"cursor={Uri.EscapeDataString(cursor)}");
+        var search = await GetAsync<StoreSearch>($"v1/gizlets?{string.Join('&', parts)}", cancellationToken).ConfigureAwait(false);
+        return search with { Gizlets = search.Gizlets.Where(g => !g.IsRuntime).Select(Rewrite).ToList() };
     }
 
     public async Task<StoreGizlet> GizletAsync(string repo, CancellationToken cancellationToken = default) =>

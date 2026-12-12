@@ -1,0 +1,214 @@
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using Gizlet.Core.Card;
+using Gizlet.Core.Store;
+
+namespace Gizlet.Core.Tests;
+
+/// <summary>Games platform filtering, defensive runtime hiding, and TF card runtime write-size breakdowns.</summary>
+public class StorePlatformAndBreakdownTests
+{
+    static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public void LegacyGamesDefaultToNativePlatformWhileAppsAndRuntimesStayNull()
+    {
+        var legacyGame = new StoreGizlet { Kind = "app", Category = "game", Platform = null };
+        var blankGame = new StoreGizlet { Kind = "app", Category = "game", Platform = "  " };
+        var nesGame = new StoreGizlet { Kind = "app", Category = "game", Platform = "NES" };
+        var app = new StoreGizlet { Kind = "app", Category = "app", Platform = null };
+        var service = new StoreGizlet { Kind = "service", Category = "game", Platform = "portmaster" };
+        var runtime = new StoreGizlet { Kind = "runtime", Category = "game", Platform = "portmaster" };
+
+        Assert.Equal("native", legacyGame.EffectiveGamePlatform);
+        Assert.False(legacyGame.HasNonNativePlatform);
+        Assert.Equal("native", blankGame.EffectiveGamePlatform);
+        Assert.Equal("nes", nesGame.EffectiveGamePlatform);
+        Assert.True(nesGame.HasNonNativePlatform);
+        Assert.Null(app.EffectiveGamePlatform);
+        Assert.Null(service.EffectiveGamePlatform);
+        Assert.Null(runtime.EffectiveGamePlatform);
+        Assert.True(runtime.IsRuntime);
+    }
+
+    [Fact]
+    public async Task BrowseAndFeaturedHideRuntimesAndPassPlatformQuery()
+    {
+        var handler = new Server(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/api/v1/featured" => Json("""
+                {
+                  "hero":[
+                    {"repo":"github.com/gizlet/runtime-frt","id":"io.gizlet.runtime-frt","name":"FRT","kind":"runtime"},
+                    {"repo":"github.com/gizlet/overeaten","id":"io.gizlet.overeaten","name":"Overeaten","kind":"app","category":"game"}
+                  ],
+                  "sections":[
+                    {"id":"games","title":"Games","gizlets":[
+                      {"repo":"github.com/gizlet/runtime-ra","id":"io.gizlet.runtime-ra","name":"RA","kind":"runtime"},
+                      {"repo":"github.com/gizlet/micromages","id":"io.gizlet.micromages","name":"Micro Mages","kind":"app","category":"game","platform":"nes"}
+                    ]}
+                  ]
+                }
+                """),
+            "/api/v1/gizlets" => Json("""
+                {
+                  "gizlets":[
+                    {"repo":"github.com/gizlet/runtime-ra","id":"io.gizlet.runtime-ra","name":"RA","kind":"runtime"},
+                    {"repo":"github.com/gizlet/micromages","id":"io.gizlet.micromages","name":"Micro Mages","kind":"app","category":"game","platform":"nes"}
+                  ]
+                }
+                """),
+            _ => new HttpResponseMessage(HttpStatusCode.NotFound),
+        });
+        var store = new StoreClient(new HttpClient(handler), new WindowsTarget(Architecture.X64));
+
+        var featured = await store.FeaturedAsync(Ct);
+        Assert.Equal(["Overeaten"], featured.Hero.Select(g => g.Name));
+        Assert.Equal(["Micro Mages"], featured.Sections.Single().Gizlets.Select(g => g.Name));
+
+        var browse = await store.BrowseAsync(category: "game", platform: "NES", cancellationToken: Ct);
+        Assert.Equal(["Micro Mages"], browse.Gizlets.Select(g => g.Name));
+        Assert.Contains("category=game", handler.Requests.Last().Query, StringComparison.Ordinal);
+        Assert.Contains("platform=nes", handler.Requests.Last().Query, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DetailCollectsDistinctRuntimeDependenciesFromPackages()
+    {
+        var gizlet = new StoreGizlet
+        {
+            Repo = "github.com/gizlet/pm-game",
+            Kind = "app",
+            Category = "game",
+            Platform = "portmaster",
+            Packages =
+            [
+                new StorePackage
+                {
+                    File = "a.gzl",
+                    Target = "aarch64-unknown-linux-gnu",
+                    Tier = "lite",
+                    Runner = "github.com/gizlet/runtime-pm",
+                    Runtimes = ["github.com/gizlet/runtime-frt", "github.com/gizlet/runtime-pm"],
+                },
+            ],
+        };
+        Assert.Equal(["github.com/gizlet/runtime-pm", "github.com/gizlet/runtime-frt"], gizlet.RuntimeDependencies);
+    }
+
+    [Fact]
+    public void WriteSizeBreakdownDeduplicatesSharedRuntimesAndSkipsInstalledOrStaged()
+    {
+        using var temp = new TempDirectory();
+        var cache = new HandheldCache(new DataLayout(temp.Combine("data")));
+
+        CachedPackage WriteCached(string id, string repo, string kind, string version, params string[] deps)
+        {
+            var pkg = new TestPackage
+            {
+                Schema = kind == "runtime" ? 3 : 2,
+                Id = id,
+                Version = version,
+                Kind = kind,
+                Entry = kind == "runtime" ? null : "run.sh",
+                Rootfs = kind == "runtime" ? "rootfs.squashfs" : null,
+                Target = HandheldTarget.Gnu,
+                Tier = "lite",
+                Machine = 0,
+            };
+            var part = cache.Download(id);
+            var bytes = pkg.Build();
+            File.WriteAllBytes(part, bytes);
+            return cache.Add(part, new CachedPackage
+            {
+                Id = id,
+                Version = version,
+                Kind = kind,
+                Size = bytes.Length,
+                Sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)),
+                Repo = repo,
+                Channel = "stable",
+                File = PlanChange.PackageFile(id, version, HandheldTarget.Gnu, "lite"),
+                Target = HandheldTarget.Gnu,
+                Tier = "lite",
+                UnpackedBytes = bytes.Length * 2,
+                Name = id,
+                RuntimeDeps = [.. deps],
+            });
+        }
+
+        var runtime = WriteCached("io.gizlet.runtime-ra", "github.com/gizlet/runtime-ra", "runtime", "1.0.0");
+        var game1 = WriteCached("io.gizlet.game1", "github.com/gizlet/game1", "app", "1.0.0", "github.com/gizlet/runtime-ra");
+        var game2 = WriteCached("io.gizlet.game2", "github.com/gizlet/game2", "app", "1.0.0", "io.gizlet.runtime-ra");
+
+        // Fresh card: shared runtime counted once across both games.
+        var combined = RuntimeResolver.ComputeBreakdown([game1, game2], cache, HandheldTarget.R36);
+        Assert.Equal(game1.Size + game2.Size, combined.AppBytes);
+        Assert.Equal(runtime.Size, combined.RuntimeBytes);
+        Assert.Equal(1, combined.RuntimeCount);
+        Assert.Equal(0, combined.UnknownRuntimeCount);
+        Assert.Equal(game1.Size + game2.Size + runtime.Size, combined.TotalBytes);
+
+        // Runtime already installed on card: runtime bytes drop to 0.
+        var onCard = RuntimeResolver.ComputeBreakdown(
+            [game1],
+            cache,
+            HandheldTarget.R36,
+            onCard: (spec, _) => string.Equals(spec, "github.com/gizlet/runtime-ra", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(spec, "io.gizlet.runtime-ra", StringComparison.OrdinalIgnoreCase)
+                ? []
+                : null);
+        Assert.Equal(game1.Size, onCard.AppBytes);
+        Assert.Equal(0, onCard.RuntimeBytes);
+        Assert.Equal(0, onCard.RuntimeCount);
+        Assert.False(onCard.HasMissingRuntimes);
+
+        // Runtime already staged on editor: runtime bytes drop to 0, while ComputeStagedBreakdown reports it.
+        var editor = new CardEditor(new CardInfo { FreeBytes = 500_000_000 });
+        editor.Install(game1.Source(favorite: true, "en"), [runtime.Source(favorite: false, "en")]);
+        var marginal = RuntimeResolver.ComputeBreakdown(
+            [game2],
+            cache,
+            HandheldTarget.R36,
+            staged: (spec, min) => editor.Installs.FirstOrDefault(i => i.MatchesRuntime(spec, min)));
+        Assert.Equal(0, marginal.RuntimeBytes);
+        Assert.Equal(0, marginal.RuntimeCount);
+
+        var staged = RuntimeResolver.ComputeStagedBreakdown(editor);
+        Assert.Equal(game1.Size, staged.AppBytes);
+        Assert.Equal(runtime.Size, staged.RuntimeBytes);
+        Assert.Equal(1, staged.RuntimeCount);
+
+        // Uncached runtime with known offer size vs unknown offer size.
+        var uncachedKnown = game1 with
+        {
+            RuntimeDeps = ["github.com/gizlet/runtime-missing-known", "github.com/gizlet/runtime-missing-unknown"],
+            Runtimes =
+            [
+                new StoreRuntimePackage { Id = "io.gizlet.mk", Repo = "github.com/gizlet/runtime-missing-known", Version = "1.0.0", Size = 4_000_000 },
+            ],
+        };
+        var uncachedBreakdown = RuntimeResolver.ComputeBreakdown([uncachedKnown], cache, HandheldTarget.R36);
+        Assert.Equal(4_000_000, uncachedBreakdown.RuntimeBytes);
+        Assert.Equal(1, uncachedBreakdown.RuntimeCount);
+        Assert.Equal(1, uncachedBreakdown.UnknownRuntimeCount);
+        Assert.True(uncachedBreakdown.HasMissingRuntimes);
+    }
+
+    sealed class Server(Func<HttpRequestMessage, HttpResponseMessage> answer) : HttpMessageHandler
+    {
+        public List<Uri> Requests { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            lock (Requests) Requests.Add(request.RequestUri!);
+            var response = answer(request);
+            response.RequestMessage ??= request;
+            return Task.FromResult(response);
+        }
+    }
+
+    static HttpResponseMessage Json(string json) => new(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+}

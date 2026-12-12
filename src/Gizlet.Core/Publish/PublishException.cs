@@ -57,10 +57,17 @@ public static class PublishErrors
     // Binding a GitHub repository, deleting.
     public const string BrowserRequired = "browser_required";
     public const string GithubNotLinked = "github_not_linked";
+    public const string GithubRelink = "github_relink";
     public const string Forbidden = "forbidden";
     public const string AppNotInstalled = "app_not_installed";
     public const string NotFound = "not_found";
     public const string RepoTaken = "repo_taken";
+
+    // Gizlet ID short links.
+    public const string Taken = "taken";
+    public const string Reserved = "reserved";
+    public const string TooShort = "too_short";
+    public const string BadLink = "bad_link";
 
     // What this client says when the API did not.
     /// <summary>The site could not be reached, or the request timed out.</summary>

@@ -1,4 +1,29 @@
+using System.Text.Json.Serialization;
+
 namespace Gizlet.Core.Store;
+
+/// <summary>Known Store game platforms, matching gizlet.io's Explore filter bar.</summary>
+public static class StoreGamePlatforms
+{
+    public const string Native = "native";
+    public const string PortMaster = "portmaster";
+    public const string Nes = "nes";
+    public const string Snes = "snes";
+    public const string Gb = "gb";
+    public const string Gba = "gba";
+    public const string Pce = "pce";
+    public const string WSwan = "wswan";
+    public const string Psp = "psp";
+
+    public static IReadOnlyList<string> All { get; } =
+        [Native, PortMaster, Nes, Snes, Gb, Gba, Pce, WSwan, Psp];
+
+    public static bool IsKnown(string? value) =>
+        value is not null && All.Contains(value.Trim(), StringComparer.OrdinalIgnoreCase);
+
+    public static string? Normalize(string? value) =>
+        value?.Trim() is { Length: > 0 } trimmed ? trimmed.ToLowerInvariant() : null;
+}
 
 public sealed record StorePackage
 {
@@ -9,6 +34,12 @@ public sealed record StorePackage
     public long? Size { get; init; }
     public string? Sha256 { get; init; }
     public Uri? Url { get; init; }
+    public string? Rootfs { get; init; }
+    public string? Runner { get; init; }
+    public List<string> Runtimes { get; init; } = [];
+    public List<string> Args { get; init; } = [];
+    public string? Payload { get; init; }
+    public List<string> MountNames { get; init; } = [];
 }
 
 public sealed record StoreControl
@@ -40,6 +71,7 @@ public sealed record StoreGizlet
     public List<Uri> Screenshots { get; init; } = [];
     public Dictionary<string, Uri> AboutUrls { get; init; } = [];
     public List<StoreControl> Controls { get; init; } = [];
+    public List<StorePackage> Packages { get; init; } = [];
     public string? License { get; init; }
     public string? Owner { get; init; }
     public Uri? ShareUrl { get; init; }
@@ -50,6 +82,50 @@ public sealed record StoreGizlet
     /// describe the newest stable release, else the newest development release.
     /// </summary>
     public StoreChannels? Channels { get; init; }
+
+    /// <summary>Whether this gizlet is a shared runtime package (hidden from public Store browsing).</summary>
+    [JsonIgnore]
+    public bool IsRuntime => string.Equals(Kind, "runtime", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether this gizlet is a user-facing game entry.</summary>
+    [JsonIgnore]
+    public bool IsGame => string.Equals(Kind, "app", StringComparison.OrdinalIgnoreCase)
+        && string.Equals(Category, "game", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Effective game platform; legacy games with a missing <see cref="Platform"/> default to <c>native</c>.
+    /// Non-game apps, services, and runtimes return null.
+    /// </summary>
+    [JsonIgnore]
+    public string? EffectiveGamePlatform => IsGame
+        ? StoreGamePlatforms.Normalize(Platform) ?? StoreGamePlatforms.Native
+        : null;
+
+    /// <summary>Whether this game runs through a non-native platform (e.g. PortMaster, NES, PSP).</summary>
+    [JsonIgnore]
+    public bool HasNonNativePlatform => EffectiveGamePlatform is { } p
+        && !string.Equals(p, StoreGamePlatforms.Native, StringComparison.Ordinal);
+
+    /// <summary>Distinct shared-runtime dependencies declared across this gizlet's packages.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<string> RuntimeDependencies
+    {
+        get
+        {
+            if (Packages.Count == 0) return [];
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var list = new List<string>();
+            foreach (var pkg in Packages)
+            {
+                if (pkg.Runner?.Trim() is { Length: > 0 } runner && seen.Add(runner)) list.Add(runner);
+                foreach (var rt in pkg.Runtimes)
+                {
+                    if (rt?.Trim() is { Length: > 0 } spec && seen.Add(spec)) list.Add(spec);
+                }
+            }
+            return list;
+        }
+    }
 
     public string NameIn(string language) => Names.TryGetValue(language, out var name) ? name : Name;
     public string? DescriptionIn(string language) => Descriptions.TryGetValue(language, out var text) ? text : Description;

@@ -190,6 +190,64 @@ public sealed class PublishClient
     public Task DeleteAsync(RepoKey key, string confirm, CancellationToken cancellationToken = default) =>
         SendNoContentAsync(HttpMethod.Delete, HostedOnly(key), new { confirm }, cancellationToken);
 
+    // --- Gizlet ID short links ---------------------------------------------------------------------
+
+    /// <summary>Checks whether <paramref name="id"/> is available as a Gizlet ID via <c>GET /api/v1/links/{id}</c>.</summary>
+    public async Task<GizletLinkAvailability> CheckLinkAsync(string id, string? currentRepo = null, CancellationToken cancellationToken = default)
+    {
+        var normalized = GizletLinkValidation.Normalize(id);
+        if (normalized.Length == 0) return new(GizletLinkStatus.Invalid);
+        using var request = Request(HttpMethod.Get, $"v1/links/{Uri.EscapeDataString(normalized)}", authorize: false);
+        using var response = await SendRawAsync(request, cancellationToken).ConfigureAwait(false);
+        var json = await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false);
+        if (response.IsSuccessStatusCode && json is { } okValue)
+        {
+            var info = okValue.Deserialize<GizletLinkInfo>(JsonFile.Options);
+            if (currentRepo is { Length: > 0 } && string.Equals(info?.Repo, currentRepo, StringComparison.OrdinalIgnoreCase))
+            {
+                return new(GizletLinkStatus.OwnedByCurrent, info?.Repo, info?.Url);
+            }
+            return new(GizletLinkStatus.Taken, info?.Repo, info?.Url);
+        }
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            var available = true;
+            if (json is { ValueKind: JsonValueKind.Object } root
+                && root.TryGetProperty("error", out var err) && err.ValueKind == JsonValueKind.Object
+                && err.TryGetProperty("available", out var avail) && avail.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            {
+                available = avail.GetBoolean();
+            }
+            return new(available ? GizletLinkStatus.Available : GizletLinkStatus.Taken);
+        }
+        if (response.StatusCode == HttpStatusCode.BadRequest)
+        {
+            var err = Failure(response, json, uploadTokenAuth: false);
+            return err.Code switch
+            {
+                PublishErrors.Reserved => new(GizletLinkStatus.Reserved, Message: err.Detail),
+                PublishErrors.TooShort => new(GizletLinkStatus.TooShort, Message: err.Detail),
+                _ => new(GizletLinkStatus.Invalid, Message: err.Detail),
+            };
+        }
+        throw Failure(response, json, uploadTokenAuth: false);
+    }
+
+    /// <summary>Assigns or updates a custom Gizlet ID via <c>PUT /api/v1/me/gizlets/{repo}/link</c>.</summary>
+    public Task<GizletLinkInfo> SetLinkAsync(RepoKey key, string id, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        var normalized = GizletLinkValidation.Normalize(id);
+        return SendAsync<GizletLinkInfo>(HttpMethod.Put, $"v1/me/gizlets/{key.ApiPath}/link", new { id = normalized }, cancellationToken);
+    }
+
+    /// <summary>Removes the custom Gizlet ID via <c>DELETE /api/v1/me/gizlets/{repo}/link</c>.</summary>
+    public Task RemoveLinkAsync(RepoKey key, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        return SendNoContentAsync(HttpMethod.Delete, $"v1/me/gizlets/{key.ApiPath}/link", null, cancellationToken);
+    }
+
     // --- Handhelds -----------------------------------------------------------------------------------
 
     /// <summary>The account's signed-in devices (<c>GET /api/v1/me/devices</c>), handhelds with their Wi-Fi access.</summary>

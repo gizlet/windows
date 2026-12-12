@@ -652,9 +652,47 @@ sealed class Publishing
 
     // --- Links -----------------------------------------------------------------------------------
 
+    /// <summary>Minimum Gizlet ID length permitted for this account (default 6).</summary>
+    public int LinkMinLength => Account?.EffectiveLinkMinLength ?? GizletLinkValidation.DefaultMinLength;
+
+    /// <summary>Checks availability of a candidate Gizlet ID for the currently selected gizlet.</summary>
+    public Task<GizletLinkAvailability> CheckLinkAsync(string id, CancellationToken cancellationToken = default) =>
+        Client().CheckLinkAsync(id, Selected?.ToString(), cancellationToken);
+
+    /// <summary>Assigns or updates the custom Gizlet ID for the currently selected gizlet.</summary>
+    public async Task<GizletLinkInfo?> SaveLinkAsync(string id)
+    {
+        if (Selected is not { } key) return null;
+        var saved = await Signed(() => Client().SetLinkAsync(key, id));
+        selection.Update(key, s => s with { ShortLink = saved.Id, GizletId = saved.Id, ShortUrl = saved.Url });
+        if (Gizlets is { } list)
+        {
+            Gizlets = list.Select(g => g.Repo == key.ToString() ? g with { GizletId = saved.Id } : g).ToList();
+        }
+        Raise();
+        return saved;
+    }
+
+    /// <summary>Removes the custom Gizlet ID from the currently selected gizlet.</summary>
+    public async Task RemoveLinkAsync()
+    {
+        if (Selected is not { } key) return;
+        await Signed(async () =>
+        {
+            await Client().RemoveLinkAsync(key);
+            return true;
+        });
+        selection.Update(key, s => s with { ShortLink = null, GizletId = null, ShortUrl = null });
+        if (Gizlets is { } list)
+        {
+            Gizlets = list.Select(g => g.Repo == key.ToString() ? g with { GizletId = null, Link = null } : g).ToList();
+        }
+        Raise();
+    }
+
     /// <summary>The short link on the active site, else the page: what <c>Copy short link</c> and <c>Copy install link</c> copy.</summary>
     public string? ShortLinkText => State is not { } state ? null
-        : state.ShortLink is { Length: > 0 } link && link.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') ? $"{launcher.Site.OriginText}/{link}"
+        : state.EffectiveGizletId is { Length: > 0 } link && link.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') ? $"{launcher.Site.OriginText}/{link}"
         : state.ShareUrl?.ToString();
 
     /// <summary>

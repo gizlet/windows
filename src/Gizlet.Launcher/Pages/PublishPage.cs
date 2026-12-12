@@ -41,6 +41,10 @@ sealed class PublishPage : LauncherPage
     string? reposError;
     bool reposLoading;
     int reposAsked;
+    CancellationTokenSource? linkCheckCancel;
+    string? linkDraftRepo;
+    string? linkDraft;
+    bool linkBusy;
 
     public PublishPage(Services.Launcher launcher) : base(launcher)
     {
@@ -95,6 +99,7 @@ sealed class PublishPage : LauncherPage
         publishing.Changed -= OnChanged;
         publishing.Progressed -= OnProgressed;
         searchTimer.Stop();
+        linkCheckCancel?.Cancel();
     }
 
     public override void Refresh()
@@ -153,6 +158,7 @@ sealed class PublishPage : LauncherPage
                 break;
             default:
                 body.Children.Add(VersionBar(state));
+                if (TypeConfigCard(state) is { } typeCard) body.Children.Add(typeCard);
                 body.Children.Add(UploadCard(state));
                 body.Children.Add(BuildList(state));
                 break;
@@ -265,7 +271,10 @@ sealed class PublishPage : LauncherPage
         var menu = new MenuFlyout();
         foreach (var gizlet in publishing.Gizlets ?? [])
         {
-            var item = new ToggleMenuFlyoutItem { Text = gizlet.Name, IsChecked = gizlet.Repo == state.Repo };
+            var typeLabel = S.GizletTypeBadge(gizlet.Kind, gizlet.Category, gizlet.EffectiveGamePlatform);
+            var sourceLabel = S.GizletSourceBadge(gizlet.IsHosted, gizlet.EffectiveGithub is not null);
+            var itemText = string.IsNullOrEmpty(typeLabel) ? $"{gizlet.Name} · {sourceLabel}" : $"{gizlet.Name} · {typeLabel} · {sourceLabel}";
+            var item = new ToggleMenuFlyoutItem { Text = itemText, IsChecked = gizlet.Repo == state.Repo };
             item.Click += (_, _) =>
             {
                 if (RepoKey.TryParse(gizlet.Repo, out var key)) _ = publishing.SelectAsync(key);
@@ -287,9 +296,14 @@ sealed class PublishPage : LauncherPage
         var key = Ui.Secondary(state.Repo, "BodyTextBlockStyle", wrap: false);
         key.FontFamily = Mono();
         key.IsTextSelectionEnabled = true;
-        var visibility = Ui.Row(8, Dot(VisibilityTone(state)), Ui.Secondary(VisibilityText(state), wrap: false));
-        if (state.VisibilityReason is { Length: > 0 } reason) ToolTipService.SetToolTip(visibility, reason);
-        visibility.Margin = new Thickness(0, 4, 0, 0);
+        var metaRow = Ui.Row(8, Dot(VisibilityTone(state)), Ui.Secondary(VisibilityText(state), wrap: false));
+        metaRow.Children.Add(Pill(S.GizletSourceBadge(state.IsHosted, state.Github is not null), Tone.Neutral));
+        if (S.GizletTypeBadge(state.GizletKind, state.Category, state.EffectiveGamePlatform) is { Length: > 0 } stateType)
+        {
+            metaRow.Children.Add(Pill(stateType, state.IsRuntime ? Tone.Accent : Tone.Neutral));
+        }
+        if (state.VisibilityReason is { Length: > 0 } reason) ToolTipService.SetToolTip(metaRow, reason);
+        metaRow.Margin = new Thickness(0, 4, 0, 0);
 
         var actions = Ui.Row(8);
         if (state.HasRelease)
@@ -306,7 +320,7 @@ sealed class PublishPage : LauncherPage
         var art = Ui.AppIcon(publishing.Summary?.EffectiveIconUrl is { } icon && Launcher.Site.AllowsScheme(icon) ? Launcher.Site.AssetUri(icon) : null, null, state.Name, 68);
         art.VerticalAlignment = VerticalAlignment.Center;
         grid.Children.Add(art);
-        var names = Ui.Stack(0, switcher, key, visibility);
+        var names = Ui.Stack(0, switcher, key, metaRow);
         names.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(names, 1);
         grid.Children.Add(names);
@@ -367,6 +381,61 @@ sealed class PublishPage : LauncherPage
         Grid.SetColumn(next, 1);
         grid.Children.Add(next);
         return grid;
+    }
+
+    /// <summary>Type-adapted configuration summary for Runtime, Runner/Emulator games, Services, and Games.</summary>
+    Border? TypeConfigCard(HostedState state)
+    {
+        if (!state.HasTypeDetails) return null;
+        var rows = new StackPanel { Spacing = 8 };
+        void AddFact(string label, FrameworkElement value)
+        {
+            var row = new Grid { ColumnSpacing = 12 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(120) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            Place(row, Ui.Secondary(label, "BodyTextBlockStyle", wrap: false), 0);
+            Place(row, value, 1);
+            rows.Children.Add(row);
+        }
+        TextBlock MonoValue(string text)
+        {
+            var block = Ui.Text(text);
+            block.FontFamily = Mono();
+            block.IsTextSelectionEnabled = true;
+            return block;
+        }
+        StackPanel BadgeList(IEnumerable<string> items)
+        {
+            var row = Ui.Row(6);
+            foreach (var item in items) row.Children.Add(Pill(item, Tone.Neutral));
+            return row;
+        }
+
+        var heading = Ui.Row(10,
+            Tile(state.IsRuntime ? "\uE950" : state.IsService ? "\uE968" : "\uE7FC", state.IsRuntime ? Tone.Accent : Tone.Neutral, 32),
+            Ui.Strong(S.TypeConfigTitle(state.IsRuntime, state.IsService)));
+        if (S.GizletTypeBadge(state.GizletKind, state.Category, state.EffectiveGamePlatform) is { Length: > 0 } badge)
+        {
+            heading.Children.Add(Pill(badge, state.IsRuntime ? Tone.Accent : Tone.Neutral));
+        }
+
+        if (state.IsRuntime)
+        {
+            if (state.MountNames.Count > 0) AddFact(S.MountNamesLabel, BadgeList(state.MountNames));
+            if (state.Rootfs is { Length: > 0 } rootfs) AddFact(S.RootfsLabel, MonoValue(rootfs));
+            rows.Children.Add(Ui.Secondary(S.RuntimeCatalogHiddenNote, "BodyTextBlockStyle"));
+        }
+        else
+        {
+            if (state.EffectiveGamePlatform is { } plat) AddFact(S.PlatformLabel, Ui.Text(S.GamePlatform(plat)));
+            if (state.Runner is { Length: > 0 } runner) AddFact(S.RunnerLabel, MonoValue(runner));
+            if (state.Runtimes.Count > 0) AddFact(S.RuntimesLabel, BadgeList(state.Runtimes));
+            if (state.Payload is { Length: > 0 } payload) AddFact(S.PayloadLabel, MonoValue(payload));
+            if (state.Args.Count > 0) AddFact(S.ArgsLabel, MonoValue(string.Join(" ", state.Args)));
+            if (state.Rootfs is { Length: > 0 } rootfs) AddFact(S.RootfsLabel, MonoValue(rootfs));
+        }
+        if (rows.Children.Count == 0) return null;
+        return Ui.Card(Ui.Stack(12, heading, Divider(), rows), 16);
     }
 
     /// <summary>A figure on a card: its icon, its name over it, and an action at the end.</summary>
@@ -838,7 +907,9 @@ sealed class PublishPage : LauncherPage
                 folder = path;
                 toml = read;
                 folderText.Text = path;
-                tomlText.Text = S.TomlRead(read.Name, read.Id, read.Version, read.Packages.Select(p => p.Platform).Distinct().Count());
+                var typeTag = S.GizletTypeBadge(read.Kind, read.Category, read.EffectiveGamePlatform);
+                var readLine = S.TomlRead(read.Name, read.Id, read.Version, read.Packages.Select(p => p.Platform).Distinct().Count());
+                tomlText.Text = string.IsNullOrEmpty(typeTag) ? readLine : $"{readLine} · {typeTag}";
                 slug.Text = DefaultSlug(read, path, handle);
                 pickPanel.Visibility = Visibility.Collapsed;
                 formPanel.Visibility = Visibility.Visible;
@@ -1089,8 +1160,8 @@ sealed class PublishPage : LauncherPage
         }
         Add("\uE774", S.Address, state.Repo, S.FixedOnceCreated, null);
         Add("\uE8EC", "id", state.Id, S.IdFixed, null);
-        var link = state.ShortLink is { Length: > 0 } ? publishing.ShortLinkText : null;
-        Add("\uE71B", S.ShortLink, link ?? "—", link is null ? S.ShortLinkLater : null, link is null ? null : Ui.Button(S.CopyShortLink, () => Copy(link), "\uE71B"));
+        rows.Children.Add(Divider(66));
+        rows.Children.Add(GizletIdRow(state));
 
         if (!state.IsHosted) return Ui.Stack(16, Ui.Card(rows, 0));
 
@@ -1109,6 +1180,182 @@ sealed class PublishPage : LauncherPage
         zone.CornerRadius = new CornerRadius(8);
         zone.BorderThickness = new Thickness(1);
         return Ui.Stack(16, Ui.Card(rows, 0), zone);
+    }
+
+    Grid GizletIdRow(HostedState state)
+    {
+        var currentId = state.EffectiveGizletId ?? "";
+        if (!string.Equals(linkDraftRepo, state.Repo, StringComparison.Ordinal))
+        {
+            linkDraftRepo = state.Repo;
+            linkDraft = currentId;
+        }
+        var minLength = publishing.LinkMinLength;
+        var grid = new Grid { ColumnSpacing = 14, Padding = new Thickness(16, 12, 16, 12) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(120) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Place(grid, Tile("\uE71B", Tone.Neutral, 36), 0);
+        Place(grid, Ui.Secondary(S.GizletIdLabel, "BodyTextBlockStyle", wrap: false), 1);
+
+        var input = new TextBox
+        {
+            Text = linkDraft ?? currentId,
+            PlaceholderText = S.GizletIdPlaceholder,
+            FontFamily = Mono(),
+            MinWidth = 180,
+            MaxLength = GizletLinkValidation.MaxLength,
+            IsReadOnly = !state.CanManage || linkBusy,
+        };
+        Ui.AutomationName(input, S.GizletIdLabel);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(input, "PublishGizletId");
+
+        var statusNote = Ui.Secondary(currentId.Length > 0 ? S.GizletIdCurrent : S.GizletIdHint(minLength));
+        var saveBtn = Ui.Button(S.Save, () => { }, "\uE74E", accent: true);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(saveBtn, "PublishGizletIdSave");
+        var actions = Ui.Row(8);
+        if (state.CanManage) actions.Children.Add(saveBtn);
+        if (currentId.Length > 0 && publishing.ShortLinkText is { Length: > 0 } shareLink)
+        {
+            actions.Children.Add(Ui.Button(S.Copy, () => Copy(shareLink), "\uE8C8"));
+            if (state.CanManage)
+            {
+                var removeBtn = Ui.Button(S.Remove, () => { }, "\uE74D");
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(removeBtn, "PublishGizletIdRemove");
+                removeBtn.IsEnabled = !linkBusy;
+                removeBtn.Click += async (_, _) =>
+                {
+                    if (linkBusy) return;
+                    linkBusy = true;
+                    removeBtn.IsEnabled = false;
+                    saveBtn.IsEnabled = false;
+                    try
+                    {
+                        await publishing.RemoveLinkAsync();
+                        linkDraft = "";
+                        Say(S.GizletIdRemoved);
+                    }
+                    catch (PublishException e)
+                    {
+                        Say(S.PublishError(e, host: publishing.Host), InfoBarSeverity.Error);
+                    }
+                    finally
+                    {
+                        linkBusy = false;
+                        removeBtn.IsEnabled = true;
+                        UpdateButtons();
+                    }
+                };
+                actions.Children.Add(removeBtn);
+            }
+        }
+
+        GizletLinkStatus? remoteStatus = null;
+        string? checkedValue = null;
+
+        void UpdateButtons()
+        {
+            var normalized = GizletLinkValidation.Normalize(input.Text);
+            var changed = !string.Equals(normalized, currentId, StringComparison.Ordinal);
+            var localProblem = GizletLinkValidation.Validate(normalized, minLength);
+            var blocked = remoteStatus is GizletLinkStatus.Taken or GizletLinkStatus.Reserved or GizletLinkStatus.TooShort or GizletLinkStatus.Invalid;
+            saveBtn.IsEnabled = state.CanManage && !linkBusy && changed && localProblem is null && !(checkedValue == normalized && blocked);
+        }
+
+        async Task CheckAsync(string candidate)
+        {
+            linkCheckCancel?.Cancel();
+            var cts = new CancellationTokenSource();
+            linkCheckCancel = cts;
+            statusNote.Text = S.GizletIdChecking;
+            try
+            {
+                await Task.Delay(350, cts.Token);
+                var result = await publishing.CheckLinkAsync(candidate, cts.Token);
+                if (cts.IsCancellationRequested || !string.Equals(GizletLinkValidation.Normalize(input.Text), candidate, StringComparison.Ordinal)) return;
+                remoteStatus = result.Status;
+                checkedValue = candidate;
+                statusNote.Text = result.Status switch
+                {
+                    GizletLinkStatus.Available => S.GizletIdAvailable(publishing.Host, candidate),
+                    GizletLinkStatus.OwnedByCurrent => S.GizletIdCurrent,
+                    GizletLinkStatus.Taken => S.GizletIdTaken,
+                    GizletLinkStatus.Reserved => S.GizletIdReserved,
+                    GizletLinkStatus.TooShort => S.GizletIdTooShort(minLength),
+                    _ => S.GizletIdInvalid,
+                };
+                UpdateButtons();
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (PublishException e)
+            {
+                if (!cts.IsCancellationRequested) statusNote.Text = S.PublishError(e, host: publishing.Host);
+            }
+        }
+
+        input.TextChanged += (_, _) =>
+        {
+            linkDraft = input.Text;
+            var normalized = GizletLinkValidation.Normalize(input.Text);
+            remoteStatus = null;
+            checkedValue = null;
+            if (normalized.Length == 0)
+            {
+                linkCheckCancel?.Cancel();
+                statusNote.Text = S.GizletIdHint(minLength);
+            }
+            else if (string.Equals(normalized, currentId, StringComparison.Ordinal))
+            {
+                linkCheckCancel?.Cancel();
+                statusNote.Text = S.GizletIdCurrent;
+            }
+            else if (GizletLinkValidation.Validate(normalized, minLength) is { } problem)
+            {
+                linkCheckCancel?.Cancel();
+                statusNote.Text = S.GizletIdProblem(problem, minLength);
+            }
+            else
+            {
+                _ = CheckAsync(normalized);
+            }
+            UpdateButtons();
+        };
+
+        saveBtn.Click += async (_, _) =>
+        {
+            var normalized = GizletLinkValidation.Normalize(input.Text);
+            if (linkBusy || GizletLinkValidation.Validate(normalized, minLength) is not null) return;
+            linkBusy = true;
+            saveBtn.IsEnabled = false;
+            try
+            {
+                var saved = await publishing.SaveLinkAsync(normalized);
+                if (saved is not null)
+                {
+                    linkDraft = saved.Id;
+                    Say(S.GizletIdSaved(publishing.Host, saved.Id));
+                }
+            }
+            catch (PublishException e)
+            {
+                Say(S.PublishError(e, host: publishing.Host), InfoBarSeverity.Error);
+            }
+            finally
+            {
+                linkBusy = false;
+                UpdateButtons();
+            }
+        };
+
+        UpdateButtons();
+        var prefixText = Ui.Secondary($"{publishing.Host}/", "BodyTextBlockStyle", wrap: false);
+        prefixText.FontFamily = Mono();
+        Place(grid, Ui.Stack(4, Ui.Row(4, prefixText, input), statusNote), 2);
+        Place(grid, actions, 3);
+        return grid;
     }
 
     async Task DeleteAsync(HostedState state)
