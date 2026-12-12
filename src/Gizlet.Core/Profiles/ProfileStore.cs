@@ -1,4 +1,6 @@
 using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Gizlet.Core.Input;
 
 namespace Gizlet.Core.Profiles;
@@ -21,6 +23,10 @@ public sealed record ProfileSettings
     /// this PC: the repository, name and icon. Every one is in <see cref="Favorites"/> too.
     /// </summary>
     public IReadOnlyDictionary<string, FavoriteGizlet> StoreFavorites { get; init; } = new Dictionary<string, FavoriteGizlet>();
+
+    /// <summary>The editor can also show uninstalled favorites with saved Store details.</summary>
+    public IEnumerable<string> EditableFavorites(Func<string, bool> isInstalled) =>
+        Favorites.Where(id => isInstalled(id) || StoreFavorites.ContainsKey(id));
 }
 
 /// <summary>A gizlet starred in the Store, as the Store described it.</summary>
@@ -127,9 +133,11 @@ public sealed class ProfileStore(DataLayout layout)
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
-    public ProfileSettings Settings(string id)
+    public ProfileSettings Settings(string id) =>
+        Normalize(JsonFile.Read<ProfileSettings>(layout.ProfileSettings(id)) ?? new ProfileSettings());
+
+    static ProfileSettings Normalize(ProfileSettings settings)
     {
-        var settings = JsonFile.Read<ProfileSettings>(layout.ProfileSettings(id)) ?? new ProfileSettings();
         return settings with
         {
             Language = ProfileLanguage.Normalize(settings.Language),
@@ -158,6 +166,30 @@ public sealed class ProfileStore(DataLayout layout)
         {
             if (!Directory.Exists(layout.Profile(id))) throw new GizletException(GizletError.ProfileNotFound, id);
             JsonFile.Write(layout.ProfileSettings(id), settings);
+        }
+    }
+
+    /// <summary>Only the slots still editable in both the draft and the current profile can move.</summary>
+    public ProfileSettings SaveFavoriteOrder(string id, IEnumerable<string> draft, IReadOnlySet<string> installed)
+    {
+        lock (gate)
+        {
+            if (JsonFile.Read<DeviceSettings>(layout.DeviceSettings)?.CurrentProfile != id)
+                throw new GizletException(GizletError.ProfileNotFound, id);
+
+            // Read strictly and patch just the order. Keep even details saved by a newer Launcher.
+            var path = layout.ProfileSettings(id);
+            var document = JsonNode.Parse(File.ReadAllText(path))?.AsObject() ?? throw new JsonException();
+            var latest = Normalize(document.Deserialize<ProfileSettings>(JsonFile.Options) ?? throw new JsonException());
+            var wanted = draft.Intersect(latest.EditableFavorites(installed.Contains), StringComparer.Ordinal).ToArray();
+            var slots = wanted.ToHashSet(StringComparer.Ordinal);
+            var index = 0;
+            var next = latest.Favorites.Select(app => slots.Contains(app) ? wanted[index++] : app).ToList();
+            if (next.SequenceEqual(latest.Favorites)) return latest;
+
+            document["favorites"] = JsonSerializer.SerializeToNode(next);
+            JsonFile.Write(path, document);
+            return latest with { Favorites = next };
         }
     }
 
