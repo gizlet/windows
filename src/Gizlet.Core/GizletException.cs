@@ -49,6 +49,7 @@ public enum GizletError
     CardToolMissing,
     /// <summary>The image's update models do not include the card's board and display.</summary>
     CardUpdateModel,
+    AppDataLink,
 }
 
 public sealed class GizletException(GizletError error, string detail, Exception? inner = null)

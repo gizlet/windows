@@ -180,8 +180,10 @@ public class InputMappingTests
             Target = "x86_64-pc-windows-msvc", Tier = "full", Entry = "bin/test.exe",
         };
         var app = new InstalledApp(manifest, "/apps/io.gizlet.test", null);
-        Assert.False(AppLaunch.Environment(app, "0123456789ab", "/saves", "en").ContainsKey("GIZLET_INPUT_CONFIG"));
-        var environment = AppLaunch.Environment(app, "0123456789ab", "/saves", "en", "/profiles/0123456789ab/input.json");
+        using var temp = new TempDirectory();
+        var layout = new DataLayout(temp.Path);
+        Assert.False(AppLaunch.Environment(app, "0123456789ab", layout, "en").ContainsKey("GIZLET_INPUT_CONFIG"));
+        var environment = AppLaunch.Environment(app, "0123456789ab", layout, "en", "/profiles/0123456789ab/input.json");
         Assert.Equal("/profiles/0123456789ab/input.json", environment["GIZLET_INPUT_CONFIG"]);
         Assert.Equal("0", environment["GIZLET_SWAP_AB"]);
     }
