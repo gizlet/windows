@@ -136,7 +136,7 @@ public class PublishTests
         Package(temp.Path, "wasm32-unknown-emscripten", "full", t0);
 
         var progress = new List<double>();
-        var scan = await new ProjectScanner().ScanAsync(temp.Path, "id = \"io.gizlet.rocket-snail\"\n", Toml, new Callback<double>(progress.Add), Ct);
+        var scan = await new ProjectScanner().ScanAsync(temp.Path, "id = \"io.gizlet.rocket-snail\"\n", Toml, new Callback<double>(progress.Add), cancellationToken: Ct);
 
         Assert.Equal(temp.Combine("dist"), scan.PackageFolder);
         Assert.Equal(["store/icon.png", "store/about.en.md"], scan.Files.Select(f => f.Path));
