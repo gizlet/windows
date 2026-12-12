@@ -144,10 +144,10 @@ sealed class StorePage : LauncherPage
 
     public override void Refresh()
     {
+        catalogue = false;
         if (detail is not null) _ = OpenAsync(detail.Repo);
         else if (query.Length > 0) Search(query);
         else _ = LoadModeAsync();
-        catalogue = false;
     }
 
     Task LoadModeAsync() => mode == StoreMode.Discover ? LoadFeaturedAsync() : LoadShelfAsync();

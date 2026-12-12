@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using Gizlet.Core.Card;
+using Gizlet.Core.Packages;
 using Gizlet.Core.Store;
 
 namespace Gizlet.Core.Tests;

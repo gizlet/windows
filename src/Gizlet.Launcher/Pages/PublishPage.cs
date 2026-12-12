@@ -1214,6 +1214,18 @@ sealed class PublishPage : LauncherPage
         var statusNote = Ui.Secondary(currentId.Length > 0 ? S.GizletIdCurrent : S.GizletIdHint(minLength));
         var saveBtn = Ui.Button(S.Save, () => { }, "\uE74E", accent: true);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(saveBtn, "PublishGizletIdSave");
+        GizletLinkStatus? remoteStatus = null;
+        string? checkedValue = null;
+
+        void UpdateButtons()
+        {
+            var normalized = GizletLinkValidation.Normalize(input.Text);
+            var changed = !string.Equals(normalized, currentId, StringComparison.Ordinal);
+            var localProblem = GizletLinkValidation.Validate(normalized, minLength);
+            var blocked = remoteStatus is GizletLinkStatus.Taken or GizletLinkStatus.Reserved or GizletLinkStatus.TooShort or GizletLinkStatus.Invalid;
+            saveBtn.IsEnabled = state.CanManage && !linkBusy && changed && localProblem is null && !(checkedValue == normalized && blocked);
+        }
+
         var actions = Ui.Row(8);
         if (state.CanManage) actions.Children.Add(saveBtn);
         if (currentId.Length > 0 && publishing.ShortLinkText is { Length: > 0 } shareLink)
@@ -1228,6 +1240,7 @@ sealed class PublishPage : LauncherPage
                 {
                     if (linkBusy) return;
                     linkBusy = true;
+                    input.IsReadOnly = true;
                     removeBtn.IsEnabled = false;
                     saveBtn.IsEnabled = false;
                     try
@@ -1243,24 +1256,11 @@ sealed class PublishPage : LauncherPage
                     finally
                     {
                         linkBusy = false;
-                        removeBtn.IsEnabled = true;
-                        UpdateButtons();
+                        Render();
                     }
                 };
                 actions.Children.Add(removeBtn);
             }
-        }
-
-        GizletLinkStatus? remoteStatus = null;
-        string? checkedValue = null;
-
-        void UpdateButtons()
-        {
-            var normalized = GizletLinkValidation.Normalize(input.Text);
-            var changed = !string.Equals(normalized, currentId, StringComparison.Ordinal);
-            var localProblem = GizletLinkValidation.Validate(normalized, minLength);
-            var blocked = remoteStatus is GizletLinkStatus.Taken or GizletLinkStatus.Reserved or GizletLinkStatus.TooShort or GizletLinkStatus.Invalid;
-            saveBtn.IsEnabled = state.CanManage && !linkBusy && changed && localProblem is null && !(checkedValue == normalized && blocked);
         }
 
         async Task CheckAsync(string candidate)
@@ -1329,6 +1329,7 @@ sealed class PublishPage : LauncherPage
             var normalized = GizletLinkValidation.Normalize(input.Text);
             if (linkBusy || GizletLinkValidation.Validate(normalized, minLength) is not null) return;
             linkBusy = true;
+            input.IsReadOnly = true;
             saveBtn.IsEnabled = false;
             try
             {
@@ -1346,7 +1347,7 @@ sealed class PublishPage : LauncherPage
             finally
             {
                 linkBusy = false;
-                UpdateButtons();
+                Render();
             }
         };
 
