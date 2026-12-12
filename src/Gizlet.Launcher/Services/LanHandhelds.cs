@@ -294,14 +294,14 @@ sealed class LanHandhelds : IDisposable
             Error = null;
             Raise();
             var preferred = UsbPreferredAddresses(Devices);
-            var found = demo ? DemoHandhelds.Found : await finder.FindAsync(Devices, typed, cancel.Token, preferred);
+            var found = demo ? DemoHandhelds.Found : await finder.FindAsync(Devices, typed, preferred, cancel.Token);
             // Something else answers in a handheld's place: its key may have changed since gizlet.io was asked.
             if (!demo && found.Presence.Values.Any(p => p.Kind == PresenceKind.Mismatch))
             {
                 var again = HandheldStates.Handhelds(await ReadDevicesAsync(cancel.Token));
                 if (Stale()) return;
                 Devices = again;
-                found = await finder.FindAsync(Devices, typed, cancel.Token, UsbPreferredAddresses(Devices));
+                found = await finder.FindAsync(Devices, typed, UsbPreferredAddresses(Devices), cancel.Token);
             }
             if (Stale()) return;
             Found = found;

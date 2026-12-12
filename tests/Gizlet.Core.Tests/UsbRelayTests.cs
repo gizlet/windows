@@ -74,6 +74,12 @@ public class UsbRelayTests
         Assert.True(UsbRelayProto.IsBlockedAddress(IPAddress.Parse("::ffff:127.0.0.1")));
         Assert.True(UsbRelayProto.IsBlockedAddress(IPAddress.Parse("::ffff:169.254.10.20")));
 
+        var hostLan = IPAddress.Parse("192.168.1.50");
+        var locals = new HashSet<IPAddress> { hostLan };
+        Assert.True(UsbRelayProto.IsBlockedAddress(hostLan, locals));
+        Assert.True(UsbRelayProto.IsBlockedAddress(IPAddress.Parse("::ffff:192.168.1.50"), locals));
+        Assert.False(UsbRelayProto.IsBlockedAddress(publicV4, locals));
+
         Assert.True(UsbRelayProto.IsGizletMac([0x02, 0x67, 0x7A, 0x11, 0x22, 0x02]));
         Assert.False(UsbRelayProto.IsGizletMac([0x00, 0x11, 0x22, 0x33, 0x44, 0x55]));
     }
@@ -128,7 +134,7 @@ public class UsbRelayTests
             ["sa"] = [usbIp],
         };
 
-        var found = await finder.FindAsync([device], null, Ct, preferred);
+        var found = await finder.FindAsync([device], null, preferred, Ct);
         Assert.Equal(PresenceKind.Found, found.Presence["sa"].Kind);
         Assert.Equal(usbIp, found.Presence["sa"].Address);
     }

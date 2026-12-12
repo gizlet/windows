@@ -72,8 +72,11 @@ public sealed record FoundHandhelds(IReadOnlyDictionary<string, HandheldPresence
 /// </summary>
 public sealed class HandheldFinder(IHandheldProbe probe, Func<CancellationToken, Task<IReadOnlyList<MdnsService>>>? browse)
 {
-    public async Task<FoundHandhelds> FindAsync(IReadOnlyList<AccountDevice> devices, IEnumerable<IPAddress>? extra = null, CancellationToken cancellationToken = default,
-        IReadOnlyDictionary<string, IReadOnlyList<IPAddress>>? preferred = null)
+    public Task<FoundHandhelds> FindAsync(IReadOnlyList<AccountDevice> devices, IEnumerable<IPAddress>? extra = null, CancellationToken cancellationToken = default) =>
+        FindAsync(devices, extra, preferred: null, cancellationToken);
+
+    public async Task<FoundHandhelds> FindAsync(IReadOnlyList<AccountDevice> devices, IEnumerable<IPAddress>? extra,
+        IReadOnlyDictionary<string, IReadOnlyList<IPAddress>>? preferred, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(devices);
         var mine = devices.Where(d => d.IsHandheld && d.ValidLan is not null).ToList();
