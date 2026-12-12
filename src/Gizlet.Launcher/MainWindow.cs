@@ -192,8 +192,11 @@ sealed partial class MainWindow : Window
     void ShowHandhelds()
     {
         var lan = launcher.Lan;
+        var unmatchedUsb = lan.UnmatchedUsbHandhelds.Count;
         // Only when what it shows changed: looking again changes nothing here most of the time.
-        var shown = lan.SignedIn ? string.Join('\n', (lan.Devices ?? []).Select(d => $"{d.Id}\t{d.Shown}\t{lan.StateOf(d)}")) : "signed out";
+        var shown = lan.SignedIn
+            ? $"usb:{unmatchedUsb}\n" + string.Join('\n', (lan.Devices ?? []).Select(d => $"{d.Id}\t{d.Shown}\t{lan.StateOf(d)}"))
+            : $"signed out:{lan.UsbHandhelds.Count}";
         if (shown == handheldsShown && handheldItems.Count > 0) return;
         handheldsShown = shown;
         foreach (var old in handheldItems) navigation.MenuItems.Remove(old);
@@ -201,11 +204,15 @@ sealed partial class MainWindow : Window
         handheldItems.Add(new NavigationViewItemHeader { Content = S.Handhelds });
         if (!lan.SignedIn)
         {
-            handheldItems.Add(Item("handhelds", S.FindHandhelds, "\uE721"));
+            var findItem = Item("handhelds", S.FindHandhelds, "\uE721");
+            if (lan.UsbHandhelds.Count > 0) findItem.InfoBadge = new InfoBadge { Value = lan.UsbHandhelds.Count };
+            handheldItems.Add(findItem);
         }
         else
         {
-            handheldItems.Add(Item("handhelds", S.AllHandhelds, "\uE7FC"));
+            var allItem = Item("handhelds", S.AllHandhelds, "\uE7FC");
+            if (unmatchedUsb > 0) allItem.InfoBadge = new InfoBadge { Value = unmatchedUsb };
+            handheldItems.Add(allItem);
             foreach (var device in lan.Devices ?? [])
             {
                 var state = lan.StateOf(device);

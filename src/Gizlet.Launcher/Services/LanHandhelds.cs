@@ -49,6 +49,8 @@ sealed class LanHandhelds : IDisposable
     readonly Dictionary<string, HandheldClient> connections = new(StringComparer.Ordinal);
     readonly List<IPAddress> typed = [];
     readonly bool demo = DemoHandhelds.Enabled;
+    readonly string usbSharePrefPath;
+    UsbHandheldMonitor? usbMonitor;
     CancellationTokenSource? finding;
     bool signedIn;
     bool everFound;
@@ -63,6 +65,8 @@ sealed class LanHandhelds : IDisposable
     {
         this.launcher = launcher;
         signedIn = launcher.Publishing.SignedIn;
+        usbSharePrefPath = Path.Combine(launcher.Layout.Device, "usb-share-internet.txt");
+        ShareInternetOverUsb = ReadUsbSharePref(usbSharePrefPath);
         timer = dispatcher.CreateTimer();
         timer.Interval = Every;
         timer.IsRepeating = true;
@@ -107,12 +111,122 @@ sealed class LanHandhelds : IDisposable
     /// <summary>Why the account's handhelds could not be read, the last time.</summary>
     public string? Error { get; private set; }
 
+    /// <summary>Handhelds currently connected over USB Device mode (CDC-NCM relay).</summary>
+    public IReadOnlyList<UsbHandheld> UsbHandhelds { get; private set; } = [];
+
+    /// <summary>Whether this PC shares its internet connection with USB-connected handhelds.</summary>
+    public bool ShareInternetOverUsb { get; private set; } = true;
+
+    /// <summary>The live USB relay connection matching one of the account's handhelds, if plugged in.</summary>
+    public UsbHandheld? UsbFor(AccountDevice device)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        if (device.ValidLan is not { } lan) return null;
+        foreach (var usb in UsbHandhelds)
+        {
+            if (usb.KeyPrefix is { Length: > 0 } prefix && LanKey.HasPrefix(lan.Key, prefix)) return usb;
+        }
+        if (lan.Host.Length > 0)
+        {
+            foreach (var usb in UsbHandhelds)
+            {
+                if (string.Equals(usb.Hostname, lan.Host, StringComparison.OrdinalIgnoreCase)) return usb;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>USB-connected handhelds not matched to any device on the signed-in account.</summary>
+    public IReadOnlyList<UsbHandheld> UnmatchedUsbHandhelds
+    {
+        get
+        {
+            if (UsbHandhelds.Count == 0) return [];
+            var matched = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var device in Devices ?? [])
+            {
+                if (UsbFor(device) is { } usb) matched.Add(usb.Id);
+            }
+            return UsbHandhelds.Where(u => !matched.Contains(u.Id)).ToList();
+        }
+    }
+
+    public void SetShareInternetOverUsb(bool enabled)
+    {
+        if (ShareInternetOverUsb == enabled) return;
+        ShareInternetOverUsb = enabled;
+        WriteUsbSharePref(usbSharePrefPath, enabled);
+        UsbHandhelds = UsbHandhelds.Select(u => u with { SharingInternet = enabled }).ToList();
+        usbMonitor?.SetShareInternet(enabled);
+        Raise();
+    }
+
     /// <summary>Starts looking once the Launcher is ready, and every two minutes after.</summary>
     public async Task StartAsync()
     {
         await launcher.Ready;
+        StartUsbMonitoring();
         timer.Start();
         await RefreshAsync();
+    }
+
+    void StartUsbMonitoring()
+    {
+        if (demo || usbMonitor is not null) return;
+        usbMonitor = new UsbHandheldMonitor(ComputerName.Current(), ShareInternetOverUsb, list => dispatcher.TryEnqueue(() => OnUsbChanged(list)));
+        usbMonitor.Start();
+    }
+
+    void OnUsbChanged(IReadOnlyList<UsbHandheld> next)
+    {
+        var previous = UsbHandhelds.ToDictionary(u => u.Id, StringComparer.Ordinal);
+        UsbHandhelds = next;
+        Raise();
+        if (!SignedIn) return;
+
+        var knownKeys = (Devices ?? []).Select(d => d.ValidLan?.Key).OfType<string>().ToList();
+        var newlySignedIn = next.Any(usb =>
+            usb.SignedIn && usb.KeyPrefix is { Length: > 0 } kp
+            && !knownKeys.Any(k => LanKey.HasPrefix(k, kp))
+            && (!previous.TryGetValue(usb.Id, out var prev) || !prev.SignedIn || !string.Equals(prev.KeyPrefix, kp, StringComparison.Ordinal)));
+
+        var addressChanged = next.Any(usb =>
+            !previous.TryGetValue(usb.Id, out var prev) || !Equals(prev.Ipv4, usb.Ipv4));
+
+        if (newlySignedIn || addressChanged)
+        {
+            _ = RefreshAsync(force: true);
+        }
+    }
+
+    static bool ReadUsbSharePref(string path)
+    {
+        try
+        {
+            if (File.Exists(path)) return !string.Equals(File.ReadAllText(path).Trim(), "0", StringComparison.Ordinal);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+        return true;
+    }
+
+    static void WriteUsbSharePref(string path, bool enabled)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, enabled ? "1" : "0");
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
     }
 
     public AccountDevice? Find(string id) => Devices?.FirstOrDefault(d => d.Id == id);
@@ -179,14 +293,15 @@ sealed class LanHandhelds : IDisposable
             Devices = HandheldStates.Handhelds(devices);
             Error = null;
             Raise();
-            var found = demo ? DemoHandhelds.Found : await finder.FindAsync(Devices, typed, cancel.Token);
+            var preferred = UsbPreferredAddresses(Devices);
+            var found = demo ? DemoHandhelds.Found : await finder.FindAsync(Devices, typed, preferred, cancel.Token);
             // Something else answers in a handheld's place: its key may have changed since gizlet.io was asked.
             if (!demo && found.Presence.Values.Any(p => p.Kind == PresenceKind.Mismatch))
             {
                 var again = HandheldStates.Handhelds(await ReadDevicesAsync(cancel.Token));
                 if (Stale()) return;
                 Devices = again;
-                found = await finder.FindAsync(Devices, typed, cancel.Token);
+                found = await finder.FindAsync(Devices, typed, UsbPreferredAddresses(Devices), cancel.Token);
             }
             if (Stale()) return;
             Found = found;
@@ -409,6 +524,21 @@ sealed class LanHandhelds : IDisposable
         }
     }
 
+    Dictionary<string, IReadOnlyList<IPAddress>>? UsbPreferredAddresses(IReadOnlyList<AccountDevice>? devices)
+    {
+        if (devices is null || UsbHandhelds.Count == 0) return null;
+        Dictionary<string, IReadOnlyList<IPAddress>>? map = null;
+        foreach (var device in devices)
+        {
+            if (UsbFor(device)?.Ipv4 is { } ip)
+            {
+                map ??= new Dictionary<string, IReadOnlyList<IPAddress>>(StringComparer.Ordinal);
+                map[device.Id] = [ip];
+            }
+        }
+        return map;
+    }
+
     void Raise() => Changed?.Invoke(this, EventArgs.Empty);
 
     public void Dispose()
@@ -417,6 +547,11 @@ sealed class LanHandhelds : IDisposable
         timer.Stop();
         networkTimer.Stop();
         finding?.Cancel();
+        if (usbMonitor is { } monitor)
+        {
+            usbMonitor = null;
+            _ = monitor.DisposeAsync().AsTask();
+        }
         Forget();
     }
 }
