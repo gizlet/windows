@@ -182,8 +182,19 @@ public class StorePlatformAndBreakdownTests
         Assert.Equal(runtime.Size, staged.RuntimeBytes);
         Assert.Equal(1, staged.RuntimeCount);
 
+        // Order-independence when game A accepts cached v1.0.0 and game B requires uncached v2.0.0.
+        var gameNeedsUncachedV2 = game2 with
+        {
+            Runtimes = [new StoreRuntimePackage { Id = "io.gizlet.runtime-ra", Repo = "github.com/gizlet/runtime-ra", Version = "2.0.0", Size = 9_000_000 }],
+        };
+        var ab = RuntimeResolver.ComputeBreakdown([game1, gameNeedsUncachedV2], cache, HandheldTarget.R36);
+        var ba = RuntimeResolver.ComputeBreakdown([gameNeedsUncachedV2, game1], cache, HandheldTarget.R36);
+        Assert.Equal(9_000_000, ab.RuntimeBytes);
+        Assert.Equal(1, ab.RuntimeCount);
+        Assert.Equal(ab, ba);
+
         // If v1.0.0 is staged but another game requires cached v2.0.0, v2.0.0 must still count as missing size.
-        var runtimeV2 = WriteCached("io.gizlet.runtime-ra", "github.com/gizlet/runtime-ra", "2.0.0");
+        var runtimeV2 = WriteCached("io.gizlet.runtime-ra", "github.com/gizlet/runtime-ra", "runtime", "2.0.0");
         var gameNeedsV2 = game2 with
         {
             Runtimes = [new StoreRuntimePackage { Id = "io.gizlet.runtime-ra", Repo = "github.com/gizlet/runtime-ra", Version = "2.0.0", Size = runtimeV2.Size }],
