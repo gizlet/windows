@@ -22,6 +22,7 @@ public sealed record GizletAccount
     public Uri? Image { get; init; }
 
     /// <summary>The account's name, else its handle.</summary>
+    [JsonIgnore]
     public string Shown => string.IsNullOrWhiteSpace(Name) ? Handle : Name!;
 }
 
@@ -34,7 +35,7 @@ public sealed record TomlInspection
     public string? Kind { get; init; }
     public string? Hosted { get; init; }
 
-    /// <summary>Every repository path the file names (icon, cover, screenshots, about pages), to upload with a build.</summary>
+    /// <summary>Every repository path the file names (icon, cover, screenshots, about pages), to upload or reuse with a build.</summary>
     public List<string> Files { get; init; } = [];
     public List<TomlPackage> Packages { get; init; } = [];
 }
@@ -61,7 +62,7 @@ public static class HostedPlatforms
     public static IReadOnlyList<string> All { get; } = [GizletOs, Windows, MacOs, Web];
 }
 
-/// <summary>A hosted gizlet as <c>GET /api/v1/hosted</c> lists the caller's.</summary>
+/// <summary>A manageable gizlet (<c>gizlet.io/*</c> or <c>github.com/*</c>) as <c>GET /api/v1/me/gizlets</c> or <c>GET /api/v1/hosted</c> lists them.</summary>
 public sealed record HostedSummary
 {
     public string Repo { get; init; } = "";
@@ -70,17 +71,38 @@ public sealed record HostedSummary
     public string Id { get; init; } = "";
     public string Name { get; init; } = "";
     public Uri? IconUrl { get; init; }
+    public Uri? DeviceIconUrl { get; init; }
     public string? Version { get; init; }
     public int NextBuild { get; init; }
     public string? Stable { get; init; }
     public string? Dev { get; init; }
     public HostedGithub? Github { get; init; }
     public Uri? ShareUrl { get; init; }
+    public bool? Hosted { get; init; }
+    public bool CanManage { get; init; } = true;
+
+    [JsonIgnore]
+    public bool IsHosted => Hosted ?? Repo.StartsWith("gizlet.io/", StringComparison.Ordinal);
+
+    [JsonIgnore]
+    public Uri? EffectiveIconUrl => IconUrl ?? DeviceIconUrl;
 }
 
-/// <summary>The whole state the publish consoles show, <c>GET …/builds</c>; also the answer of creating one.</summary>
+/// <summary>A store art entry carried by the latest ready release, eligible for <c>{path, reuse: true}</c>.</summary>
+public sealed record LatestArtItem
+{
+    public string Path { get; init; } = "";
+    public Uri? Url { get; init; }
+    public string? Sha256 { get; init; }
+    public long? Size { get; init; }
+}
+
+/// <summary>The whole state the publish consoles show, from <c>GET …/manage</c>; also the answer of creating a hosted gizlet.</summary>
 public sealed record HostedState
 {
+    /// <summary><c>hosted</c> or <c>github</c>.</summary>
+    public string Kind { get; init; } = "hosted";
+    public bool CanManage { get; init; } = true;
     public string Repo { get; init; } = "";
     public string Owner { get; init; } = "";
     public string Slug { get; init; } = "";
@@ -88,22 +110,35 @@ public sealed record HostedState
     public string Name { get; init; } = "";
     public long RepositoryId { get; init; }
 
-    /// <summary>The next stable version, <c>X.Y.Z</c>.</summary>
+    /// <summary>Latest base version, <c>X.Y.Z</c>.</summary>
     public string Version { get; init; } = "";
     public int NextBuild { get; init; }
     public string? Stable { get; init; }
+    public string? StableTag { get; init; }
+    public string? PreviousStableTag { get; init; }
     public string? Dev { get; init; }
     public HostedGithub? Github { get; init; }
     public string? ShortLink { get; init; }
     public Uri? ShareUrl { get; init; }
     public string? Visibility { get; init; }
     public string? VisibilityReason { get; init; }
+    public List<LatestArtItem> LatestArt { get; init; } = [];
 
     /// <summary>Newest first.</summary>
     public List<HostedBuild> Builds { get; init; } = [];
 
+    [JsonIgnore]
+    public bool IsHosted => !string.Equals(Kind, "github", StringComparison.Ordinal) && Repo.StartsWith("gizlet.io/", StringComparison.Ordinal);
+
+    [JsonIgnore]
+    public string? EffectiveStableTag => StableTag ?? Stable;
+
+    [JsonIgnore]
+    public HashSet<string> ReusableArtPaths => LatestArt.Select(a => a.Path).ToHashSet(StringComparer.Ordinal);
+
     /// <summary>Whether a release can be installed: a stable or a dev one is ready.</summary>
-    public bool HasRelease => Stable is not null || Dev is not null || Builds.Any(b => b.Status == HostedBuild.Ready);
+    [JsonIgnore]
+    public bool HasRelease => EffectiveStableTag is not null || Dev is not null || Builds.Any(b => b.Status == HostedBuild.Ready);
 }
 
 /// <summary>
@@ -124,7 +159,7 @@ public sealed record HostedGithub
     public string Name => Repo.StartsWith("github.com/", StringComparison.Ordinal) ? Repo["github.com/".Length..] : Repo;
 }
 
-/// <summary>One build or release of a hosted gizlet.</summary>
+/// <summary>One build or release of a gizlet.</summary>
 public sealed record HostedBuild
 {
     public const string Uploading = "uploading";
@@ -132,7 +167,7 @@ public sealed record HostedBuild
     public const string Ready = "ready";
     public const string Failed = "failed";
 
-    public int Build { get; init; }
+    public int? Build { get; init; }
     public string Tag { get; init; } = "";
     public string Version { get; init; } = "";
 
@@ -144,19 +179,40 @@ public sealed record HostedBuild
 
     /// <summary><c>pending</c>, <c>latest</c>, <c>spare</c>, <c>stable</c>, <c>previous_stable</c> or <c>failed</c>.</summary>
     public string Role { get; init; } = "";
+
+    [JsonPropertyName("is_stable")]
+    public bool? IsStableFlag { get; init; }
+
+    [JsonPropertyName("is_previous_stable")]
+    public bool? IsPreviousStableFlag { get; init; }
+
     public bool Promotable { get; init; }
     public BuildSource? Source { get; init; }
     public List<string> Platforms { get; init; } = [];
     public JsonElement? Error { get; init; }
     public DateTimeOffset? CreatedAt { get; init; }
 
-    public bool IsStable => Channel == "stable";
+    [JsonIgnore]
+    public bool IsStablePointer => IsStableFlag ?? string.Equals(Role, "stable", StringComparison.Ordinal);
+
+    [JsonIgnore]
+    public bool IsPreviousStable => IsPreviousStableFlag ?? string.Equals(Role, "previous_stable", StringComparison.Ordinal);
+
+    [JsonIgnore]
+    public bool IsStable => IsStablePointer;
+
+    [JsonIgnore]
+    public bool CanSetStable => Status == Ready && !IsStablePointer;
+
+    [JsonIgnore]
     public bool IsSettled => Status is Ready or Failed;
 
-    /// <summary>The version without its <c>-dev.N</c> part: what publishing it as stable makes it.</summary>
+    /// <summary>The version without its <c>-dev.N</c> part.</summary>
+    [JsonIgnore]
     public string BaseVersion => Version.Split('-', 2)[0];
 
     /// <summary>Why the build failed its checks, as the Store says it.</summary>
+    [JsonIgnore]
     public string? ErrorText => Error switch
     {
         { ValueKind: JsonValueKind.String } text => text.GetString(),
@@ -169,24 +225,38 @@ public sealed record HostedBuild
 
 public sealed record BuildSource
 {
-    /// <summary><c>web</c>, <c>macos</c>, <c>windows</c>, <c>script</c>, <c>api-key</c> or <c>github-actions</c>.</summary>
+    /// <summary><c>web</c>, <c>macos</c>, <c>windows</c>, <c>script</c>, <c>api-key</c>, <c>github-actions</c> or <c>github</c>.</summary>
     public string Kind { get; init; } = "";
     public string? Commit { get; init; }
 }
 
-/// <summary><c>POST …/builds</c>: <c>gizlet.toml</c> and what will be uploaded.</summary>
+/// <summary>Step 1 (<c>POST …/builds</c>): <c>gizlet.toml</c> and store art entries (fresh bytes or <c>reuse: true</c>).</summary>
 public sealed record OpenBuildRequest
 {
     public string GizletToml { get; init; } = "";
-    public List<BuildFile> Files { get; init; } = [];
+    public List<BuildArt> Art { get; init; } = [];
+}
+
+public sealed record BuildArt
+{
+    public required string Path { get; init; }
+    public long? Size { get; init; }
+    public string? Sha256 { get; init; }
+    public bool? Reuse { get; init; }
+
+    public static BuildArt File(string path, long size, string sha256) => new() { Path = path, Size = size, Sha256 = sha256 };
+    public static BuildArt Reused(string path) => new() { Path = path, Reuse = true };
+}
+
+/// <summary>Step 2 (<c>PUT …/builds/{build}/packages</c>): final zero-copy patched package hashes.</summary>
+public sealed record RegisterPackagesRequest
+{
     public List<BuildPackage> Packages { get; init; } = [];
 }
 
-public sealed record BuildFile(string Path, long Size, string Sha256);
-
 public sealed record BuildPackage(string Target, string Tier, long Size, string Sha256);
 
-/// <summary>An opened build: its number, and the blobs this gizlet has not stored yet.</summary>
+/// <summary>What Step 1 (<c>POST …/builds</c>) answers: build number, assigned version/tag, and per-build <c>upload_token</c>.</summary>
 public sealed record OpenedBuild
 {
     public int Build { get; init; }
@@ -194,8 +264,18 @@ public sealed record OpenedBuild
     public string Tag { get; init; } = "";
     public string Status { get; init; } = "";
     public long PartSize { get; init; }
-    public List<MissingBlob> Missing { get; init; } = [];
+    public string UploadToken { get; init; } = "";
+    public List<MissingBlob> MissingArt { get; init; } = [];
     public DateTimeOffset? ExpiresAt { get; init; }
+}
+
+/// <summary>What Step 2 (<c>PUT …/builds/{build}/packages</c>) answers: combined missing art &amp; package blobs.</summary>
+public sealed record RegisteredPackages
+{
+    public int Build { get; init; }
+    public string Status { get; init; } = "";
+    public long PartSize { get; init; }
+    public List<MissingBlob> Missing { get; init; } = [];
 }
 
 public sealed record MissingBlob
@@ -209,23 +289,23 @@ public sealed record SubmittedBuild
 {
     public int Build { get; init; }
     public string Tag { get; init; } = "";
+    public string? Version { get; init; }
     public string Status { get; init; } = "";
     public Uri? StatusUrl { get; init; }
     public Uri? ShareUrl { get; init; }
 }
 
+/// <summary>What <c>POST …/stable</c> answers synchronously (<c>200 OK</c>).</summary>
 public sealed record StableRelease
 {
-    public string Tag { get; init; } = "";
-    public string Status { get; init; } = "";
-    public string? From { get; init; }
-    public string? NextVersion { get; init; }
-}
+    public string Stable { get; init; } = "";
+    public string? PreviousStable { get; init; }
+    public string? Version { get; init; }
+    public string Status { get; init; } = "ready";
+    public string? Tag { get; init; }
 
-public sealed record VersionChange
-{
-    public string Version { get; init; } = "";
-    public int NextBuild { get; init; }
+    [JsonIgnore]
+    public string ResolvedTag => !string.IsNullOrEmpty(Stable) ? Stable : Tag ?? "";
 }
 
 /// <summary><c>GET /api/v1/me/github/repos</c>: the linked GitHub login's repositories.</summary>

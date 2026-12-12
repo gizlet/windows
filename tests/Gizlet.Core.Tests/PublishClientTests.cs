@@ -40,14 +40,17 @@ sealed class PublishServer(Func<PublishServer.Asked, HttpResponseMessage> answer
     public PublishClient Client(string? token = "tok") => new(new HttpClient(this), GizletSite.OfficialDefault, token);
 
     public const string H = "/api/v1/gizlets/gizlet.io/idy/rocket-snail";
+    public const string GhH = "/api/v1/gizlets/github.com/idy/rocket-snail";
 
     public static RepoKey Key { get; } = RepoKey.Parse("gizlet.io/idy/rocket-snail");
+    public static RepoKey GhKey { get; } = RepoKey.Parse("github.com/idy/rocket-snail");
 
     public static string State(string builds = "[]", string version = "0.2.0", int nextBuild = 11) => $$"""
-        {"repo":"gizlet.io/idy/rocket-snail","owner":"idy","slug":"rocket-snail","id":"io.gizlet.rocket-snail","name":"Rocket Snail","repository_id":1000000000042,
-         "version":"{{version}}","next_build":{{nextBuild}},"stable":"v0.1.0","dev":"v0.2.0-dev.10",
+        {"kind":"hosted","can_manage":true,"repo":"gizlet.io/idy/rocket-snail","owner":"idy","slug":"rocket-snail","id":"io.gizlet.rocket-snail","name":"Rocket Snail","repository_id":1000000000042,
+         "version":"{{version}}","next_build":{{nextBuild}},"stable_tag":"v0.1.0","previous_stable_tag":"v0.0.9","stable":"v0.1.0","dev":"v0.2.0-dev.10",
          "github":{"repo":"github.com/idy/rocket-snail","repository_id":812345678,"private":false,"bound_by":"idy","bound_at":"2026-12-07T10:00:00Z"},
          "short_link":"k3x9","share_url":"https://gizlet.io/idy/rocket-snail","visibility":"published","visibility_reason":"awaiting editorial approval",
+         "latest_art":[{"path":"store/icon.png","url":"https://gizlet.io/assets/x/icon.png","sha256":"aaaa","size":4}],
          "builds":{{builds}}}
         """;
 }
@@ -127,10 +130,21 @@ public class PublishClientTests
     }
 
     [Fact]
-    public async Task ListsAndCreatesHostedGizlets()
+    public async Task ListsManagedAndCreatesHostedGizlets()
     {
         var server = new PublishServer(asked => (asked.Method.Method, asked.Path) switch
         {
+            ("GET", "/api/v1/me/gizlets") => PublishServer.Json("""
+                {"gizlets":[
+                  {"repo":"gizlet.io/idy/rocket-snail","owner":"idy","slug":"rocket-snail","id":"io.gizlet.rocket-snail","name":"Rocket Snail",
+                   "icon_url":"https://gizlet.io/assets/x/icon.png","version":"0.2.0","next_build":11,"stable":"v0.1.0","dev":"v0.2.0-dev.10",
+                   "github":"github.com/idy/rocket-snail","share_url":"https://gizlet.io/idy/rocket-snail","hosted":true,"can_manage":true},
+                  {"repo":"github.com/idy/gh-game","owner":"idy","slug":"gh-game","id":"io.gizlet.gh-game","name":"GH Game",
+                   "stable":"v1.0.0","hosted":false,"can_manage":true},
+                  {"repo":"github.com/other/readonly","owner":"other","slug":"readonly","id":"io.gizlet.ro","name":"RO",
+                   "hosted":false,"can_manage":false}
+                ]}
+                """),
             ("GET", "/api/v1/hosted") => PublishServer.Json("""
                 {"gizlets":[{"repo":"gizlet.io/idy/rocket-snail","owner":"idy","slug":"rocket-snail","id":"io.gizlet.rocket-snail","name":"Rocket Snail",
                   "icon_url":"https://gizlet.io/assets/x/icon.png","version":"0.2.0","next_build":11,"stable":"v0.1.0","dev":"v0.2.0-dev.10",
@@ -140,6 +154,10 @@ public class PublishClientTests
             _ => new HttpResponseMessage(HttpStatusCode.NotFound),
         });
         var client = server.Client();
+        var managed = await client.ListManagedAsync(Ct);
+        Assert.Equal(["gizlet.io/idy/rocket-snail", "github.com/idy/gh-game"], managed.Select(g => g.Repo));
+        Assert.True(managed[0].IsHosted);
+        Assert.False(managed[1].IsHosted);
         var list = await client.ListAsync(Ct);
         Assert.Equal("idy/rocket-snail", list.Single().Github!.Name);
         Assert.Equal(11, list.Single().NextBuild);
@@ -155,19 +173,43 @@ public class PublishClientTests
         // version is left out when the toml has none, so the server starts at 0.1.0.
         await client.CreateAsync("other", "io.gizlet.other", "Other", null, Ct);
         Assert.False(server.Requests.Last().Json!.AsObject().ContainsKey("version"));
+
+        // Falls back to /api/v1/hosted when /api/v1/me/gizlets returns 404.
+        var fallbackServer = new PublishServer(asked => asked.Path switch
+        {
+            "/api/v1/me/gizlets" => PublishServer.Error(HttpStatusCode.NotFound, "not_found"),
+            "/api/v1/hosted" => PublishServer.Json("""{"gizlets":[{"repo":"gizlet.io/idy/rocket-snail","owner":"idy","slug":"rocket-snail","id":"io.gizlet.rocket-snail","name":"Rocket Snail"}]}"""),
+            _ => new HttpResponseMessage(HttpStatusCode.NotFound),
+        });
+        var fallback = await fallbackServer.Client().ListManagedAsync(Ct);
+        Assert.Equal(["gizlet.io/idy/rocket-snail"], fallback.Select(g => g.Repo));
     }
 
     [Fact]
-    public async Task ReadsTheWholeState()
+    public async Task ReadsTheWholeManageStateForHostedAndGitHub()
     {
-        var server = new PublishServer(asked => PublishServer.Json(PublishServer.State("""
-            [{"build":12,"tag":"v0.2.0-dev.12","version":"0.2.0-dev.12","channel":"dev","status":"checking","role":"pending","promotable":false,"source":{"kind":"windows"},"platforms":[],"error":null},
-             {"build":11,"tag":"v0.2.0-dev.11","version":"0.2.0-dev.11","channel":"dev","status":"failed","role":"failed","promotable":false,"source":{"kind":"web"},"platforms":["windows"],"error":"entry bin/rocket-snail.exe is not a Windows executable"},
-             {"build":10,"tag":"v0.2.0-dev.10","version":"0.2.0-dev.10","channel":"dev","status":"ready","role":"latest","promotable":true,"source":{"kind":"github-actions","commit":"3f9c2e1d"},"platforms":["gizlet-os","windows","macos","web"],"error":null,"created_at":"2026-12-07T10:02:00Z"},
-             {"build":7,"tag":"v0.1.0","version":"0.1.0","channel":"stable","status":"ready","role":"stable","promotable":false,"source":{"kind":"web"},"platforms":["gizlet-os"],"error":{"code":"x","message":"y"}}]
-            """)));
-        var state = await server.Client().BuildsAsync(PublishServer.Key, Ct);
-        Assert.Equal("GET " + PublishServer.H + "/builds", server.Requests.Single().ToString());
+        var server = new PublishServer(asked => asked.Path switch
+        {
+            PublishServer.H + "/manage" => PublishServer.Json(PublishServer.State("""
+                [{"build":12,"tag":"v0.2.0-dev.12","version":"0.2.0-dev.12","channel":"dev","status":"checking","role":"pending","is_stable":false,"promotable":false,"source":{"kind":"windows"},"platforms":[],"error":null},
+                 {"build":11,"tag":"v0.2.0-dev.11","version":"0.2.0-dev.11","channel":"dev","status":"failed","role":"failed","is_stable":false,"promotable":false,"source":{"kind":"web"},"platforms":["windows"],"error":"entry bin/rocket-snail.exe is not a Windows executable"},
+                 {"build":10,"tag":"v0.2.0-dev.10","version":"0.2.0-dev.10","channel":"dev","status":"ready","role":"latest","is_stable":false,"promotable":true,"source":{"kind":"github-actions","commit":"3f9c2e1d"},"platforms":["gizlet-os","windows","macos","web"],"error":null,"created_at":"2026-12-07T10:02:00Z"},
+                 {"build":7,"tag":"v0.1.0","version":"0.1.0","channel":"stable","status":"ready","role":"stable","is_stable":true,"promotable":false,"source":{"kind":"web"},"platforms":["gizlet-os"],"error":{"code":"x","message":"y"}}]
+                """)),
+            PublishServer.GhH + "/manage" => PublishServer.Json("""
+                {"kind":"github","can_manage":true,"repo":"github.com/idy/rocket-snail","id":"io.gizlet.rocket-snail","name":"Rocket Snail",
+                 "next_build":3,"stable_tag":"v1.0.0","previous_stable_tag":null,"latest_art":[],
+                 "builds":[{"build":null,"tag":"v1.0.0","version":"1.0.0","channel":"stable","status":"ready","role":"stable","is_stable":true,"promotable":false,"source":{"kind":"github"},"platforms":["gizlet-os"]}]}
+                """),
+            _ => new HttpResponseMessage(HttpStatusCode.NotFound),
+        });
+        var client = server.Client();
+        var state = await client.ManageAsync(PublishServer.Key, Ct);
+        Assert.Equal("GET " + PublishServer.H + "/manage", server.Requests[0].ToString());
+        Assert.True(state.IsHosted);
+        Assert.Equal("v0.1.0", state.EffectiveStableTag);
+        Assert.Equal("v0.0.9", state.PreviousStableTag);
+        Assert.Contains("store/icon.png", state.ReusableArtPaths);
         Assert.Equal(1000000000042, state.RepositoryId);
         Assert.Equal("idy", state.Github!.BoundBy);
         Assert.Equal(812345678, state.Github.RepositoryId);
@@ -179,12 +221,17 @@ public class PublishClientTests
         Assert.Null(state.Builds[2].ErrorText);
         Assert.Equal("0.2.0", state.Builds[2].BaseVersion);
         Assert.Equal("3f9c2e1d", state.Builds[2].Source!.Commit);
-        Assert.True(state.Builds[3].IsStable);
+        Assert.True(state.Builds[3].IsStablePointer);
         Assert.False(state.Builds[0].IsSettled);
+
+        var ghState = await client.ManageAsync(PublishServer.GhKey, Ct);
+        Assert.False(ghState.IsHosted);
+        Assert.Null(ghState.Builds.Single().Build);
+        Assert.Equal("github", ghState.Builds.Single().Source!.Kind);
     }
 
     [Fact]
-    public async Task OpensUploadsAndSubmitsABuild()
+    public async Task OpensRegistersUploadsAndSubmitsABuild()
     {
         using var temp = new TempDirectory();
         var file = temp.Combine("a.bin");
@@ -192,47 +239,53 @@ public class PublishClientTests
         var sha = new string('a', 64);
         var server = new PublishServer(asked => (asked.Method.Method, asked.Path) switch
         {
-            ("POST", PublishServer.H + "/builds") => PublishServer.Json($$"""{"build":9,"version":"0.2.0-dev.9","tag":"v0.2.0-dev.9","status":"uploading","part_size":64,"missing":[{"sha256":"{{sha}}","size":100,"parts":2}],"expires_at":"2026-12-08T09:30:00Z"}""", HttpStatusCode.Created),
-            ("PUT", PublishServer.H + "/blobs/" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + "/1") => new HttpResponseMessage(HttpStatusCode.NoContent),
-            ("PUT", PublishServer.H + "/blobs/" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + "/2") => PublishServer.Json($$"""{"sha256":"{{sha}}","size":100}""", HttpStatusCode.Created),
-            ("POST", PublishServer.H + "/builds/9/submit") => PublishServer.Json("""{"build":9,"tag":"v0.2.0-dev.9","status":"checking","status_url":"https://gizlet.io/api/v1/gizlets/gizlet.io/idy/rocket-snail/releases/v0.2.0-dev.9","share_url":"https://gizlet.io/idy/rocket-snail"}""", HttpStatusCode.Accepted),
+            ("POST", PublishServer.H + "/builds") => PublishServer.Json($$"""{"build":9,"version":"0.2.0-dev.9","tag":"v0.2.0-dev.9","status":"reserved","part_size":64,"upload_token":"gzu_tok","missing_art":[],"expires_at":"2026-12-08T09:30:00Z"}""", HttpStatusCode.Created),
+            ("PUT", PublishServer.H + "/builds/9/packages") => PublishServer.Json($$"""{"build":9,"status":"uploading","part_size":64,"missing":[{"sha256":"{{sha}}","size":100,"parts":2}]}"""),
+            ("PUT", PublishServer.H + "/builds/9/blobs/" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + "/1") => new HttpResponseMessage(HttpStatusCode.NoContent),
+            ("PUT", PublishServer.H + "/builds/9/blobs/" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + "/2") => PublishServer.Json($$"""{"sha256":"{{sha}}","size":100}""", HttpStatusCode.Created),
+            ("POST", PublishServer.H + "/builds/9/submit") => PublishServer.Json("""{"build":9,"tag":"v0.2.0-dev.9","version":"0.2.0-dev.9","status":"checking","status_url":"https://gizlet.io/api/v1/gizlets/gizlet.io/idy/rocket-snail/releases/v0.2.0-dev.9","share_url":"https://gizlet.io/idy/rocket-snail"}""", HttpStatusCode.Accepted),
             _ => new HttpResponseMessage(HttpStatusCode.NotFound),
         });
         var client = server.Client();
         var opened = await client.OpenBuildAsync(PublishServer.Key, new OpenBuildRequest
         {
             GizletToml = "id = \"io.gizlet.rocket-snail\"",
-            Files = [new BuildFile("store/icon.png", 48213, new string('9', 64))],
-            Packages = [new BuildPackage("aarch64-unknown-linux-gnu", "lite", 100, sha)],
+            Art = [BuildArt.File("store/icon.png", 48213, new string('9', 64)), BuildArt.Reused("store/cover.jpg")],
         }, Ct);
-        Assert.Equal(64, opened.PartSize);
-        Assert.Equal(2, opened.Missing.Single().Parts);
+        Assert.Equal((9, 64, "gzu_tok"), (opened.Build, opened.PartSize, opened.UploadToken));
+
+        var registered = await client.RegisterPackagesAsync(PublishServer.Key, 9, [new BuildPackage("aarch64-unknown-linux-gnu", "lite", 100, sha)], opened.UploadToken, Ct);
+        Assert.Equal(2, registered.Missing.Single().Parts);
+
         var sent = 0L;
-        Assert.False(await client.UploadPartAsync(PublishServer.Key, sha, 1, file, 0, 64, new Callback<long>(n => sent += n), Ct));
-        Assert.True(await client.UploadPartAsync(PublishServer.Key, sha, 2, file, 64, 36, new Callback<long>(n => sent += n), Ct));
-        var submitted = await client.SubmitAsync(PublishServer.Key, 9, Ct);
+        Assert.False(await client.UploadPartAsync(PublishServer.Key, 9, sha, 1, file, 0, 64, opened.UploadToken, new Callback<long>(n => sent += n), Ct));
+        Assert.True(await client.UploadPartAsync(PublishServer.Key, 9, sha, 2, file, 64, 36, opened.UploadToken, new Callback<long>(n => sent += n), Ct));
+        var submitted = await client.SubmitAsync(PublishServer.Key, 9, opened.UploadToken, Ct);
 
         Assert.Equal(100, sent);
         Assert.Equal("checking", submitted.Status);
         var open = server.Requests[0].Json!;
+        Assert.Equal("Bearer tok", server.Requests[0].Authorization);
         Assert.Equal("id = \"io.gizlet.rocket-snail\"", (string?)open["gizlet_toml"]);
-        Assert.Equal("store/icon.png", (string?)open["files"]![0]!["path"]);
-        Assert.Equal(48213, (long?)open["files"]![0]!["size"]);
-        Assert.Equal("aarch64-unknown-linux-gnu", (string?)open["packages"]![0]!["target"]);
-        Assert.Equal("lite", (string?)open["packages"]![0]!["tier"]);
-        Assert.Equal(sha, (string?)open["packages"]![0]!["sha256"]);
-        Assert.Equal(Enumerable.Range(0, 64).Select(i => (byte)i), server.Requests[1].Body);
-        Assert.Equal(Enumerable.Range(64, 36).Select(i => (byte)i), server.Requests[2].Body);
-        await Assert.ThrowsAsync<ArgumentException>(() => client.UploadPartAsync(PublishServer.Key, "../x", 1, file, 0, 1, cancellationToken: Ct));
+        Assert.Equal("store/icon.png", (string?)open["art"]![0]!["path"]);
+        Assert.Equal(48213, (long?)open["art"]![0]!["size"]);
+        Assert.Equal("store/cover.jpg", (string?)open["art"]![1]!["path"]);
+        Assert.True((bool?)open["art"]![1]!["reuse"]);
+        Assert.Equal("Bearer gzu_tok", server.Requests[1].Authorization);
+        Assert.Equal("aarch64-unknown-linux-gnu", (string?)server.Requests[1].Json!["packages"]![0]!["target"]);
+        Assert.Equal("Bearer gzu_tok", server.Requests[2].Authorization);
+        Assert.Equal(Enumerable.Range(0, 64).Select(i => (byte)i), server.Requests[2].Body);
+        Assert.Equal(Enumerable.Range(64, 36).Select(i => (byte)i), server.Requests[3].Body);
+        Assert.Equal("Bearer gzu_tok", server.Requests[4].Authorization);
+        await Assert.ThrowsAsync<ArgumentException>(() => client.UploadPartAsync(PublishServer.Key, 9, "../x", 1, file, 0, 1, opened.UploadToken, cancellationToken: Ct));
     }
 
     [Fact]
-    public async Task ReleasesChangesTheVersionAndBindsARepository()
+    public async Task SetsStableSynchronouslyAndBindsARepository()
     {
         var server = new PublishServer(asked => (asked.Method.Method, asked.Path) switch
         {
-            ("POST", PublishServer.H + "/stable") => PublishServer.Json("""{"tag":"v0.2.0","status":"checking","from":"v0.2.0-dev.9","next_version":"0.2.1"}""", HttpStatusCode.Accepted),
-            ("PUT", PublishServer.H + "/version") => PublishServer.Json("""{"version":"0.3.0","next_build":10}"""),
+            ("POST", PublishServer.H + "/stable") => PublishServer.Json("""{"stable":"v0.2.0-dev.9","previous_stable":"v0.1.0","version":"0.2.0-dev.9","status":"ready"}"""),
             ("GET", "/api/v1/me/github/repos") => PublishServer.Json("""
                 {"linked":true,"login":"idy","repos":[
                   {"repo":"idy/rocket-snail","permission":"admin","private":false,"bindable":true,"reason":null,"bound_to":null},
@@ -245,12 +298,9 @@ public class PublishClientTests
             _ => new HttpResponseMessage(HttpStatusCode.NotFound),
         });
         var client = server.Client();
-        var stable = await client.PublishStableAsync(PublishServer.Key, 9, Ct);
-        Assert.Equal(("v0.2.0", "0.2.1"), (stable.Tag, stable.NextVersion));
-        Assert.Equal(9, (int?)server.Requests.Last().Json!["build"]);
-        var version = await client.SetVersionAsync(PublishServer.Key, "0.3.0", Ct);
-        Assert.Equal(("0.3.0", 10), (version.Version, version.NextBuild));
-        Assert.Equal("0.3.0", (string?)server.Requests.Last().Json!["version"]);
+        var stable = await client.SetStableAsync(PublishServer.Key, "v0.2.0-dev.9", Ct);
+        Assert.Equal(("v0.2.0-dev.9", "v0.1.0", "ready"), (stable.Stable, stable.PreviousStable, stable.Status));
+        Assert.Equal("v0.2.0-dev.9", (string?)server.Requests.Last().Json!["tag"]);
         var repos = await client.GithubReposAsync(" snail ", Ct);
         Assert.Equal("?q=snail", server.Requests.Last().Query);
         Assert.Equal("gizlet.io/maya/snail-race", repos.Repos[2].BoundTo);
@@ -261,13 +311,30 @@ public class PublishClientTests
         await client.UnbindAsync(PublishServer.Key, Ct);
         await client.DeleteAsync(PublishServer.Key, "rocket-snail", Ct);
         Assert.Equal("rocket-snail", (string?)server.Requests.Last().Json!["confirm"]);
-        Assert.Equal(["POST", "PUT", "GET", "PUT", "DELETE", "DELETE"], server.Requests.Select(r => r.Method.Method));
+        Assert.Equal(["POST", "GET", "PUT", "DELETE", "DELETE"], server.Requests.Select(r => r.Method.Method));
         Assert.All(server.Requests, r => Assert.Equal("Bearer tok", r.Authorization));
     }
 
     [Fact]
-    public async Task OnlyHostedKeysHaveTheHostedEndpoints() =>
-        await Assert.ThrowsAsync<ArgumentException>(() => new PublishServer(_ => PublishServer.Json("{}")).Client().BuildsAsync(RepoKey.Parse("github.com/idy/rocket-snail"), Ct));
+    public async Task HostedOnlyEndpointsRejectGitHubKeys()
+    {
+        var client = new PublishServer(_ => PublishServer.Json("{}")).Client();
+        await Assert.ThrowsAsync<ArgumentException>(() => client.BindAsync(PublishServer.GhKey, "idy/rocket-snail", Ct));
+        await Assert.ThrowsAsync<ArgumentException>(() => client.UnbindAsync(PublishServer.GhKey, Ct));
+        await Assert.ThrowsAsync<ArgumentException>(() => client.DeleteAsync(PublishServer.GhKey, "rocket-snail", Ct));
+    }
+
+    [Fact]
+    public async Task UploadTokenAuthErrorsAreFlaggedSeparatelyFromAccountAuth()
+    {
+        var sha = new string('c', 64);
+        var server = new PublishServer(_ => PublishServer.Error(HttpStatusCode.Unauthorized, "unauthorized"));
+        var client = server.Client();
+        var regErr = await Assert.ThrowsAsync<PublishException>(() => client.RegisterPackagesAsync(PublishServer.Key, 4, [new BuildPackage("x", "full", 10, sha)], "gzu_expired", Ct));
+        Assert.True(regErr.UploadTokenAuth);
+        var accountErr = await Assert.ThrowsAsync<PublishException>(() => client.ManageAsync(PublishServer.Key, Ct));
+        Assert.False(accountErr.UploadTokenAuth);
+    }
 
     public static TheoryData<HttpStatusCode, string> Errors => new()
     {
@@ -308,7 +375,7 @@ public class PublishClientTests
     public async Task EveryErrorCodeComesBackAsItself(HttpStatusCode status, string code)
     {
         var server = new PublishServer(_ => PublishServer.Error(status, code));
-        var error = await Assert.ThrowsAsync<PublishException>(() => server.Client().BuildsAsync(PublishServer.Key, Ct));
+        var error = await Assert.ThrowsAsync<PublishException>(() => server.Client().ManageAsync(PublishServer.Key, Ct));
         Assert.Equal(code, error.Code);
         Assert.Equal((int)status, error.Status);
         Assert.Equal($"{code} happened", error.Detail);
@@ -320,7 +387,7 @@ public class PublishClientTests
     {
         var sha = new string('b', 64);
         var incomplete = await Assert.ThrowsAsync<PublishException>(() =>
-            new PublishServer(_ => PublishServer.Error(HttpStatusCode.Conflict, "incomplete", $$""","missing":["{{sha}}"]""")).Client().SubmitAsync(PublishServer.Key, 9, Ct));
+            new PublishServer(_ => PublishServer.Error(HttpStatusCode.Conflict, "incomplete", $$""","missing":[{"sha256":"{{sha}}","size":10,"parts":1}]""")).Client().SubmitAsync(PublishServer.Key, 9, cancellationToken: Ct));
         Assert.Equal([sha], incomplete.Missing);
         var app = await Assert.ThrowsAsync<PublishException>(() =>
             new PublishServer(_ => PublishServer.Error(HttpStatusCode.Forbidden, "app_not_installed", ""","install_url":"https://github.com/apps/gizlet/installations/new" """)).Client().BindAsync(PublishServer.Key, "idy/x", Ct));

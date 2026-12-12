@@ -41,9 +41,16 @@ public static class PublishErrors
     public const string UnknownBlob = "unknown_blob";
     public const string Incomplete = "incomplete";
     public const string BuildExpired = "build_expired";
+    public const string PackagesNotRegistered = "packages_not_registered";
+    public const string PackagesAlreadyRegistered = "packages_already_registered";
 
-    // Stable releases and versions.
+    // Stable releases.
     public const string NotPromotable = "not_promotable";
+    public const string NotReady = "not_ready";
+    public const string SourceNotMirrored = "source_not_mirrored";
+    public const string Infected = "infected";
+    public const string RepeatInfringer = "repeat_infringer";
+    public const string BadRequest = "bad_request";
     public const string StableInProgress = "stable_in_progress";
     public const string VersionNotHigher = "version_not_higher";
 
@@ -78,12 +85,13 @@ public static class PublishErrors
 /// </summary>
 public sealed class PublishException : Exception
 {
-    public PublishException(int status, string code, string? message = null, JsonElement? body = null, Exception? inner = null)
+    public PublishException(int status, string code, string? message = null, JsonElement? body = null, Exception? inner = null, bool uploadTokenAuth = false)
         : base($"{code}{(status > 0 ? $" ({status})" : "")}: {message}", inner)
     {
         Status = status;
         Code = code;
         Detail = message;
+        UploadTokenAuth = uploadTokenAuth;
         if (body is { ValueKind: JsonValueKind.Object } error)
         {
             if (error.TryGetProperty("missing", out var missing) && missing.ValueKind == JsonValueKind.Array)
@@ -112,6 +120,9 @@ public sealed class PublishException : Exception
     /// <summary>The API's own message, in English.</summary>
     public string? Detail { get; }
 
+    /// <summary>True when the request authenticated with a per-build <c>upload_token</c> rather than the user's account token.</summary>
+    public bool UploadTokenAuth { get; }
+
     /// <summary>The sha256 of each blob still missing, for <see cref="PublishErrors.Incomplete"/>.</summary>
     public IReadOnlyList<string> Missing { get; } = [];
 
@@ -136,5 +147,6 @@ public sealed class PublishException : Exception
         Code is PublishErrors.Network or PublishErrors.Server
         || Status >= 500
         || Status == (int)HttpStatusCode.RequestTimeout
+        || Status == 425
         || (Status == (int)HttpStatusCode.TooManyRequests && Code != PublishErrors.TooManyBuilds);
 }

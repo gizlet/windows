@@ -136,7 +136,7 @@ public class PublishTests
         Package(temp.Path, "wasm32-unknown-emscripten", "full", t0);
 
         var progress = new List<double>();
-        var scan = await new ProjectScanner().ScanAsync(temp.Path, "id = \"io.gizlet.rocket-snail\"\n", Toml, new Callback<double>(progress.Add), Ct);
+        var scan = await new ProjectScanner().ScanAsync(temp.Path, "id = \"io.gizlet.rocket-snail\"\n", Toml, new Callback<double>(progress.Add), cancellationToken: Ct);
 
         Assert.Equal(temp.Combine("dist"), scan.PackageFolder);
         Assert.Equal(["store/icon.png", "store/about.en.md"], scan.Files.Select(f => f.Path));
@@ -174,6 +174,12 @@ public class PublishTests
         Assert.All(scan.Packages, p => Assert.Equal(Path.GetFullPath(temp.Path), Path.GetDirectoryName(p.FullPath)));
         Assert.Equal(["store/about.en.md", "../outside.png", "/etc/passwd"], scan.MissingFiles);
         Assert.False(scan.Complete);
+
+        // A missing local store art path present in latest_art is reused cleanly instead of marked missing.
+        var reusedScan = await new ProjectScanner().ScanAsync(temp.Path, "x", Toml, reusableArt: new HashSet<string>(["store/about.en.md"], StringComparer.Ordinal), cancellationToken: Ct);
+        Assert.True(reusedScan.Complete);
+        Assert.Equal(["store/about.en.md"], reusedScan.ReusedFiles);
+        Assert.Contains(reusedScan.Request().Art, a => a.Path == "store/about.en.md" && a.Reuse == true);
     }
 
     [Fact]
@@ -193,9 +199,8 @@ public class PublishTests
         Assert.NotEqual(first.Fingerprint, changed.Fingerprint);
         var request = changed.Request();
         Assert.Equal("toml", request.GizletToml);
-        Assert.Equal(new BuildFile("store/icon.png", 4, Convert.ToHexStringLower(SHA256.HashData([4, 5, 6, 7]))), request.Files[0]);
-        Assert.Equal(3, request.Packages.Count);
-        Assert.Equal("x86_64-pc-windows-msvc", request.Packages[1].Target);
+        Assert.Equal(BuildArt.File("store/icon.png", 4, Convert.ToHexStringLower(SHA256.HashData([4, 5, 6, 7]))), request.Art[0]);
+        Assert.Equal(2, request.Art.Count);
     }
 
     [Fact]
@@ -265,26 +270,31 @@ public class PublishTests
         PublishServer.State($$"""[{"build":{{build}},"tag":"v0.2.0-dev.{{build}}","version":"0.2.0-dev.{{build}}","channel":"dev","status":"{{status}}","role":"pending","promotable":false,"platforms":[],"error":{{(error is null ? "null" : $"\"{error}\"")}}}]""");
 
     [Fact]
-    public async Task UploadsOnlyTheMissingBlobsInPartsThenSubmitsAndWaitsForTheChecks()
+    public async Task UploadsOnlyTheMissingPatchedBlobsInPartsThenSubmitsAndWaitsForTheChecks()
     {
         using var temp = Project();
         var scan = await CompleteScan(temp);
         var windows = scan.Packages.Single(p => p.Platform == "windows");
         var web = scan.Packages.Single(p => p.Platform == "web");
         var icon = scan.Files.Single(f => f.Path == "store/icon.png");
+        var patchedWindows = PatchedZip.Open(windows.FullPath, "0.2.0-dev.9");
+        var patchedWeb = PatchedZip.Open(web.FullPath, "0.2.0-dev.9");
         const int partSize = 100;
-        var parts = (int)((windows.Size + partSize - 1) / partSize);
+        var parts = (int)((patchedWindows.Size + partSize - 1) / partSize);
         var polls = 0;
         var received = new Dictionary<string, SortedDictionary<int, byte[]>>();
         var server = new PublishServer(asked => (asked.Method.Method, asked.Path) switch
         {
             ("POST", PublishServer.H + "/builds") => PublishServer.Json($$"""
-                {"build":9,"version":"0.2.0-dev.9","tag":"v0.2.0-dev.9","status":"uploading","part_size":{{partSize}},
-                 "missing":[{"sha256":"{{windows.Sha256}}","size":{{windows.Size}},"parts":{{parts}}},{"sha256":"{{icon.Sha256}}","size":{{icon.Size}},"parts":1}]}
+                {"build":9,"version":"0.2.0-dev.9","tag":"v0.2.0-dev.9","status":"reserved","part_size":{{partSize}},"upload_token":"gzu_b9","missing_art":[]}
                 """, HttpStatusCode.Created),
-            ("PUT", var path) when path.StartsWith(PublishServer.H + "/blobs/", StringComparison.Ordinal) => Part(asked, received),
-            ("POST", PublishServer.H + "/builds/9/submit") => PublishServer.Json("""{"build":9,"tag":"v0.2.0-dev.9","status":"checking"}""", HttpStatusCode.Accepted),
-            ("GET", PublishServer.H + "/builds") => PublishServer.Json(++polls < 3 ? Builds(9, "checking") : Builds(9, "ready")),
+            ("PUT", PublishServer.H + "/builds/9/packages") => PublishServer.Json($$"""
+                {"build":9,"status":"uploading","part_size":{{partSize}},
+                 "missing":[{"sha256":"{{patchedWindows.Sha256}}","size":{{patchedWindows.Size}},"parts":{{parts}}},{"sha256":"{{icon.Sha256}}","size":{{icon.Size}},"parts":1}]}
+                """),
+            ("PUT", var path) when path.StartsWith(PublishServer.H + "/builds/9/blobs/", StringComparison.Ordinal) => Part(asked, received),
+            ("POST", PublishServer.H + "/builds/9/submit") => PublishServer.Json("""{"build":9,"tag":"v0.2.0-dev.9","version":"0.2.0-dev.9","status":"checking"}""", HttpStatusCode.Accepted),
+            ("GET", PublishServer.H + "/manage") => PublishServer.Json(++polls < 3 ? Builds(9, "checking") : Builds(9, "ready")),
             _ => new HttpResponseMessage(HttpStatusCode.NotFound),
         });
         var stages = new List<UploadProgress>();
@@ -294,22 +304,27 @@ public class PublishTests
 
         Assert.Equal((9, "ready"), (result.Build.Build, result.Build.Status));
         Assert.Equal((9, 9), (opened, submitted));
-        Assert.Equal(File.ReadAllBytes(windows.FullPath), received[windows.Sha256].Values.SelectMany(b => b));
-        Assert.Equal(Enumerable.Range(1, parts), received[windows.Sha256].Keys);
+        var uploadedWindowsBytes = received[patchedWindows.Sha256].Values.SelectMany(b => b).ToArray();
+        Assert.Equal(patchedWindows.Sha256, Convert.ToHexStringLower(SHA256.HashData(uploadedWindowsBytes)));
+        var uploadedOut = temp.Combine("uploaded-windows.gzl");
+        await File.WriteAllBytesAsync(uploadedOut, uploadedWindowsBytes, Ct);
+        Assert.Equal("0.2.0-dev.9", PackageReader.ReadManifest(uploadedOut).Version);
+        Assert.Equal(Enumerable.Range(1, parts), received[patchedWindows.Sha256].Keys);
         Assert.Equal([1, 2, 3], received[icon.Sha256].Values.Single());
-        Assert.False(received.ContainsKey(web.Sha256));
-        Assert.All(received[windows.Sha256].Values.SkipLast(1), part => Assert.Equal(partSize, part.Length));
+        Assert.False(received.ContainsKey(patchedWeb.Sha256));
+        Assert.All(received[patchedWindows.Sha256].Values.SkipLast(1), part => Assert.Equal(partSize, part.Length));
         Assert.Equal(3, polls);
+        // Step 2, 3, 4 all authenticated with the per-build upload_token.
+        Assert.All(server.Requests.Where(r => r.Path.Contains("/builds/9/", StringComparison.Ordinal)), r => Assert.Equal("Bearer gzu_b9", r.Authorization));
         var last = stages.Last();
         Assert.Equal(UploadStage.Checking, last.Stage);
-        Assert.Equal(windows.Size + icon.Size, last.Total);
+        Assert.Equal(patchedWindows.Size + icon.Size, last.Total);
         Assert.Equal(last.Total, last.Sent);
-        Assert.Equal((windows.Size, windows.Size), last.Platforms["windows"]);
-        // Web and the handheld were already on the server: nothing to send, so they are done.
+        Assert.Equal((patchedWindows.Size, patchedWindows.Size), last.Platforms["windows"]);
         Assert.Equal((0, 0), last.Platforms["web"]);
         Assert.Equal(1, UploadProgress.PlatformFraction(last.Platforms["gizlet-os"]));
         Assert.Contains(stages, s => s.Stage == UploadStage.Uploading && s.Sent > 0 && s.Sent < s.Total);
-        Assert.Equal([UploadStage.Opening, UploadStage.Uploading, UploadStage.Submitting, UploadStage.Checking], stages.Select(s => s.Stage).Distinct());
+        Assert.Equal([UploadStage.Opening, UploadStage.Patching, UploadStage.Uploading, UploadStage.Submitting, UploadStage.Checking], stages.Select(s => s.Stage).Distinct());
     }
 
     static HttpResponseMessage Part(PublishServer.Asked asked, Dictionary<string, SortedDictionary<int, byte[]>> received)
@@ -331,13 +346,15 @@ public class PublishTests
         using var temp = Project();
         var scan = await CompleteScan(temp);
         var windows = scan.Packages.Single(p => p.Platform == "windows");
+        var patchedWindows = PatchedZip.Open(windows.FullPath, "0.2.0-dev.4");
         var failures = 5;
         var received = new Dictionary<string, SortedDictionary<int, byte[]>>();
         var server = new PublishServer(asked => (asked.Method.Method, asked.Path) switch
         {
-            ("POST", PublishServer.H + "/builds") => PublishServer.Json($$"""{"build":4,"tag":"v0.2.0-dev.4","part_size":67108864,"missing":[{"sha256":"{{windows.Sha256}}","size":{{windows.Size}},"parts":1}]}""", HttpStatusCode.Created),
-            ("PUT", _) when failures-- > 0 => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable),
-            ("PUT", _) => Part(asked, received),
+            ("POST", PublishServer.H + "/builds") => PublishServer.Json("""{"build":4,"version":"0.2.0-dev.4","tag":"v0.2.0-dev.4","status":"reserved","part_size":16777216,"upload_token":"gzu_b4","missing_art":[]}""", HttpStatusCode.Created),
+            ("PUT", PublishServer.H + "/builds/4/packages") => PublishServer.Json($$"""{"build":4,"status":"uploading","part_size":16777216,"missing":[{"sha256":"{{patchedWindows.Sha256}}","size":{{patchedWindows.Size}},"parts":1}]}"""),
+            ("PUT", var p) when p.Contains("/blobs/", StringComparison.Ordinal) && failures-- > 0 => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable),
+            ("PUT", var p) when p.Contains("/blobs/", StringComparison.Ordinal) => Part(asked, received),
             ("POST", PublishServer.H + "/builds/4/submit") => PublishServer.Json("""{"build":4,"tag":"v0.2.0-dev.4","status":"checking"}""", HttpStatusCode.Accepted),
             ("GET", _) => PublishServer.Json(Builds(4, "failed", "entry bin/rocket-snail.exe is not a Windows executable")),
             _ => new HttpResponseMessage(HttpStatusCode.NotFound),
@@ -353,14 +370,14 @@ public class PublishTests
         var result = await uploader.RunAsync(scan, new Callback<UploadProgress>(stages.Add), Ct);
 
         Assert.Equal(("failed", "entry bin/rocket-snail.exe is not a Windows executable"), (result.Build.Status, result.Build.ErrorText));
-        Assert.Equal(File.ReadAllBytes(windows.FullPath), received[windows.Sha256][1]);
+        Assert.Equal(patchedWindows.Sha256, Convert.ToHexStringLower(SHA256.HashData(received[patchedWindows.Sha256][1])));
         // Two quick retries, then interrupted, waiting 20 seconds between tries until the site answers.
         Assert.Equal([1, 2, 20, 20, 20], waits.Take(5).Select(w => w.TotalSeconds));
         var interrupted = stages.Where(s => s.Stage == UploadStage.Interrupted).ToList();
         Assert.Equal(3, interrupted.Count);
         Assert.Equal(503, interrupted[0].Interruption!.Status);
         Assert.Equal(UploadStage.Checking, stages.Last().Stage);
-        Assert.Equal(windows.Size, stages.Last().Sent);
+        Assert.Equal(patchedWindows.Size, stages.Last().Sent);
     }
 
     [Fact]
@@ -369,10 +386,12 @@ public class PublishTests
         using var temp = Project();
         var scan = await CompleteScan(temp);
         var windows = scan.Packages.Single(p => p.Platform == "windows");
+        var patchedWindows = PatchedZip.Open(windows.FullPath, "0.2.0-dev.4");
         var down = true;
         var failedServer = new PublishServer(asked => (asked.Method.Method, asked.Path) switch
         {
-            ("POST", PublishServer.H + "/builds") => PublishServer.Json($$"""{"build":4,"tag":"v0.2.0-dev.4","part_size":67108864,"missing":[{"sha256":"{{windows.Sha256}}","size":{{windows.Size}},"parts":1}]}""", HttpStatusCode.Created),
+            ("POST", PublishServer.H + "/builds") => PublishServer.Json("""{"build":4,"version":"0.2.0-dev.4","tag":"v0.2.0-dev.4","status":"reserved","part_size":16777216,"upload_token":"gzu_b4","missing_art":[]}""", HttpStatusCode.Created),
+            ("PUT", PublishServer.H + "/builds/4/packages") => PublishServer.Json($$"""{"build":4,"status":"uploading","part_size":16777216,"missing":[{"sha256":"{{patchedWindows.Sha256}}","size":{{patchedWindows.Size}},"parts":1}]}"""),
             ("PUT", _) when down => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable),
             _ => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable),
         });
@@ -384,7 +403,7 @@ public class PublishTests
             {
                 ("PUT", _) => new HttpResponseMessage(HttpStatusCode.Created),
                 ("POST", PublishServer.H + "/builds/4/submit") => PublishServer.Json("""{"build":4,"tag":"v0.2.0-dev.4","status":"checking"}""", HttpStatusCode.Accepted),
-                ("GET", PublishServer.H + "/builds") => PublishServer.Json(Builds(4, "ready")),
+                ("GET", PublishServer.H + "/manage") => PublishServer.Json(Builds(4, "ready")),
                 _ => new HttpResponseMessage(HttpStatusCode.NotFound),
             };
         });
@@ -414,10 +433,12 @@ public class PublishTests
         using var temp = Project();
         var scan = await CompleteScan(temp);
         var windows = scan.Packages.Single(p => p.Platform == "windows");
+        var patchedWindows = PatchedZip.Open(windows.FullPath, "0.2.0-dev.4");
         var offline = true;
         var server = new PublishServer(asked => (asked.Method.Method, asked.Path) switch
         {
-            ("POST", PublishServer.H + "/builds") => PublishServer.Json($$"""{"build":4,"tag":"v0.2.0-dev.4","part_size":67108864,"missing":[{"sha256":"{{windows.Sha256}}","size":{{windows.Size}},"parts":1}]}""", HttpStatusCode.Created),
+            ("POST", PublishServer.H + "/builds") => PublishServer.Json("""{"build":4,"version":"0.2.0-dev.4","tag":"v0.2.0-dev.4","status":"reserved","part_size":16777216,"upload_token":"gzu_b4","missing_art":[]}""", HttpStatusCode.Created),
+            ("PUT", PublishServer.H + "/builds/4/packages") => PublishServer.Json($$"""{"build":4,"status":"uploading","part_size":16777216,"missing":[{"sha256":"{{patchedWindows.Sha256}}","size":{{patchedWindows.Size}},"parts":1}]}"""),
             ("PUT", _) when offline => throw new HttpRequestException("offline"),
             ("PUT", _) => new HttpResponseMessage(HttpStatusCode.Created),
             ("POST", _) => PublishServer.Json("""{"build":4,"tag":"v0.2.0-dev.4","status":"checking"}""", HttpStatusCode.Accepted),
@@ -446,6 +467,7 @@ public class PublishTests
         using var temp = Project();
         var scan = await CompleteScan(temp);
         var web = scan.Packages.Single(p => p.Platform == "web");
+        var patchedWeb = PatchedZip.Open(web.FullPath, "0.2.0-dev.5");
         var submits = 0;
         var puts = 0;
         HttpResponseMessage Put()
@@ -455,9 +477,10 @@ public class PublishTests
         }
         var server = new PublishServer(asked => (asked.Method.Method, asked.Path) switch
         {
-            ("POST", PublishServer.H + "/builds") => PublishServer.Json($$"""{"build":5,"tag":"v0.2.0-dev.5","part_size":67108864,"missing":[{"sha256":"{{web.Sha256}}","size":{{web.Size}},"parts":1}]}""", HttpStatusCode.Created),
+            ("POST", PublishServer.H + "/builds") => PublishServer.Json("""{"build":5,"version":"0.2.0-dev.5","tag":"v0.2.0-dev.5","status":"reserved","part_size":16777216,"upload_token":"gzu_b5","missing_art":[]}""", HttpStatusCode.Created),
+            ("PUT", PublishServer.H + "/builds/5/packages") => PublishServer.Json($$"""{"build":5,"status":"uploading","part_size":16777216,"missing":[{"sha256":"{{patchedWeb.Sha256}}","size":{{patchedWeb.Size}},"parts":1}]}"""),
             ("PUT", _) => Put(),
-            ("POST", PublishServer.H + "/builds/5/submit") when submits++ == 0 => PublishServer.Error(HttpStatusCode.Conflict, "incomplete", $$""","missing":["{{web.Sha256}}"]"""),
+            ("POST", PublishServer.H + "/builds/5/submit") when submits++ == 0 => PublishServer.Error(HttpStatusCode.Conflict, "incomplete", $$""","missing":[{"sha256":"{{patchedWeb.Sha256}}","size":{{patchedWeb.Size}},"parts":1}]"""),
             ("POST", _) => PublishServer.Json("""{"build":5,"tag":"v0.2.0-dev.5","status":"checking"}""", HttpStatusCode.Accepted),
             _ => PublishServer.Json(Builds(5, "ready")),
         });
@@ -478,11 +501,34 @@ public class PublishTests
         var server = new PublishServer(asked => (asked.Method.Method, asked.Path) switch
         {
             ("POST", PublishServer.H + "/builds") when code != "build_expired" => PublishServer.Error(status, code),
-            ("POST", PublishServer.H + "/builds") => PublishServer.Json("""{"build":5,"tag":"v0.2.0-dev.5","part_size":67108864,"missing":[]}""", HttpStatusCode.Created),
+            ("POST", PublishServer.H + "/builds") => PublishServer.Json("""{"build":5,"version":"0.2.0-dev.5","tag":"v0.2.0-dev.5","status":"reserved","part_size":16777216,"upload_token":"gzu_b5","missing_art":[]}""", HttpStatusCode.Created),
+            ("PUT", PublishServer.H + "/builds/5/packages") => PublishServer.Json("""{"build":5,"status":"uploading","part_size":16777216,"missing":[]}"""),
             _ => PublishServer.Error(status, code),
         });
         var error = await Assert.ThrowsAsync<PublishException>(() => new BuildUploader(server.Client(), Key) { Delay = NoWait }.RunAsync(scan, cancellationToken: Ct));
         Assert.Equal(code, error.Code);
+    }
+
+    [Fact]
+    public async Task QueuedWorkersNeverMaskAPermanentUploadError()
+    {
+        using var temp = Project();
+        var scan = await CompleteScan(temp);
+        var windows = scan.Packages.Single(p => p.Platform == "windows");
+        var patchedWindows = PatchedZip.Open(windows.FullPath, "0.2.0-dev.10");
+        const int partSize = 64;
+        var parts = (int)((patchedWindows.Size + partSize - 1) / partSize);
+        Assert.True(parts > 4, $"expected > 4 parts to queue workers, got {parts}");
+        var server = new PublishServer(asked => (asked.Method.Method, asked.Path) switch
+        {
+            ("POST", PublishServer.H + "/builds") => PublishServer.Json($$"""{"build":10,"version":"0.2.0-dev.10","tag":"v0.2.0-dev.10","status":"reserved","part_size":{{partSize}},"upload_token":"gzu_b10","missing_art":[]}""", HttpStatusCode.Created),
+            ("PUT", PublishServer.H + "/builds/10/packages") => PublishServer.Json($$"""{"build":10,"status":"uploading","part_size":{{partSize}},"missing":[{"sha256":"{{patchedWindows.Sha256}}","size":{{patchedWindows.Size}},"parts":{{parts}}}]}"""),
+            ("PUT", var p) when p.EndsWith("/2", StringComparison.Ordinal) => PublishServer.Error(HttpStatusCode.Gone, "build_expired"),
+            ("PUT", _) => new HttpResponseMessage(HttpStatusCode.NoContent),
+            _ => new HttpResponseMessage(HttpStatusCode.NotFound),
+        });
+        var error = await Assert.ThrowsAsync<PublishException>(() => new BuildUploader(server.Client(), Key) { Delay = NoWait, MaxConcurrency = 3 }.RunAsync(scan, cancellationToken: Ct));
+        Assert.Equal(PublishErrors.BuildExpired, error.Code);
     }
 
     [Fact]
@@ -495,7 +541,8 @@ public class PublishTests
         {
             ("POST", PublishServer.H + "/builds") when ++opens == 1 => throw new HttpRequestException(HttpRequestError.ConnectionError, "connection refused"),
             ("POST", PublishServer.H + "/builds") when opens == 2 => PublishServer.Error(HttpStatusCode.TooManyRequests, "rate_limited"),
-            ("POST", PublishServer.H + "/builds") => PublishServer.Json("""{"build":6,"tag":"v0.2.0-dev.6","part_size":67108864,"missing":[]}""", HttpStatusCode.Created),
+            ("POST", PublishServer.H + "/builds") => PublishServer.Json("""{"build":6,"version":"0.2.0-dev.6","tag":"v0.2.0-dev.6","status":"reserved","part_size":16777216,"upload_token":"gzu_b6","missing_art":[]}""", HttpStatusCode.Created),
+            ("PUT", PublishServer.H + "/builds/6/packages") => PublishServer.Json("""{"build":6,"status":"uploading","part_size":16777216,"missing":[]}"""),
             ("POST", _) => PublishServer.Json("""{"build":6,"tag":"v0.2.0-dev.6","status":"checking"}""", HttpStatusCode.Accepted),
             _ => PublishServer.Json(Builds(6, "ready")),
         });
@@ -537,7 +584,7 @@ public class PublishTests
         var windows = scan.Packages.Single(p => p.Platform == "windows");
         var server = new PublishServer(asked => (asked.Method.Method, asked.Path) switch
         {
-            ("POST", PublishServer.H + "/builds") => PublishServer.Json($$"""{"build":5,"tag":"v0.2.0-dev.5","part_size":67108864,"missing":[{"sha256":"{{windows.Sha256}}","size":{{windows.Size}},"parts":1}]}""", HttpStatusCode.Created),
+            ("POST", PublishServer.H + "/builds") => PublishServer.Json("""{"build":5,"version":"0.2.0-dev.5","tag":"v0.2.0-dev.5","status":"reserved","part_size":16777216,"upload_token":"gzu_b5","missing_art":[]}""", HttpStatusCode.Created),
             _ => new HttpResponseMessage(HttpStatusCode.Created),
         });
         File.AppendAllText(windows.FullPath, "rebuilt");
@@ -547,11 +594,11 @@ public class PublishTests
     }
 
     [Fact]
-    public async Task WaitingForAStableReleaseGivesUpAfterItsTimeout()
+    public async Task WaitingForACheckGivesUpAfterItsTimeout()
     {
-        var server = new PublishServer(_ => PublishServer.Json(PublishServer.State("""[{"build":9,"tag":"v0.2.0","version":"0.2.0","channel":"stable","status":"checking","role":"pending"}]""")));
+        var server = new PublishServer(_ => PublishServer.Json(PublishServer.State("""[{"build":9,"tag":"v0.2.0-dev.9","version":"0.2.0-dev.9","channel":"dev","status":"checking","role":"pending"}]""")));
         var error = await Assert.ThrowsAsync<PublishException>(() => HostedPolling.WaitAsync(server.Client(), Key,
-            s => s.Builds.FirstOrDefault(b => b.IsStable && b.Tag == "v0.2.0"), NoWait, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(9), cancellationToken: Ct));
+            s => s.Builds.FirstOrDefault(b => b.Build == 9), NoWait, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(9), cancellationToken: Ct));
         Assert.Equal(PublishErrors.CheckTimeout, error.Code);
         Assert.Equal(4, server.Requests.Count);
     }
@@ -643,7 +690,7 @@ public class PublishTests
         var store = new PublishSettingsStore(layout.PublishSettings);
         var read = store.Read();
         Assert.Equal("C:\\old", read.Project(RepoKey.Parse("gizlet.io/idy/old"))!.Folder);
-        Assert.Null(read.Project(RepoKey.Parse("github.com/a/b")));
+        Assert.Equal("x", read.Project(RepoKey.Parse("github.com/a/b"))!.Folder);
 
         store.UpdateProject(Key, p => p with { Folder = temp.Combine("rocket-snail"), Uploaded = new UploadedBuild(4, "abc", "0.2.0") });
         store.Update(s => s with { Selected = Key.ToString() });

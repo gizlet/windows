@@ -6,15 +6,15 @@ namespace Gizlet.Core.Publish;
 
 /// <summary>A store file <c>gizlet.toml</c> names, found in the project folder.</summary>
 /// <param name="Path">Its repository path, as <c>inspect</c> lists it (<c>store/icon.png</c>).</param>
-public sealed record ScannedFile(string Path, string FullPath, long Size, string Sha256);
+public sealed record ScannedFile(string Path, string FullPath, long Size, string Sha256, DateTime Modified = default);
 
 /// <summary>The newest <c>.gzl</c> for one <c>[[packages]]</c> entry.</summary>
 public sealed record ScannedPackage(string Target, string Tier, string Platform, string FullPath, long Size, string Sha256, DateTime Modified);
 
 /// <summary>
-/// What a project folder holds for a build: its <c>gizlet.toml</c>, the store files it names and,
-/// for each <c>[[packages]]</c> entry, the newest matching <c>.gzl</c> (read from each package's
-/// <c>manifest.json</c>, whatever the file is called), each with its size and sha256.
+/// What a project folder holds for a build: its <c>gizlet.toml</c>, the exact store files it names
+/// (reusing missing ones carried by the previous ready release) and, for each <c>[[packages]]</c>
+/// entry, the newest matching <c>.gzl</c>.
 /// </summary>
 public sealed record ProjectScan
 {
@@ -27,7 +27,10 @@ public sealed record ProjectScan
 
     public List<ScannedFile> Files { get; init; } = [];
 
-    /// <summary>Store files <c>gizlet.toml</c> names that are not in the folder.</summary>
+    /// <summary>Store art paths absent locally that will be reused from the previous ready release.</summary>
+    public List<string> ReusedFiles { get; init; } = [];
+
+    /// <summary>Store files <c>gizlet.toml</c> names that are neither local nor reusable.</summary>
     public List<string> MissingFiles { get; init; } = [];
 
     public List<ScannedPackage> Packages { get; init; } = [];
@@ -38,14 +41,14 @@ public sealed record ProjectScan
     /// <summary><c>.gzl</c> files skipped: unreadable, or another gizlet's.</summary>
     public List<string> Skipped { get; init; } = [];
 
-    /// <summary>Everything <c>gizlet.toml</c> asks for is here.</summary>
+    /// <summary>Everything <c>gizlet.toml</c> asks for is present (or reusable).</summary>
     public bool Complete => MissingFiles.Count == 0 && MissingPackages.Count == 0;
 
     public long Bytes => Files.Sum(f => f.Size) + Packages.Sum(p => p.Size);
 
     /// <summary>
     /// The sha256 of what a build of this scan would hold: <c>gizlet.toml</c>, each store file by
-    /// path and each package by target and tier. Equal fingerprints upload the same build.
+    /// path (or reuse marker) and each package by target and tier. Equal fingerprints upload the same build.
     /// </summary>
     public string Fingerprint
     {
@@ -53,17 +56,17 @@ public sealed record ProjectScan
         {
             var lines = new List<string> { "gizlet.toml " + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(GizletToml))) };
             lines.AddRange(Files.Select(f => $"file {f.Path} {f.Sha256}").Order(StringComparer.Ordinal));
+            lines.AddRange(ReusedFiles.Select(p => $"reuse {p}").Order(StringComparer.Ordinal));
             lines.AddRange(Packages.Select(p => $"package {p.Target} {p.Tier} {p.Sha256}").Order(StringComparer.Ordinal));
             return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', lines))));
         }
     }
 
-    /// <summary>The request that opens a build of it.</summary>
+    /// <summary>The Step 1 request (<c>POST …/builds</c>): <c>gizlet.toml</c> and store art entries.</summary>
     public OpenBuildRequest Request() => new()
     {
         GizletToml = GizletToml,
-        Files = Files.Select(f => new BuildFile(f.Path, f.Size, f.Sha256)).ToList(),
-        Packages = Packages.Select(p => new BuildPackage(p.Target, p.Tier, p.Size, p.Sha256)).ToList(),
+        Art = [.. Files.Select(f => BuildArt.File(f.Path, f.Size, f.Sha256)), .. ReusedFiles.Select(BuildArt.Reused)],
     };
 
     /// <summary>A platform's packages, and the entries of it not found.</summary>
@@ -72,10 +75,9 @@ public sealed record ProjectScan
 }
 
 /// <summary>
-/// Scans a project folder as the publish console does: <c>gizlet.toml</c> and the store files the
-/// server's reading of it lists, and the <c>.gzl</c> files in <c>dist</c> (anywhere under it), else
-/// in the project folder itself, taking the newest for each target and tier. Hashes are computed
-/// here and kept for files whose size and time have not changed, so scanning again is quick.
+/// Scans a project folder for a build: only the exact store art paths named in <c>gizlet.toml</c>
+/// (reusing missing ones from <c>latest_art</c>) and the <c>.gzl</c> files in <c>dist</c> (or the
+/// project folder root). Never recursively walks the project root.
 /// </summary>
 public sealed class ProjectScanner
 {
@@ -85,19 +87,26 @@ public sealed class ProjectScanner
     readonly Lock gate = new();
 
     public async Task<ProjectScan> ScanAsync(string folder, string gizletToml, TomlInspection toml,
-        IProgress<double>? progress = null, CancellationToken cancellationToken = default)
+        IProgress<double>? progress = null, IReadOnlySet<string>? reusableArt = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(toml);
         folder = Path.GetFullPath(folder);
         var root = folder.EndsWith(Path.DirectorySeparatorChar) ? folder : folder + Path.DirectorySeparatorChar;
 
         var files = new List<(string Path, FileInfo Info)>();
+        var reusedFiles = new List<string>();
         var missingFiles = new List<string>();
         foreach (var path in toml.Files.Distinct(StringComparer.Ordinal))
         {
-            var full = PackagePath.IsValid(path) ? Path.GetFullPath(Path.Combine(folder, path.Replace('/', Path.DirectorySeparatorChar))) : null;
-            var info = full is not null && full.StartsWith(root, StringComparison.OrdinalIgnoreCase) ? new FileInfo(full) : null;
+            if (!PackagePath.IsValid(path))
+            {
+                missingFiles.Add(path);
+                continue;
+            }
+            var full = Path.GetFullPath(Path.Combine(folder, path.Replace('/', Path.DirectorySeparatorChar)));
+            var info = full.StartsWith(root, StringComparison.OrdinalIgnoreCase) ? new FileInfo(full) : null;
             if (info is { Exists: true }) files.Add((path, info));
+            else if (reusableArt is not null && reusableArt.Contains(path)) reusedFiles.Add(path);
             else missingFiles.Add(path);
         }
 
@@ -150,7 +159,7 @@ public sealed class ProjectScanner
         foreach (var (path, info) in files)
         {
             var sha = await HashAsync(info, Advance, cancellationToken).ConfigureAwait(false);
-            scannedFiles.Add(new ScannedFile(path, info.FullName, info.Length, sha));
+            scannedFiles.Add(new ScannedFile(path, info.FullName, info.Length, sha, info.LastWriteTimeUtc));
         }
         var scannedPackages = new List<ScannedPackage>();
         foreach (var (entry, info) in packages)
@@ -166,6 +175,7 @@ public sealed class ProjectScanner
             Toml = toml,
             PackageFolder = packageFolder,
             Files = scannedFiles,
+            ReusedFiles = reusedFiles,
             MissingFiles = missingFiles,
             Packages = scannedPackages,
             MissingPackages = missingPackages,
