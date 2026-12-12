@@ -250,10 +250,10 @@ public class UsbRelayTests
             var upstreamTask = Task.Run(async () =>
             {
                 using var c = await upstreamListener.AcceptTcpClientAsync(Ct);
+                var s = c.GetStream();
                 // Half-close server->client direction immediately while continuing to read upload.
                 c.Client.Shutdown(SocketShutdown.Send);
                 await Task.Delay(50, Ct);
-                var s = c.GetStream();
                 var buf = new byte[4096];
                 while (true)
                 {

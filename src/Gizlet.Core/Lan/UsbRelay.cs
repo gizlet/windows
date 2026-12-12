@@ -549,6 +549,7 @@ public sealed class UsbRelaySession : IAsyncDisposable
         public TcpForwardState(TcpClient client, CancellationTokenSource cts)
         {
             Client = client;
+            Stream = client.GetStream();
             Cts = cts;
             WriteQueue = Channel.CreateUnbounded<(ReadOnlyMemory<byte> Data, bool Fin)>(new UnboundedChannelOptions
             {
@@ -558,6 +559,7 @@ public sealed class UsbRelaySession : IAsyncDisposable
         }
 
         public TcpClient Client { get; }
+        public NetworkStream Stream { get; }
         public CancellationTokenSource Cts { get; }
         public Channel<(ReadOnlyMemory<byte> Data, bool Fin)> WriteQueue { get; }
         public SemaphoreSlim CreditSignal { get; } = new(0);
@@ -914,7 +916,7 @@ public sealed class UsbRelaySession : IAsyncDisposable
         var token = state.Cts.Token;
         try
         {
-            var net = state.Client.GetStream();
+            var net = state.Stream;
             await foreach (var (data, fin) in state.WriteQueue.Reader.ReadAllAsync(token).ConfigureAwait(false))
             {
                 if (data.Length > 0)
@@ -962,7 +964,7 @@ public sealed class UsbRelaySession : IAsyncDisposable
         var buf = new byte[UsbRelayProto.MaxChunk];
         try
         {
-            var net = state.Client.GetStream();
+            var net = state.Stream;
             while (!token.IsCancellationRequested)
             {
                 while (Interlocked.Read(ref state.SendCredit) <= 0)
