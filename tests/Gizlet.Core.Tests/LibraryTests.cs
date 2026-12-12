@@ -22,8 +22,20 @@ public class LibraryTests
         var installed = library.Install(new TestPackage().WriteTo(temp.Combine("in")), new AppOrigin("github.com/a/b", 1, "v1.0.0"), NotRunning);
         Assert.Equal("1.0.0", installed.Manifest.Version);
         Assert.Equal(1, installed.Origin?.RepositoryId);
-        File.WriteAllText(Path.Combine(profiles.SaveDirectory(first.Id, installed.Id), "save.txt"), "first");
-        File.WriteAllText(Path.Combine(profiles.SaveDirectory(second.Id, installed.Id), "save.txt"), "second");
+        var shared = Path.Combine(layout.Device, "shared", installed.Id);
+        var book = Path.Combine(shared, "book.pdf");
+        var a = AppLaunch.StartInfo(installed, first.Id, layout, "en").Environment;
+        Assert.Equal(installed.Directory, a["GIZLET_APP_DIR"]);
+        Assert.Equal(shared, a["GIZLET_SHARED_DIR"]);
+        Assert.Equal(layout.Saves(first.Id, installed.Id), a["GIZLET_SAVE_DIR"]);
+        File.WriteAllText(book, "shared");
+        File.WriteAllText(Path.Combine(a["GIZLET_SAVE_DIR"]!, "save.txt"), "first");
+
+        profiles.Switch(second.Id);
+        var b = AppLaunch.StartInfo(installed, second.Id, layout, "en").Environment;
+        Assert.Equal(shared, b["GIZLET_SHARED_DIR"]);
+        Assert.Equal(layout.Saves(second.Id, installed.Id), b["GIZLET_SAVE_DIR"]);
+        File.WriteAllText(Path.Combine(b["GIZLET_SAVE_DIR"]!, "save.txt"), "second");
 
         var updated = library.Install(new TestPackage { Version = "1.1.0" }.WriteTo(temp.Combine("in")), new AppOrigin("github.com/a/b", 1, "v1.1.0"), NotRunning);
         Assert.Equal("1.1.0", updated.Manifest.Version);
@@ -34,6 +46,33 @@ public class LibraryTests
         Assert.Null(library.Find(installed.Id));
         Assert.Equal("first", File.ReadAllText(Path.Combine(layout.Saves(first.Id, installed.Id), "save.txt")));
         Assert.Equal("second", File.ReadAllText(Path.Combine(layout.Saves(second.Id, installed.Id), "save.txt")));
+        profiles.Delete(first.Id);
+        Assert.Equal("shared", File.ReadAllText(book));
+    }
+
+    [Theory]
+    [InlineData("device")]
+    [InlineData("device/shared")]
+    [InlineData("device/shared/io.gizlet.test")]
+    public void RejectsLinksToAnotherSharedDirectory(string relativePath)
+    {
+        using var temp = new TempDirectory();
+        var layout = new DataLayout(temp.Combine("data"));
+        var link = Path.Combine(layout.Root, relativePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(link)!);
+        var outside = Directory.CreateDirectory(temp.Combine("outside"));
+        try
+        {
+            Directory.CreateSymbolicLink(link, outside.FullName);
+        }
+        catch (Exception e) when (OperatingSystem.IsWindows() && e is IOException or UnauthorizedAccessException)
+        {
+            // Windows may require Developer Mode or elevation to create a symbolic link.
+            return;
+        }
+        var exception = Assert.Throws<GizletException>(() => layout.PrepareSharedDirectory("io.gizlet.test"));
+        Assert.Equal(GizletError.AppDataLink, exception.Error);
+        Assert.Empty(outside.EnumerateFileSystemInfos());
     }
 
     [Fact]
@@ -150,6 +189,7 @@ public class ProfileTests
         Assert.Equal("system", settings.Language);
         Assert.Equal(["io.gizlet.ok"], settings.Favorites);
         Assert.Throws<ArgumentException>(() => layout.Saves(profile.Id, "..\\..\\x"));
+        Assert.Throws<ArgumentException>(() => layout.PrepareSharedDirectory("../escape"));
         Assert.Throws<ArgumentException>(() => layout.Profile(".."));
     }
 }

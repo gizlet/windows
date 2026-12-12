@@ -1590,6 +1590,7 @@ static class S
         GizletError.PackageWrongPlatform => T("the package is not for Windows on this PC's processor", "这个安装包不适用于这台电脑的 Windows 和处理器", "このパッケージはこのPCのWindowsまたはプロセッサーに対応していません", "這個安裝包不適用於這台電腦的 Windows 和處理器"),
         GizletError.PackageNoEntry or GizletError.PackageEntryNotExecutable => T("the package's program is not a Windows program for this PC", "安装包里的程序不是适用于这台电脑的 Windows 程序", "パッケージのプログラムはこのPCのWindowsで実行できません", "安裝包里的程式不是適用於這台電腦的 Windows 程式"),
         GizletError.PackageDownloadMismatch => T("the download was damaged; try again", "下载的文件已损坏，请重试", "ダウンロードしたファイルが破損しています。もう一度お試しください", "下載的檔案已損壞，請重試"),
+        GizletError.AppDataLink => T("the app's shared folder path contains a link or junction", "应用的共享文件夹路径中存在符号链接或目录联接", "アプリの共有フォルダーのパスにリンクまたはジャンクションがあります", "應用程式的共用資料夾路徑中有符號連結或目錄連接點"),
         GizletError.AppRunning => T("the app is running; close it first", "应用正在运行，请先关闭", "アプリは実行中です。先に終了してください", "應用正在運行，請先關閉"),
         GizletError.AppNotInstalled => T("the app is not installed", "应用未安装", "アプリはインストールされていません", "應用未安裝"),
         GizletError.ProfileNotFound => T("the profile no longer exists", "这个 Profile 已不存在", "プロフィールはすでに削除されています", "這個 Profile 已不存在"),

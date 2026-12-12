@@ -60,8 +60,9 @@ if (gl is not null)
 
 // Launch in profile A -> save.
 profiles.SaveSettings(a.Id, profiles.Settings(a.Id) with { Favorites = [app.Id] });
-var savesA = profiles.SaveDirectory(a.Id, app.Id);
-var start = AppLaunch.StartInfo(app, a.Id, savesA, language);
+var start = AppLaunch.StartInfo(app, a.Id, layout, language);
+var savesA = layout.Saves(a.Id, app.Id);
+Check(Directory.Exists(start.Environment["GIZLET_SHARED_DIR"]), "the app's shared folder is ready at launch");
 foreach (var pair in env) start.Environment[pair[0]] = pair[1];
 start.RedirectStandardOutput = start.RedirectStandardError = true;
 using (var process = Process.Start(start)!)

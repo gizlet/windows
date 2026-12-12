@@ -38,6 +38,23 @@ public sealed class DataLayout(string root)
 
     public string App(string id) => Path.Combine(Apps, CheckId(id));
 
+    /// <summary>An app's writable content shared by every profile (<c>GIZLET_SHARED_DIR</c>).</summary>
+    public string PrepareSharedDirectory(string appId)
+    {
+        CheckId(appId);
+        // Check each directory before creating its child. A junction or symbolic link
+        // must never redirect an app's content into another app or a profile.
+        var path = Root;
+        foreach (var part in new[] { "device", "shared", appId })
+        {
+            path = Path.Combine(path, part);
+            var directory = Directory.CreateDirectory(path);
+            if ((directory.Attributes & FileAttributes.ReparsePoint) != 0 || directory.LinkTarget is not null)
+                throw new GizletException(GizletError.AppDataLink, path);
+        }
+        return path;
+    }
+
     public string Profile(string profileId) => Path.Combine(Profiles, CheckProfileId(profileId));
 
     public string ProfileSettings(string profileId) => Path.Combine(Profile(profileId), "settings.json");

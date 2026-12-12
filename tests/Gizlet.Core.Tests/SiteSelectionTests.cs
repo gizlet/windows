@@ -564,7 +564,8 @@ public class SiteSelectionTests
                 Target = "x86_64-pc-windows-msvc", Tier = "full", Entry = "bin/test.exe",
             };
             var app = new InstalledApp(manifest, "/apps/io.gizlet.test", null);
-            var start = AppLaunch.StartInfo(app, "0123456789ab", "/saves", "en");
+            using var temp = new TempDirectory();
+            var start = AppLaunch.StartInfo(app, "0123456789ab", new DataLayout(temp.Path), "en");
             Assert.False(start.Environment.ContainsKey(GizletSite.MirrorEnvVar));
         }
         finally
