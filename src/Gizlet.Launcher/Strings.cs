@@ -48,6 +48,17 @@ static class S
 
     // Apps
     public static string Favorites => T("Favorites", "收藏", "お気に入り", "收藏");
+    public static string Reorder => T("Reorder", "排序", "並べ替え", "排序");
+    public static string ReorderFavorites => T("Reorder favorites", "收藏排序", "お気に入りの並べ替え", "收藏排序");
+    public static string NoInstalledFavorites => T("None of your favorites are installed on this PC.", "这台电脑上还没有安装已收藏的应用。",
+        "この PC にインストール済みのお気に入りはありません。", "這台電腦尚未安裝已收藏的應用。");
+    public static string NotInstalled => T("Not installed", "未安装", "未インストール", "未安裝");
+    public static string DragToReorder => T("Drag to reorder", "拖动排序", "ドラッグして並べ替え", "拖曳排序");
+    public static string MoveToTop => T("Move to top", "置顶", "先頭へ", "置頂");
+    public static string MoveUp => T("Move up", "上移", "上へ移動", "上移");
+    public static string MoveDown => T("Move down", "下移", "下へ移動", "下移");
+    public static string FavoriteOrderFailed => T("Couldn't save the order. Your changes are still here. Try again.",
+        "保存排序失败。已保留本次修改，请重试。", "並び順を保存できませんでした。変更内容は残っています。もう一度お試しください。", "儲存排序失敗。已保留本次修改，請重試。");
     public static string AllApps => T("All apps", "全部应用", "すべてのアプリ", "全部應用");
     public static string ImportPackage => T("Import .gzl", "导入 .gzl", ".gzlをインポート", "導入 .gzl");
     public static string CheckAppUpdates => T("Check for updates", "检查更新", "更新を確認", "檢查更新");

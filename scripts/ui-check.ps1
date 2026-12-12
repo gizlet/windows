@@ -558,6 +558,38 @@ function New-HandheldPackage([string]$path, [hashtable]$package) {
     return $manifest.Length + $entry.Length + $sums.Length
 }
 
+# All four Store favorites are uninstalled. The editor must still open and keep a separate draft.
+function Test-FavoriteOrder($process, [string]$settingsPath) {
+    Use-Element $process 'ReorderFavorites' 1
+    Assert-Enabled $process 'FavoriteUp:io.gizlet.live' $false
+    Assert-Enabled $process 'FavoriteDown:io.gizlet.bud-office' $false
+    Use-Element $process 'FavoriteTop:io.gizlet.pixel-garden' 1
+    Assert-Enabled $process 'FavoriteTop:io.gizlet.pixel-garden' $false
+    Snap $process '1-apps-reorder'
+    Press $process '{ESC}' 1
+
+    Use-Element $process 'ReorderFavorites' 1
+    Assert-Enabled $process 'FavoriteUp:io.gizlet.live' $false
+    Use-Element $process 'FavoriteDown:io.gizlet.live' 1
+    Assert-Enabled $process 'FavoriteUp:io.gizlet.share' $false
+    Use-Element $process 'FavoriteUp:io.gizlet.live' 1
+    Use-Element $process 'FavoriteTop:io.gizlet.pixel-garden' 1
+    # Allow the settings read but deny replacement, then retry the same draft.
+    $held = [System.IO.File]::Open($settingsPath, 'Open', 'Read', 'Read')
+    try {
+        Use-Element $process 'PrimaryButton' 1
+        Assert-Enabled $process 'FavoriteTop:io.gizlet.pixel-garden' $false
+        if ((Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json).favorites[0] -ne 'io.gizlet.live') {
+            throw 'A failed save changed the favorite order'
+        }
+    } finally { $held.Dispose() }
+    Use-Element $process 'PrimaryButton' 1
+    $saved = Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json
+    if (($saved.favorites -join ',') -ne 'io.gizlet.pixel-garden,io.gizlet.live,io.gizlet.share,io.gizlet.bud-office') {
+        throw 'Reordering did not save the chosen favorite order'
+    }
+}
+
 # Opens the seeded app's actions and their Update channel submenu, which reads the versions from the Store.
 function Show-ChannelMenu($process, [string]$name) {
     Invoke-Button $process 'AppActions:io.gizlet.channels-test' 2
@@ -643,6 +675,7 @@ try {
 
     $running = Open-Launcher
     Snap $running '1-apps'
+    Test-FavoriteOrder $running (Join-Path $profileDir 'settings.json')
     Show-ChannelMenu $running '1-apps-channel'
     Press $running '^2' 10; Snap $running '2-store'
     $storeWindow = Window $running
