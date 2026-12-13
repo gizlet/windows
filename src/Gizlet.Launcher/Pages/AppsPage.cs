@@ -1,4 +1,3 @@
-using Gizlet.Core;
 using Gizlet.Core.Library;
 using Gizlet.Core.Store;
 using Microsoft.UI.Xaml;
@@ -134,7 +133,7 @@ sealed class AppsPage : LauncherPage
         menu.Items.Add(folder);
         menu.Items.Add(new MenuFlyoutSeparator());
         var uninstall = new MenuFlyoutItem { Text = S.Uninstall, Icon = new FontIcon { Glyph = "\uE74D" }, IsEnabled = !running && !working };
-        uninstall.Click += (_, _) => _ = UninstallAsync(app, name);
+        uninstall.Click += (_, _) => _ = UninstallAsync(app, status);
         menu.Items.Add(uninstall);
         var more = new Button { Content = Ui.Glyph("\uE712", 14), Flyout = menu };
         Ui.AutomationName(more, S.Details);
@@ -327,22 +326,10 @@ sealed class AppsPage : LauncherPage
         }
     }
 
-    async Task UninstallAsync(InstalledApp app, string name)
-    {
-        if (!await Ui.ConfirmAsync(XamlRoot, S.UninstallTitle(name), S.UninstallBody, S.Uninstall, destructive: true)) return;
-        try
-        {
-            await Launcher.UninstallAsync(app.Id);
-        }
-        catch (GizletException e)
-        {
-            Show(InfoBarSeverity.Error, S.Error(e));
-        }
-    }
-
     void Show(InfoBarSeverity severity, string message)
     {
         status.Severity = severity;
+        status.Title = "";
         status.Message = message;
         status.IsOpen = true;
     }

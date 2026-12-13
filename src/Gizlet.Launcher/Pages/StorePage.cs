@@ -93,6 +93,11 @@ sealed class StorePage : LauncherPage
     /// <summary>Everything that shows how apps are installed, as they are now: a detail page is built again.</summary>
     void Rebuild()
     {
+        if (status.ActionButton?.Tag is string id && Launcher.Library.Find(id) is null)
+        {
+            status.IsOpen = false;
+            status.ActionButton = null;
+        }
         if (detail is not null)
         {
             ShowDetail(detail);
@@ -597,7 +602,7 @@ sealed class StorePage : LauncherPage
 
     FrameworkElement State(StoreGizlet gizlet)
     {
-        if (Launcher.StoreDownloads.FirstOrDefault(task => task.Repo == gizlet.Repo) is { } download)
+        if (Launcher.StoreDownloads.FirstOrDefault(task => !task.Handheld && task.Repo == gizlet.Repo) is { } download)
         {
             if (download.Cancelling) return Ui.Secondary(S.DownloadCancelling);
             if (download.Installing) return Ui.Secondary(S.Installing);
@@ -606,15 +611,25 @@ sealed class StorePage : LauncherPage
         if (Installed(gizlet) is { } installed)
         {
             var offer = Offer(gizlet, installed);
+            Button primary;
             if (offer != StoreOffer.None)
             {
                 var channel = ChannelFor(gizlet);
-                return Ui.Button(offer == StoreOffer.Downgrade ? S.SwitchBackToStable : S.Update, () => _ = InstallAsync(gizlet, channel), "\uE896", accent: true);
+                primary = Ui.Button(offer == StoreOffer.Downgrade ? S.SwitchBackToStable : S.Update, () => _ = InstallAsync(gizlet, channel), "\uE896", accent: true);
             }
-            return Ui.Button(S.Open, () =>
+            else
             {
-                if (Launcher.Library.Find(gizlet.Id) is { } app) OpenApp(app);
-            }, "\uE768");
+                primary = Ui.Button(S.Open, () =>
+                {
+                    if (Installed(gizlet) is { } app) OpenApp(app);
+                }, "\uE768");
+            }
+            if (detail?.Repo != gizlet.Repo) return primary;
+            var uninstall = Ui.Button(S.Uninstall, () => _ = UninstallAsync(installed, status), "\uE74D");
+            uninstall.IsEnabled = !Launcher.Runner.IsRunning(installed.Id);
+            if (!uninstall.IsEnabled) ToolTipService.SetToolTip(uninstall, S.Error(GizletError.AppRunning));
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(uninstall, $"StoreUninstall:{installed.Id}");
+            return Ui.Row(8, primary, uninstall);
         }
         if (!source.Runs(gizlet))
         {
@@ -626,7 +641,9 @@ sealed class StorePage : LauncherPage
             return Ui.Row(6, Ui.Glyph("\uE7FC", 14), badge);
         }
         var install = ChannelFor(gizlet);
-        return Ui.Button(install == ReleaseChannel.Dev ? S.InstallDev : S.Get, () => _ = InstallAsync(gizlet, install), "\uE896", accent: true);
+        var get = Ui.Button(install == ReleaseChannel.Dev ? S.InstallDev : S.Get, () => _ = InstallAsync(gizlet, install), "\uE896", accent: true);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(get, $"StoreGet:{gizlet.Id}");
+        return get;
     }
 
     void OpenApp(InstalledApp app)
@@ -649,7 +666,12 @@ sealed class StorePage : LauncherPage
             status.Severity = InfoBarSeverity.Success;
             status.Title = S.Installed(app.Manifest.NameIn(S.Language));
             status.Message = "";
-            status.ActionButton = Ui.Button(S.Open, () => OpenApp(app));
+            var open = Ui.Button(S.Open, () =>
+            {
+                if (Installed(gizlet) is { } current) OpenApp(current);
+            });
+            open.Tag = app.Id;
+            status.ActionButton = open;
             status.IsOpen = true;
         }
         catch (OperationCanceledException e) when (e is not TaskCanceledException)

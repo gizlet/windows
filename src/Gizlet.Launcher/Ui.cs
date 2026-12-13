@@ -1,4 +1,5 @@
 using System.Globalization;
+using Gizlet.Core.Library;
 using Microsoft.UI;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
@@ -266,6 +267,26 @@ abstract class LauncherPage : UserControl
     protected Services.Launcher Launcher { get; }
 
     protected static MainWindow Window => App.Current!.Window!;
+
+    protected async Task UninstallAsync(InstalledApp app, InfoBar status)
+    {
+        try
+        {
+            var name = app.Manifest.NameIn(S.Language);
+            if (!await Ui.ConfirmAsync(XamlRoot, S.UninstallTitle(name), S.UninstallBody, S.Uninstall, destructive: true)) return;
+            await Launcher.UninstallAsync(app.Id);
+            status.IsOpen = false;
+            status.ActionButton = null;
+        }
+        catch (Exception error)
+        {
+            status.Severity = InfoBarSeverity.Error;
+            status.Title = S.Error(error);
+            status.Message = "";
+            status.ActionButton = null;
+            status.IsOpen = true;
+        }
+    }
 
     /// <summary>F5.</summary>
     public virtual void Refresh()
