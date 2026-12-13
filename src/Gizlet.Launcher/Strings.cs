@@ -165,6 +165,7 @@ static class S
     public static string PlatformLabel => T("Platform", "平台", "プラットフォーム", "平台");
     public static string RequiredRuntimes => T("Required runtimes", "所需运行时", "必要なランタイム", "所需執行時期");
     public static string NoGamesOnPlatform(string platform) => T($"No {platform} games yet.", $"还没有 {platform} 游戏。", $"{platform} のゲームはまだありません。", $"還沒有 {platform} 遊戲。");
+    public static string NoAppsOnPlatform(string platform) => T($"No {platform} apps yet.", $"还没有 {platform} 应用。", $"{platform} のアプリはまだありません。", $"還沒有 {platform} 應用。");
     public static string GamePlatform(string platform) => platform.ToLowerInvariant() switch
     {
         StoreGamePlatforms.Native => T("Native", "原生", "ネイティブ", "原生"),
@@ -1024,7 +1025,7 @@ static class S
         if (effectivePlatform is { Length: > 0 })
         {
             return string.Equals(effectivePlatform, StoreGamePlatforms.Native, StringComparison.OrdinalIgnoreCase)
-                ? Game
+                ? (string.Equals(category, "game", StringComparison.OrdinalIgnoreCase) ? Game : App)
                 : GamePlatform(effectivePlatform);
         }
         if (string.Equals(category, "game", StringComparison.OrdinalIgnoreCase)) return Game;

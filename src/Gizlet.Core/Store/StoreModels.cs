@@ -93,15 +93,16 @@ public sealed record StoreGizlet
         && string.Equals(Category, "game", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Effective game platform; legacy games with a missing <see cref="Platform"/> default to <c>native</c>.
-    /// Non-game apps, services, and runtimes return null.
+    /// Effective runtime platform for foreground apps (<c>kind = "app"</c>, both games and apps);
+    /// legacy entries with a missing <see cref="Platform"/> default to <c>native</c>.
+    /// Services and runtimes return null.
     /// </summary>
     [JsonIgnore]
-    public string? EffectiveGamePlatform => IsGame
+    public string? EffectiveGamePlatform => string.Equals(Kind, "app", StringComparison.OrdinalIgnoreCase)
         ? StoreGamePlatforms.Normalize(Platform) ?? StoreGamePlatforms.Native
         : null;
 
-    /// <summary>Whether this game runs through a non-native platform (e.g. PortMaster, NES, PSP).</summary>
+    /// <summary>Whether this foreground app runs through a non-native platform (e.g. PortMaster, NES, PSP).</summary>
     [JsonIgnore]
     public bool HasNonNativePlatform => EffectiveGamePlatform is { } p
         && !string.Equals(p, StoreGamePlatforms.Native, StringComparison.Ordinal);
