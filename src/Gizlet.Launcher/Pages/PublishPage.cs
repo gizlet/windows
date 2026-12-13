@@ -470,7 +470,7 @@ sealed class PublishPage : LauncherPage
     async Task UploadDialogAsync(RepoKey key, string name)
     {
         local = null;
-        await new PublishUploadDialog(publishing, key, name, Window.AppWindow.Id).ShowAsync(XamlRoot);
+        await new PublishUploadDialog(publishing, key, name, Window.AppWindow.Id).ShowAsync(this);
     }
 
     static string VisibilityText(HostedState state) => !state.HasRelease ? S.VisibilityNoBuild : state.Visibility switch
@@ -821,6 +821,7 @@ sealed class PublishPage : LauncherPage
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
+            RequestedTheme = ActualTheme,
             Title = S.NewHostedTitle,
             Content = Ui.Stack(0, pickPanel, formPanel),
             PrimaryButtonText = S.Create,
@@ -1346,6 +1347,7 @@ sealed class PublishPage : LauncherPage
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
+            RequestedTheme = ActualTheme,
             Title = S.DeleteGizletConfirm(state.Name),
             Content = Ui.Stack(12, Ui.Text(S.DeleteGizletBody(state.Repo)), typed, note),
             PrimaryButtonText = S.Delete,

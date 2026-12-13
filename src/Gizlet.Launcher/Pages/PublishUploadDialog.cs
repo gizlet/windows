@@ -31,10 +31,11 @@ sealed class PublishUploadDialog(Publishing publishing, RepoKey key, string name
 
     bool Current => !closed && session == publishing.Session && publishing.HasProject(key);
 
-    public async Task ShowAsync(XamlRoot root)
+    public async Task ShowAsync(FrameworkElement owner)
     {
         if (!Current) return;
-        dialog.XamlRoot = root;
+        dialog.XamlRoot = owner.XamlRoot;
+        dialog.RequestedTheme = owner.ActualTheme;
         dialog.Title = Ui.Stack(3, Ui.Subtitle(name), Ui.Secondary(key.ToString()));
         AutomationProperties.SetAutomationId(dialog, "PublishUploadDialog");
         dialog.Content = Ui.Scroll(body);
