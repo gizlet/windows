@@ -101,6 +101,7 @@ public sealed record HostedSummary
     public string? Platform { get; init; }
     public Uri? IconUrl { get; init; }
     public Uri? DeviceIconUrl { get; init; }
+    public DateTimeOffset? UpdatedAt { get; init; }
     public string? Version { get; init; }
     public int NextBuild { get; init; }
     public string? Stable { get; init; }
@@ -212,6 +213,21 @@ public sealed record HostedState
     [JsonIgnore]
     public string? EffectiveStableTag => StableTag ?? Stable;
 
+    /// <summary>The actual most recent record. GitHub releases can have a date but no build number.</summary>
+    [JsonIgnore]
+    public HostedBuild? RecentBuild => Builds.OrderByDescending(b => b.CreatedAt).FirstOrDefault();
+
+    /// <summary>Stable and dev can share a build number. The server's pointers name full tags.</summary>
+    public HostedBuild WithPointers(HostedBuild build)
+    {
+        ArgumentNullException.ThrowIfNull(build);
+        return build with
+        {
+            IsStableFlag = EffectiveStableTag is { Length: > 0 } stable ? build.Tag == stable : build.IsStablePointer,
+            IsPreviousStableFlag = PreviousStableTag is { Length: > 0 } previous ? build.Tag == previous : build.IsPreviousStable,
+        };
+    }
+
     [JsonIgnore]
     public HashSet<string> ReusableArtPaths => LatestArt.Select(a => a.Path).ToHashSet(StringComparer.Ordinal);
 
@@ -265,7 +281,7 @@ public sealed record HostedBuild
     [JsonPropertyName("is_previous_stable")]
     public bool? IsPreviousStableFlag { get; init; }
 
-    public bool Promotable { get; init; }
+    public bool? Promotable { get; init; }
     public BuildSource? Source { get; init; }
     public List<string> Platforms { get; init; } = [];
     public JsonElement? Error { get; init; }
@@ -281,7 +297,7 @@ public sealed record HostedBuild
     public bool IsStable => IsStablePointer;
 
     [JsonIgnore]
-    public bool CanSetStable => Status == Ready && !IsStablePointer;
+    public bool CanSetStable => Status == Ready && Tag.Length > 0 && !IsStablePointer && Promotable != false;
 
     [JsonIgnore]
     public bool IsSettled => Status is Ready or Failed;

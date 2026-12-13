@@ -5,8 +5,8 @@ using Gizlet.Core.Store;
 namespace Gizlet.Core.Publish;
 
 /// <summary>
-/// The publish console's settings on this PC, <c>device/settings/publish.json</c>: the hosted gizlet
-/// last shown, and for each one the project folder it is uploaded from. Fields this version does
+/// Per-repository upload folders on this PC in <c>device/settings/publish.json</c>.
+/// The last selection from older versions is ignored. Fields this version does
 /// not know are kept when it is written again.
 /// </summary>
 public sealed record PublishSettings
@@ -14,7 +14,7 @@ public sealed record PublishSettings
     /// <summary>The hosted gizlet the console showed last, by key.</summary>
     public string? Selected { get; init; }
 
-    /// <summary>Each hosted gizlet's project on this PC, by key (<c>gizlet.io/owner/slug</c>).</summary>
+    /// <summary>Each hosted or GitHub project's folder and upload history, by full repository key.</summary>
     public Dictionary<string, PublishProject> Projects { get; init; } = new(StringComparer.Ordinal);
 
     [JsonExtensionData]
@@ -41,7 +41,8 @@ public sealed record PublishProject
 /// <param name="Build">Its build number.</param>
 /// <param name="Fingerprint">The <see cref="ProjectScan.Fingerprint"/> of what it uploaded.</param>
 /// <param name="Version">The next stable version it was uploaded under, <c>X.Y.Z</c>.</param>
-public sealed record UploadedBuild(int Build, string Fingerprint, string? Version = null)
+/// <param name="Tag">The exact tag assigned by the server. Absent in older settings.</param>
+public sealed record UploadedBuild(int Build, string Fingerprint, string? Version = null, string? Tag = null)
 {
     /// <summary>
     /// Whether uploading <paramref name="fingerprint"/> now would make the same build again.

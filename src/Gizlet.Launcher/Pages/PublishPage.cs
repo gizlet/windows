@@ -2,8 +2,8 @@ using Gizlet.Core.Publish;
 using Gizlet.Core.Store;
 using Gizlet.Launcher.Services;
 using Microsoft.UI.Dispatching;
-using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.Windows.Storage.Pickers;
@@ -13,27 +13,26 @@ using static Gizlet.Launcher.Pages.Looks;
 
 namespace Gizlet.Launcher.Pages;
 
-/// <summary>
-/// The publish console for hosted gizlets (<c>gizlet.io/&lt;owner&gt;/&lt;slug&gt;</c>): sign in to
-/// gizlet.io, then for the hosted gizlet chosen a header (switcher with New gizlet, icon, name, key,
-/// visibility, Open page and Copy short link) over three tabs: Build (the next versions, the upload
-/// card for its project folder on this PC, dev builds and stable releases), GitHub repository and
-/// Settings. What it shows comes from <see cref="Publishing"/>, which keeps it, and the upload
-/// running, while the page is built again.
-/// </summary>
+/// <summary>My Gizlets: a searchable list of managed projects, with one inline history at a time.</summary>
 sealed class PublishPage : LauncherPage
 {
     const string AppInstallUrl = "https://github.com/apps/gizlet/installations/new";
 
     readonly Publishing publishing;
-    readonly StackPanel body = new() { Spacing = 16 };
+    readonly StackPanel body = new() { Spacing = 12 };
     readonly InfoBar message = new() { IsClosable = true };
     readonly TextBlock accountLine = Ui.Secondary("", "BodyTextBlockStyle", wrap: false);
-    readonly StackPanel accountRow;
-    readonly Dictionary<string, (ProgressBar Bar, TextBlock Text)> platformBars = new(StringComparer.Ordinal);
-    readonly TextBox repoSearch = new() { PlaceholderText = S.SearchRepos, MinWidth = 280 };
+    readonly DropDownButton accountButton;
+    readonly TextBox search = new() { PlaceholderText = S.SearchProjects };
+    readonly Grid toolbar = new() { ColumnSpacing = 8 };
+    readonly Button refresh;
+    readonly Button create;
+    readonly SemaphoreSlim detailSlots = new(4);
+    readonly TextBox repoSearch = new() { PlaceholderText = S.SearchRepos, MinWidth = 200 };
     readonly DispatcherQueueTimer searchTimer;
-    TextBlock? uploadLine;
+    long session = -1;
+    bool compact;
+    bool shown;
     string? local;
     InfoBarSeverity localSeverity;
     Uri? localAction;
@@ -49,17 +48,42 @@ sealed class PublishPage : LauncherPage
     public PublishPage(Services.Launcher launcher) : base(launcher)
     {
         publishing = launcher.Publishing;
-        var signOut = new HyperlinkButton { Content = S.SignOut, Padding = new Thickness(6, 2, 6, 2) };
+        var signOut = new MenuFlyoutItem { Text = S.SignOut, Icon = Ui.Glyph("\uE8AC") };
         signOut.Click += (_, _) => publishing.SignOut();
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(signOut, "PublishSignOut");
-        accountRow = Ui.Row(4, accountLine, signOut);
-        accountRow.VerticalAlignment = VerticalAlignment.Center;
-        var title = new Grid { ColumnSpacing = 16 };
+        AutomationProperties.SetAutomationId(signOut, "PublishSignOut");
+        var menu = new MenuFlyout();
+        menu.Items.Add(signOut);
+        accountLine.MaxWidth = 190;
+        accountButton = new DropDownButton { Content = Ui.Row(8, Ui.Glyph("\uE77B"), accountLine), Flyout = menu };
+        var title = new Grid { ColumnSpacing = 12 };
         title.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         title.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        title.Children.Add(Ui.Title(S.Publish));
-        Grid.SetColumn(accountRow, 1);
-        title.Children.Add(accountRow);
+        Place(title, Ui.Title(S.Publish), 0);
+        Place(title, accountButton, 1);
+
+        Ui.AutomationName(search, S.SearchProjects);
+        AutomationProperties.SetAutomationId(search, "PublishSearch");
+        search.TextChanged += (_, _) => { if (shown) Render(); };
+        create = Ui.Button(S.NewGizlet, () => _ = NewGizletAsync(), "\uE710");
+        AutomationProperties.SetAutomationId(create, "PublishNew");
+        refresh = Ui.Button(S.Refresh, Refresh);
+        refresh.Content = Ui.Glyph("\uE72C");
+        ToolTipService.SetToolTip(refresh, S.Refresh);
+        AutomationProperties.SetAutomationId(refresh, "PublishRefresh");
+        toolbar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        toolbar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        toolbar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Place(toolbar, search, 0);
+        Place(toolbar, refresh, 1);
+        Place(toolbar, create, 2);
+        toolbar.SizeChanged += (_, args) =>
+        {
+            var narrow = args.NewSize.Width < 640;
+            if (compact == narrow || args.NewSize.Width <= 0) return;
+            compact = narrow;
+            accountLine.MaxWidth = compact ? 106 : 190;
+            if (shown) Render();
+        };
         message.Closed += (_, e) =>
         {
             if (e.Reason != InfoBarCloseReason.CloseButton) return;
@@ -77,137 +101,176 @@ sealed class PublishPage : LauncherPage
             searchTimer.Stop();
             searchTimer.Start();
         };
-        var page = Ui.Page(Ui.Stack(16, title, message, body));
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(page, "PublishScroll");
+        var page = Ui.Page(Ui.Stack(16, title, toolbar, message, body));
+        AutomationProperties.SetAutomationId(page, "PublishScroll");
         Content = page;
     }
 
     public override void Shown()
     {
-        publishing.Changed -= OnChanged;
+        if (shown) return;
+        shown = true;
         publishing.Changed += OnChanged;
-        publishing.Progressed -= OnProgressed;
         publishing.Progressed += OnProgressed;
         Render();
         _ = publishing.OpenedAsync();
-        // Opening the console scans the project folder again.
-        if (publishing.Selected is not null && !publishing.Scanning) _ = publishing.RescanAsync();
     }
 
     public override void Hidden()
     {
+        shown = false;
         publishing.Changed -= OnChanged;
         publishing.Progressed -= OnProgressed;
+        publishing.Expand(null);
         searchTimer.Stop();
         linkCheckCancel?.Cancel();
     }
 
+    public override bool FocusSearch()
+    {
+        if (publishing.SignedIn)
+        {
+            search.Focus(FocusState.Programmatic);
+            search.SelectAll();
+        }
+        return true;
+    }
+
     public override void Refresh()
     {
-        repos = null;
-        reposError = null;
+        ResetRepos();
+        local = null;
         _ = publishing.RefreshAsync();
-        if (publishing.Selected is not null) _ = publishing.RescanAsync();
+    }
+
+    void ResetRepos()
+    {
+        reposAsked++;
+        repos = null;
+        reposLoading = false;
+        reposError = null;
+        repoSearch.Text = "";
+        searchTimer.Stop();
     }
 
     void OnChanged(object? sender, EventArgs e) => Render();
 
-    void OnProgressed(object? sender, EventArgs e) => ShowProgress();
-
-    // --- Rendering -------------------------------------------------------------------------------
+    void OnProgressed(object? sender, EventArgs e)
+    {
+        if (publishing.TrayText is { } text) message.Message = text;
+    }
 
     void Render()
     {
+        if (!shown) return;
+        if (session != publishing.Session)
+        {
+            session = publishing.Session;
+            local = null;
+            localAction = null;
+            linkDraftRepo = null;
+            linkCheckCancel?.Cancel();
+            ResetRepos();
+            search.Text = "";
+        }
         var searching = repoSearch.FocusState != FocusState.Unfocused;
         body.Children.Clear();
-        platformBars.Clear();
-        uploadLine = null;
-        accountRow.Visibility = publishing.SignedIn ? Visibility.Visible : Visibility.Collapsed;
-        accountLine.Text = publishing.Account is { } me ? S.SignedInAs($"{me.Shown} (@{me.Handle})") : publishing.Host;
+        toolbar.Visibility = accountButton.Visibility = publishing.SignedIn ? Visibility.Visible : Visibility.Collapsed;
+        accountLine.Text = publishing.Account is { } me ? $"@{me.Handle}" : publishing.Host;
+        var account = publishing.Account is { } owner ? S.SignedInAs($"{owner.Shown} (@{owner.Handle})") : publishing.Host;
+        Ui.AutomationName(accountButton, account);
+        ToolTipService.SetToolTip(accountButton, account);
+        refresh.IsEnabled = !publishing.Loading;
+        create.IsEnabled = publishing.Account is not null;
+        create.Visibility = publishing.Gizlets?.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         ShowMessage();
         if (!publishing.SignedIn)
         {
             body.Children.Add(publishing.Pending is { } pending ? CodePanel(pending) : SignInPanel());
             return;
         }
-        if (publishing.Gizlets is null || publishing.Gizlets.Count > 0 && publishing.State is null)
+        if (publishing.LoadError is { } error) body.Children.Add(ErrorPanel(error));
+        if (publishing.Gizlets is null)
         {
-            body.Children.Add(publishing.LoadError is { } error ? ErrorPanel(error) : Spinner());
+            if (publishing.LoadError is null) body.Children.Add(Spinner());
             return;
         }
-        if (publishing.Gizlets.Count == 0 || publishing.State is not { } state)
+        if (publishing.Loading) body.Children.Add(new ProgressBar { IsIndeterminate = true });
+        if (publishing.Gizlets.Count == 0)
         {
             body.Children.Add(EmptyPanel());
             return;
         }
-        if (!state.IsHosted && publishing.Tab == "github") publishing.Tab = "builds";
-        body.Children.Add(Header(state));
-        body.Children.Add(Tabs(state));
-        switch (publishing.Tab)
+        var results = publishing.Search(search.Text);
+        if (results.Count == 0)
         {
-            case "github" when state.IsHosted:
-                body.Children.Add(GithubTab(state));
-                if (searching && repoSearch.Parent is not null)
-                {
-                    repoSearch.Focus(FocusState.Programmatic);
-                    repoSearch.SelectionStart = repoSearch.Text.Length;
-                }
-                break;
-            case "settings":
-                body.Children.Add(SettingsTab(state));
-                break;
-            default:
-                body.Children.Add(VersionBar(state));
-                if (TypeConfigCard(state) is { } typeCard) body.Children.Add(typeCard);
-                body.Children.Add(UploadCard(state));
-                body.Children.Add(BuildList(state));
-                break;
+            body.Children.Add(Centered(Ui.Strong(S.NothingFound), Ui.Button(S.ClearSearch, () => search.Text = "")));
+            return;
         }
-        ShowProgress();
+        var rows = new StackPanel();
+        foreach (var summary in results)
+        {
+            if (rows.Children.Count > 0) rows.Children.Add(Divider(78));
+            var key = RepoKey.Parse(summary.Repo);
+            rows.Children.Add(ProjectRow(key, summary));
+            if (key == publishing.Selected) rows.Children.Add(Expanded(key));
+        }
+        body.Children.Add(Ui.Card(rows, 0));
+        if (searching && repoSearch.IsLoaded)
+        {
+            repoSearch.Focus(FocusState.Programmatic);
+            repoSearch.SelectionStart = repoSearch.Text.Length;
+        }
     }
 
     void ShowMessage()
     {
         message.ActionButton = null;
-        message.Content = null;
         message.Title = "";
-        if (local is not null)
+        message.IsClosable = publishing.Job is null;
+        if (publishing.Job is { } job)
+        {
+            var interrupted = job.Progress?.Stage == UploadStage.Interrupted;
+            message.Severity = interrupted ? InfoBarSeverity.Warning : InfoBarSeverity.Informational;
+            message.Message = publishing.TrayText ?? job.Name;
+            if (job.Kind == PublishJobKind.Upload)
+            {
+                message.ActionButton = interrupted ? Ui.Button(S.ContinueUpload, () => job.Uploader?.ResumeNow())
+                    : Ui.Button(S.ViewProgress, () => _ = UploadDialogAsync(job.Key, job.Name));
+            }
+        }
+        else if (local is not null)
         {
             message.Severity = localSeverity;
             message.Message = local;
             if (localAction is { } action) message.ActionButton = Ui.Button(S.InstallApp, () => Services.Launcher.OpenUrl(action));
-            message.IsOpen = true;
         }
-        else if (publishing.JobMessage is { } failure)
-        {
-            message.Severity = InfoBarSeverity.Error;
-            message.Message = failure;
-            message.IsOpen = true;
-        }
-        else if (publishing.Notice is { } notice && notice.Key == publishing.Selected)
+        else if (publishing.Notice is { } notice)
         {
             message.Severity = notice.Failed ? InfoBarSeverity.Warning : InfoBarSeverity.Success;
             message.Message = notice.Text;
-            if (notice.Ready)
+            if (publishing.HasProject(notice.Key))
             {
-                var actions = Ui.Row(8);
-                if (publishing.State?.ShareUrl is { } share) actions.Children.Add(Ui.Button(S.OpenPage, () => publishing.OpenSiteUrl(share)));
-                if (publishing.ShortLinkText is { } link) actions.Children.Add(Ui.Button(S.CopyInstallLink, () => Copy(link)));
-                actions.Margin = new Thickness(0, 0, 0, 12);
-                if (actions.Children.Count > 0) message.Content = actions;
+                message.ActionButton = Ui.Button(S.AllBuilds, () =>
+                {
+                    if (!publishing.Search(search.Text).Any(g => g.Repo == notice.Key.ToString())) search.Text = "";
+                    publishing.Tab = "builds";
+                    publishing.Expand(notice.Key);
+                    Render();
+                });
             }
-            message.IsOpen = true;
         }
         else if (!publishing.SignedIn && publishing.AccountMessage is { } why)
         {
             message.Severity = InfoBarSeverity.Warning;
             message.Message = why;
-            message.IsOpen = true;
         }
         else
         {
             message.IsOpen = false;
+            return;
         }
+        message.IsOpen = true;
     }
 
     void Say(string text, InfoBarSeverity severity = InfoBarSeverity.Success, Uri? action = null)
@@ -242,7 +305,7 @@ sealed class PublishPage : LauncherPage
     Border SignInPanel()
     {
         var signIn = Ui.Button(S.SignInGizlet, () => _ = publishing.SignInAsync(), "\uE77B", accent: true);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(signIn, "PublishSignIn");
+        AutomationProperties.SetAutomationId(signIn, "PublishSignIn");
         return Centered(Ui.AppIcon(null, null, "Gizlet", 56), Ui.Subtitle(S.SignInTitle), Ui.Secondary(S.SignInBody, "BodyTextBlockStyle"), signIn);
     }
 
@@ -252,7 +315,7 @@ sealed class PublishPage : LauncherPage
         code.FontFamily = new FontFamily("Cascadia Mono, Consolas");
         code.IsTextSelectionEnabled = true;
         code.CharacterSpacing = 120;
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(code, "PublishUserCode");
+        AutomationProperties.SetAutomationId(code, "PublishUserCode");
         var page = pending.VerificationUri is { } uri ? uri.Host + uri.AbsolutePath : publishing.Host + "/device";
         var waiting = Ui.Row(8, new ProgressRing { IsActive = true, Width = 16, Height = 16 }, Ui.Secondary(S.WaitingForConfirm, "BodyTextBlockStyle"));
         var buttons = Ui.Row(8, Ui.Button(S.OpenBrowserAgain, publishing.OpenVerification, "\uE774"), Ui.Button(S.Cancel, publishing.CancelSignIn));
@@ -261,72 +324,153 @@ sealed class PublishPage : LauncherPage
 
     Border EmptyPanel()
     {
-        var create = Ui.Button(S.NewGizlet, () => _ = NewGizletAsync(), "\uE710", accent: true);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(create, "PublishNew");
-        return Centered(Ui.Subtitle(S.NoHostedTitle), Ui.Secondary(S.NoHostedBody, "BodyTextBlockStyle"), create, Ui.Secondary(S.GithubGizletsElsewhere));
+        var add = Ui.Button(S.NewGizlet, () => _ = NewGizletAsync(), "\uE710", accent: true);
+        AutomationProperties.SetAutomationId(add, "PublishNew");
+        return Centered(Ui.Subtitle(S.NoHostedTitle), Ui.Secondary(S.NoHostedBody, "BodyTextBlockStyle"), add);
     }
 
-    Grid Header(HostedState state)
+    Grid ProjectRow(RepoKey key, HostedSummary summary)
     {
-        var menu = new MenuFlyout();
-        foreach (var gizlet in publishing.Gizlets ?? [])
+        var expanded = key == publishing.Selected;
+        var row = new Grid { ColumnSpacing = 12, Padding = new Thickness(4, 5, 14, 5) };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var summaryGrid = new Grid { ColumnSpacing = 12 };
+        summaryGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        summaryGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        summaryGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var title = string.IsNullOrEmpty(summary.Name) ? key.Name : summary.Name;
+        var icon = summary.EffectiveIconUrl is { } url && Launcher.Site.AllowsScheme(url) ? Launcher.Site.AssetUri(url) : null;
+        Place(summaryGrid, Ui.Glyph(expanded ? "\uE70D" : "\uE76C", 12), 0);
+        Place(summaryGrid, Ui.AppIcon(icon, null, title, 44), 1);
+        var stable = Ui.Secondary("", wrap: false);
+        var recent = Ui.Strong("—", wrap: false);
+        var date = Ui.Secondary("—", wrap: false);
+        var names = Ui.Stack(1, Ui.Strong(title, wrap: false), Ui.Secondary(summary.Repo, wrap: false), stable);
+        Place(summaryGrid, names, 2);
+        if (compact)
         {
-            var typeLabel = S.GizletTypeBadge(gizlet.Kind, gizlet.Category, gizlet.EffectiveGamePlatform);
-            var sourceLabel = S.GizletSourceBadge(gizlet.IsHosted, gizlet.EffectiveGithub is not null);
-            var itemText = string.IsNullOrEmpty(typeLabel) ? $"{gizlet.Name} · {sourceLabel}" : $"{gizlet.Name} · {typeLabel} · {sourceLabel}";
-            var item = new ToggleMenuFlyoutItem { Text = itemText, IsChecked = gizlet.Repo == state.Repo };
-            item.Click += (_, _) =>
+            names.Children.Add(Ui.Row(10, recent, date));
+        }
+        else
+        {
+            summaryGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(108) });
+            summaryGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(100) });
+            Place(summaryGrid, Ui.Stack(2, Ui.Secondary(S.RecentBuild), recent), 3);
+            Place(summaryGrid, Ui.Stack(2, Ui.Secondary(S.Updated), date), 4);
+        }
+        var open = Ui.Themed<Button>("Button", "Background=\"{ThemeResource SubtleFillColorTransparentBrush}\" BorderBrush=\"{ThemeResource SubtleFillColorTransparentBrush}\"");
+        open.HorizontalAlignment = open.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        open.Content = summaryGrid;
+        open.Padding = new Thickness(8, 6, 8, 6);
+        ToolTipService.SetToolTip(open, $"{title}\n{summary.Repo}");
+        AutomationProperties.SetAutomationId(open, $"PublishProject:{key}");
+        open.Click += (_, _) =>
+        {
+            linkCheckCancel?.Cancel();
+            ResetRepos();
+            publishing.Expand(expanded ? null : key);
+        };
+        Place(row, open, 0);
+        var running = publishing.Job is { Kind: PublishJobKind.Upload } job && job.Key == key;
+        var label = running ? S.ViewProgress : S.UploadBuild;
+        var upload = Ui.Button(label, () => _ = UploadDialogAsync(key, title), "\uE898");
+        if (compact) upload.Content = running ? S.ViewProgress : S.UploadCompact;
+        Ui.AutomationName(upload, $"{label} · {title}");
+        ToolTipService.SetToolTip(upload, label);
+        AutomationProperties.SetAutomationId(upload, $"PublishUpload:{key}");
+        Place(row, upload, 1);
+
+        void Update(HostedState? state)
+        {
+            var current = state is null ? summary.Stable : state.EffectiveStableTag;
+            stable.Text = current is { Length: > 0 } tag ? S.ChannelRelease(ReleaseChannel.Stable, tag)
+                : state is null ? "—" : state.Builds.Count == 0 ? S.VisibilityNoBuild : S.NoStableRelease;
+            var build = state?.RecentBuild;
+            recent.Text = build?.Build is { } number ? $"#{number}" : "—";
+            date.Text = build?.CreatedAt is { } updated ? S.Day(updated) : "—";
+            upload.IsEnabled = running || !publishing.Busy && state?.CanManage != false;
+            Ui.AutomationName(open, $"{title}, {summary.Repo}, {stable.Text}, {S.RecentBuild} {recent.Text}, {date.Text}");
+        }
+        var known = publishing.Details(key);
+        Update(known);
+        if (known is null && !expanded && publishing.ErrorFor(key) is null)
+        {
+            // WinUI reports the visible rectangle in the row's coordinates. No disk access here.
+            var requested = false;
+            var owner = session;
+            row.EffectiveViewportChanged += async (_, args) =>
             {
-                if (RepoKey.TryParse(gizlet.Repo, out var key)) _ = publishing.SelectAsync(key);
+                var rect = args.EffectiveViewport;
+                if (requested || rect.Height <= 0 || rect.Y >= row.ActualHeight || rect.Y + rect.Height <= 0) return;
+                requested = true;
+                await Task.Yield(); // The first viewport update can precede Loaded.
+                await detailSlots.WaitAsync();
+                try
+                {
+                    if (!shown || owner != publishing.Session || !row.IsLoaded) return;
+                    var state = await publishing.ReadStateAsync(key);
+                    if (owner == publishing.Session && row.IsLoaded) Update(state);
+                }
+                finally { detailSlots.Release(); }
             };
-            menu.Items.Add(item);
         }
-        menu.Items.Add(new MenuFlyoutSeparator());
-        var add = new MenuFlyoutItem { Text = S.NewGizletMenu };
-        add.Click += (_, _) => _ = NewGizletAsync();
-        menu.Items.Add(add);
-        // A borderless switcher, so the name reads as the page's title.
-        var switcher = Ui.Themed<DropDownButton>("DropDownButton", "Background=\"{ThemeResource SubtleFillColorTransparentBrush}\" BorderBrush=\"{ThemeResource SubtleFillColorTransparentBrush}\"");
-        switcher.Content = Ui.Text(state.Name, "TitleTextBlockStyle", wrap: false);
-        switcher.Flyout = menu;
-        switcher.Padding = new Thickness(8, 0, 8, 2);
-        switcher.Margin = new Thickness(-9, 0, 0, 0);
-        Ui.AutomationName(switcher, S.ChooseGizlet);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(switcher, "PublishSwitcher");
-        var key = Ui.Secondary(state.Repo, "BodyTextBlockStyle", wrap: false);
-        key.FontFamily = Mono();
-        key.IsTextSelectionEnabled = true;
-        var metaRow = Ui.Row(8, Dot(VisibilityTone(state)), Ui.Secondary(VisibilityText(state), wrap: false));
-        metaRow.Children.Add(Pill(S.GizletSourceBadge(state.IsHosted, state.Github is not null), Tone.Neutral));
-        if (S.GizletTypeBadge(state.GizletKind, state.Category, state.EffectiveGamePlatform) is { Length: > 0 } stateType)
-        {
-            metaRow.Children.Add(Pill(stateType, state.IsRuntime ? Tone.Accent : Tone.Neutral));
-        }
-        if (state.VisibilityReason is { Length: > 0 } reason) ToolTipService.SetToolTip(metaRow, reason);
-        metaRow.Margin = new Thickness(0, 4, 0, 0);
+        return row;
+    }
 
-        var actions = Ui.Row(8);
-        if (state.HasRelease)
+    StackPanel Expanded(RepoKey key)
+    {
+        var section = Ui.Stack(12);
+        section.Padding = new Thickness(16, 2, 16, 16);
+        if (publishing.ErrorFor(key) is { } error)
         {
-            if (state.ShareUrl is { } share) actions.Children.Add(Ui.Button(S.OpenPage, () => publishing.OpenSiteUrl(share), "\uE8A7"));
-            if (publishing.ShortLinkText is { } link) actions.Children.Add(Ui.Button(S.CopyShortLink, () => Copy(link), "\uE71B"));
+            section.Children.Add(Ui.Text(error));
+            section.Children.Add(Ui.Button(S.Retry, () => _ = publishing.RefreshStateAsync(key), "\uE72C"));
         }
-        actions.VerticalAlignment = VerticalAlignment.Center;
+        else if (publishing.State is not { } state) section.Children.Add(Spinner());
+        else
+        {
+            var actions = Ui.Row(8);
+            if (state.HasRelease)
+            {
+                if (state.ShareUrl is { } share) actions.Children.Add(Ui.Button(S.OpenPage, () => publishing.OpenSiteUrl(share), "\uE8A7"));
+                if (publishing.ShortLinkText(state) is { } link) actions.Children.Add(Ui.Button(S.CopyShortLink, () => Copy(link), "\uE71B"));
+            }
+            var meta = Ui.Row(8, Dot(VisibilityTone(state)), Ui.Secondary(VisibilityText(state)),
+                Pill(S.GizletSourceBadge(state.IsHosted, state.Github is not null), Tone.Neutral));
+            if (S.GizletTypeBadge(state.GizletKind, state.Category, state.EffectiveGamePlatform) is { Length: > 0 } type)
+                meta.Children.Add(Pill(type, state.IsRuntime ? Tone.Accent : Tone.Neutral));
+            if (state.VisibilityReason is { Length: > 0 } reason) ToolTipService.SetToolTip(meta, reason);
+            if (compact) section.Children.Add(meta);
+            else
+            {
+                var line = new Grid();
+                line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                Place(line, meta, 0);
+                Place(line, actions, 1);
+                section.Children.Add(line);
+            }
+            if (compact && actions.Children.Count > 0) section.Children.Add(actions);
+            if ((!state.IsHosted || !state.CanManage) && publishing.Tab == "github") publishing.Tab = "builds";
+            section.Children.Add(Tabs(state));
+            switch (publishing.Tab)
+            {
+                case "github": section.Children.Add(GithubTab(state)); break;
+                case "settings": section.Children.Add(SettingsTab(state)); break;
+                default:
+                    section.Children.Add(BuildList(state));
+                    if (TypeConfigCard(state) is { } config) section.Children.Add(config);
+                    break;
+            }
+        }
+        return section;
+    }
 
-        var grid = new Grid { ColumnSpacing = 18 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var art = Ui.AppIcon(publishing.Summary?.EffectiveIconUrl is { } icon && Launcher.Site.AllowsScheme(icon) ? Launcher.Site.AssetUri(icon) : null, null, state.Name, 68);
-        art.VerticalAlignment = VerticalAlignment.Center;
-        grid.Children.Add(art);
-        var names = Ui.Stack(0, switcher, key, metaRow);
-        names.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetColumn(names, 1);
-        grid.Children.Add(names);
-        Grid.SetColumn(actions, 2);
-        grid.Children.Add(actions);
-        return grid;
+    async Task UploadDialogAsync(RepoKey key, string name)
+    {
+        local = null;
+        await new PublishUploadDialog(publishing, key, name, Window.AppWindow.Id).ShowAsync(XamlRoot);
     }
 
     static string VisibilityText(HostedState state) => !state.HasRelease ? S.VisibilityNoBuild : state.Visibility switch
@@ -348,12 +492,12 @@ sealed class PublishPage : LauncherPage
     {
         var bar = new SelectorBar();
         var items = new List<(string Tab, string Label, string Glyph)> { ("builds", S.TabBuilds, "\uE7B8") };
-        if (state.IsHosted) items.Add(("github", S.TabGithub, "\uE943"));
+        if (state.IsHosted && state.CanManage) items.Add(("github", S.TabGithub, "\uE943"));
         items.Add(("settings", S.Settings, "\uE713"));
         foreach (var (tab, label, glyph) in items)
         {
             var item = new SelectorBarItem { Text = label, Tag = tab, IsSelected = publishing.Tab == tab, Icon = new FontIcon { Glyph = glyph } };
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(item, $"PublishTab:{tab}");
+            AutomationProperties.SetAutomationId(item, $"PublishTab:{tab}");
             bar.Items.Add(item);
         }
         bar.SelectionChanged += (sender, _) =>
@@ -366,22 +510,6 @@ sealed class PublishPage : LauncherPage
     }
 
     // --- The Build tab ---------------------------------------------------------------------------
-
-    /// <summary>Current stable pointer and the next build: two tiles side by side.</summary>
-    Grid VersionBar(HostedState state)
-    {
-        var grid = new Grid { ColumnSpacing = 12 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var stableDetail = state.PreviousStableTag is { Length: > 0 } prev ? S.PreviousStableDetail(prev) : null;
-        grid.Children.Add(Stat("\uE930", S.CurrentStableLabel, state.EffectiveStableTag ?? "—", stableDetail, null));
-        var baseVersion = publishing.Scan?.Toml.Version is { Length: > 0 } scannedVersion ? scannedVersion
-            : state.Version.Length > 0 ? state.Version : "0.1.0";
-        var next = Stat("\uE7B8", S.NextBuildLabel, $"#{state.NextBuild}", $"v{baseVersion}-dev.{state.NextBuild}", null);
-        Grid.SetColumn(next, 1);
-        grid.Children.Add(next);
-        return grid;
-    }
 
     /// <summary>Type-adapted configuration summary for Runtime, Runner/Emulator games, Services, and Games.</summary>
     static Border? TypeConfigCard(HostedState state)
@@ -438,210 +566,11 @@ sealed class PublishPage : LauncherPage
         return Ui.Card(Ui.Stack(12, heading, Divider(), rows), 16);
     }
 
-    /// <summary>A figure on a card: its icon, its name over it, and an action at the end.</summary>
-    static Border Stat(string glyph, string label, string value, string? detail, FrameworkElement? action)
-    {
-        var grid = new Grid { ColumnSpacing = 14 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        Place(grid, Tile(glyph, Tone.Accent, 40), 0);
-        var number = Ui.Text(value, "SubtitleTextBlockStyle", wrap: false);
-        number.IsTextSelectionEnabled = true;
-        var line = Ui.Row(10, number);
-        if (detail is not null)
-        {
-            var more = Ui.Secondary(detail, wrap: false);
-            more.FontFamily = Mono();
-            more.Margin = new Thickness(0, 4, 0, 0);
-            line.Children.Add(more);
-        }
-        Place(grid, Ui.Stack(0, Ui.Secondary(label, wrap: false), line), 1);
-        if (action is not null) Place(grid, action, 2);
-        return Ui.Card(grid, 14);
-    }
-
-    Border UploadCard(HostedState state)
-    {
-        var stack = new StackPanel { Spacing = 14 };
-        if (publishing.Folder is not { } folder)
-        {
-            var choose = Ui.Button(S.ChooseProjectFolder, () => _ = ChooseFolderAsync(), "\uE8DA", accent: true);
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(choose, "PublishChooseFolder");
-            choose.Margin = new Thickness(0, 6, 0, 0);
-            var help = Ui.Secondary(S.ChooseFolderHelp, "BodyTextBlockStyle");
-            help.MaxWidth = 540;
-            var empty = Ui.Stack(8, Tile("\uE8F4", Tone.Accent, 52), Ui.Text(S.NoFolderTitle(state.Name), "BodyStrongTextBlockStyle"), help, choose);
-            foreach (var child in empty.Children)
-            {
-                if (child is FrameworkElement element) element.HorizontalAlignment = HorizontalAlignment.Center;
-                if (child is TextBlock text) text.TextAlignment = TextAlignment.Center;
-            }
-            empty.HorizontalAlignment = HorizontalAlignment.Center;
-            empty.Padding = new Thickness(0, 12, 0, 12);
-            stack.Children.Add(empty);
-            return Ui.Card(stack, 20);
-        }
-        var job = publishing.Job is { Kind: PublishJobKind.Upload, Checking: false } running && running.Key == publishing.Selected ? running : null;
-
-        var source = new Grid { ColumnSpacing = 14 };
-        source.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        source.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        source.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        Place(source, Tile("\uE8B7", Tone.Accent, 40), 0);
-        var label = Ui.Row(8, Ui.Secondary(S.ProjectFolderLabel, wrap: false));
-        if (publishing.Scan is not null) label.Children.Add(Pill("gizlet.toml ✓", Tone.Success));
-        var path = Ui.Text(folder, wrap: false);
-        path.FontFamily = Mono();
-        path.IsTextSelectionEnabled = true;
-        ToolTipService.SetToolTip(path, folder);
-        Place(source, Ui.Stack(2, label, path), 1);
-        var rescan = Ui.Button(S.Rescan, () => _ = publishing.RescanAsync(), "\uE72C");
-        rescan.IsEnabled = job is null && !publishing.Scanning;
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(rescan, "PublishRescan");
-        var change = Ui.Button(S.ChangeFolder, () => _ = ChooseFolderAsync(), "\uE8DA");
-        change.IsEnabled = job is null;
-        Place(source, Ui.Row(8, rescan, change), 2);
-        stack.Children.Add(source);
-        stack.Children.Add(Divider());
-
-        if (job is not null)
-        {
-            var platforms = publishing.Scan?.Packages.Select(p => p.Platform).Distinct() ?? job.Progress?.Platforms.Keys ?? [];
-            var rows = new StackPanel();
-            foreach (var platform in HostedPlatforms.All.Where(platforms.Contains))
-            {
-                if (rows.Children.Count > 0) rows.Children.Add(Divider(52));
-                var bar = new ProgressBar { Maximum = 1 };
-                var percent = Ui.Secondary("0%", "BodyTextBlockStyle", wrap: false);
-                percent.Width = 48;
-                percent.TextAlignment = TextAlignment.Right;
-                var line = PlatformLine(platform, Tone.Accent);
-                line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                Place(line, bar, 2);
-                Place(line, percent, 3);
-                rows.Children.Add(line);
-                platformBars[platform] = (bar, percent);
-            }
-            if (rows.Children.Count > 0) stack.Children.Add(Inset(rows));
-            uploadLine = Ui.Strong("");
-            stack.Children.Add(uploadLine);
-            if (job.Progress?.Stage == UploadStage.Interrupted)
-            {
-                stack.Children.Add(new InfoBar
-                {
-                    Severity = InfoBarSeverity.Warning,
-                    Message = S.UploadInterrupted,
-                    IsOpen = true,
-                    IsClosable = false,
-                    ActionButton = Ui.Button(S.ContinueUpload, publishing.ResumeUpload),
-                });
-            }
-            var stop = Ui.Button(S.StopUpload, publishing.StopUpload, "\uE711");
-            stack.Children.Add(Ui.Row(12, stop, Ui.Secondary(S.KeepsUploading, "BodyTextBlockStyle")));
-            return Ui.Card(stack, 20);
-        }
-        if (publishing.Scanning)
-        {
-            stack.Children.Add(Ui.Row(12, new ProgressRing { IsActive = true, Width = 20, Height = 20 }, Ui.Text(S.Scanning)));
-            return Ui.Card(stack, 20);
-        }
-        if (publishing.ScanMessage is { } why)
-        {
-            stack.Children.Add(Notice(why));
-            return Ui.Card(stack, 20);
-        }
-        if (publishing.Scan is not { } scan) return Ui.Card(stack, 20);
-        if (state.Id.Length > 0 && scan.Toml.Id != state.Id)
-        {
-            stack.Children.Add(Notice(S.IdMismatch(scan.Toml.Id, state.Name, state.Id)));
-            return Ui.Card(stack, 20);
-        }
-        if (publishing.Uploaded is { } uploaded && uploaded.Same(scan.Fingerprint))
-        {
-            var failed = state.Builds.Any(b => b.Build == uploaded.Build && b.Status == HostedBuild.Failed);
-            stack.Children.Add(failed ? Notice(S.SameAsFailedBuild(uploaded.Build)) : Notice(S.SameAsBuild(uploaded.Build), Tone.Neutral, "\uE73E"));
-            return Ui.Card(stack, 20);
-        }
-
-        var found = new StackPanel();
-        foreach (var platform in HostedPlatforms.All.Where(p => scan.Toml.Packages.Any(e => e.Platform == p)))
-        {
-            var entries = scan.Toml.Packages.Where(e => e.Platform == platform).ToList();
-            var (packages, missing) = scan.Platform(platform);
-            if (found.Children.Count > 0) found.Children.Add(Divider(52));
-            var line = PlatformLine(platform, missing.Count == 0 ? Tone.Neutral : Tone.Caution);
-            line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var targets = Ui.Secondary(string.Join(" · ", entries.Select(e => e.Target).Distinct()) + " · " + string.Join("/", entries.Select(e => e.Tier).Distinct()), wrap: false);
-            targets.FontFamily = Mono();
-            Place(line, targets, 2);
-            Place(line, Ui.Secondary(missing.Count == 0 ? S.PublishSize(packages.Sum(p => p.Size)) : S.PackageNotFound, "BodyTextBlockStyle", wrap: false), 3);
-            Place(line, ToneGlyph(missing.Count == 0 ? "\uE73E" : "\uE7BA", missing.Count == 0 ? Tone.Success : Tone.Caution), 4);
-            found.Children.Add(line);
-        }
-        if (found.Children.Count > 0) stack.Children.Add(Inset(found));
-        foreach (var file in scan.MissingFiles) stack.Children.Add(Notice(S.MissingStoreFile(file)));
-        foreach (var platform in scan.MissingPackages.Select(p => p.Platform).Distinct()) stack.Children.Add(Notice(S.MissingPackage(S.Platform(platform))));
-
-        var footer = new Grid { ColumnSpacing = 12 };
-        footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var what = Ui.Secondary(S.UploadWhat(scan.Packages.Count, scan.Files.Count, scan.ReusedFiles.Count, S.PublishSize(scan.Bytes)), "BodyTextBlockStyle");
-        what.VerticalAlignment = VerticalAlignment.Center;
-        footer.Children.Add(what);
-        var uploadVersion = scan.Toml.Version is { Length: > 0 } tomlVer ? tomlVer : (state.Version.Length > 0 ? state.Version : "0.1.0");
-        var upload = Ui.Button(S.UploadAs(state.NextBuild, uploadVersion), () => _ = publishing.UploadAsync(), "\uE898", accent: true);
-        upload.IsEnabled = scan.Complete && publishing.Job is null;
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(upload, "PublishUpload");
-        Grid.SetColumn(upload, 1);
-        footer.Children.Add(upload);
-        stack.Children.Add(footer);
-        return Ui.Card(stack, 20);
-    }
-
-    /// <summary>A platform's row in the upload card: its icon and name, with the columns after them left to the caller.</summary>
-    static Grid PlatformLine(string platform, Tone tone)
-    {
-        var line = new Grid { ColumnSpacing = 12, Padding = new Thickness(10, 8, 12, 8) };
-        line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(120) });
-        Place(line, Tile(PlatformGlyph(platform), tone, 28), 0);
-        Place(line, Ui.Strong(S.Platform(platform), wrap: false), 1);
-        return line;
-    }
-
     static void Place(Grid grid, FrameworkElement element, int column)
     {
         element.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(element, column);
         grid.Children.Add(element);
-    }
-
-    /// <summary>The running upload's bars and line, set in place.</summary>
-    void ShowProgress()
-    {
-        if (publishing.Job is not { Kind: PublishJobKind.Upload } job || job.Key != publishing.Selected) return;
-        var progress = job.Progress;
-        foreach (var (platform, (bar, text)) in platformBars)
-        {
-            var fraction = progress is null ? 0
-                : progress.Platforms.TryGetValue(platform, out var sent) ? UploadProgress.PlatformFraction(sent)
-                : progress.Stage >= UploadStage.Submitting ? 1 : 0;
-            bar.Value = fraction;
-            text.Text = $"{fraction:P0}";
-        }
-        if (uploadLine is not null)
-        {
-            uploadLine.Text = progress?.Stage switch
-            {
-                UploadStage.Patching when job.Build is { } pb => S.PatchingBuild(pb),
-                UploadStage.Submitting when job.Build is { } sb => S.SubmittingBuild(sb),
-                _ => S.UploadingBuild(job.Build, S.PublishSize(progress?.Sent ?? 0), S.PublishSize(progress?.Total ?? 0)),
-            };
-        }
     }
 
     StackPanel BuildList(HostedState state)
@@ -651,8 +580,6 @@ sealed class PublishPage : LauncherPage
             .ThenByDescending(b => b.CreatedAt ?? DateTimeOffset.MinValue)
             .ThenByDescending(b => b.Build ?? 0)
             .ToList();
-        var latest = state.Builds.FirstOrDefault(b => b.Role == "latest")
-            ?? state.Builds.FirstOrDefault(b => b.Status == HostedBuild.Ready);
         var rows = new StackPanel();
         void Add(UIElement row)
         {
@@ -674,16 +601,16 @@ sealed class PublishPage : LauncherPage
                 Status = HostedBuild.Checking,
                 Role = "pending",
                 Source = new BuildSource { Kind = "windows" },
-            }, latest));
+            }));
         }
         var key = RepoKey.Parse(state.Repo);
-        foreach (var build in builds) Add(Row(key, state, build, latest));
+        foreach (var build in builds) Add(Row(key, state, state.WithPointers(build)));
         if (rows.Children.Count == 0) rows.Children.Add(EmptyRow("\uE90F", S.NoBuildsYet));
         return Ui.Stack(10, SectionHeader(S.AllBuilds, shown, S.AllBuildsHelp), Ui.Card(rows, 0));
     }
 
     /// <param name="key">The gizlet the build was shown for: what its buttons act on.</param>
-    Grid Row(RepoKey key, HostedState state, HostedBuild build, HostedBuild? latest)
+    Grid Row(RepoKey key, HostedState state, HostedBuild build)
     {
         var failed = build.Status == HostedBuild.Failed;
         var tone = !build.IsSettled ? Tone.Accent
@@ -704,8 +631,9 @@ sealed class PublishPage : LauncherPage
             : failed ? S.Role("failed")
             : build.IsStablePointer ? S.Role("stable")
             : build.IsPreviousStable ? S.Role("previous_stable")
-            : S.Role(build.Role);
-        var info = Ui.Stack(5, Ui.Row(8, tag, Pill(status, tone)));
+            : build.Role is "latest" or "spare" ? S.Role(build.Role)
+            : build.Channel == "dev" ? S.ChannelDev : S.Role("history");
+        var info = Ui.Stack(5, compact ? Ui.Stack(4, tag, Pill(status, tone)) : Ui.Row(8, tag, Pill(status, tone)));
         var meta = string.Join(" · ", new[]
         {
             build.Build is { } n ? $"#{n}" : "",
@@ -716,9 +644,13 @@ sealed class PublishPage : LauncherPage
         if (meta.Length > 0) info.Children.Add(Ui.Secondary(meta));
         if (build.Status == HostedBuild.Ready)
         {
-            var chips = Ui.Row(6);
-            foreach (var platform in HostedPlatforms.All.Where(build.Platforms.Contains)) chips.Children.Add(Chip(platform));
-            if (chips.Children.Count > 0) info.Children.Add(chips);
+            if (compact) info.Children.Add(Ui.Secondary(string.Join(", ", build.Platforms.Select(S.Platform))));
+            else
+            {
+                var chips = Ui.Row(6);
+                foreach (var platform in HostedPlatforms.All.Where(build.Platforms.Contains)) chips.Children.Add(Chip(platform));
+                if (chips.Children.Count > 0) info.Children.Add(chips);
+            }
         }
         if (!build.IsSettled) info.Children.Add(new ProgressBar { IsIndeterminate = true, MaxWidth = 320, HorizontalAlignment = HorizontalAlignment.Left });
         if (failed)
@@ -731,43 +663,49 @@ sealed class PublishPage : LauncherPage
 
         // Stacked, so a row with two buttons leaves its platform chips the width they need.
         var actions = Ui.Stack(8);
+        var channel = build.IsStablePointer || build.IsPreviousStable || build.Channel == "stable" ? ReleaseChannel.Stable : ReleaseChannel.Dev;
         if (failed)
         {
-            actions.Children.Add(Ui.Button(S.GotIt, () => publishing.Dismiss(build)));
+            actions.Children.Add(Ui.Button(S.GotIt, () => publishing.Dismiss(key, build)));
         }
         else if (build.Status == HostedBuild.Ready)
         {
-            if (build.CanSetStable)
+            if (state.CanManage && build.CanSetStable)
             {
                 var label = build.IsPreviousStable ? S.RollBackToStable : S.SetAsStable;
                 var glyph = build.IsPreviousStable ? "\uE7A7" : "\uE930";
                 var promote = Ui.Button(label, () => _ = SetStableAsync(key, state, build), glyph, accent: !build.IsPreviousStable);
                 promote.IsEnabled = publishing.Job is null;
-                var autoId = build.Build is { } bn ? $"PublishStable:{bn}" : $"PublishStable:{build.Tag}";
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(promote, autoId);
+                var autoId = $"PublishStable:{build.Tag}";
+                AutomationProperties.SetAutomationId(promote, autoId);
                 actions.Children.Add(promote);
             }
-            if (latest is not null && build.Tag == latest.Tag && build.Platforms.Contains(HostedPlatforms.Windows))
+            if (!state.IsRuntime && !state.IsService && build.Platforms.Contains(HostedPlatforms.Windows))
             {
                 Button? install = null;
                 install = Ui.Button(S.InstallHere, async () =>
                 {
                     install!.IsEnabled = false;
-                    var (said, installed) = await publishing.InstallDevAsync(key, build);
+                    var owner = publishing.Session;
+                    var (said, installed) = await publishing.InstallHereAsync(key, build, channel);
+                    if (owner != publishing.Session || publishing.Selected != key) return;
                     install.IsEnabled = true;
                     if (said.Length > 0) Say(said, installed ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
                 }, "\uE896");
+                AutomationProperties.SetAutomationId(install, $"PublishInstall:{build.Tag}");
                 actions.Children.Add(install);
             }
         }
-        // Keep current and previous stable releases on the stable channel when installed to a handheld.
-        var channel = (build.IsStablePointer || build.IsPreviousStable) ? ReleaseChannel.Stable : ReleaseChannel.Dev;
         if (!failed && build.Status == HostedBuild.Ready && build.Platforms.Contains(HostedPlatforms.GizletOs) && Launcher.Lan.SignedIn)
         {
             actions.Children.Add(HandheldMenu(key, build, channel));
         }
         foreach (var action in actions.Children.OfType<FrameworkElement>()) action.HorizontalAlignment = HorizontalAlignment.Stretch;
-        if (actions.Children.Count > 0) Place(grid, actions, 2);
+        if (actions.Children.Count > 0)
+        {
+            if (compact) info.Children.Add(actions);
+            else Place(grid, actions, 2);
+        }
         return grid;
     }
 
@@ -791,7 +729,7 @@ sealed class PublishPage : LauncherPage
                     IsEnabled = state == Core.Lan.HandheldState.OnNetwork,
                     Icon = new FontIcon { Glyph = "\uE7FC" },
                 };
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(item, $"InstallOnHandheld:{build.Tag}:{device.Id}");
+                AutomationProperties.SetAutomationId(item, $"InstallOnHandheld:{build.Tag}:{device.Id}");
                 item.Click += (_, _) => _ = InstallOnHandheldAsync(device, key, build, channel);
                 menu.Items.Add(item);
             }
@@ -804,29 +742,35 @@ sealed class PublishPage : LauncherPage
         var button = new DropDownButton { Content = Ui.Row(8, Ui.Glyph("\uE7FC", 14), new TextBlock { Text = S.InstallOnHandheld }), Flyout = menu };
         Ui.AutomationName(button, S.InstallOnHandheld);
         // By tag: a stable release shares its build number with the dev build it was published from.
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(button, $"InstallOnHandheld:{build.Tag}");
+        AutomationProperties.SetAutomationId(button, $"InstallOnHandheld:{build.Tag}");
         return button;
     }
 
     async Task InstallOnHandheldAsync(Core.Lan.AccountDevice device, RepoKey key, HostedBuild build, ReleaseChannel channel)
     {
         var lan = Launcher.Lan;
+        var owner = publishing.Session;
+        bool Current() => owner == publishing.Session && key == publishing.Selected;
         Say(S.InstallingOnHandheld(build.Tag, device.Shown, 0), InfoBarSeverity.Informational);
         try
         {
             var client = await lan.ConnectAsync(device);
+            if (owner != publishing.Session) return;
             // The row's own release, whether or not it is the newest on its channel.
             var installed = await lan.InstallFromStoreAsync(client, key.ToString(), channel,
-                new Progress<double>(p => Say(S.InstallingOnHandheld(build.Tag, device.Shown, p), InfoBarSeverity.Informational)), build.Tag);
+                new Progress<double>(p => { if (Current()) Say(S.InstallingOnHandheld(build.Tag, device.Shown, p), InfoBarSeverity.Informational); }), build.Tag);
+            if (!Current()) return;
             Say(S.InstalledOnNamedHandheld(installed.Name, installed.Version, device.Shown));
         }
         catch (ReleaseMovedException moved)
         {
+            if (!Current()) return;
             Say(S.NotCurrentRelease(moved.Tag), InfoBarSeverity.Warning);
-            _ = publishing.RefreshAsync();
+            _ = publishing.RefreshStateAsync(key);
         }
         catch (Exception e) when (e is Core.Lan.HandheldException or Core.GizletException or HttpRequestException or IOException or PublishException)
         {
+            if (!Current()) return;
             Say(e is Core.Lan.HandheldException h ? S.HandheldError(h) : e is PublishException p ? S.PublishError(p, host: publishing.Host) : S.Error(e), InfoBarSeverity.Error);
         }
     }
@@ -842,19 +786,17 @@ sealed class PublishPage : LauncherPage
         var title = build.IsPreviousStable ? S.RollBackTitle(build.Tag) : S.SetStableTitle(build.Tag);
         var body = build.IsPreviousStable ? S.RollBackBody(build.Tag, state.EffectiveStableTag) : S.SetStableBody(build.Tag, state.EffectiveStableTag);
         var confirm = build.IsPreviousStable ? S.RollBackToStable : S.SetAsStable;
-        if (!await Ui.ConfirmAsync(XamlRoot, title, body, confirm)) return;
+        var owner = publishing.Session;
+        if (!await Ui.ConfirmAsync(XamlRoot, title, $"{state.Name}\n{state.Repo}\n\n{body}", confirm)) return;
+        if (owner != publishing.Session || key != publishing.Selected || publishing.State?.EffectiveStableTag != state.EffectiveStableTag) return;
+        local = null;
         await publishing.SetStableAsync(key, build);
-    }
-
-    async Task ChooseFolderAsync()
-    {
-        var picked = await new FolderPicker(Window.AppWindow.Id).PickSingleFolderAsync();
-        if (picked?.Path is { Length: > 0 } folder) publishing.SetFolder(folder);
     }
 
     /// <summary>New hosted gizlet: a project folder, its gizlet.toml as the server reads it, and the address.</summary>
     async Task NewGizletAsync()
     {
+        var owner = publishing.Session;
         var handle = publishing.Account?.Handle ?? "";
         var prefix = $"gizlet.io/{handle}/";
         string? folder = null;
@@ -870,7 +812,7 @@ sealed class PublishPage : LauncherPage
         var tomlText = Ui.Text("");
         var slug = new TextBox { MinWidth = 220 };
         Ui.AutomationName(slug, S.Address);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(slug, "PublishSlug");
+        AutomationProperties.SetAutomationId(slug, "PublishSlug");
         var slugNote = Ui.Secondary("", "BodyTextBlockStyle");
         var write = new CheckBox { IsChecked = true };
         var formPanel = Ui.Stack(12, Ui.Row(8, folderText, change), tomlText, Ui.Strong(S.Address), Ui.Row(4, Ui.Secondary(prefix, "BodyTextBlockStyle", wrap: false), slug), slugNote, write);
@@ -899,7 +841,12 @@ sealed class PublishPage : LauncherPage
         async Task PickAsync()
         {
             var picked = await new FolderPicker(Window.AppWindow.Id).PickSingleFolderAsync();
-            if (picked?.Path is not { Length: > 0 } path) return;
+            if (owner != publishing.Session || picked?.Path is not { Length: > 0 } path) return;
+            toml = null;
+            dialog.IsPrimaryButtonEnabled = false;
+            pickPanel.Visibility = Visibility.Visible;
+            formPanel.Visibility = Visibility.Collapsed;
+            choose.IsEnabled = false;
             pickNote.Text = S.Scanning;
             try
             {
@@ -927,6 +874,7 @@ sealed class PublishPage : LauncherPage
             {
                 pickNote.Text = S.FolderUnreadable(e.Message);
             }
+            choose.IsEnabled = true;
             if (toml is not null && formPanel.Visibility == Visibility.Visible) Validate();
         }
 
@@ -935,7 +883,7 @@ sealed class PublishPage : LauncherPage
         slug.TextChanged += (_, _) => Validate();
         dialog.PrimaryButtonClick += async (_, args) =>
         {
-            if (folder is null || toml is null || !RepoKey.IsValidSlug(slug.Text.Trim()))
+            if (owner != publishing.Session || folder is null || toml is null || !RepoKey.IsValidSlug(slug.Text.Trim()))
             {
                 args.Cancel = true;
                 return;
@@ -955,7 +903,11 @@ sealed class PublishPage : LauncherPage
                 deferral.Complete();
             }
         };
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary && created is not null) Say(created);
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary && owner == publishing.Session && created is not null)
+        {
+            search.Text = "";
+            Say(created);
+        }
     }
 
     /// <summary>The address to start from: gizlet.toml's hosted slug when it is this account's, else the id's last part, else the folder's name.</summary>
@@ -981,8 +933,8 @@ sealed class PublishPage : LauncherPage
             bound.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             Place(bound, Tile("\uE71B", Tone.Success, 40), 0);
             Place(bound, Ui.Stack(2, Ui.Strong("github.com/" + github.Name), Ui.Secondary(S.BoundBy(github.BoundBy, github.BoundAt is { } at ? S.Day(at) : ""))), 1);
-            var unbind = Ui.Button(S.Unbind, () => _ = UnbindAsync(github.Name));
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(unbind, "PublishUnbind");
+            var unbind = Ui.Button(S.Unbind, () => _ = UnbindAsync(state, github.Name));
+            AutomationProperties.SetAutomationId(unbind, "PublishUnbind");
             Place(bound, unbind, 2);
             var yaml = new TextBox
             {
@@ -1019,7 +971,7 @@ sealed class PublishPage : LauncherPage
                 publishing.OpenAccountProfile();
                 repos = null;
             }, "\uE8A7", accent: true);
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(connect, "PublishConnectGithub");
+            AutomationProperties.SetAutomationId(connect, "PublishConnectGithub");
             var lead = new Grid { ColumnSpacing = 14 };
             lead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             lead.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -1057,7 +1009,7 @@ sealed class PublishPage : LauncherPage
         if (repo.Bindable)
         {
             var bind = Ui.Button(S.Bind, () => _ = BindAsync(repo.Repo, state));
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(bind, $"PublishBind:{repo.Repo}");
+            AutomationProperties.SetAutomationId(bind, $"PublishBind:{repo.Repo}");
             right.Children.Add(bind);
         }
         else
@@ -1075,6 +1027,7 @@ sealed class PublishPage : LauncherPage
 
     async Task LoadReposAsync()
     {
+        if (!shown || session != publishing.Session || publishing.Tab != "github" || publishing.State is not { IsHosted: true, CanManage: true }) return;
         var asked = ++reposAsked;
         reposLoading = true;
         reposError = null;
@@ -1096,29 +1049,39 @@ sealed class PublishPage : LauncherPage
 
     async Task BindAsync(string repo, HostedState state)
     {
+        var key = RepoKey.Parse(state.Repo);
+        var owner = publishing.Session;
         if (!await Ui.ConfirmAsync(XamlRoot, S.BindTitle(repo), S.BindBody(state.Name, repo), S.BindButton(repo))) return;
         try
         {
-            await publishing.BindAsync(repo);
+            if (owner != publishing.Session || key != publishing.Selected) return;
+            await publishing.BindAsync(key, repo);
+            if (owner != publishing.Session || key != publishing.Selected) return;
             Say(S.Bound(repo));
         }
         catch (PublishException e)
         {
+            if (owner != publishing.Session || key != publishing.Selected) return;
             Say(S.PublishError(e, host: publishing.Host), InfoBarSeverity.Error, e.Code == PublishErrors.AppNotInstalled ? e.InstallUrl ?? new Uri(AppInstallUrl) : null);
         }
         repos = null;
     }
 
-    async Task UnbindAsync(string repo)
+    async Task UnbindAsync(HostedState state, string repo)
     {
+        var key = RepoKey.Parse(state.Repo);
+        var owner = publishing.Session;
         if (!await Ui.ConfirmAsync(XamlRoot, S.UnbindTitle(repo), S.UnbindBody, S.Unbind, destructive: true)) return;
         try
         {
-            await publishing.UnbindAsync();
+            if (owner != publishing.Session || key != publishing.Selected) return;
+            await publishing.UnbindAsync(key);
+            if (owner != publishing.Session || key != publishing.Selected) return;
             Say(S.Unbound(repo));
         }
         catch (PublishException e)
         {
+            if (owner != publishing.Session || key != publishing.Selected) return;
             Say(S.PublishError(e, host: publishing.Host), InfoBarSeverity.Error);
         }
         repos = null;
@@ -1163,10 +1126,11 @@ sealed class PublishPage : LauncherPage
         rows.Children.Add(Divider(66));
         rows.Children.Add(GizletIdRow(state));
 
-        if (!state.IsHosted) return Ui.Stack(16, Ui.Card(rows, 0));
+        if (!state.IsHosted || !state.CanManage) return Ui.Stack(16, Ui.Card(rows, 0));
 
         var delete = Ui.Button(S.DeleteEllipsis, () => _ = DeleteAsync(state), "\uE74D");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(delete, "PublishDelete");
+        delete.IsEnabled = publishing.Job?.Key.ToString() != state.Repo;
+        AutomationProperties.SetAutomationId(delete, "PublishDelete");
         var danger = new Grid { ColumnSpacing = 14 };
         danger.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         danger.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -1212,11 +1176,11 @@ sealed class PublishPage : LauncherPage
             IsReadOnly = !state.CanManage || busy,
         };
         Ui.AutomationName(input, S.GizletIdLabel);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(input, "PublishGizletId");
+        AutomationProperties.SetAutomationId(input, "PublishGizletId");
 
         var statusNote = Ui.Secondary(currentId.Length > 0 ? S.GizletIdCurrent : S.GizletIdHint(minLength));
         var saveBtn = Ui.Button(S.Save, () => { }, "\uE74E", accent: true);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(saveBtn, "PublishGizletIdSave");
+        AutomationProperties.SetAutomationId(saveBtn, "PublishGizletIdSave");
         GizletLinkStatus? remoteStatus = null;
         string? checkedValue = null;
 
@@ -1235,13 +1199,13 @@ sealed class PublishPage : LauncherPage
 
         var actions = Ui.Row(8);
         if (state.CanManage) actions.Children.Add(saveBtn);
-        if (currentId.Length > 0 && publishing.ShortLinkText is { Length: > 0 } shareLink)
+        if (currentId.Length > 0 && publishing.ShortLinkText(state) is { Length: > 0 } shareLink)
         {
             actions.Children.Add(Ui.Button(S.Copy, () => Copy(shareLink), "\uE8C8"));
             if (state.CanManage)
             {
                 var removeBtn = Ui.Button(S.Remove, () => { }, "\uE74D");
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(removeBtn, "PublishGizletIdRemove");
+                AutomationProperties.SetAutomationId(removeBtn, "PublishGizletIdRemove");
                 removeBtn.IsEnabled = !busy;
                 removeBtn.Click += async (_, _) =>
                 {
@@ -1368,13 +1332,15 @@ sealed class PublishPage : LauncherPage
         UpdateButtons();
         var prefixText = Ui.Secondary($"{publishing.Host}/", "BodyTextBlockStyle", wrap: false);
         prefixText.FontFamily = Mono();
-        Place(grid, Ui.Stack(4, Ui.Row(4, prefixText, input), statusNote), 2);
-        Place(grid, actions, 3);
+        var edit = Ui.Stack(4, Ui.Row(4, prefixText, input), statusNote, actions);
+        Place(grid, edit, 2);
         return grid;
     }
 
     async Task DeleteAsync(HostedState state)
     {
+        var owner = publishing.Session;
+        var key = RepoKey.Parse(state.Repo);
         var typed = new TextBox { Header = S.TypeSlug(state.Slug), PlaceholderText = state.Slug };
         var note = Ui.Secondary("", "BodyTextBlockStyle");
         var dialog = new ContentDialog
@@ -1393,7 +1359,9 @@ sealed class PublishPage : LauncherPage
             var deferral = args.GetDeferral();
             try
             {
-                await publishing.DeleteAsync(typed.Text.Trim());
+                if (owner != publishing.Session || key != publishing.Selected) return;
+                local = null;
+                await publishing.DeleteAsync(key, typed.Text.Trim());
             }
             catch (PublishException e)
             {
@@ -1430,16 +1398,6 @@ sealed class PublishPage : LauncherPage
         chip.Padding = new Thickness(8, 2, 9, 3);
         chip.CornerRadius = new CornerRadius(10);
         return chip;
-    }
-
-    /// <summary>Rows on a faint panel inside a card.</summary>
-    static Border Inset(UIElement child)
-    {
-        var box = Ui.Themed<Border>("Border", "Background=\"{ThemeResource SubtleFillColorTertiaryBrush}\" BorderBrush=\"{ThemeResource CardStrokeColorDefaultBrush}\"");
-        box.Child = child;
-        box.BorderThickness = new Thickness(1);
-        box.CornerRadius = new CornerRadius(6);
-        return box;
     }
 
     /// <summary>A list's title with how many it holds, over a note on what is kept.</summary>

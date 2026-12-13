@@ -1,5 +1,5 @@
 ﻿# Opens the installed Launcher's real window and walks its pages, as a user would, saving a
-# screenshot of each: Apps, Store, TF card, Logs, Publish (signed out, asking to sign in to gizlet.io),
+# screenshot of each: Apps, Store, TF card, Logs, My Gizlets (signed out, asking to sign in to gizlet.io),
 # Settings and Controllers in English and light, then
 # Apps again in Simplified Chinese and dark from a profile's settings, with Controllers showing a changed
 # mapping. The Apps page holds a Store install that follows the dev channel (the unlisted
@@ -85,9 +85,10 @@ function Show-Exit($process) {
 function Start-FakeSite([hashtable]$routes) {
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
     $listener.Start()
+    $requests = [Collections.Concurrent.ConcurrentQueue[string]]::new()
     $shell = [powershell]::Create()
     $null = $shell.AddScript({
-        param($listener, $routes)
+        param($listener, $routes, $requests)
         while ($true) {
             try { $client = $listener.AcceptTcpClient() } catch { return }
             try {
@@ -100,6 +101,7 @@ function Start-FakeSite([hashtable]$routes) {
                 }
                 if ($length -gt 0) { $null = $reader.ReadBlock([char[]]::new($length), 0, $length) }
                 $method, $target, $null = $request -split ' '
+                $requests.Enqueue("$method $target")
                 $body = $routes["$method $(($target -split '\?')[0])"]
                 $status = if ($null -ne $body) { '200 OK' } else { '404 Not Found' }
                 if ($null -eq $body) { $body = '{"error":{"code":"not_found","message":"Not here."}}' }
@@ -113,9 +115,9 @@ function Start-FakeSite([hashtable]$routes) {
                 $client.Close()
             }
         }
-    }).AddArgument($listener).AddArgument($routes)
+    }).AddArgument($listener).AddArgument($routes).AddArgument($requests)
     $null = $shell.BeginInvoke()
-    [pscustomobject]@{ Origin = "http://127.0.0.1:$($listener.LocalEndpoint.Port)"; Listener = $listener; Shell = $shell }
+    [pscustomobject]@{ Origin = "http://127.0.0.1:$($listener.LocalEndpoint.Port)"; Listener = $listener; Shell = $shell; Requests = $requests }
 }
 
 function Stop-FakeSite($site) {
@@ -150,7 +152,7 @@ public static byte[] Protect(byte[] secret, byte[] salt) {
     [IO.File]::WriteAllBytes((Join-Path $prefix 'device/account.token'), $bytes)
 }
 
-# What the loopback gizlet.io answers for the publish console: the account, its one hosted gizlet and its builds.
+# My Gizlets on the loopback site includes a GitHub project and a hosted project with builds.
 function Publish-Routes {
     $repo = 'gizlet.io/idy/recettear-rust'
     $all = '"gizlet-os","windows","macos","web"'
@@ -161,13 +163,16 @@ function Publish-Routes {
         ('{"build":5,"tag":"v0.1.1","version":"0.1.1","channel":"stable","status":"ready","role":"stable","is_stable":true,"is_previous_stable":false,"promotable":false,"platforms":[' + $all + '],"created_at":"2026-12-08T03:00:00Z"}'),
         ('{"build":4,"tag":"v0.1.0","version":"0.1.0","channel":"stable","status":"ready","role":"previous_stable","is_stable":false,"is_previous_stable":true,"promotable":true,"platforms":[' + $all + '],"created_at":"2026-12-07T03:00:00Z"}')
     ) -join ','
-    $listJson = '{"gizlets":[{"repo":"' + $repo + '","owner":"idy","slug":"recettear-rust","id":"io.gizlet.recettear","name":"Recettear","kind":"app","category":"game","platform":"native","version":"0.1.2","next_build":8,"hosted":true,"can_manage":true,"gizlet_id":"k3x9"}]}'
+    $listJson = '{"gizlets":[{"repo":"' + $repo + '","owner":"idy","slug":"recettear-rust","id":"io.gizlet.recettear","name":"Recettear","kind":"app","category":"game","platform":"native","version":"0.1.2","next_build":8,"updated_at":"2026-12-09T07:52:00Z","hosted":true,"can_manage":true,"gizlet_id":"k3x9"},' +
+        '{"repo":"github.com/demo/paper-plane","name":"Paper Plane","id":"io.gizlet.plane","updated_at":"2026-12-06T10:00:00Z","hosted":false,"can_manage":true}]}'
     $manageJson = '{"kind":"hosted","can_manage":true,"repo":"' + $repo + '","owner":"idy","slug":"recettear-rust","id":"io.gizlet.recettear","name":"Recettear","gizlet_kind":"app","category":"game","platform":"native","repository_id":1000000000042,' +
         '"version":"0.1.2","next_build":8,"stable_tag":"v0.1.1","previous_stable_tag":"v0.1.0","stable":"v0.1.1","dev":"v0.1.2-dev.6","github":null,"short_link":"k3x9","gizlet_id":"k3x9","share_url":"https://gizlet.io/idy/recettear-rust","visibility":"listed","latest_art":[],"builds":[' + $builds + ']}'
     @{
         'GET /api/v1/me' = '{"user":{"name":"Yan","handle":"idy","link_min_length":6}}'
         'GET /api/v1/me/gizlets' = $listJson
         'GET /api/v1/hosted' = $listJson
+        'GET /api/v1/gizlets/github.com/demo/paper-plane/manage' = '{"kind":"github","repo":"github.com/demo/paper-plane","name":"Paper Plane","id":"io.gizlet.plane","can_manage":true,"builds":[]}'
+        'POST /api/v1/hosted/inspect' = '{"id":"io.gizlet.recettear","name":"Recettear","version":"0.1.2","files":[],"packages":[{"platform":"gizlet-os","target":"aarch64-unknown-linux-gnu","tier":"lite"}]}'
         "GET /api/v1/gizlets/$repo/manage" = $manageJson
         "GET /api/v1/gizlets/$repo/builds" = $manageJson
     }
@@ -743,14 +748,54 @@ try {
     $site = Start-FakeSite (Publish-Routes)
     try {
         Save-Token 'ui-check-token'
+        $repo = 'gizlet.io/idy/recettear-rust'
+        $project = Join-Path $prefix 'recettear'
+        $dist = Join-Path $project 'dist'
+        $null = New-Item -ItemType Directory -Path $dist -Force
+        $null = New-Item -ItemType Directory -Path (Join-Path $prefix 'device/settings') -Force
+        'id = "io.gizlet.recettear"' | Set-Content -LiteralPath (Join-Path $project 'gizlet.toml') -Encoding utf8
+        @{ selected = $repo; projects = @{ $repo = @{ folder = $project } } } | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $prefix 'device/settings/publish.json') -Encoding utf8
         foreach ($theme in @('light', 'dark')) {
             Start-Sleep -Seconds 2
             ('{"language":"en","theme":"' + $theme + '"}') | Set-Content -LiteralPath (Join-Path $profile.FullName 'settings.json') -Encoding utf8
             $env:GIZLET_MIRROR = $site.Origin
             try { $running = Open-Launcher } finally { Remove-Item Env:GIZLET_MIRROR -ErrorAction SilentlyContinue }
             Press $running '^6' 4
-            $null = Wait-Element $running 'PublishSwitcher' 20
-            $null = Wait-Element $running 'PublishStable:6'
+            $null = Wait-Element $running "PublishProject:$repo" 20
+            $null = Wait-Element $running 'PublishProject:github.com/demo/paper-plane'
+            if (Find-Element $running 'PublishTab:builds') { throw 'A remembered project was expanded without a click' }
+            Use-Element $running 'PublishRefresh' 1
+            $null = Wait-Element $running "PublishUpload:$repo"
+            if ($theme -eq 'light' -and ($site.Requests.ToArray() -contains 'POST /api/v1/hosted/inspect')) { throw 'Listing projects scanned a folder' }
+            Snap $running "my-gizlets-$theme"
+            Use-Element $running 'PublishUpload:github.com/demo/paper-plane' 1
+            $null = Wait-Element $running 'PublishChooseFolder'
+            Press $running '{ESC}' 1
+            Press $running '^f' 1
+            Press $running 'recettear' 1
+            if (Find-Element $running 'PublishProject:github.com/demo/paper-plane') { throw 'Search did not filter the projects' }
+            Use-Element $running "PublishUpload:$repo" 1
+            $null = Wait-Element $running 'PublishRescan'
+            if ($theme -eq 'light') {
+                if (Find-Element $running 'PublishPreviewTag') { throw 'An empty dist offered a dev upload' }
+                Snap $running 'my-gizlets-missing-package'
+                $null = New-HandheldPackage (Join-Path $dist 'recettear.gzl') @{
+                    Kind = 'app'; Id = 'io.gizlet.recettear'; Name = 'Recettear'; Version = '0.1.2'; Color = '#5284fc'; Bytes = 1024
+                }
+                Use-Element $running 'PublishRescan' 1
+            }
+            $null = Wait-Element $running 'PublishPreviewTag'
+            Snap $running "my-gizlets-preview-$theme"
+            Press $running '{ESC}' 1
+            if (Find-Element $running 'PublishProject:github.com/demo/paper-plane') { throw 'Closing Upload lost the filter' }
+            Use-Element $running "PublishProject:$repo" 1
+            $null = Wait-Element $running 'PublishStable:v0.1.2-dev.6'
+            $null = Wait-Element $running 'PublishStable:v0.1.0'
+            $null = Wait-Element $running 'PublishInstall:v0.1.1-dev.5'
+            $null = Wait-Element $running 'PublishInstall:v0.1.1'
+            if (Find-Element $running 'PublishStable:v0.1.1') { throw 'Current stable can be promoted again' }
+            if (Find-Element $running 'PublishStable:v0.1.2-dev.7') { throw 'Failed build can be promoted' }
             Snap $running "publish-console-$theme"
             # Install on handheld on every ready build: the spare dev build and the previous stable release too.
             foreach ($tag in 'v0.1.1-dev.5', 'v0.1.1', 'v0.1.0') { $null = Wait-Element $running "InstallOnHandheld:$tag" }

@@ -286,6 +286,28 @@ public class HandheldTests
     }
 
     [Fact]
+    public async Task WindowsTestInstallPicksTheRequestedTagAndBestCompatiblePackage()
+    {
+        const string repo = "gizlet.io/idy/sample";
+        const string tag = "v0.1.1-dev.5";
+        var server = new Server(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""
+                {"repo":"gizlet.io/idy/sample","tag":"v0.1.1-dev.5","status":"ready","packages":[
+                {"file":"lite.gzl","target":"x86_64-pc-windows-msvc","tier":"lite","size":5,"sha256":"aa","url":"https://gizlet.io/assets/lite.gzl"},
+                {"file":"arm.gzl","target":"aarch64-pc-windows-msvc","tier":"full","size":7,"sha256":"bb","url":"https://gizlet.io/assets/arm.gzl"},
+                {"file":"full.gzl","target":"x86_64-pc-windows-msvc","tier":"full","size":8,"sha256":"cc","url":"https://gizlet.io/assets/full.gzl"}]}
+                """),
+        });
+        var store = new StoreClient(new HttpClient(server), new Packages.WindowsTarget(System.Runtime.InteropServices.Architecture.X64));
+        var ct = TestContext.Current.CancellationToken;
+        Assert.Equal("full.gzl", (await store.WindowsReleaseAsync(repo, tag, ct)).File);
+        Assert.EndsWith($"/{repo}/releases/{tag}", Assert.Single(server.Asked).AbsolutePath, StringComparison.Ordinal);
+        await Assert.ThrowsAsync<GizletException>(() => store.WindowsReleaseAsync(repo, "v0.1.1", ct));
+        await Assert.ThrowsAsync<GizletException>(() => store.WindowsReleaseAsync("github.com/idy/sample", tag, ct));
+    }
+
+    [Fact]
     public async Task FetchesAChosenReleaseOfAHostedGizlet()
     {
         const string install = """{"repo":"gizlet.io/idy/recettear-rust","repository_id":1000000000042,"id":"io.gizlet.recettear","kind":"app","version":"0.1.1-dev.5","tag":"v0.1.1-dev.5","package":{"file":"r-5.gzl","target":"aarch64-unknown-linux-gnu","tier":"lite","size":3,"sha256":"aa","url":"https://gizlet.io/assets/gizlet.io/idy/recettear-rust/v0.1.1-dev.5/r-5.gzl"}}""";
