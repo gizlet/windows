@@ -218,10 +218,11 @@ public static class CardRelay
     public static string Ok(long id, JsonNode? result) => new JsonObject { ["id"] = id, ["ok"] = true, ["result"] = result }.ToJsonString();
 
     /// <summary>An error line, as gizlet-card writes them.</summary>
-    public static string Error(long id, string code, string message, GizletError? gizlet = null)
+    public static string Error(long id, string code, string message, GizletError? gizlet = null, long? offset = null)
     {
         var error = new JsonObject { ["code"] = code, ["message"] = message };
         if (gizlet is { } g) error["gizlet"] = g.ToString();
+        if (offset is { } o) error["offset"] = o;
         return new JsonObject { ["id"] = id, ["ok"] = false, ["error"] = error }.ToJsonString();
     }
 

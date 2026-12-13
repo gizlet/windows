@@ -241,11 +241,11 @@ sealed class CardHost : IDisposable
         }
         catch (CardToolException e)
         {
-            output.Send(CardRelay.Error(request.Id, e.Code, e.Message));
+            output.Send(CardRelay.Error(request.Id, e.Code, e.Message, offset: e.Offset));
         }
         catch (GizletException e)
         {
-            output.Send(CardRelay.Error(request.Id, CardToolException.Write, e.Detail, e.Error));
+            output.Send(CardRelay.Error(request.Id, CardToolException.Write, e.Detail, e.Error, e.Offset));
         }
         catch (OperationCanceledException)
         {

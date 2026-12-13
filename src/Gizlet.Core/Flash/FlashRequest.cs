@@ -50,6 +50,7 @@ public sealed record FlashEvent
     public long Total { get; init; }
     public GizletError? Error { get; init; }
     public string? Detail { get; init; }
+    public long? Offset { get; init; }
 
     public string ToLine() => JsonSerializer.Serialize(this, FlashJson.Default.FlashEvent);
 
