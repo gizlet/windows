@@ -131,6 +131,30 @@ public class GizletLinkAndTypedManageTests
         Assert.Equal("runtime.sqfs", runtime.Rootfs);
         Assert.Equal(["frt_3.5.2", "frt_3.6"], runtime.MountNames);
         Assert.True(runtime.HasTypeDetails);
+
+        // Non-game category = "app" models also resolve EffectiveGamePlatform (defaulting to native); services and runtimes return null.
+        var nesAppInspect = new TomlInspection { Kind = "app", Category = "app", Platform = "NES" };
+        var nativeAppInspect = new TomlInspection { Kind = "app", Category = "app", Platform = null };
+        var svcInspect = new TomlInspection { Kind = "service", Category = null, Platform = "nes" };
+        var rtInspect = new TomlInspection { Kind = "runtime", Category = null, Platform = "nes" };
+        Assert.Equal("nes", nesAppInspect.EffectiveGamePlatform);
+        Assert.Equal("native", nativeAppInspect.EffectiveGamePlatform);
+        Assert.Null(svcInspect.EffectiveGamePlatform);
+        Assert.Null(rtInspect.EffectiveGamePlatform);
+
+        var nesAppSummary = new HostedSummary { Kind = "app", Category = "app", Platform = "nes" };
+        var nativeAppSummary = new HostedSummary { Kind = "app", Category = "app", Platform = null };
+        var svcSummary = new HostedSummary { Kind = "service", Category = null, Platform = null };
+        Assert.Equal("nes", nesAppSummary.EffectiveGamePlatform);
+        Assert.Equal("native", nativeAppSummary.EffectiveGamePlatform);
+        Assert.Null(svcSummary.EffectiveGamePlatform);
+
+        var nesAppState = new HostedState { GizletKind = "app", Category = "app", Platform = "nes" };
+        var nativeAppState = new HostedState { GizletKind = "app", Category = "app", Platform = null };
+        var svcState = new HostedState { GizletKind = "service", Category = null, Platform = null };
+        Assert.Equal("nes", nesAppState.EffectiveGamePlatform);
+        Assert.Equal("native", nativeAppState.EffectiveGamePlatform);
+        Assert.Null(svcState.EffectiveGamePlatform);
     }
 
     [Fact]

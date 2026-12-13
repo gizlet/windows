@@ -718,6 +718,9 @@ try {
     Use-Element $running 'Nav:games' 8
     $null = Wait-Element $running 'StorePlatform:all' 15
     Snap $running '2-games'
+    Use-Element $running 'Nav:store-apps' 8
+    $null = Wait-Element $running 'StorePlatform:all' 15
+    Snap $running '2-store-apps'
     Walk-Card $running '' @('Dark', 'Light')
     Press $running '^4' 4; Snap $running '4-logs'
     Press $running '^5' 4; Snap $running 'updates'

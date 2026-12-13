@@ -268,7 +268,7 @@ sealed class StorePage : LauncherPage
         Fresh();
         results = new StackPanel { Spacing = 4 };
         var body = new StackPanel { Spacing = 12 };
-        if (mode == StoreMode.Games) body.Children.Add(PlatformFilterBar());
+        if (mode is StoreMode.Games or StoreMode.Apps) body.Children.Add(PlatformFilterBar());
         body.Children.Add(results);
         Set(body);
         return MoreAsync();
@@ -312,7 +312,7 @@ sealed class StorePage : LauncherPage
             // A page may come back empty while later ones do not: keep going until something is found or the catalogue ends.
             var added = 0;
             var browsingShelf = catalogue && query.Length == 0 && ShelfCategory is not null;
-            var platform = mode == StoreMode.Games ? selectedPlatform : null;
+            var platform = mode is StoreMode.Games or StoreMode.Apps ? selectedPlatform : null;
             for (var pages = 0; pages < 10; pages++)
             {
                 var page = browsingShelf
@@ -334,7 +334,10 @@ sealed class StorePage : LauncherPage
             list.Children.Remove(spinner);
             if (list.Children.Count == 0)
             {
-                var empty = browsingShelf && platform is not null ? S.NoGamesOnPlatform(S.GamePlatform(platform))
+                var empty = browsingShelf && platform is not null
+                    ? (mode == StoreMode.Games
+                        ? S.NoGamesOnPlatform(S.GamePlatform(platform))
+                        : S.NoAppsOnPlatform(S.GamePlatform(platform)))
                     : catalogue ? S.NothingForWindows : S.NothingFound;
                 list.Children.Add(Ui.Card(Ui.Text(empty), 24));
             }

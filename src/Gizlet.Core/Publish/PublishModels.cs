@@ -49,8 +49,8 @@ public sealed record TomlInspection
     public List<TomlPackage> Packages { get; init; } = [];
 
     [JsonIgnore]
-    public string? EffectiveGamePlatform => string.Equals(Category, "game", StringComparison.OrdinalIgnoreCase)
-        && !string.Equals(Kind, "runtime", StringComparison.OrdinalIgnoreCase)
+    public string? EffectiveGamePlatform => !string.Equals(Kind, "runtime", StringComparison.OrdinalIgnoreCase)
+        && !string.Equals(Kind, "service", StringComparison.OrdinalIgnoreCase)
         ? StoreGamePlatforms.Normalize(Platform) ?? StoreGamePlatforms.Native
         : null;
 }
@@ -124,7 +124,7 @@ public sealed record HostedSummary
     public bool IsService => string.Equals(Kind, "service", StringComparison.OrdinalIgnoreCase);
 
     [JsonIgnore]
-    public string? EffectiveGamePlatform => string.Equals(Category, "game", StringComparison.OrdinalIgnoreCase) && !IsRuntime
+    public string? EffectiveGamePlatform => !IsRuntime && !IsService
         ? StoreGamePlatforms.Normalize(Platform) ?? StoreGamePlatforms.Native
         : null;
 
@@ -198,7 +198,7 @@ public sealed record HostedState
     public bool IsService => string.Equals(GizletKind, "service", StringComparison.OrdinalIgnoreCase);
 
     [JsonIgnore]
-    public string? EffectiveGamePlatform => string.Equals(Category, "game", StringComparison.OrdinalIgnoreCase) && !IsRuntime
+    public string? EffectiveGamePlatform => !IsRuntime && !IsService
         ? StoreGamePlatforms.Normalize(Platform) ?? StoreGamePlatforms.Native
         : null;
 

@@ -14,12 +14,13 @@ public class StorePlatformAndBreakdownTests
     static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
-    public void LegacyGamesDefaultToNativePlatformWhileAppsAndRuntimesStayNull()
+    public void ForegroundAppsDefaultToNativePlatformWhileServicesAndRuntimesStayNull()
     {
         var legacyGame = new StoreGizlet { Kind = "app", Category = "game", Platform = null };
         var blankGame = new StoreGizlet { Kind = "app", Category = "game", Platform = "  " };
         var nesGame = new StoreGizlet { Kind = "app", Category = "game", Platform = "NES" };
         var app = new StoreGizlet { Kind = "app", Category = "app", Platform = null };
+        var nesApp = new StoreGizlet { Kind = "app", Category = "app", Platform = "NES" };
         var service = new StoreGizlet { Kind = "service", Category = "game", Platform = "portmaster" };
         var runtime = new StoreGizlet { Kind = "runtime", Category = "game", Platform = "portmaster" };
 
@@ -28,7 +29,10 @@ public class StorePlatformAndBreakdownTests
         Assert.Equal("native", blankGame.EffectiveGamePlatform);
         Assert.Equal("nes", nesGame.EffectiveGamePlatform);
         Assert.True(nesGame.HasNonNativePlatform);
-        Assert.Null(app.EffectiveGamePlatform);
+        Assert.Equal("native", app.EffectiveGamePlatform);
+        Assert.False(app.HasNonNativePlatform);
+        Assert.Equal("nes", nesApp.EffectiveGamePlatform);
+        Assert.True(nesApp.HasNonNativePlatform);
         Assert.Null(service.EffectiveGamePlatform);
         Assert.Null(runtime.EffectiveGamePlatform);
         Assert.True(runtime.IsRuntime);
@@ -73,6 +77,11 @@ public class StorePlatformAndBreakdownTests
         Assert.Equal(["Micro Mages"], browse.Gizlets.Select(g => g.Name));
         Assert.Contains("category=game", handler.Requests.Last().Query, StringComparison.Ordinal);
         Assert.Contains("platform=nes", handler.Requests.Last().Query, StringComparison.Ordinal);
+
+        var browseApps = await store.BrowseAsync(category: "app", platform: "NES", cancellationToken: Ct);
+        Assert.Contains("category=app", handler.Requests.Last().Query, StringComparison.Ordinal);
+        Assert.Contains("platform=nes", handler.Requests.Last().Query, StringComparison.Ordinal);
+        Assert.Single(browseApps.Gizlets);
     }
 
     [Fact]
