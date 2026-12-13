@@ -140,6 +140,82 @@ public class HostedSelectionTests
     }
 
     [Fact]
+    public async Task ManagedListStartsCollapsedAndSearchesByNameAndFullRepository()
+    {
+        var api = new PublishServer(_ => PublishServer.Json("""
+            {"gizlets":[
+                {"repo":"gizlet.io/idy/rocket-snail","name":"Rocket Snail","updated_at":"2026-12-10T10:00:00Z","next_build":40},
+                {"repo":"github.com/idy/rocket-snail","name":"月港","updated_at":"2026-12-12T10:00:00Z","tag":"v1.2.0-dev.19","release":{"tag":"v1.2.0-dev.19"}},
+                {"repo":"github.com/idy/no-access","can_manage":false}
+            ]}
+            """));
+        var list = new HostedSelection();
+        list.Load(await api.Client().ListManagedAsync(Ct));
+        Assert.Null(list.Key);
+        Assert.Null(list.State);
+        Assert.Single(api.Requests);
+        Assert.Equal(["月港", "Rocket Snail"], list.Search("rocket-SNAIL").Select(g => g.Name));
+        var github = Assert.Single(list.Search(" 月 "));
+        Assert.Null(github.Stable);
+        Assert.Equal(A.ToString(), Assert.Single(list.Search("gizlet.IO/")).Repo);
+        Assert.Empty(list.Search("no-access"));
+        list.Load([github]);
+        Assert.Null(list.Key);
+        Assert.Null(list.State);
+    }
+
+    [Fact]
+    public void UploadRefreshesItsOwnRowWhileAnotherIsOpenAndNeverRestoresAnOldAccount()
+    {
+        var list = new HostedSelection();
+        var projects = new[] { new HostedSummary { Repo = A.ToString() }, new HostedSummary { Repo = B.ToString() } };
+        list.Load(projects);
+        var stale = list.Ask(A);
+        var uploaded = list.Ask(A);
+        list.Select(B);
+        var other = new HostedState { Repo = B.ToString(), NextBuild = 400 };
+        Assert.True(list.Apply(list.Ask(B), other));
+        var latest = new HostedBuild { Build = 8, Tag = "v0.1.4-dev.8", CreatedAt = DateTimeOffset.UtcNow };
+        var state = new HostedState
+        {
+            Repo = A.ToString(), StableTag = "v0.1.3", NextBuild = 13,
+            Builds = [latest with { Build = 7, CreatedAt = latest.CreatedAt!.Value.AddDays(-1) }, latest],
+        };
+        Assert.True(list.Apply(uploaded, state));
+        Assert.False(list.Apply(stale, state with { Builds = [] }));
+        Assert.Same(other, list.State);
+        Assert.Null(list.State!.RecentBuild);
+        Assert.Equal(8, list.Details(A)!.RecentBuild!.Build);
+        Assert.Equal("v0.1.3", list.Details(A)!.EffectiveStableTag);
+        var old = list.Ask(A);
+        list.Load(projects);
+        Assert.False(list.Apply(old, state));
+        var previousLogin = list.Ask(A);
+        list.Reset();
+        list.Load(projects);
+        Assert.False(list.Apply(previousLogin, state));
+        Assert.Null(list.Details(A));
+        Assert.Null(list.Key);
+    }
+
+    [Fact]
+    public void StableAndPreviousPointersFollowFullTagsAndOnlyEligibleReadyRowsCanMoveStable()
+    {
+        var state = new HostedState { StableTag = "v0.1.3", PreviousStableTag = "v0.1.2" };
+        var dev = new HostedBuild { Build = 7, Tag = "v0.1.3-dev.7", Status = HostedBuild.Ready };
+        Assert.True(state.WithPointers(dev).CanSetStable);
+        Assert.False(state.WithPointers(dev with { Status = HostedBuild.Checking }).CanSetStable);
+        Assert.False(state.WithPointers(dev with { Status = HostedBuild.Failed }).CanSetStable);
+        Assert.False(state.WithPointers(dev with { Promotable = false }).CanSetStable);
+        var stable = state.WithPointers(dev with { Tag = "v0.1.3" });
+        Assert.True(stable.IsStablePointer);
+        Assert.False(stable.CanSetStable);
+        var previous = state.WithPointers(dev with { Tag = "v0.1.2", Build = 6 });
+        Assert.True(previous.IsPreviousStable);
+        Assert.True(previous.CanSetStable);
+    }
+
+    [Fact]
     public void AMultiLineHostedValueIsReplacedWhole()
     {
         var key = RepoKey.Parse("gizlet.io/idy/rocket-snail");

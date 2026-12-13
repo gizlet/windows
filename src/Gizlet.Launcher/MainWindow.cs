@@ -174,8 +174,9 @@ sealed partial class MainWindow : Window
         navigation.MenuItems.Add(Item("apps", S.Library, "\uE8F1"));
         navigation.MenuItems.Add(Item("updates", S.Updates, "\uE895"));
         navigation.MenuItems.Add(Item("flash", S.Flash, "\uE88E"));
-        navigation.MenuItems.Add(Item("publish", S.Publish, "\uE7B8"));
         navigation.MenuItems.Add(Item("logs", S.Logs, "\uE9D9"));
+        navigation.MenuItems.Add(new NavigationViewItemHeader { Content = S.Developer });
+        navigation.MenuItems.Add(Item("publish", S.Publish, "\uE7B8"));
         handheldItems.Clear();
         handheldsShown = null;
         ShowHandhelds();

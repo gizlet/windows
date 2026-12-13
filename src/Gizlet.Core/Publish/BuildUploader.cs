@@ -126,6 +126,7 @@ public sealed class BuildUploader(Func<PublishClient> clientFactory, RepoKey key
         var opened = await PersistAsync(() => clientFactory().OpenBuildAsync(key, scan.Request(), cancellationToken),
             e => report.Report(Snapshot(UploadStage.Interrupted, null, e)), cancellationToken,
             retry: e => e.Unsent || e.Refused).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(opened.Tag)) throw new PublishException(201, PublishErrors.Server, "no tag in open-build answer");
         Opened?.Invoke(opened);
         if (string.IsNullOrEmpty(opened.UploadToken))
         {
@@ -346,7 +347,7 @@ public sealed class BuildUploader(Func<PublishClient> clientFactory, RepoKey key
 
         report.Report(Snapshot(UploadStage.Checking, opened));
         var (build, state) = await HostedPolling.WaitAsync(clientFactory, key,
-            s => s.Builds.FirstOrDefault(b => b.Build == opened.Build || string.Equals(b.Tag, opened.Tag, StringComparison.Ordinal)),
+            s => s.Repo == key.ToString() ? s.Builds.FirstOrDefault(b => b.Tag == opened.Tag) : null,
             Delay, PollEvery, CheckTimeout, cancellationToken: cancellationToken).ConfigureAwait(false);
         return new UploadResult(opened, build, state);
     }

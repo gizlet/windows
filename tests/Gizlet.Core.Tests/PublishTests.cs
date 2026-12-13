@@ -270,6 +270,69 @@ public class PublishTests
         PublishServer.State($$"""[{"build":{{build}},"tag":"v0.2.0-dev.{{build}}","version":"0.2.0-dev.{{build}}","channel":"dev","status":"{{status}}","role":"pending","promotable":false,"platforms":[],"error":{{(error is null ? "null" : $"\"{error}\"")}}}]""");
 
     [Fact]
+    public async Task UploadPreviewIsBoundToTheScannedProjectAndRequiresChangedCompletePackages()
+    {
+        using var temp = Project();
+        var state = new HostedState { Repo = Key.ToString(), Id = Toml.Id, Version = "0.1.3", NextBuild = 8 };
+        var toml = Toml with { Version = "0.1.4", Hosted = state.Repo };
+        var missing = await new ProjectScanner().ScanAsync(temp.Path, "toml", toml, cancellationToken: Ct);
+        Assert.False(new UploadPreview(1, state, missing, null).Ready);
+        var scan = (await CompleteScan(temp)) with { Toml = toml };
+        var list = new HostedSelection();
+        var projects = new[] { new HostedSummary { Repo = Key.ToString() }, new HostedSummary { Repo = PublishServer.GhKey.ToString() } };
+        list.Load(projects);
+        list.Select(PublishServer.GhKey);
+        list.Apply(list.Ask(Key), state);
+        var ready = new UploadPreview(list.Session, state, scan, null);
+        Assert.True(ready.Ready);
+        Assert.True(list.CanUpload(Key, ready));
+        Assert.False(list.CanUpload(PublishServer.GhKey, ready));
+        list.Apply(list.Ask(Key), state with { CanManage = false });
+        Assert.False(list.CanUpload(Key, ready));
+        list.Reset();
+        list.Load(projects);
+        list.Apply(list.Ask(Key), state);
+        Assert.False(list.CanUpload(Key, ready));
+        Assert.Equal("v0.1.4-dev.8", ready.EstimatedTag);
+        Assert.False((ready with { Project = state with { CanManage = false } }).Ready);
+        Assert.False((ready with { Project = state with { Id = "io.gizlet.other" } }).Ready);
+        Assert.False((ready with { Project = state with { Repo = PublishServer.GhKey.ToString() } }).Ready);
+        Assert.False((ready with { Scan = scan with { MissingFiles = ["store/cover.png"] } }).Ready);
+        Assert.False((ready with { Scan = scan with { Packages = [] } }).Ready);
+        Assert.False((ready with { Uploaded = new UploadedBuild(7, scan.Fingerprint) }).Ready);
+        var settings = new PublishSettingsStore(temp.Combine("publish.json"));
+        settings.UpdateProject(Key, p => p with { Folder = scan.Folder, Uploaded = new UploadedBuild(8, scan.Fingerprint, "0.1.4", "v0.1.4-dev.8") });
+        settings.UpdateProject(PublishServer.GhKey, p => p with { Folder = temp.Combine("github") });
+        var saved = settings.Read();
+        Assert.Equal(scan.Folder, saved.Project(Key)!.Folder);
+        Assert.Equal("v0.1.4-dev.8", saved.Project(Key)!.Uploaded!.Tag);
+        Assert.Null(saved.Project(PublishServer.GhKey)!.Uploaded);
+    }
+
+    [Fact]
+    public async Task ValidationWaitsForTheUploadedTagEvenWhenStableSharesItsNumber()
+    {
+        using var temp = Project();
+        var scan = await CompleteScan(temp);
+        var polls = 0;
+        var server = new PublishServer(asked => (asked.Method.Method, asked.Path) switch
+        {
+            ("POST", PublishServer.H + "/builds") => PublishServer.Json("""{"build":9,"version":"0.2.0-dev.9","tag":"v0.2.0-dev.9","upload_token":"upload"}"""),
+            ("PUT", PublishServer.H + "/builds/9/packages") => PublishServer.Json("""{"build":9,"missing":[]}"""),
+            ("POST", PublishServer.H + "/builds/9/submit") => PublishServer.Json("""{"build":9,"status":"checking"}"""),
+            ("GET", PublishServer.H + "/manage") => PublishServer.Json(PublishServer.State($$"""
+                [{"build":9,"tag":"v0.2.0","channel":"stable","status":"ready"},
+                 {"build":9,"tag":"v0.2.0-dev.9","channel":"dev","status":"{{(++polls == 1 ? "checking" : "failed")}}","error":"bad entry"}]
+                """)),
+            _ => throw new InvalidOperationException(asked.Path),
+        });
+        var result = await new BuildUploader(server.Client(), Key) { Delay = NoWait }.RunAsync(scan, cancellationToken: Ct);
+        Assert.Equal(2, polls);
+        Assert.Equal(("v0.2.0-dev.9", "failed", "bad entry"), (result.Build.Tag, result.Build.Status, result.Build.ErrorText));
+        Assert.Equal("v0.1.0", result.State.EffectiveStableTag);
+    }
+
+    [Fact]
     public async Task UploadsOnlyTheMissingPatchedBlobsInPartsThenSubmitsAndWaitsForTheChecks()
     {
         using var temp = Project();

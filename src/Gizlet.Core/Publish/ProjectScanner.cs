@@ -74,6 +74,24 @@ public sealed record ProjectScan
         (Packages.Where(p => p.Platform == platform).ToList(), MissingPackages.Where(p => p.Platform == platform).ToList());
 }
 
+/// <summary>One upload preview belongs to one repo, one sign-in and one completed folder scan.</summary>
+public sealed record UploadPreview(long Session, HostedState Project, ProjectScan Scan, UploadedBuild? Uploaded)
+{
+    public bool WrongId => Project.Id is { Length: > 0 } && Scan.Toml.Id != Project.Id;
+    public bool WrongRepo => Scan.Toml.Hosted is { Length: > 0 } hosted && hosted != Project.Repo;
+    public bool Unchanged => Uploaded?.Same(Scan.Fingerprint) == true;
+    public bool Ready => Project.CanManage && !WrongId && !WrongRepo && Scan.Complete && Scan.Packages.Count > 0 && !Unchanged;
+
+    public string? EstimatedTag
+    {
+        get
+        {
+            var version = Scan.Toml.Version is { Length: > 0 } scanned ? scanned : Project.Version;
+            return Project.NextBuild > 0 && version.Length > 0 ? $"v{version}-dev.{Project.NextBuild}" : null;
+        }
+    }
+}
+
 /// <summary>
 /// Scans a project folder for a build: only the exact store art paths named in <c>gizlet.toml</c>
 /// (reusing missing ones from <c>latest_art</c>) and the <c>.gzl</c> files in <c>dist</c> (or the

@@ -197,6 +197,25 @@ public sealed class StoreClient
         return install with { Package = Rewrite(package) };
     }
 
+    /// <summary>The Windows package of the exact release chosen in My Gizlets, including an older build.</summary>
+    public async Task<StorePackage> WindowsReleaseAsync(string repo, string tag, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(tag);
+        var release = await GetAsync<StoreRelease>($"v1/gizlets/{RepoPath(repo)}/releases/{Uri.EscapeDataString(tag)}", cancellationToken).ConfigureAwait(false);
+        if (release.Status != "ready" || release.Tag != tag || release.Repo.Length > 0 && release.Repo != repo)
+        {
+            throw new GizletException(GizletError.StoreNotReady, $"{repo} {tag}");
+        }
+        foreach (var triple in target.Triples)
+        {
+            var package = release.Packages.Where(p => p.Target == triple && p.Tier is Tier or "lite"
+                    && p is { Url: not null, Size: not null, Sha256: not null })
+                .OrderByDescending(p => p.Tier == Tier).FirstOrDefault();
+            if (package is not null) return Rewrite(package);
+        }
+        throw new GizletException(GizletError.StoreNoPackage, $"{repo} {tag}");
+    }
+
     /// <summary>
     /// Update status for Store installs, per target they were installed for, each on its own
     /// channel. On stable, an installed development release gets the stable release as an update,
