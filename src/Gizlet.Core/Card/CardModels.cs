@@ -16,6 +16,7 @@ public sealed class CardToolException(string code, string message, Exception? in
     public const string FsErrors = "fs_errors";
     public const string Unsupported = "unsupported";
     public const string Checksum = "checksum";
+    public const string Verify = "verify";
     public const string Invalid = "invalid";
     public const string Io = "io";
     /// <summary><c>install</c>: the package is not for the card's handheld.</summary>
@@ -37,6 +38,8 @@ public sealed class CardToolException(string code, string message, Exception? in
     /// <summary>For <see cref="NoSpace"/>: the bytes needed and free.</summary>
     public long? Needed { get; init; }
     public long? Free { get; init; }
+    /// <summary>For <see cref="Verify"/> or <see cref="Write"/> with <see cref="GizletError.DiskVerifyFailed"/>: the byte offset where read-back differed.</summary>
+    public long? Offset { get; init; }
     /// <summary>For <see cref="Write"/>: the card writer's error.</summary>
     public GizletError? Gizlet { get; init; }
 
@@ -45,7 +48,13 @@ public sealed class CardToolException(string code, string message, Exception? in
         var code = Nodes.Text(error?["code"]) ?? Io;
         var message = Nodes.Text(error?["message"]) ?? code;
         GizletError? gizlet = Enum.TryParse<GizletError>(Nodes.Text(error?["gizlet"]), out var parsed) ? parsed : null;
-        return new CardToolException(code, message) { Needed = Nodes.Number(error?["needed"]), Free = Nodes.Number(error?["free"]), Gizlet = gizlet };
+        return new CardToolException(code, message)
+        {
+            Needed = Nodes.Number(error?["needed"]),
+            Free = Nodes.Number(error?["free"]),
+            Offset = Nodes.Number(error?["offset"]),
+            Gizlet = gizlet,
+        };
     }
 
 }

@@ -453,7 +453,7 @@ sealed class FlashSession : ICardImageSource
                     case { Stage: FlashStage.Done } when process.ExitCode == 0:
                         break;
                     case { Stage: FlashStage.Failed, Error: { } error }:
-                        throw new GizletException(error, last.Detail ?? "");
+                        throw new GizletException(error, last.Detail ?? "") { Offset = last.Offset };
                     case { Stage: FlashStage.Failed }:
                         throw new OperationCanceledException(S.NothingWritten);
                     default:

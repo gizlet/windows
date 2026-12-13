@@ -1428,9 +1428,21 @@ static class S
     public static string DayTime(DateTimeOffset when) => string.Create(CultureInfo.InvariantCulture, $"{Day(when)} {when.ToLocalTime():HH:mm}");
     public static string FileSize(long bytes) => bytes < 1000 ? string.Create(CultureInfo.CurrentCulture, $"{bytes} B") : bytes < 1_000_000 ? string.Create(CultureInfo.CurrentCulture, $"{bytes / 1e3:0} KB") : Size(bytes);
 
+    public static string CardVerifyFailed(long? offset) => offset is { } off
+        ? T($"the card did not keep what was written at {FileSize(off)}; it may be failing or have fake capacity — try another card",
+            $"卡片在 {FileSize(off)} 处写入后读回不一致，可能是扩容卡或已损坏，请换一张卡",
+            $"カードの {FileSize(off)} 付近で書き込んだ内容が正しく読み戻せませんでした。容量偽装カードか故障の可能性があります。別のカードをお試しください",
+            $"卡片在 {FileSize(off)} 處寫入後讀回不一致，可能是擴容卡或已損壞，請換一張卡")
+        : T("the card did not keep what was written; it may be failing or have fake capacity — try another card",
+            "卡片写入后读回不一致，可能是扩容卡或已损坏，请换一张卡",
+            "書き込んだ内容が正しく読み戻せませんでした。容量偽装カードか故障の可能性があります。別のカードをお試しください",
+            "卡片寫入後讀回不一致，可能是擴容卡或已損壞，請換一張卡");
+
     public static string CardError(Exception e) => e switch
     {
         Core.Card.CardToolException { Code: Core.Card.CardToolException.NoSpace, Needed: { } needed, Free: { } free } => SpaceShort(Math.Max(0, needed - free)),
+        Core.Card.CardToolException { Code: Core.Card.CardToolException.Verify, Offset: var verifyOffset } => CardVerifyFailed(verifyOffset),
+        Core.Card.CardToolException { Code: Core.Card.CardToolException.Write, Gizlet: GizletError.DiskVerifyFailed, Offset: var writeOffset } => CardVerifyFailed(writeOffset),
         Core.Card.CardToolException { Code: Core.Card.CardToolException.Write, Gizlet: { } error } => Error(error),
         Core.Card.CardToolException c => c.Code switch
         {
@@ -1730,6 +1742,7 @@ static class S
 
     public static string Error(Exception e) => e switch
     {
+        GizletException { Error: GizletError.DiskVerifyFailed, Offset: var offset } => CardVerifyFailed(offset),
         GizletException g => Error(g.Error),
         HttpRequestException or TaskCanceledException => T("the network did not answer", "网络没有响应", "ネットワークから応答がありません", "網路沒有響應"),
         _ => e.Message,
@@ -1767,7 +1780,7 @@ static class S
         GizletError.DiskChanged => T("the card changed or was taken out; nothing was written", "卡被更换或拔出，未写入任何内容", "カードが交換または取り外されたため、書き込みは行われませんでした", "卡被更換或拔出，未寫入任何內容"),
         GizletError.DiskNotEligible => T("this disk may not be written", "不允许写入这个磁盘", "このディスクには書き込めません", "不允許寫入這個磁碟"),
         GizletError.DiskWriteFailed => T("writing failed; the card may need to be written again", "写入失败，可能需要重新写卡", "書き込みに失敗しました。カードに書き込み直す必要がある場合があります", "寫入失敗，可能需要重新寫卡"),
-        GizletError.DiskVerifyFailed => T("the card did not read back as written; try another card or reader", "读回校验不一致，请换一张卡或读卡器", "読み戻したデータが書き込んだ内容と一致しません。別のカードかリーダーをお試しください", "讀取驗證不一致，請換一張卡或讀卡機"),
+        GizletError.DiskVerifyFailed => CardVerifyFailed(null),
         GizletError.CardUpdateIncompatible => T("The card and image need matching Gizlet OS partitions and the local profiles layout. Nothing was written.",
             "卡片与镜像须使用相同的质子 OS 分区及本地用户资料布局。没有写入任何内容。",
             "カードとイメージのGizlet OSパーティションおよびローカルプロフィールの構成が一致している必要があります。書き込みは行われませんでした。",

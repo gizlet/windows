@@ -57,4 +57,6 @@ public sealed class GizletException(GizletError error, string detail, Exception?
 {
     public GizletError Error { get; } = error;
     public string Detail { get; } = detail;
+    /// <summary>For <see cref="GizletError.DiskVerifyFailed"/>: the byte offset on the card where read-back differed.</summary>
+    public long? Offset { get; init; }
 }

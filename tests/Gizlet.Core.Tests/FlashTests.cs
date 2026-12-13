@@ -222,7 +222,30 @@ public class FlashTests
         using var stream = new MemoryStream(image);
         var plan = CardWriter.Prepare(stream, image.Length, Sha(image), disk.Length);
         CardWriter.Write(plan, stream, disk);
-        Assert.Equal(GizletError.DiskVerifyFailed, Assert.Throws<GizletException>(() => CardWriter.Verify(plan, stream, disk)).Error);
+        var ex = Assert.Throws<GizletException>(() => CardWriter.Verify(plan, stream, disk));
+        Assert.Equal(GizletError.DiskVerifyFailed, ex.Error);
+        Assert.Equal(1_500_000L, ex.Offset);
+    }
+
+    [Fact]
+    public void ReadBackChecksGrownBlocksInAscendingOffsetOrder()
+    {
+        var image = Image();
+        var disk = new MemoryDisk(16 << 20);
+        using var stream = new MemoryStream(image);
+        var basePlan = CardWriter.Prepare(stream, image.Length, Sha(image), disk.Length);
+        var low = 10L << 20;
+        var high = 14L << 20;
+        var data = Enumerable.Repeat((byte)0xA5, 4096).ToArray();
+        // Put the higher offset first in the plan to confirm Verify sorts ascending.
+        var plan = basePlan with { Blocks = [new CardLayout.Block(high, data), new CardLayout.Block(low, data)] };
+        CardWriter.Write(plan, stream, disk);
+        // Corrupt both grown blocks; Verify must report the lower offset first.
+        disk.Data[high] ^= 0xFF;
+        disk.Data[low] ^= 0xFF;
+        var ex = Assert.Throws<GizletException>(() => CardWriter.Verify(plan, stream, disk));
+        Assert.Equal(GizletError.DiskVerifyFailed, ex.Error);
+        Assert.Equal(low, ex.Offset);
     }
 
     [Fact]
@@ -308,8 +331,20 @@ public class FlashTests
         Assert.Equal(request with { Disk = decoded.Disk }, decoded);
         Assert.Throws<FormatException>(() => FlashRequest.Decode((request with { Pipe = "other" }).Encode()));
         Assert.Throws<FormatException>(() => FlashRequest.Decode((request with { ImageSha256 = "x" }).Encode()));
-        var line = new FlashEvent { Stage = FlashStage.Failed, Error = GizletError.DiskChanged, Detail = "x" }.ToLine();
+        var line = new FlashEvent { Stage = FlashStage.Failed, Error = GizletError.DiskVerifyFailed, Detail = "x", Offset = 17_397_972_992L }.ToLine();
         Assert.DoesNotContain('\n', line);
-        Assert.Equal(GizletError.DiskChanged, FlashEvent.FromLine(line)?.Error);
+        var parsedEvent = FlashEvent.FromLine(line);
+        Assert.Equal(GizletError.DiskVerifyFailed, parsedEvent?.Error);
+        Assert.Equal(17_397_972_992L, parsedEvent?.Offset);
+        var relayed = Gizlet.Core.Card.CardRelay.Error(7, Gizlet.Core.Card.CardToolException.Write, "block at 17397972992 differs", GizletError.DiskVerifyFailed, 17_397_972_992L);
+        var node = System.Text.Json.Nodes.JsonNode.Parse(relayed)?["error"];
+        var cardEx = Gizlet.Core.Card.CardToolException.From(node);
+        Assert.Equal(Gizlet.Core.Card.CardToolException.Write, cardEx.Code);
+        Assert.Equal(GizletError.DiskVerifyFailed, cardEx.Gizlet);
+        Assert.Equal(17_397_972_992L, cardEx.Offset);
+        var verifyNode = System.Text.Json.Nodes.JsonNode.Parse(Gizlet.Core.Card.CardRelay.Error(8, Gizlet.Core.Card.CardToolException.Verify, "mismatch", offset: 17_397_972_992L))?["error"];
+        var verifyEx = Gizlet.Core.Card.CardToolException.From(verifyNode);
+        Assert.Equal(Gizlet.Core.Card.CardToolException.Verify, verifyEx.Code);
+        Assert.Equal(17_397_972_992L, verifyEx.Offset);
     }
 }

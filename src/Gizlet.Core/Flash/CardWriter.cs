@@ -118,25 +118,40 @@ public static class CardWriter
             device.Read(offset, actual.AsSpan(0, padded));
             if (!actual.AsSpan(0, padded).SequenceEqual(expected.AsSpan(0, padded)))
             {
-                throw new GizletException(GizletError.DiskVerifyFailed, $"bytes {offset} to {offset + padded} differ");
+                var mismatch = FirstDifference(actual.AsSpan(0, padded), expected.AsSpan(0, padded));
+                throw new GizletException(GizletError.DiskVerifyFailed, $"bytes {offset} to {offset + padded} differ") { Offset = offset + mismatch };
             }
             offset += length;
             progress?.Report((offset, plan.TotalBytes));
         }
         var done = plan.ImageBytes;
         var block = new byte[4096];
-        foreach (var written in plan.Blocks.Where(b => b.Offset >= plan.ImageBytes))
+        // Verify in ascending offset order (keeping the last write per offset) so fake-capacity cards report their real cutoff first.
+        var lastByOffset = new SortedDictionary<long, byte[]>();
+        foreach (var written in plan.Blocks)
         {
-            device.Read(written.Offset, block);
-            if (!block.AsSpan().SequenceEqual(LastWrite(plan, written.Offset)))
+            if (written.Offset >= plan.ImageBytes) lastByOffset[written.Offset] = written.Data;
+        }
+        foreach (var (blockOffset, expectedBlock) in lastByOffset)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            device.Read(blockOffset, block);
+            if (!block.AsSpan().SequenceEqual(expectedBlock))
             {
-                throw new GizletException(GizletError.DiskVerifyFailed, $"block at {written.Offset} differs");
+                throw new GizletException(GizletError.DiskVerifyFailed, $"block at {blockOffset} differs") { Offset = blockOffset };
             }
             progress?.Report((done += 4096, plan.TotalBytes));
         }
     }
 
-    static byte[] LastWrite(CardPlan plan, long offset) => plan.Blocks.Last(b => b.Offset == offset).Data;
+    static int FirstDifference(ReadOnlySpan<byte> actual, ReadOnlySpan<byte> expected)
+    {
+        for (var i = 0; i < actual.Length; i++)
+        {
+            if (actual[i] != expected[i]) return i;
+        }
+        return 0;
+    }
 
     static int Fill(Stream image, byte[] buffer, long remaining)
     {

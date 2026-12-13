@@ -54,7 +54,7 @@ static class Program
         }
         catch (GizletException e)
         {
-            report.Send(new FlashEvent { Stage = FlashStage.Failed, Error = e.Error, Detail = e.Detail });
+            report.Send(new FlashEvent { Stage = FlashStage.Failed, Error = e.Error, Detail = e.Detail, Offset = e.Offset });
             return 1;
         }
         catch (OperationCanceledException)
