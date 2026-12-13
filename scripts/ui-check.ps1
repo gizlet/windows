@@ -155,6 +155,7 @@ public static byte[] Protect(byte[] secret, byte[] salt) {
 # My Gizlets on the loopback site includes a GitHub project and a hosted project with builds.
 function Publish-Routes {
     $repo = 'gizlet.io/idy/recettear-rust'
+    $installed = '{"id":"io.gizlet.channels-test","repo":"github.com/gizlet/channels-test","name":"Channels Test","kind":"app","category":"app","version":"0.1.0-dev.18","targets":["x86_64-pc-windows-msvc"],"tiers":["full"]}'
     $all = '"gizlet-os","windows","macos","web"'
     $builds = @(
         '{"build":7,"tag":"v0.1.2-dev.7","version":"0.1.2-dev.7","channel":"dev","status":"failed","role":"failed","is_stable":false,"is_previous_stable":false,"promotable":false,"source":{"kind":"windows","commit":"4f2a9c1e"},"platforms":["gizlet-os","windows"],"error":"entry bin/recettear.exe is not executable","created_at":"2026-12-09T07:52:00Z"}',
@@ -168,6 +169,8 @@ function Publish-Routes {
     $manageJson = '{"kind":"hosted","can_manage":true,"repo":"' + $repo + '","owner":"idy","slug":"recettear-rust","id":"io.gizlet.recettear","name":"Recettear","gizlet_kind":"app","category":"game","platform":"native","repository_id":1000000000042,' +
         '"version":"0.1.2","next_build":8,"stable_tag":"v0.1.1","previous_stable_tag":"v0.1.0","stable":"v0.1.1","dev":"v0.1.2-dev.6","github":null,"short_link":"k3x9","gizlet_id":"k3x9","share_url":"https://gizlet.io/idy/recettear-rust","visibility":"listed","latest_art":[],"builds":[' + $builds + ']}'
     @{
+        'GET /api/v1/featured' = '{"hero":[' + $installed + '],"sections":[]}'
+        'GET /api/v1/gizlets/github.com/gizlet/channels-test' = $installed
         'GET /api/v1/me' = '{"user":{"name":"Yan","handle":"idy","link_min_length":6}}'
         'GET /api/v1/me/gizlets' = $listJson
         'GET /api/v1/hosted' = $listJson
@@ -563,6 +566,28 @@ function New-HandheldPackage([string]$path, [hashtable]$package) {
     return $manifest.Length + $entry.Length + $sums.Length
 }
 
+function Test-StoreUninstall($process, [string]$packageDir, [string]$profileDir) {
+    $appId = 'io.gizlet.channels-test'
+    $saves = New-Item -ItemType Directory -Force -Path (Join-Path $profileDir "apps/$appId")
+    $progress = Join-Path $saves.FullName 'progress.txt'
+    Set-Content -LiteralPath $progress -Value 'page 17' -NoNewline
+    Use-Element $process 'Nav:discover' 1
+    (Wait-Element $process "StoreStar:$appId").SetFocus()
+    Press $process '+{TAB}+{TAB}{ENTER}' 1
+    Use-Element $process "StoreUninstall:$appId" 1
+    $null = Wait-Element $process 'PrimaryButton'
+    Press $process '{ESC}' 1
+    if (-not (Test-Path -LiteralPath $packageDir)) { throw 'Cancelling uninstall removed the app' }
+    Use-Element $process "StoreUninstall:$appId" 1
+    Use-Element $process 'PrimaryButton' 1
+    $null = Wait-Element $process "StoreGet:$appId"
+    if (Find-Element $process "StoreUninstall:$appId") { throw 'Store still offers uninstall' }
+    if (Test-Path -LiteralPath $packageDir) { throw 'Store uninstall left the app installed' }
+    if ((Get-Content -LiteralPath $progress -Raw) -ne 'page 17') { throw 'Store uninstall changed the save' }
+    Use-Element $process 'Nav:apps' 1
+    if (Find-Element $process "AppActions:$appId") { throw 'Library still shows the uninstalled app' }
+}
+
 # All four Store favorites are uninstalled. The editor must still open and keep a separate draft.
 function Test-FavoriteOrder($process, [string]$settingsPath) {
     Use-Element $process 'ReorderFavorites' 1
@@ -761,6 +786,7 @@ try {
             ('{"language":"en","theme":"' + $theme + '"}') | Set-Content -LiteralPath (Join-Path $profile.FullName 'settings.json') -Encoding utf8
             $env:GIZLET_MIRROR = $site.Origin
             try { $running = Open-Launcher } finally { Remove-Item Env:GIZLET_MIRROR -ErrorAction SilentlyContinue }
+            if ($theme -eq 'light') { Test-StoreUninstall $running $seed $profile.FullName }
             Press $running '^6' 4
             $null = Wait-Element $running "PublishProject:$repo" 20
             $null = Wait-Element $running 'PublishProject:github.com/demo/paper-plane'
