@@ -169,6 +169,12 @@ public static class CardRelay
                 body["image_size"] = Nodes.Number(input["image_size"]) is { } bytes && bytes > 0 ? bytes : throw new FormatException("bad image size");
                 var image = Nodes.Text(input["image_sha256"]);
                 body["image_sha256"] = image is { Length: 64 } && image.All(Uri.IsHexDigit) ? image.ToLowerInvariant() : throw new FormatException("bad image hash");
+                if (input["board_selection"] is not null)
+                {
+                    var sel = Nodes.Text(input["board_selection"]);
+                    if (sel is null || !BoardSelection.TryParse(sel, out var normalized)) throw new FormatException("bad board selection");
+                    body["board_selection"] = normalized;
+                }
                 break;
         }
         return new Request(id, op, body);

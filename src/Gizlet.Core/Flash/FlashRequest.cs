@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Gizlet.Core.Card;
 
 namespace Gizlet.Core.Flash;
 
@@ -16,6 +17,8 @@ public sealed record FlashRequest
     public long ImageSize { get; init; }
     public string ImageSha256 { get; init; } = "";
     public bool KeepData { get; init; }
+    /// <summary>Optional <c>dtbs/selection.txt</c> value (<c>"auto"</c> or single-segment <c>*.dtb</c>).</summary>
+    public string? BoardSelection { get; init; }
     /// <summary>The named pipe the Launcher listens on for progress.</summary>
     public string Pipe { get; init; } = "";
     public string Language { get; init; } = "en";
@@ -32,6 +35,10 @@ public sealed record FlashRequest
             ?? throw new FormatException("Empty request");
         if (request.Schema != (request.KeepData ? 2 : 1)) throw new FormatException($"Request schema {request.Schema}");
         if (request.ImageSha256.Length != 64 || !request.ImageSha256.All(Uri.IsHexDigit)) throw new FormatException("Bad image hash");
+        if (request.BoardSelection is not null && !Card.BoardSelection.TryParse(request.BoardSelection, out _))
+        {
+            throw new FormatException("Bad board selection");
+        }
         if (!request.Pipe.StartsWith("gizlet-flash-", StringComparison.Ordinal) || request.Pipe.Length > 64 || !request.Pipe.All(c => char.IsAsciiLetterOrDigit(c) || c == '-'))
         {
             throw new FormatException("Bad pipe name");

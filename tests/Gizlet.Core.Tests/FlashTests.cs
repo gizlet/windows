@@ -346,5 +346,158 @@ public class FlashTests
         var verifyEx = Gizlet.Core.Card.CardToolException.From(verifyNode);
         Assert.Equal(Gizlet.Core.Card.CardToolException.Verify, verifyEx.Code);
         Assert.Equal(17_397_972_992L, verifyEx.Offset);
+
+        // Optional board_selection round-trips and rejects invalid filenames.
+        var withBoard = FlashRequest.Decode((request with { BoardSelection = "g80c.dtb" }).Encode());
+        Assert.Equal("g80c.dtb", withBoard.BoardSelection);
+        Assert.Throws<FormatException>(() => FlashRequest.Decode((request with { BoardSelection = "../evil.dtb" }).Encode()));
+    }
+
+    static byte[] UpdateImageWithDtbs(string? selection = "auto\n", string? boardsJson = null, string? legacyForceFlag = null)
+    {
+        var image = UpdateImage();
+        const int bootOffset = 64 * 512;
+        image[bootOffset + 13] = 1; // 1 sector (512B) per cluster
+        const int fat1 = bootOffset + 512;
+        const int root = bootOffset + 1536;
+        const int dataStart = bootOffset + 2048;
+        BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(fat1), 0xFFF8);
+        BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(fat1 + 2), 0xFFFF);
+
+        void WriteLfn(string name, ReadOnlySpan<byte> short83, byte attr, int cluster, int size, ref int offset)
+        {
+            var chunks = (name.Length + 12) / 13;
+            byte sum = 0;
+            foreach (var b in short83) sum = (byte)(((sum & 1) << 7) + (sum >> 1) + b);
+            ReadOnlySpan<int> nameOffsets = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+            for (var seq = chunks; seq >= 1; seq--)
+            {
+                image[offset] = (byte)(seq | (seq == chunks ? 0x40 : 0));
+                image[offset + 11] = 0x0F;
+                image[offset + 13] = sum;
+                var startChar = (seq - 1) * 13;
+                for (var idx = 0; idx < 13; idx++)
+                {
+                    var pos = startChar + idx;
+                    ushort code = pos < name.Length ? name[pos] : pos == name.Length ? (ushort)0 : (ushort)0xFFFF;
+                    BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(offset + nameOffsets[idx]), code);
+                }
+                offset += 32;
+            }
+            short83.CopyTo(image.AsSpan(offset, 11));
+            image[offset + 11] = attr;
+            BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(offset + 26), (ushort)cluster);
+            BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(offset + 28), (uint)size);
+            offset += 32;
+        }
+
+        var rootPos = root;
+        if (selection is not null || boardsJson is not null)
+        {
+            "DTBS       "u8.CopyTo(image.AsSpan(rootPos, 11));
+            image[rootPos + 11] = 0x10;
+            BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(rootPos + 26), 2);
+            BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(fat1 + 2 * 2), 0xFFFF);
+            rootPos += 32;
+
+            var dtbsPos = dataStart;
+            var nextCluster = 3;
+            if (selection is not null)
+            {
+                var bytes = Encoding.UTF8.GetBytes(selection);
+                WriteLfn("selection.txt", "SELECT~1TXT"u8, 0x20, nextCluster, bytes.Length, ref dtbsPos);
+                BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(fat1 + nextCluster * 2), 0xFFFF);
+                bytes.CopyTo(image, dataStart + (nextCluster - 2) * 512);
+                nextCluster++;
+            }
+            if (boardsJson is not null)
+            {
+                var bytes = Encoding.UTF8.GetBytes(boardsJson);
+                WriteLfn("boards.json", "BOARDS~1JSO"u8, 0x20, nextCluster, bytes.Length, ref dtbsPos);
+                BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(fat1 + nextCluster * 2), 0xFFFF);
+                bytes.CopyTo(image, dataStart + (nextCluster - 2) * 512);
+                nextCluster++;
+            }
+        }
+        if (legacyForceFlag is not null)
+        {
+            WriteLfn(legacyForceFlag, "FORCE-~1   "u8, 0x20, 0, 0, ref rootPos);
+        }
+        return image;
+    }
+
+    [Fact]
+    public void ParsesBoardSelectionMatchingUBootRules()
+    {
+        Assert.True(Gizlet.Core.Card.BoardSelection.TryParse("auto\n", out var s1));
+        Assert.Equal("auto", s1);
+        Assert.True(Gizlet.Core.Card.BoardSelection.TryParse("\uFEFF# comment\r\n  AUTO \r\n", out var s2));
+        Assert.Equal("auto", s2);
+        Assert.True(Gizlet.Core.Card.BoardSelection.TryParse("G80C.DTB\r\n", out var s3));
+        Assert.Equal("g80c.dtb", s3);
+        Assert.False(Gizlet.Core.Card.BoardSelection.TryParse("../evil.dtb", out _));
+        Assert.False(Gizlet.Core.Card.BoardSelection.TryParse("sub/g80c.dtb", out _));
+        Assert.False(Gizlet.Core.Card.BoardSelection.TryParse("g80c.txt", out _));
+        Assert.False(Gizlet.Core.Card.BoardSelection.TryParse(".hidden.dtb", out _));
+        Assert.False(Gizlet.Core.Card.BoardSelection.TryParse("a..b.dtb", out _));
+    }
+
+    [Fact]
+    public void ReadsDtbsCatalogAndPatchesSelectionOnEraseAndUpdate()
+    {
+        var catalogJson = """{"schema_version":1,"default_dtb":"r36s-v30.dtb","boards":[{"id":"r36-g80ca","dtb":"g80c.dtb","name":"R36S Clone (G80C)","hint":{"en":"G80CA"},"root":"PARTUUID=36335030-02"}]}""";
+        var image = UpdateImageWithDtbs("auto\n", catalogJson);
+        using (var probe = new MemoryStream(image))
+        {
+            var catalog = Fat16Boot.ReadBoardCatalog(probe);
+            Assert.NotNull(catalog);
+            Assert.Single(catalog.Boards);
+            Assert.Equal("g80c.dtb", catalog.Boards[0].Dtb);
+        }
+
+        // Erase & write with manual selection patches selection.txt and verifies cleanly.
+        var eraseDisk = new MemoryDisk(5 << 20);
+        using (var imgStream = new MemoryStream(image))
+        {
+            var plan = CardWriter.Prepare(imgStream, image.Length, Sha(image), eraseDisk.Length, boardSelection: "g80c.dtb");
+            Assert.NotNull(plan.SelectionPatch);
+            CardWriter.Write(plan, imgStream, eraseDisk);
+            CardWriter.Verify(plan, imgStream, eraseDisk);
+        }
+        var writtenSel = Fat16Boot.ReadFile(eraseDisk, 64 * 512, 128 * 512, "dtbs/selection.txt");
+        Assert.Equal("g80c.dtb\n", Encoding.UTF8.GetString(writtenSel!));
+
+        // Keep-data update preserves existing dtbs/selection.txt from card.
+        var newImage = UpdateImageWithDtbs("auto\n", catalogJson);
+        using (var newStream = new MemoryStream(newImage))
+        {
+            var plan = CardUpdate.Prepare(newStream, eraseDisk);
+            CardWriter.Write(plan, newStream, eraseDisk);
+            CardWriter.Verify(plan, newStream, eraseDisk);
+        }
+        var preservedSel = Fat16Boot.ReadFile(eraseDisk, 64 * 512, 128 * 512, "dtbs/selection.txt");
+        Assert.Equal("g80c.dtb\n", Encoding.UTF8.GetString(preservedSel!));
+
+        // Keep-data update migrates legacy force-r36s-v20 from an older card.
+        var legacyCard = new MemoryDisk(5 << 20);
+        UpdateImageWithDtbs(selection: null, boardsJson: null, legacyForceFlag: "force-r36s-v20").CopyTo(legacyCard.Data, 0);
+        using (var newStream = new MemoryStream(newImage))
+        {
+            var plan = CardUpdate.Prepare(newStream, legacyCard);
+            CardWriter.Write(plan, newStream, legacyCard);
+            CardWriter.Verify(plan, newStream, legacyCard);
+        }
+        var migratedSel = Fat16Boot.ReadFile(legacyCard, 64 * 512, 128 * 512, "dtbs/selection.txt");
+        Assert.Equal("r36s-v20.dtb\n", Encoding.UTF8.GetString(migratedSel!));
+
+        // Older image without dtbs/selection.txt skips patching cleanly.
+        var oldImage = UpdateImageWithDtbs(selection: null, boardsJson: null);
+        using (var oldStream = new MemoryStream(oldImage))
+        {
+            var plan = CardUpdate.Prepare(oldStream, eraseDisk);
+            Assert.Null(plan.SelectionPatch);
+            CardWriter.Write(plan, oldStream, eraseDisk);
+            CardWriter.Verify(plan, oldStream, eraseDisk);
+        }
     }
 }

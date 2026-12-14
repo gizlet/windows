@@ -66,6 +66,8 @@ public sealed record UBootLogData(
     public string? DtbName => TopFields.GetValueOrDefault("dtb_name");
     public string? Emmc => TopFields.GetValueOrDefault("gizlet_emmc");
     public string? LcdRst => TopFields.GetValueOrDefault("gizlet_lcd_rst");
+    public string? SelectMode => TopFields.GetValueOrDefault("gizlet_select_mode");
+    public string? SelectFile => TopFields.GetValueOrDefault("gizlet_select_file");
     public string? Selection => TopFields.GetValueOrDefault("gizlet_selection");
     public string? Dtb => TopFields.GetValueOrDefault("gizlet_dtb");
     public string? Diag => TopFields.GetValueOrDefault("gizlet_diag");
@@ -93,8 +95,8 @@ public sealed record LinuxLogData
     public IReadOnlyList<string> KeyDmesgLines { get; init; } = [];
 }
 
-/// <summary>Active diagnostic boot flags on <c>GIZLETBOOT</c>.</summary>
-public sealed record BootLogOverrides(bool DiagSafe, string? ForceDtb, IReadOnlyList<string> AllFlags)
+/// <summary>Active diagnostic boot flags and board selection on <c>GIZLETBOOT</c>.</summary>
+public sealed record BootLogOverrides(bool DiagSafe, string? BoardSelection, IReadOnlyList<string> AllFlags)
 {
     public static BootLogOverrides Empty { get; } = new(false, null, []);
 }
@@ -137,6 +139,9 @@ public static partial class CardBootLogs
 {
     public const string GizletBootLabel = "GIZLETBOOT";
     public const string DiagSafeFileName = "diag-safe";
+    public const string DtbsDirName = "dtbs";
+    public const string SelectionFileName = "selection.txt";
+    public const string BoardsManifestFileName = "boards.json";
     public const int MaxSummaryLength = 4000;
     public const int MaxBundleFileBytes = 2 * 1024 * 1024;
     public const int MaxBundleTotalBytes = 10 * 1024 * 1024;
@@ -152,14 +157,6 @@ public static partial class CardBootLogs
     const int MaxStockDtbsPerDir = 16;
     const int MaxStockDtbsInspected = 8;
     const int MaxDiagSummaryLines = 64;
-
-    public static IReadOnlyList<string> KnownForceFlags { get; } =
-    [
-        "force-g80c",
-        "force-r36s-v20",
-        "force-r36s",
-        "force-r36max-1024",
-    ];
 
     public static IReadOnlyList<string> ClearableLogFiles { get; } = ["uboot.log", "gizlet.log", "gizlet-late.log", "emmc-boot.txt"];
 
@@ -1429,6 +1426,10 @@ public static partial class CardBootLogs
             $"stage={StageCode(stage)}",
             $"overrides={(overrides.AllFlags.Count > 0 ? string.Join(',', overrides.AllFlags) : "none")}",
         };
+        if (!string.IsNullOrWhiteSpace(overrides.BoardSelection))
+        {
+            headerLines.Add($"board_selection={Redact(overrides.BoardSelection)}");
+        }
         if (files is not null)
         {
             headerLines.Add($"files={FormatSummaryFilesList(files)}");
@@ -1549,6 +1550,8 @@ public static partial class CardBootLogs
         if (hwLine.Length > 0) target.Add(hwLine);
 
         var selLine = JoinPresent(
+            ("gizlet_select_mode", uboot.SelectMode),
+            ("gizlet_select_file", uboot.SelectFile),
             ("gizlet_selection", uboot.Selection),
             ("gizlet_dtb", uboot.Dtb),
             ("dtb_name", string.IsNullOrEmpty(uboot.Dtb) ? uboot.DtbName : null));
@@ -2053,9 +2056,9 @@ public static partial class CardBootLogs
         return normalized.Replace('/', Path.DirectorySeparatorChar);
     }
 
-    // ---------- Diagnostic boot options (Gizlet cards ONLY)
+    // ---------- Diagnostic boot options & board selection (Gizlet cards ONLY)
 
-    /// <summary>Reads active <c>diag-safe</c> and <c>force-*</c> flag files from <c>GIZLETBOOT</c>.</summary>
+    /// <summary>Reads active <c>diag-safe</c> flag and <c>dtbs/selection.txt</c> from <c>GIZLETBOOT</c>.</summary>
     public static BootLogOverrides ReadOverrides(BootLogVolume volume)
     {
         ArgumentNullException.ThrowIfNull(volume);
@@ -2068,23 +2071,72 @@ public static partial class CardBootLogs
         var flags = new List<string>();
         if (diagSafe) flags.Add(DiagSafeFileName);
 
-        string? forceDtb = null;
+        string? boardSelection = null;
+        if (ReadBoardConfig(volume) is { } config)
+        {
+            boardSelection = config.InvalidToken is not null ? $"invalid:{config.InvalidToken}" : config.Selection;
+        }
+
+        return new BootLogOverrides(diagSafe, boardSelection, flags);
+    }
+
+    /// <summary>
+    /// Reads <c>GIZLETBOOT/dtbs/</c> board catalog, available <c>*.dtb</c> files, and <c>selection.txt</c>
+    /// without elevation. Returns <see langword="null"/> for older OS cards lacking <c>dtbs/</c>.
+    /// </summary>
+    public static CardBoardConfig? ReadBoardConfig(BootLogVolume volume)
+    {
+        ArgumentNullException.ThrowIfNull(volume);
+        if (!volume.IsGizletBoot || string.IsNullOrWhiteSpace(volume.RootPath) || !Directory.Exists(volume.RootPath))
+        {
+            return null;
+        }
+        if (!TryFindSubdirectorySafe(volume.RootPath, DtbsDirName, out var dtbsDir, out var actualDtbsName))
+        {
+            return null;
+        }
+
+        var available = new SortedSet<string>(StringComparer.Ordinal);
         try
         {
-            foreach (var path in Directory.EnumerateFiles(volume.RootPath, "force-*", SafeTopLevelOptions).OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+            foreach (var path in Directory.EnumerateFiles(dtbsDir, "*.dtb", SafeTopLevelOptions))
             {
                 var name = Path.GetFileName(path);
-                if (!IsValidForceFlagName(name)) continue;
-                if (!IsSafeInsideRoot(volume.RootPath, path)) continue;
-                forceDtb ??= name;
-                flags.Add(name);
+                if (!BoardSelection.IsValidDtbFileName(name)) continue;
+                var rel = $"{actualDtbsName}/{name}";
+                if (!TryResolveSafeFile(volume.RootPath, rel, out _)) continue;
+                available.Add(name.ToLowerInvariant());
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or SecurityException)
         {
         }
 
-        return new BootLogOverrides(diagSafe, forceDtb, flags);
+        BoardCatalog? catalog = null;
+        if (TryResolveSafeFile(volume.RootPath, $"{actualDtbsName}/{BoardsManifestFileName}", out var boardsPath)
+            && TryReadTextSafe(volume.RootPath, boardsPath, 256 << 10) is { } boardsText)
+        {
+            catalog = BoardCatalog.TryParse(Encoding.UTF8.GetBytes(boardsText));
+        }
+
+        var hasSelectionFile = TryResolveSafeFile(volume.RootPath, $"{actualDtbsName}/{SelectionFileName}", out var selPath);
+        var selection = BoardSelection.Auto;
+        string? invalidToken = null;
+        if (hasSelectionFile && TryReadTextSafe(volume.RootPath, selPath, 4096) is { } selText)
+        {
+            if (BoardSelection.TryParse(selText, out var parsed))
+            {
+                selection = parsed;
+            }
+            else
+            {
+                selection = BoardSelection.Auto;
+                invalidToken = BoardSelection.FirstActiveToken(selText) ?? "bad";
+            }
+        }
+
+        var config = new CardBoardConfig(selection, invalidToken, catalog, available.ToList(), hasSelectionFile);
+        return config.SupportsSelection ? config : null;
     }
 
     /// <summary>Creates or removes <c>diag-safe</c> on a <c>GIZLETBOOT</c> volume. Refuses non-Gizlet volumes.</summary>
@@ -2108,36 +2160,23 @@ public static partial class CardBootLogs
     }
 
     /// <summary>
-    /// Sets a single <c>force-*</c> override file on <c>GIZLETBOOT</c>, or clears all <c>force-*</c> flags
-    /// when <paramref name="flagName"/> is null or empty. Refuses non-Gizlet volumes.
+    /// Writes <c>GIZLETBOOT/dtbs/selection.txt</c> (<c>"auto\n"</c> or <c>"&lt;file&gt;.dtb\n"</c>).
+    /// Refuses non-Gizlet volumes, invalid filenames, missing <c>dtbs/</c>, and reparse points.
     /// </summary>
-    public static void SetForceFlag(BootLogVolume volume, string? flagName)
+    public static void SetBoardSelection(BootLogVolume volume, string selection)
     {
         EnsureGizletBootWritable(volume);
-        if (!string.IsNullOrEmpty(flagName) && !IsValidForceFlagName(flagName))
+        var payload = BoardSelection.FormatBytes(selection);
+        if (!TryFindSubdirectorySafe(volume.RootPath, DtbsDirName, out var dtbsDir, out var actualDtbsName))
         {
-            throw new ArgumentException($"Invalid force flag name: {flagName}", nameof(flagName));
+            throw new DirectoryNotFoundException("Missing dtbs/ directory on GIZLETBOOT.");
         }
-
-        // Remove any existing force-* regular files first so only one override is active.
-        foreach (var existing in Directory.EnumerateFiles(volume.RootPath, "force-*", SafeTopLevelOptions).ToList())
+        if (!TryResolveSafePath(volume.RootPath, $"{actualDtbsName}/{SelectionFileName}", out var target))
         {
-            var name = Path.GetFileName(existing);
-            if (!IsValidForceFlagName(name)) continue;
-            if (!IsSafeInsideRoot(volume.RootPath, existing)) continue;
-            EnsureNotLinkOrDirectory(existing);
-            File.Delete(existing);
+            throw new InvalidOperationException("Refused unsafe selection.txt path on GIZLETBOOT.");
         }
-
-        if (!string.IsNullOrEmpty(flagName))
-        {
-            if (!TryResolveSafePath(volume.RootPath, flagName, out var target))
-            {
-                throw new InvalidOperationException("Refused unsafe force flag path on GIZLETBOOT.");
-            }
-            EnsureNotLinkOrDirectory(target);
-            File.WriteAllBytes(target, []);
-        }
+        EnsureNotLinkOrDirectory(target);
+        File.WriteAllBytes(target, payload);
     }
 
     /// <summary>
@@ -2218,17 +2257,6 @@ public static partial class CardBootLogs
         {
             throw new IOException($"Refused reparse point or symbolic link: {path}");
         }
-    }
-
-    public static bool IsValidForceFlagName(string name)
-    {
-        if (!name.StartsWith("force-", StringComparison.Ordinal) || name.Length <= "force-".Length) return false;
-        if (!InboxNames.IsWindowsName(name)) return false;
-        foreach (var c in name)
-        {
-            if (!(char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.')) return false;
-        }
-        return true;
     }
 
     // ---------- Safe path & file reading helpers (anti-symlink / anti-traversal)

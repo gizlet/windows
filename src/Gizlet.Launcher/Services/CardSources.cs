@@ -59,8 +59,8 @@ interface ICardSource
     /// <summary>Toggles <c>diag-safe</c> on <c>GIZLETBOOT</c>; refuses non-Gizlet cards.</summary>
     Task SetDiagSafeAsync(CardDisk disk, bool enabled);
 
-    /// <summary>Sets or clears <c>force-*</c> on <c>GIZLETBOOT</c>; refuses non-Gizlet cards.</summary>
-    Task SetForceFlagAsync(CardDisk disk, string? flagName);
+    /// <summary>Writes <c>dtbs/selection.txt</c> on <c>GIZLETBOOT</c> without UAC; refuses non-Gizlet cards.</summary>
+    Task SetBoardSelectionAsync(CardDisk disk, string selection);
 
     /// <summary>Clears old logs on <c>GIZLETBOOT</c>; refuses non-Gizlet cards.</summary>
     Task ClearOldLogsAsync(CardDisk disk);
@@ -99,8 +99,12 @@ sealed class ReaderCards : ICardSource
     public Task SetDiagSafeAsync(CardDisk disk, bool enabled) =>
         Task.Run(() => BootVolumeWriter.SetDiagSafe(disk.Disk, enabled, ProtectedPaths));
 
-    public Task SetForceFlagAsync(CardDisk disk, string? flagName) =>
-        Task.Run(() => BootVolumeWriter.SetForceFlag(disk.Disk, flagName, ProtectedPaths));
+    public Task SetBoardSelectionAsync(CardDisk disk, string selection) =>
+        Task.Run(() =>
+        {
+            BootVolumeWriter.SetBoardSelection(disk.Disk, selection, ProtectedPaths);
+            lock (boots) boots.Clear();
+        });
 
     public Task ClearOldLogsAsync(CardDisk disk)
     {
@@ -144,7 +148,7 @@ sealed class DemoCards : ICardSource
         public string? StockBootIni { get; set; }
         public FdtSummary? DtbSummary { get; init; }
         public bool DiagSafe { get; set; }
-        public string? ForceFlag { get; set; }
+        public string? BoardSelection { get; set; } = Core.Card.BoardSelection.Auto;
     }
 
     public DemoCards()
@@ -192,11 +196,12 @@ sealed class DemoCards : ICardSource
         return Task.CompletedTask;
     }
 
-    public Task SetForceFlagAsync(CardDisk disk, string? flagName)
+    public Task SetBoardSelectionAsync(CardDisk disk, string selection)
     {
         var state = BootStateFor(disk.Disk.Number);
         if (!state.IsGizlet) throw new InvalidOperationException("Stock cards are strictly read-only.");
-        state.ForceFlag = string.IsNullOrEmpty(flagName) ? null : flagName;
+        if (!Core.Card.BoardSelection.TryParse(selection, out var normalized)) throw new ArgumentException($"Invalid board selection: {selection}", nameof(selection));
+        state.BoardSelection = normalized;
         return Task.CompletedTask;
     }
 
@@ -417,8 +422,7 @@ sealed class DemoCards : ICardSource
         var stage = CardBootLogs.ClassifyStage(state.IsGizlet, state.UBootLog is not null, uboot, state.LinuxLog is not null);
         var flags = new List<string>();
         if (state.IsGizlet && state.DiagSafe) flags.Add(CardBootLogs.DiagSafeFileName);
-        if (state.IsGizlet && state.ForceFlag is not null) flags.Add(state.ForceFlag);
-        var overrides = new BootLogOverrides(state.IsGizlet && state.DiagSafe, state.IsGizlet ? state.ForceFlag : null, flags);
+        var overrides = new BootLogOverrides(state.IsGizlet && state.DiagSafe, state.IsGizlet ? state.BoardSelection : null, flags);
         IReadOnlyList<FdtSummary> dtbs = state.DtbSummary is not null ? [state.DtbSummary] : [];
         var stockCfg = !state.IsGizlet && state.StockBootIni is not null ? "boot.ini -> dtb=rk3326-r36s-linux.dtb" : null;
 

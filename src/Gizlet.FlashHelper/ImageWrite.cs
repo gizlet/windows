@@ -13,7 +13,8 @@ namespace Gizlet.FlashHelper;
 static class ImageWrite
 {
     public static void Run(DiskIdentity confirmed, FileStream image, long imageSize, string imageSha256, bool keepData,
-        Action<FlashStage> stage, Func<FlashStage, IProgress<(long Done, long Total)>> progress, CancellationToken cancellationToken)
+        Action<FlashStage> stage, Func<FlashStage, IProgress<(long Done, long Total)>> progress, CancellationToken cancellationToken,
+        string? boardSelection = null)
     {
         stage(FlashStage.Checking);
         var disk = Identify(confirmed, [image.Name, AppContext.BaseDirectory], imageSize);
@@ -22,7 +23,7 @@ static class ImageWrite
         if (keepData)
             CardWriter.CheckImage(image, imageSize, imageSha256, disk.Size, checking, cancellationToken);
         else
-            erasePlan = CardWriter.Prepare(image, imageSize, imageSha256, disk.Size, checking, cancellationToken);
+            erasePlan = CardWriter.Prepare(image, imageSize, imageSha256, disk.Size, checking, cancellationToken, boardSelection);
 
         // The checks again, as late as possible: the card may have been swapped while the image was hashed.
         disk = Identify(confirmed, [image.Name, AppContext.BaseDirectory], imageSize);
@@ -33,7 +34,7 @@ static class ImageWrite
         using var locked = LockedVolumes.Lock(disk.Volumes, TimeSpan.FromSeconds(10));
         using var device = RawDisk.Open(confirmed.DevicePath);
         CheckOpenDisk(device, confirmed, disk);
-        var plan = erasePlan ?? CardUpdate.Prepare(image, device, machineModel);
+        var plan = erasePlan ?? CardUpdate.Prepare(image, device, machineModel, boardSelection);
         cancellationToken.ThrowIfCancellationRequested();
         // From here a stop would leave a broken card: the write runs to its end.
         stage(FlashStage.Writing);

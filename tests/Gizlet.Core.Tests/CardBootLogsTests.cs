@@ -490,38 +490,45 @@ public class CardBootLogsTests
         File.WriteAllText(gizletTemp.Combine("gizlet.log"), "== dmesg\n[    1.0] Machine model: Game Console G80C\n");
         File.WriteAllBytes(gizletTemp.Combine("emmc-0.dtb"), FdtBuilder.BuildSampleR36Dtb());
         File.WriteAllText(gizletTemp.Combine("features"), "card-inbox\n");
+        var dtbsDir = gizletTemp.Combine("dtbs");
+        Directory.CreateDirectory(dtbsDir);
+        File.WriteAllText(Path.Combine(dtbsDir, "selection.txt"), "auto\n");
+        File.WriteAllText(Path.Combine(dtbsDir, "g80c.dtb"), "dtb");
+        File.WriteAllText(Path.Combine(dtbsDir, "r36s-v20.dtb"), "dtb");
 
         // Toggle diag-safe on & off.
         CardBootLogs.SetDiagSafe(gizletVol, true);
         Assert.True(File.Exists(gizletTemp.Combine("diag-safe")));
         Assert.True(CardBootLogs.ReadOverrides(gizletVol).DiagSafe);
 
-        // Set force flag and switch it cleanly.
-        CardBootLogs.SetForceFlag(gizletVol, "force-g80c");
-        Assert.True(File.Exists(gizletTemp.Combine("force-g80c")));
+        // Set dtbs/selection.txt and switch it cleanly.
+        CardBootLogs.SetBoardSelection(gizletVol, "g80c.dtb");
+        Assert.Equal("g80c.dtb\n", File.ReadAllText(Path.Combine(dtbsDir, "selection.txt")));
         var reportWithFlags = CardBootLogs.Inspect([gizletVol], ClientApp);
-        Assert.Contains("overrides=diag-safe,force-g80c", reportWithFlags.Summary, StringComparison.Ordinal);
+        Assert.Contains("overrides=diag-safe", reportWithFlags.Summary, StringComparison.Ordinal);
+        Assert.Contains("board_selection=g80c.dtb", reportWithFlags.Summary, StringComparison.Ordinal);
 
-        CardBootLogs.SetForceFlag(gizletVol, "force-r36s-v20");
-        Assert.False(File.Exists(gizletTemp.Combine("force-g80c")));
-        Assert.True(File.Exists(gizletTemp.Combine("force-r36s-v20")));
+        CardBootLogs.SetBoardSelection(gizletVol, "r36s-v20.dtb");
+        Assert.Equal("r36s-v20.dtb\n", File.ReadAllText(Path.Combine(dtbsDir, "selection.txt")));
+        Assert.Equal("r36s-v20.dtb", CardBootLogs.ReadOverrides(gizletVol).BoardSelection);
 
-        // Reject invalid force flag names.
-        Assert.Throws<ArgumentException>(() => CardBootLogs.SetForceFlag(gizletVol, "../force-evil"));
-        Assert.Throws<ArgumentException>(() => CardBootLogs.SetForceFlag(gizletVol, "not-a-force-flag"));
+        // Reject invalid selection names.
+        Assert.Throws<ArgumentException>(() => CardBootLogs.SetBoardSelection(gizletVol, "../evil.dtb"));
+        Assert.Throws<ArgumentException>(() => CardBootLogs.SetBoardSelection(gizletVol, "not-a-dtb.txt"));
 
-        // Clear force flag & diag-safe.
-        CardBootLogs.SetForceFlag(gizletVol, null);
+        // Reset selection to auto & clear diag-safe.
+        CardBootLogs.SetBoardSelection(gizletVol, BoardSelection.Auto);
         CardBootLogs.SetDiagSafe(gizletVol, false);
-        Assert.False(File.Exists(gizletTemp.Combine("force-r36s-v20")));
+        Assert.Equal("auto\n", File.ReadAllText(Path.Combine(dtbsDir, "selection.txt")));
         Assert.False(File.Exists(gizletTemp.Combine("diag-safe")));
 
-        // Clear old logs removes logs and emmc dumps, but preserves features and non-log files.
+        // Clear old logs removes logs and emmc dumps, but preserves features, dtbs/, and non-log files.
         CardBootLogs.ClearOldLogs(gizletVol);
         Assert.False(File.Exists(gizletTemp.Combine("uboot.log")));
         Assert.False(File.Exists(gizletTemp.Combine("gizlet.log")));
         Assert.False(File.Exists(gizletTemp.Combine("emmc-0.dtb")));
         Assert.True(File.Exists(gizletTemp.Combine("features")));
+        Assert.True(File.Exists(Path.Combine(dtbsDir, "selection.txt")));
         Assert.Equal(BootLogStage.NoBootLog, CardBootLogs.Inspect([gizletVol], ClientApp).Stage);
 
         // Stock card MUST refuse every write operation and touch zero files.
@@ -529,10 +536,10 @@ public class CardBootLogsTests
         File.WriteAllText(stockTemp.Combine("uboot.log"), "keep-me");
         var stockVol = new BootLogVolume(stockTemp.Path, stockTemp.Path, "BOOT");
         Assert.Throws<InvalidOperationException>(() => CardBootLogs.SetDiagSafe(stockVol, true));
-        Assert.Throws<InvalidOperationException>(() => CardBootLogs.SetForceFlag(stockVol, "force-g80c"));
+        Assert.Throws<InvalidOperationException>(() => CardBootLogs.SetBoardSelection(stockVol, "g80c.dtb"));
         Assert.Throws<InvalidOperationException>(() => CardBootLogs.ClearOldLogs(stockVol));
         Assert.False(File.Exists(stockTemp.Combine("diag-safe")));
-        Assert.False(File.Exists(stockTemp.Combine("force-g80c")));
+        Assert.False(Directory.Exists(stockTemp.Combine("dtbs")));
         Assert.True(File.Exists(stockTemp.Combine("uboot.log")));
     }
 

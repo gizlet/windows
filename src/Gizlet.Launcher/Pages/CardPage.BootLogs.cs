@@ -20,8 +20,6 @@ sealed partial class CardPage
 {
     bool bootLogsOpen;
 
-    sealed record ForceOption(string Flag, string Label);
-
     static string BootLogClientApp()
     {
         var os = Environment.OSVersion.Version.Build >= 22000 ? "Win11" : "Win10";
@@ -86,9 +84,7 @@ sealed partial class CardPage
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(previewBox, "BootLogsSummary");
 
         CheckBox? diagSafeBox = null;
-        ComboBox? forceCombo = null;
         Button? clearLogsButton = null;
-        List<ForceOption> forceOptions = [];
 
         void ShowNotice(InfoBarSeverity severity, string message)
         {
@@ -243,18 +239,6 @@ sealed partial class CardPage
                 }
 
                 if (diagSafeBox is not null) diagSafeBox.IsChecked = currentReport.Overrides.DiagSafe;
-                if (forceCombo is not null)
-                {
-                    var activeFlag = currentReport.Overrides.ForceDtb ?? "";
-                    if (activeFlag.Length > 0 && !forceOptions.Any(o => string.Equals(o.Flag, activeFlag, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        forceOptions.Add(new ForceOption(activeFlag, S.BootLogsForceOptionLabel(activeFlag)));
-                        forceCombo.ItemsSource = null;
-                        forceCombo.ItemsSource = forceOptions;
-                    }
-                    forceCombo.SelectedItem = forceOptions.FirstOrDefault(o => string.Equals(o.Flag, activeFlag, StringComparison.OrdinalIgnoreCase))
-                        ?? forceOptions[0];
-                }
             }
             finally
             {
@@ -266,7 +250,6 @@ sealed partial class CardPage
         {
             if (updatingControls) return;
             if (diagSafeBox is not null) diagSafeBox.IsEnabled = false;
-            if (forceCombo is not null) forceCombo.IsEnabled = false;
             if (clearLogsButton is not null) clearLogsButton.IsEnabled = false;
             try
             {
@@ -294,7 +277,6 @@ sealed partial class CardPage
             finally
             {
                 if (diagSafeBox is not null) diagSafeBox.IsEnabled = true;
-                if (forceCombo is not null) forceCombo.IsEnabled = true;
                 if (clearLogsButton is not null) clearLogsButton.IsEnabled = true;
             }
         }
@@ -363,42 +345,17 @@ sealed partial class CardPage
             diagSafeBox.Checked += (_, _) => _ = ApplyDiagnosticChangeAsync(() => source.SetDiagSafeAsync(disk, true));
             diagSafeBox.Unchecked += (_, _) => _ = ApplyDiagnosticChangeAsync(() => source.SetDiagSafeAsync(disk, false));
 
-            forceOptions = [new ForceOption("", S.BootLogsForceAuto)];
-            foreach (var flag in CardBootLogs.KnownForceFlags)
-            {
-                forceOptions.Add(new ForceOption(flag, S.BootLogsForceOptionLabel(flag)));
-            }
-            forceCombo = new ComboBox
-            {
-                ItemsSource = forceOptions,
-                DisplayMemberPath = "Label",
-                MinWidth = 220,
-            };
-            Ui.AutomationName(forceCombo, S.BootLogsForceBoard);
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(forceCombo, "BootLogsForceBoard");
-            forceCombo.SelectionChanged += (_, _) =>
-            {
-                if (updatingControls || forceCombo.SelectedItem is not ForceOption chosen) return;
-                var flag = chosen.Flag.Length > 0 ? chosen.Flag : null;
-                _ = ApplyDiagnosticChangeAsync(() => source.SetForceFlagAsync(disk, flag));
-            };
-
             clearLogsButton = Ui.Button(S.BootLogsClearOldLogs, () => _ = ApplyDiagnosticChangeAsync(() => source.ClearOldLogsAsync(disk), S.BootLogsCleared), "\uE74D");
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(clearLogsButton, "BootLogsClearLogs");
 
-            var forceRow = new Grid { ColumnSpacing = 8 };
-            forceRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            forceRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            forceRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var forceLabel = Ui.Text(S.BootLogsForceBoard, wrap: false);
-            forceLabel.VerticalAlignment = VerticalAlignment.Center;
-            forceRow.Children.Add(forceLabel);
-            forceCombo.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(forceCombo, 1);
-            forceRow.Children.Add(forceCombo);
+            var diagRow = new Grid { ColumnSpacing = 12 };
+            diagRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            diagRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            diagSafeBox.VerticalAlignment = VerticalAlignment.Center;
+            diagRow.Children.Add(diagSafeBox);
             clearLogsButton.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(clearLogsButton, 2);
-            forceRow.Children.Add(clearLogsButton);
+            Grid.SetColumn(clearLogsButton, 1);
+            diagRow.Children.Add(clearLogsButton);
 
             var expander = new Expander
             {
@@ -406,7 +363,7 @@ sealed partial class CardPage
                 IsExpanded = false,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Content = Ui.Stack(10, diagSafeBox, forceRow),
+                Content = diagRow,
             };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(expander, "BootLogsDiagnostics");
             bodyStack.Children.Add(expander);

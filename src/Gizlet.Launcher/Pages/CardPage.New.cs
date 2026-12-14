@@ -26,7 +26,12 @@ sealed partial class CardPage
     /// <summary>A board was picked in the list; until then the newest release's (<see cref="CardImagePlan.EraseBoard"/>).</summary>
     bool boardPicked;
     StackPanel officialStatus = new();
+    StackPanel eraseBoardPanel = new() { Spacing = 4, Visibility = Visibility.Collapsed };
     string? localImage;
+    string? eraseCatalogPath;
+    BoardCatalog? eraseCatalog;
+    string eraseBoardSelection = BoardSelection.Auto;
+    int eraseCatalogGeneration;
     bool shipFavorites = true;
     readonly HashSet<string> shipped = new(StringComparer.Ordinal);
     readonly HashSet<string> declined = new(StringComparer.Ordinal);
@@ -125,7 +130,8 @@ sealed partial class CardPage
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(browse, "CardBrowse");
         officialStatus = new StackPanel();
         if (ImageStatusView(EraseBoard()) is { } imageStatus) officialStatus.Children.Add(imageStatus);
-        return Ui.Card(Ui.Stack(8, imageChoice, cachedChoice, officialStatus, Ui.Row(12, browse, localName)));
+        eraseBoardPanel = new StackPanel { Spacing = 4, Visibility = Visibility.Collapsed };
+        return Ui.Card(Ui.Stack(8, imageChoice, cachedChoice, officialStatus, Ui.Row(12, browse, localName), eraseBoardPanel));
     }
 
     /// <summary>The image controls and the write button as the choice is now: called from every selection and the file picker.</summary>
@@ -136,6 +142,86 @@ sealed partial class CardPage
         // What the status above says is not said again.
         localName.Text = useOfficial ? (CachedImage is null && officialStatus.Children.Count == 0 ? S.NoImageYet : "") : localImage is null ? S.NoFileChosen : Path.GetFileName(localImage);
         if (eraseWrite is not null) eraseWrite.IsEnabled = running is null && selected is not null && ImageReady;
+        RefreshEraseBoardCatalog();
+    }
+
+    void RefreshEraseBoardCatalog()
+    {
+        var imagePath = useOfficial ? CachedImage?.Path : localImage;
+        if (string.Equals(imagePath, eraseCatalogPath, StringComparison.OrdinalIgnoreCase))
+        {
+            RenderEraseBoardPanel();
+            return;
+        }
+        eraseCatalogPath = imagePath;
+        eraseCatalog = null;
+        eraseBoardSelection = BoardSelection.Auto;
+        RenderEraseBoardPanel();
+        if (string.IsNullOrEmpty(imagePath)) return;
+        var generation = ++eraseCatalogGeneration;
+        _ = Task.Run(() => Fat16Boot.ReadBoardCatalogFromFile(imagePath)).ContinueWith(t =>
+        {
+            var loaded = t.IsCompletedSuccessfully ? t.Result : null;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (generation != eraseCatalogGeneration || !string.Equals(imagePath, eraseCatalogPath, StringComparison.OrdinalIgnoreCase)) return;
+                eraseCatalog = loaded;
+                if (loaded is null || !loaded.Boards.Any(b => string.Equals(b.Dtb, eraseBoardSelection, StringComparison.OrdinalIgnoreCase)))
+                {
+                    eraseBoardSelection = BoardSelection.Auto;
+                }
+                RenderEraseBoardPanel();
+            });
+        }, TaskScheduler.Default);
+    }
+
+    void RenderEraseBoardPanel()
+    {
+        eraseBoardPanel.Children.Clear();
+        if (eraseCatalog is not { Boards.Count: > 0 } catalog)
+        {
+            eraseBoardPanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var items = new List<BoardSelectionItem> { new(BoardSelection.Auto, S.StartBoardAuto) };
+        foreach (var board in catalog.Boards)
+        {
+            var dtb = board.Dtb.ToLowerInvariant();
+            var hint = board.LocalizedHint(S.Language);
+            items.Add(new BoardSelectionItem(dtb, hint.Length > 0 ? $"{board.Name} — {hint}" : board.Name));
+        }
+        var combo = new ComboBox
+        {
+            ItemsSource = items,
+            DisplayMemberPath = "Label",
+            SelectedItem = items.FirstOrDefault(i => string.Equals(i.Value, eraseBoardSelection, StringComparison.OrdinalIgnoreCase)) ?? items[0],
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            IsEnabled = running is null,
+        };
+        Ui.AutomationName(combo, S.StartBoardLabel);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(combo, "CardEraseStartBoard");
+        var hintText = Ui.Secondary(string.Equals(eraseBoardSelection, BoardSelection.Auto, StringComparison.OrdinalIgnoreCase)
+            ? S.StartBoardEraseAutoHint
+            : S.StartBoardEraseManualHint(eraseBoardSelection));
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (combo.SelectedItem is not BoardSelectionItem chosen) return;
+            eraseBoardSelection = chosen.Value;
+            hintText.Text = string.Equals(eraseBoardSelection, BoardSelection.Auto, StringComparison.OrdinalIgnoreCase)
+                ? S.StartBoardEraseAutoHint
+                : S.StartBoardEraseManualHint(eraseBoardSelection);
+        };
+        var row = new Grid { ColumnSpacing = 12 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var label = Ui.Text(S.StartBoardLabel, wrap: false);
+        label.VerticalAlignment = VerticalAlignment.Center;
+        row.Children.Add(label);
+        Grid.SetColumn(combo, 1);
+        row.Children.Add(combo);
+        eraseBoardPanel.Children.Add(row);
+        eraseBoardPanel.Children.Add(hintText);
+        eraseBoardPanel.Visibility = Visibility.Visible;
     }
 
     async Task BrowseAsync()
@@ -294,6 +380,7 @@ sealed partial class CardPage
         var token = running.Token;
         var useOfficial = Official;
         var localPath = localImage;
+        var selectedBoard = eraseCatalog is not null ? eraseBoardSelection : null;
         OpenCard? open = null;
         var state = new CardWriteState();
         try
@@ -329,7 +416,7 @@ sealed partial class CardPage
             if (chosen.Count == 0)
             {
                 // No apps to put in: the helper's write mode, as before.
-                await FlashWriteAsync(disk, image, token);
+                await FlashWriteAsync(disk, image, selectedBoard, token);
                 return;
             }
             var resolvedRuntimes = new List<InstallSource>();
@@ -395,12 +482,12 @@ sealed partial class CardPage
             List<string> names = [S.StepImage, S.StepCheck, .. WriteSteps(Changes(new CardInfo())), S.StepCheckAgain, S.StepEject];
             BeginSteps(S.WritingCard(now.Name), names);
             Report(S.AskingCardPermission, null);
-            App.Log($"Card: erasing disk {now.Disk.Number} with {chosen.Count} favorite apps{(resolvedRuntimes.Count > 0 ? $", {resolvedRuntimes.Count} runtimes" : "")}, {(imageFeatures.Contains(BootInfo.CardInstall) ? "installed on the card" : "through the inbox")}.");
+            App.Log($"Card: erasing disk {now.Disk.Number} (board={selectedBoard ?? "default"}) with {chosen.Count} favorite apps{(resolvedRuntimes.Count > 0 ? $", {resolvedRuntimes.Count} runtimes" : "")}, {(imageFeatures.Contains(BootInfo.CardInstall) ? "installed on the card" : "through the inbox")}.");
             open = await source.OpenAsync(now, () => { }, token);
             card = open;
             Launcher.Flash.Card = open;
             EndReport();
-            await open.Client.WriteImageAsync(image, StepProgress(), token);
+            await open.Client.WriteImageAsync(image, StepProgress(), token, selectedBoard);
             StepTo(1);
             open.Disk = open.Disk with { Boot = open.Disk.Boot with { Features = await Task.Run(() => { using var stream = File.OpenRead(image.Path); return BootInfo.ImageFeatures(stream); }, CancellationToken.None) } };
             openState = open.State = await open.Client.OpenAsync(CancellationToken.None);
@@ -481,7 +568,7 @@ sealed partial class CardPage
     }
 
     /// <summary>A new card without apps: the helper's write mode, which writes the image and reads it back. Run inside <see cref="EraseAsync"/>.</summary>
-    async Task FlashWriteAsync(CardDisk disk, CardImage image, CancellationToken token)
+    async Task FlashWriteAsync(CardDisk disk, CardImage image, string? boardSelection, CancellationToken token)
     {
         var now = (await FlashSession.CardsAsync()).FirstOrDefault(d => DiskIdentity.Of(d).SameAs(DiskIdentity.Of(disk.Disk)))
             ?? throw new GizletException(GizletError.DiskChanged, "before confirmation");
@@ -496,7 +583,7 @@ sealed partial class CardPage
             Show(InfoBarSeverity.Warning, S.CardChanged);
             return;
         }
-        App.Log($"Flash: confirmed disk {identity.Number}, image size {image.Size} bytes.");
+        App.Log($"Flash: confirmed disk {identity.Number}, image size {image.Size} bytes, board={boardSelection ?? "default"}.");
         await Launcher.Flash.WriteAsync(identity, image, keepData: false, flashEvent => DispatcherQueue.TryEnqueue(() =>
         {
             double? fraction = flashEvent.Total > 0 ? (double)flashEvent.Done / flashEvent.Total : null;
@@ -506,7 +593,7 @@ sealed partial class CardPage
                 case FlashStage.Writing: Report($"{S.StageWriting} {S.Size(flashEvent.Done)} / {S.Size(flashEvent.Total)}", fraction); break;
                 case FlashStage.Verifying: Report($"{S.StageVerifying} {S.Size(flashEvent.Done)} / {S.Size(flashEvent.Total)}", fraction); break;
             }
-        }), () => DispatcherQueue.TryEnqueue(() => Report(S.AskingPermission, null)), token);
+        }), () => DispatcherQueue.TryEnqueue(() => Report(S.AskingPermission, null)), token, boardSelection);
         App.Log("Flash: card written and verified.");
         Show(InfoBarSeverity.Success, S.FlashDone);
         view = View.Pick;

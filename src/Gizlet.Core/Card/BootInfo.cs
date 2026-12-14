@@ -23,6 +23,9 @@ public sealed partial record BootInfo(string? Model, DateTimeOffset? LastBoot, I
     /// <summary>The kernel's <c>Machine model:</c> exactly, as an image's update models list it (<see cref="Flash.UpdateModels"/>).</summary>
     public string? MachineModel { get; init; }
 
+    /// <summary>Board selection metadata from <c>GIZLETBOOT/dtbs/</c>, or <see langword="null"/> on older OS cards.</summary>
+    public CardBoardConfig? BoardConfig { get; init; }
+
     /// <summary>Whether the desktop may change the card's apps and files.</summary>
     public bool Manageable => Features.Contains(CardInbox);
 
@@ -58,7 +61,8 @@ public sealed partial record BootInfo(string? Model, DateTimeOffset? LastBoot, I
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
         }
-        return new BootInfo(model, lastBoot, features) { MachineModel = machine };
+        var boardConfig = CardBootLogs.ReadBoardConfig(new BootLogVolume(root, null, CardBootLogs.GizletBootLabel));
+        return new BootInfo(model, lastBoot, features) { MachineModel = machine, BoardConfig = boardConfig };
     }
 
     /// <summary>The first <c>[ &lt;time&gt;] Machine model: &lt;model&gt;</c> line's model, as <c>flash.sh</c> reads it.</summary>

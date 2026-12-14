@@ -11,6 +11,7 @@ static unsafe partial class Native
     public const uint FileListDirectory = 0x00000001;
     public const uint FileWriteData = 0x00000002;
     public const uint FileReadAttributes = 0x00000080;
+    public const uint FileWriteAttributes = 0x00000100;
     public const uint DeleteAccess = 0x00010000;
     public const uint Synchronize = 0x00100000;
     public const uint FileShareRead = 1;

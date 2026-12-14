@@ -899,16 +899,35 @@ static class S
         "启用安全诊断启动（diag-safe：禁调频 + 锁 TF1 3.3V）",
         "セーフ診断起動を有効にする（diag-safe：cpufreq 無効化 + TF1 3.3V 固定）",
         "啟用安全診斷開機（diag-safe：停用調頻 + 鎖定 TF1 3.3V）");
-    public static string BootLogsForceBoard => T("Temporary board override", "临时强制板型", "一時的なボード指定", "臨時強制板型");
-    public static string BootLogsForceAuto => T("Auto detect (default)", "自动探测（默认）", "自動検出（既定）", "自動偵測（預設）");
-    public static string BootLogsForceOptionLabel(string flag) => flag switch
-    {
-        "force-g80c" => T("force-g80c (G80C / Type 2)", "force-g80c（G80C / Type 2）", "force-g80c（G80C / Type 2）", "force-g80c（G80C / Type 2）"),
-        "force-r36s-v20" => T("force-r36s-v20 (R36S V20 / Type 1)", "force-r36s-v20（V20 / Type 1）", "force-r36s-v20（V20 / Type 1）", "force-r36s-v20（V20 / Type 1）"),
-        "force-r36s" => T("force-r36s (R36S / V30)", "force-r36s（原版 R36S / V30）", "force-r36s（R36S / V30）", "force-r36s（原版 R36S / V30）"),
-        "force-r36max-1024" => T("force-r36max-1024 (R36MAX2)", "force-r36max-1024（R36MAX2）", "force-r36max-1024（R36MAX2）", "force-r36max-1024（R36MAX2）"),
-        _ => flag,
-    };
+    public static string StartBoardLabel => T("Start board", "启动主板", "起動ボード", "啟動主機板");
+    public static string StartBoardAuto => T("Auto-detect (recommended)", "自动识别（推荐）", "自動判定（推奨）", "自動偵測（推薦）");
+    public static string StartBoardCustom(string dtb) => T($"{dtb} (custom DTB)", $"{dtb}（自定义 DTB）", $"{dtb}（カスタム DTB）", $"{dtb}（自訂 DTB）");
+    public static string StartBoardMissing(string dtb) => T($"{dtb} (not found in dtbs/)", $"{dtb}（dtbs/ 中未找到）", $"{dtb}（dtbs/ に見つかりません）", $"{dtb}（dtbs/ 中找不到）");
+    public static string StartBoardEraseAutoHint => T(
+        "U-Boot detects the board automatically at startup. You can change this anytime without re-flashing.",
+        "开机时由 U-Boot 自动探测主板型号。刷完后也可在插卡界面随时切换，无需重刷。",
+        "起動時に U-Boot がボードを自動判定します。書き込み後も再書き込みなしで変更できます。",
+        "開機時由 U-Boot 自動偵測主機板型號。刷完後也可在插卡介面隨時切換，無需重刷。");
+    public static string StartBoardEraseManualHint(string dtb) => T(
+        $"Writes \"{dtb}\" to GIZLETBOOT/dtbs/selection.txt during flashing.",
+        $"写入镜像时会把 \"{dtb}\" 写入 GIZLETBOOT/dtbs/selection.txt。",
+        $"書き込み時に GIZLETBOOT/dtbs/selection.txt へ「{dtb}」を設定します。",
+        $"寫入映像檔時會把「{dtb}」寫入 GIZLETBOOT/dtbs/selection.txt。");
+    public static string StartBoardCardHint => T(
+        "Writes GIZLETBOOT/dtbs/selection.txt immediately without re-flashing or administrator approval.",
+        "立即修改 GIZLETBOOT/dtbs/selection.txt，无需重刷卡，也无需管理员权限。",
+        "再書き込みや管理者権限なしで GIZLETBOOT/dtbs/selection.txt をすぐ更新します。",
+        "立即修改 GIZLETBOOT/dtbs/selection.txt，無需重刷卡，也無需管理員權限。");
+    public static string StartBoardInvalidHint(string token) => T(
+        $"dtbs/selection.txt had an unrecognized value (\"{token}\"); U-Boot falls back to auto-detect. Pick an option to repair it.",
+        $"dtbs/selection.txt 中的内容无法识别（\"{token}\"），开机时会回退到自动识别。重新选择即可修复。",
+        $"dtbs/selection.txt の内容（「{token}」）が認識できないため自動判定にフォールバックします。選び直すと修復されます。",
+        $"dtbs/selection.txt 中的內容無法辨識（「{token}」），開機時會回退到自動偵測。重新選擇即可修復。");
+    public static string StartBoardWriteFailed(string why) => T(
+        $"Could not update dtbs/selection.txt: {why}",
+        $"无法更新 dtbs/selection.txt：{why}",
+        $"dtbs/selection.txt を更新できませんでした：{why}",
+        $"無法更新 dtbs/selection.txt：{why}");
     public static string BootLogsClearOldLogs => T("Clear old logs", "清空旧日志", "古いログを消去", "清空舊日誌");
     public static string BootLogsCleared => T("Cleared old logs and diagnostics/ snapshots from GIZLETBOOT. Put the card in the handheld for 15 seconds, then reopen Boot Logs.",
         "已清空 GIZLETBOOT 旧日志与 diagnostics/ 诊断快照。请将卡插回掌机通电 15 秒后再插回电脑重新打开「启动日志…」。",
