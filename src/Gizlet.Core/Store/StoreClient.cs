@@ -71,6 +71,90 @@ public sealed class StoreClient
         };
     }
 
+    /// <summary>
+    /// Listed gizlets marked <c>awesome</c> by curators, in the Store's unified <c>default</c> order.
+    /// </summary>
+    public Task<StoreSearch> AwesomeAsync(int limit = 48, CancellationToken cancellationToken = default) =>
+        BrowseAsync(limit: limit, cancellationToken: cancellationToken, mark: "awesome");
+
+    /// <summary>
+    /// Loads the Discover page from curator <c>awesome</c> picks plus the top Games and Apps shelves,
+    /// all in the Store's unified <c>default</c> order without calling <c>/v1/featured</c>.
+    /// </summary>
+    public async Task<StoreFeatured> DiscoverAsync(CancellationToken cancellationToken = default)
+    {
+        var awesomeTask = AwesomeAsync(limit: 48, cancellationToken: cancellationToken);
+        var gamesTask = BrowseAsync(category: "game", limit: 12, cancellationToken: cancellationToken);
+        var appsTask = BrowseAsync(category: "app", limit: 12, cancellationToken: cancellationToken);
+        var results = await Task.WhenAll(awesomeTask, gamesTask, appsTask).ConfigureAwait(false);
+        return BuildDiscover(results[0].Gizlets, results[1].Gizlets, results[2].Gizlets);
+    }
+
+    /// <summary>
+    /// Composes the Discover hero and sections from <c>awesome</c>, <c>game</c>, and <c>app</c> shelves.
+    /// </summary>
+    public static StoreFeatured BuildDiscover(IReadOnlyList<StoreGizlet> awesome, IReadOnlyList<StoreGizlet> games, IReadOnlyList<StoreGizlet> apps)
+    {
+        ArgumentNullException.ThrowIfNull(awesome);
+        ArgumentNullException.ThrowIfNull(games);
+        ArgumentNullException.ThrowIfNull(apps);
+        var cleanAwesome = awesome.Where(g => !g.IsRuntime).ToList();
+        var cleanGames = games.Where(g => !g.IsRuntime).ToList();
+        var cleanApps = apps.Where(g => !g.IsRuntime).ToList();
+
+        List<StoreGizlet> hero;
+        if (cleanAwesome.Count > 0)
+        {
+            hero = cleanAwesome;
+        }
+        else
+        {
+            hero = [];
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in cleanGames.Concat(cleanApps))
+            {
+                if (seen.Add(item.Repo))
+                {
+                    hero.Add(item);
+                    if (hero.Count == 3) break;
+                }
+            }
+        }
+
+        var sections = new List<StoreSection>();
+        if (cleanGames.Count > 0)
+        {
+            sections.Add(new StoreSection
+            {
+                Id = "games",
+                Title = "Games",
+                Titles = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["zh-CN"] = "游戏",
+                    ["zh-TW"] = "遊戲",
+                    ["ja"] = "ゲーム",
+                },
+                Gizlets = cleanGames.Take(12).ToList(),
+            });
+        }
+        if (cleanApps.Count > 0)
+        {
+            sections.Add(new StoreSection
+            {
+                Id = "apps",
+                Title = "Apps & tools",
+                Titles = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["zh-CN"] = "应用",
+                    ["zh-TW"] = "應用",
+                    ["ja"] = "アプリ",
+                },
+                Gizlets = cleanApps.Take(12).ToList(),
+            });
+        }
+        return new StoreFeatured { Hero = hero, Sections = sections };
+    }
+
     public async Task<StoreSearch> SearchAsync(string query, string? cursor = null, int limit = 24, CancellationToken cancellationToken = default)
     {
         var path = $"v1/gizlets?q={Uri.EscapeDataString(query.Trim())}&limit={limit}&{ListChannel}";
@@ -81,13 +165,14 @@ public sealed class StoreClient
 
     /// <summary>
     /// Browses a Store shelf (<c>category=game</c> or <c>category=app</c>) with an optional game
-    /// <paramref name="platform"/> filter, hiding shared runtime entries defensively.
+    /// <paramref name="platform"/> or curator <paramref name="mark"/> filter, hiding shared runtime entries defensively.
     /// </summary>
-    public async Task<StoreSearch> BrowseAsync(string? category = null, string? platform = null, string? cursor = null, int limit = 48, CancellationToken cancellationToken = default)
+    public async Task<StoreSearch> BrowseAsync(string? category = null, string? platform = null, string? cursor = null, int limit = 48, CancellationToken cancellationToken = default, string? mark = null)
     {
         var parts = new List<string> { $"limit={limit}", ListChannel };
         if (category is { Length: > 0 }) parts.Add($"category={Uri.EscapeDataString(category)}");
         if (StoreGamePlatforms.Normalize(platform) is { } normalizedPlatform) parts.Add($"platform={Uri.EscapeDataString(normalizedPlatform)}");
+        if (mark is { Length: > 0 }) parts.Add($"mark={Uri.EscapeDataString(mark)}");
         if (cursor is not null) parts.Add($"cursor={Uri.EscapeDataString(cursor)}");
         var search = await GetAsync<StoreSearch>($"v1/gizlets?{string.Join('&', parts)}", cancellationToken).ConfigureAwait(false);
         return search with { Gizlets = search.Gizlets.Where(g => !g.IsRuntime).Select(Rewrite).ToList() };

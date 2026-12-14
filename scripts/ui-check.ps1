@@ -170,6 +170,7 @@ function Publish-Routes {
         '"version":"0.1.2","next_build":8,"stable_tag":"v0.1.1","previous_stable_tag":"v0.1.0","stable":"v0.1.1","dev":"v0.1.2-dev.6","github":null,"short_link":"k3x9","gizlet_id":"k3x9","share_url":"https://gizlet.io/idy/recettear-rust","visibility":"listed","latest_art":[],"builds":[' + $builds + ']}'
     @{
         'GET /api/v1/featured' = '{"hero":[' + $installed + '],"sections":[]}'
+        'GET /api/v1/gizlets' = '{"gizlets":[' + $installed + '],"next_cursor":null}'
         'GET /api/v1/gizlets/github.com/gizlet/channels-test' = $installed
         'GET /api/v1/me' = '{"user":{"name":"Yan","handle":"idy","link_min_length":6}}'
         'GET /api/v1/me/gizlets' = $listJson
