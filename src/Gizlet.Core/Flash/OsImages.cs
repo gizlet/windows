@@ -112,8 +112,8 @@ public sealed partial class OsImages
         }
         var fetchManifestUrl = OnCurrentSite(manifestUrl);
         var fetchSignatureUrl = OnCurrentSite(signatureUrl);
-        var manifest = await GetBytesAsync(fetchManifestUrl, cancellationToken).ConfigureAwait(false);
-        var signature = System.Text.Encoding.UTF8.GetString(await GetBytesAsync(fetchSignatureUrl, cancellationToken).ConfigureAwait(false));
+        var manifest = await GetBytesAsync(fetchManifestUrl, tag, cancellationToken).ConfigureAwait(false);
+        var signature = System.Text.Encoding.UTF8.GetString(await GetBytesAsync(fetchSignatureUrl, tag, cancellationToken).ConfigureAwait(false));
         return ParseImages(manifest, signature, fetchManifestUrl);
     }
 
@@ -141,28 +141,45 @@ public sealed partial class OsImages
     Uri OnCurrentSite(Uri url) => new($"{site.OriginText}{url.AbsolutePath}");
 
     /// <summary>The current site's own origin, over HTTPS (or an exact <c>http://</c> <c>GIZLET_MIRROR</c>), under <c>/assets/releases/TAG/</c>.</summary>
-    bool Pinned(Uri url, string tag, string? file = null) =>
+    bool Pinned(Uri url, string tag) =>
         site.AllowsScheme(url) && site.IsSameOrigin(url)
         && string.IsNullOrEmpty(url.UserInfo)
         && url.AbsolutePath.StartsWith($"/assets/releases/{tag}/", StringComparison.Ordinal)
-        && (file is null || url.AbsolutePath == $"/assets/releases/{tag}/{file}")
         && string.IsNullOrEmpty(url.Query) && string.IsNullOrEmpty(url.Fragment)
         && !url.AbsolutePath.Contains("/../", StringComparison.Ordinal);
 
-    void CheckFinal(HttpResponseMessage response, string tag)
+    static bool OnReleaseHost(Uri url, string host) =>
+        url.IsAbsoluteUri && url.Scheme == Uri.UriSchemeHttps && url.IsDefaultPort
+        && string.Equals(url.Host, host, StringComparison.OrdinalIgnoreCase)
+        && url.AbsolutePath.StartsWith("/assets/releases/", StringComparison.Ordinal)
+        && url.UserInfo.Length == 0 && url.Query.Length == 0 && url.Fragment.Length == 0;
+
+    // Only versioned release GETs opt in. Keep discovery on the active site.
+    static HttpRequestMessage ReleaseRequest(Uri url)
     {
-        if (response.RequestMessage?.RequestUri is not { } final || !Pinned(final, tag))
-        {
-            throw new GizletException(GizletError.SignatureInvalid, $"redirected away from the Gizlet server: {response.RequestMessage?.RequestUri}");
-        }
+        var request = new HttpRequestMessage(HttpMethod.Get, url);
+        if (OnReleaseHost(url, "gizlet.cc")) request.Headers.Add("X-Gizlet-Download-Redirect", "1");
+        return request;
     }
 
-    async Task<byte[]> GetBytesAsync(Uri url, CancellationToken cancellationToken)
+    void CheckFinal(HttpResponseMessage response, Uri requested, string tag)
     {
-        using var response = await http.GetAsync(url, cancellationToken).ConfigureAwait(false);
+        // HttpClient may change RequestMessage.RequestUri while following redirects.
+        // Check against the original pinned URI, never a host supplied by the manifest.
+        var final = response.RequestMessage?.RequestUri;
+        if (final is not null && Pinned(final, tag)) return;
+        if (final is not null && OnReleaseHost(requested, "gizlet.cc") && OnReleaseHost(final, "gizlet.gizway.com")
+            && final.AbsolutePath == requested.AbsolutePath) return;
+
+        throw new GizletException(GizletError.SignatureInvalid, $"unexpected redirect for {requested}");
+    }
+
+    async Task<byte[]> GetBytesAsync(Uri url, string tag, CancellationToken cancellationToken)
+    {
+        using var request = ReleaseRequest(url);
+        using var response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
-        var tag = url.AbsolutePath.Split('/')[3];
-        CheckFinal(response, tag);
+        CheckFinal(response, url, tag);
         return await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -267,7 +284,7 @@ public sealed partial class OsImages
     {
         var file = release.Image.Segments[^1];
         if (!Pinned(release.Image, release.Tag) || !Pinned(release.Checksums, release.Tag)) throw new GizletException(GizletError.SignatureInvalid, "release files outside the Gizlet server");
-        var sums = System.Text.Encoding.UTF8.GetString(await GetBytesAsync(release.Checksums, cancellationToken).ConfigureAwait(false));
+        var sums = System.Text.Encoding.UTF8.GetString(await GetBytesAsync(release.Checksums, release.Tag, cancellationToken).ConfigureAwait(false));
         var expected = ChecksumFor(sums, file) ?? throw new GizletException(GizletError.ImageBadChecksum, $"SHA256SUMS does not list {file}");
         // The signed digest, when the release has one, decides; SHA256SUMS must agree with it.
         if (release.ImageSha256 is { } signed && signed != expected) throw new GizletException(GizletError.ImageBadChecksum, "SHA256SUMS differs from the signed manifest");
@@ -450,7 +467,7 @@ public sealed partial class OsImages
         }
         using var answer = response;
         response.EnsureSuccessStatusCode();
-        CheckFinal(response, tag);
+        CheckFinal(response, url, tag);
         var append = have > 0 && response.StatusCode == System.Net.HttpStatusCode.PartialContent;
         if (!append) have = 0;
         var total = have + (response.Content.Headers.ContentLength ?? 0);
@@ -473,7 +490,7 @@ public sealed partial class OsImages
 
     async Task<HttpResponseMessage> SendAsync(Uri url, long from, CancellationToken cancellationToken)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        using var request = ReleaseRequest(url);
         if (from > 0) request.Headers.Range = new RangeHeaderValue(from, null);
         return await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
     }

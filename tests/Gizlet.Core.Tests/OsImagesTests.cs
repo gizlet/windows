@@ -6,15 +6,17 @@ using Gizlet.Core.Sites;
 
 namespace Gizlet.Core.Tests;
 
-/// <summary>Official images come only from the Gizlet server the API runs on.</summary>
+/// <summary>Official images are pinned to the active site and its permitted download endpoint.</summary>
 public class OsImagesTests
 {
-    sealed class Server(Func<Uri, HttpResponseMessage?> answer, bool refuseRanges = false) : HttpMessageHandler
+    sealed class Server(Func<Uri, HttpResponseMessage?> answer, bool refuseRanges = false, Action<HttpRequestMessage>? redirect = null) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            var uri = request.RequestUri!;
+            redirect?.Invoke(request);
             if (refuseRanges && request.Headers.Range is not null) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.RequestedRangeNotSatisfiable) { RequestMessage = request });
-            var response = answer(request.RequestUri!) ?? new HttpResponseMessage(HttpStatusCode.NotFound);
+            var response = answer(uri) ?? new HttpResponseMessage(HttpStatusCode.NotFound);
             response.RequestMessage ??= request;
             return Task.FromResult(response);
         }
@@ -64,7 +66,8 @@ public class OsImagesTests
     }
 
     /// <summary>A release that signs its image's digest, served by a stub Gizlet server.</summary>
-    static OsImages Signed(string directory, string sums, byte[]? image = null, bool refuseRanges = false)
+    static OsImages Signed(string directory, string sums, byte[]? image = null, bool refuseRanges = false,
+        string origin = "https://gizlet.io", Action<HttpRequestMessage>? redirect = null)
     {
         var server = new Server(uri => uri.AbsolutePath switch
         {
@@ -74,11 +77,74 @@ public class OsImagesTests
             "/assets/releases/v9.9.9/boards/gameconsole/r36s/SHA256SUMS" => Ok(Encoding.ASCII.GetBytes(sums)),
             "/assets/releases/v9.9.9/boards/gameconsole/r36s/gizlet-os-r36s.img.gz" => Ok(image ?? Fixtures.Bytes("os-v9.9.9-image.img.gz")),
             _ => null,
-        }, refuseRanges);
-        return new OsImages(new HttpClient(server), SshPublicKey.Parse(Fixtures.Text("test-os-key.pub")), directory, new Uri("https://gizlet.io/api/"));
+        }, refuseRanges, redirect);
+        return new OsImages(new HttpClient(server), SshPublicKey.Parse(Fixtures.Text("test-os-key.pub")), directory, new Uri($"{origin}/api/"));
     }
 
     static string Sums(byte[] image) => $"{Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(image))}  gizlet-os-r36s.img.gz\n";
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OnlyGizletCcReleaseFilesOptInToCdnDeliveryAndKeepTheirSignedChecks(bool corrupt)
+    {
+        using var temp = new TempDirectory();
+        var image = Fixtures.Bytes("os-v9.9.9-image.img.gz").ToArray();
+        var sums = Sums(image);
+        if (corrupt) image[^5] ^= 1;
+        var files = new List<string>();
+        var images = Signed(temp.Path, sums, image, origin: "https://gizlet.cc", redirect: request =>
+        {
+            var url = request.RequestUri!;
+            Assert.Equal("gizlet.cc", url.Host);
+            Assert.Equal(HttpMethod.Get, request.Method);
+            if (url.AbsolutePath == "/api/v1/os/releases/latest")
+            {
+                Assert.False(request.Headers.Contains("X-Gizlet-Download-Redirect"));
+                return;
+            }
+            Assert.Equal("1", Assert.Single(request.Headers.GetValues("X-Gizlet-Download-Redirect")));
+            files.Add(url.Segments[^1]);
+            request.RequestUri = new Uri($"https://gizlet.gizway.com:443{url.AbsolutePath}");
+        });
+        var release = await images.LatestAsync();
+        Assert.Equal("gizlet.cc", release.Image.Host);
+        if (corrupt)
+        {
+            var error = await Assert.ThrowsAsync<GizletException>(() => images.DownloadAsync(release));
+            Assert.Equal(GizletError.ImageBadChecksum, error.Error);
+        }
+        else
+        {
+            Assert.True((await images.DownloadAsync(release)).Official);
+        }
+        Assert.Equal(["manifest.json", "manifest.json.sig", "SHA256SUMS", "gizlet-os-r36s.img.gz"], files);
+    }
+
+    [Theory]
+    [InlineData("https://gizlet.io", "https://gizlet.gizway.com")]
+    [InlineData("https://gizlet.cc:8443", "https://gizlet.gizway.com")]
+    [InlineData("https://mirror.example", "https://gizlet.gizway.com")]
+    [InlineData("https://gizlet.cc", "https://gizlet.gizway.com.example")]
+    [InlineData("https://gizlet.cc", "http://gizlet.gizway.com")]
+    [InlineData("https://gizlet.cc", "https://gizlet.gizway.com:8443")]
+    [InlineData("https://gizlet.cc", "https://user@gizlet.gizway.com")]
+    [InlineData("https://gizlet.cc", "https://gizlet.gizway.com", "?v=1")]
+    [InlineData("https://gizlet.cc", "https://gizlet.gizway.com", "#fragment")]
+    [InlineData("https://gizlet.cc", "https://gizlet.gizway.com", ".other")]
+    public async Task RefusesUnexpectedCdnOriginsAndPathChanges(string origin, string target, string suffix = "")
+    {
+        using var temp = new TempDirectory();
+        var images = Signed(temp.Path, "", origin: origin, redirect: request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (!path.StartsWith("/assets/", StringComparison.Ordinal)) return;
+            Assert.Equal(origin == "https://gizlet.cc", request.Headers.Contains("X-Gizlet-Download-Redirect"));
+            request.RequestUri = new Uri($"{target}{path}{suffix}");
+        });
+        var error = await Assert.ThrowsAsync<GizletException>(() => images.LatestAsync());
+        Assert.Equal(GizletError.SignatureInvalid, error.Error);
+    }
 
     [Fact]
     public async Task RestoresVerifiedImagesForEachHandheldOffline()
@@ -132,13 +198,22 @@ public class OsImagesTests
     {
         using var temp = new TempDirectory();
         var image = Fixtures.Bytes("os-v9.9.9-image.img.gz");
-        var images = Signed(temp.Path, Sums(image), refuseRanges: true);
+        var ranges = new List<long?>();
+        var images = Signed(temp.Path, Sums(image), refuseRanges: true, origin: "https://gizlet.cc", redirect: request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (!path.EndsWith(".img.gz", StringComparison.Ordinal)) return;
+            Assert.Equal("1", Assert.Single(request.Headers.GetValues("X-Gizlet-Download-Redirect")));
+            ranges.Add(request.Headers.Range?.Ranges.Single().From);
+            request.RequestUri = new Uri($"https://gizlet.gizway.com{path}");
+        });
         var release = await images.LatestAsync();
         // Cut short after the last byte, before the rename: asking for the rest answers 416.
         Directory.CreateDirectory(Path.Combine(temp.Path, "v9.9.9"));
         File.WriteAllBytes(Path.Combine(temp.Path, "v9.9.9", "gizlet-os-r36s.img.gz.partial"), image);
         var card = await images.DownloadAsync(release);
         Assert.Equal(16 * 4096, card.Size);
+        Assert.Equal([image.LongLength, null], ranges);
     }
 
     [Fact]
