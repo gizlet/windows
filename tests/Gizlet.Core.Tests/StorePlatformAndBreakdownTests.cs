@@ -83,14 +83,14 @@ public class StorePlatformAndBreakdownTests
         Assert.Contains("platform=nes", handler.Requests.Last().Query, StringComparison.Ordinal);
         Assert.Single(browseApps.Gizlets);
 
-        var awesome = await store.AwesomeAsync(cancellationToken: Ct);
-        Assert.Equal(["Micro Mages"], awesome.Gizlets.Select(g => g.Name));
-        Assert.Contains("mark=awesome", handler.Requests.Last().Query, StringComparison.Ordinal);
+        var scanned = await store.BrowseAsync(mark: "scanned", cancellationToken: Ct);
+        Assert.Equal(["Micro Mages"], scanned.Gizlets.Select(g => g.Name));
+        Assert.Contains("mark=scanned", handler.Requests.Last().Query, StringComparison.Ordinal);
         Assert.DoesNotContain("sort=", handler.Requests.Last().Query, StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task DiscoverUsesAwesomeMarkAndDefaultShelvesWithoutCallingFeatured()
+    public async Task DiscoverUsesDefaultListAndShelvesWithoutCallingFeatured()
     {
         var handler = new Server(request =>
         {
@@ -99,7 +99,7 @@ public class StorePlatformAndBreakdownTests
                 return new HttpResponseMessage(HttpStatusCode.NotFound);
             }
             var q = request.RequestUri.Query;
-            if (q.Contains("mark=awesome", StringComparison.Ordinal))
+            if (!q.Contains("category=", StringComparison.Ordinal))
             {
                 return Json("""
                     {
@@ -135,8 +135,14 @@ public class StorePlatformAndBreakdownTests
         Assert.Equal(["games", "apps"], discover.Sections.Select(s => s.Id));
         Assert.Equal(["Micro Mages"], discover.Sections[0].Gizlets.Select(g => g.Name));
         Assert.Equal(["Browser"], discover.Sections[1].Gizlets.Select(g => g.Name));
+        Assert.Equal(3, handler.Requests.Count);
         Assert.All(handler.Requests, r => Assert.Equal("/api/v1/gizlets", r.AbsolutePath));
+        Assert.All(handler.Requests, r => Assert.DoesNotContain("mark=", r.Query, StringComparison.Ordinal));
         Assert.All(handler.Requests, r => Assert.DoesNotContain("sort=", r.Query, StringComparison.Ordinal));
+        var lead = Assert.Single(handler.Requests, r => !r.Query.Contains("category=", StringComparison.Ordinal));
+        Assert.Contains("limit=48", lead.Query, StringComparison.Ordinal);
+        Assert.Contains("channel=dev", lead.Query, StringComparison.Ordinal);
+        Assert.Contains("hosted=1", lead.Query, StringComparison.Ordinal);
 
         var fallback = StoreClient.BuildDiscover(
             [],

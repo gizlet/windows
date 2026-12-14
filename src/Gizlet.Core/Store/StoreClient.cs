@@ -72,40 +72,34 @@ public sealed class StoreClient
     }
 
     /// <summary>
-    /// Listed gizlets marked <c>awesome</c> by curators, in the Store's unified <c>default</c> order.
-    /// </summary>
-    public Task<StoreSearch> AwesomeAsync(int limit = 48, CancellationToken cancellationToken = default) =>
-        BrowseAsync(limit: limit, cancellationToken: cancellationToken, mark: "awesome");
-
-    /// <summary>
-    /// Loads the Discover page from curator <c>awesome</c> picks plus the top Games and Apps shelves,
+    /// Loads the Discover page from Store-listed gizlets plus the top Games and Apps shelves,
     /// all in the Store's unified <c>default</c> order without calling <c>/v1/featured</c>.
     /// </summary>
     public async Task<StoreFeatured> DiscoverAsync(CancellationToken cancellationToken = default)
     {
-        var awesomeTask = AwesomeAsync(limit: 48, cancellationToken: cancellationToken);
+        var featuredTask = BrowseAsync(limit: 48, cancellationToken: cancellationToken);
         var gamesTask = BrowseAsync(category: "game", limit: 12, cancellationToken: cancellationToken);
         var appsTask = BrowseAsync(category: "app", limit: 12, cancellationToken: cancellationToken);
-        var results = await Task.WhenAll(awesomeTask, gamesTask, appsTask).ConfigureAwait(false);
+        var results = await Task.WhenAll(featuredTask, gamesTask, appsTask).ConfigureAwait(false);
         return BuildDiscover(results[0].Gizlets, results[1].Gizlets, results[2].Gizlets);
     }
 
     /// <summary>
-    /// Composes the Discover hero and sections from <c>awesome</c>, <c>game</c>, and <c>app</c> shelves.
+    /// Composes the Discover hero and sections from listed gizlets plus <c>game</c> and <c>app</c> shelves.
     /// </summary>
-    public static StoreFeatured BuildDiscover(IReadOnlyList<StoreGizlet> awesome, IReadOnlyList<StoreGizlet> games, IReadOnlyList<StoreGizlet> apps)
+    public static StoreFeatured BuildDiscover(IReadOnlyList<StoreGizlet> featured, IReadOnlyList<StoreGizlet> games, IReadOnlyList<StoreGizlet> apps)
     {
-        ArgumentNullException.ThrowIfNull(awesome);
+        ArgumentNullException.ThrowIfNull(featured);
         ArgumentNullException.ThrowIfNull(games);
         ArgumentNullException.ThrowIfNull(apps);
-        var cleanAwesome = awesome.Where(g => !g.IsRuntime).ToList();
+        var cleanFeatured = featured.Where(g => !g.IsRuntime).ToList();
         var cleanGames = games.Where(g => !g.IsRuntime).ToList();
         var cleanApps = apps.Where(g => !g.IsRuntime).ToList();
 
         List<StoreGizlet> hero;
-        if (cleanAwesome.Count > 0)
+        if (cleanFeatured.Count > 0)
         {
-            hero = cleanAwesome;
+            hero = cleanFeatured;
         }
         else
         {
@@ -164,8 +158,9 @@ public sealed class StoreClient
     }
 
     /// <summary>
-    /// Browses a Store shelf (<c>category=game</c> or <c>category=app</c>) with an optional game
-    /// <paramref name="platform"/> or curator <paramref name="mark"/> filter, hiding shared runtime entries defensively.
+    /// Browses listed Store gizlets (optionally filtered by <paramref name="category"/>, game
+    /// <paramref name="platform"/>, or <paramref name="mark"/> such as <c>scanned</c>) in the Store's
+    /// unified <c>default</c> order, hiding shared runtime entries defensively.
     /// </summary>
     public async Task<StoreSearch> BrowseAsync(string? category = null, string? platform = null, string? cursor = null, int limit = 48, string? mark = null, CancellationToken cancellationToken = default)
     {
