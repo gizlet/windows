@@ -168,7 +168,7 @@ public sealed partial class OsImages
         // Check against the original pinned URI, never a host supplied by the manifest.
         var final = response.RequestMessage?.RequestUri;
         if (final is not null && Pinned(final, tag)) return;
-        if (final is not null && OnReleaseHost(requested, "gizlet.cc") && OnReleaseHost(final, "gizlet.gizway.com")
+        if (final is not null && OnReleaseHost(requested, "gizlet.cc") && OnReleaseHost(final, "dl.gizway.com")
             && final.AbsolutePath == requested.AbsolutePath) return;
 
         throw new GizletException(GizletError.SignatureInvalid, $"unexpected redirect for {requested}");

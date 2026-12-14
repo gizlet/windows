@@ -105,7 +105,7 @@ public class OsImagesTests
             }
             Assert.Equal("1", Assert.Single(request.Headers.GetValues("X-Gizlet-Download-Redirect")));
             files.Add(url.Segments[^1]);
-            request.RequestUri = new Uri($"https://gizlet.gizway.com:443{url.AbsolutePath}");
+            request.RequestUri = new Uri($"https://dl.gizway.com:443{url.AbsolutePath}");
         });
         var release = await images.LatestAsync();
         Assert.Equal("gizlet.cc", release.Image.Host);
@@ -122,16 +122,16 @@ public class OsImagesTests
     }
 
     [Theory]
-    [InlineData("https://gizlet.io", "https://gizlet.gizway.com")]
-    [InlineData("https://gizlet.cc:8443", "https://gizlet.gizway.com")]
-    [InlineData("https://mirror.example", "https://gizlet.gizway.com")]
-    [InlineData("https://gizlet.cc", "https://gizlet.gizway.com.example")]
-    [InlineData("https://gizlet.cc", "http://gizlet.gizway.com")]
-    [InlineData("https://gizlet.cc", "https://gizlet.gizway.com:8443")]
-    [InlineData("https://gizlet.cc", "https://user@gizlet.gizway.com")]
-    [InlineData("https://gizlet.cc", "https://gizlet.gizway.com", "?v=1")]
-    [InlineData("https://gizlet.cc", "https://gizlet.gizway.com", "#fragment")]
-    [InlineData("https://gizlet.cc", "https://gizlet.gizway.com", ".other")]
+    [InlineData("https://gizlet.io", "https://dl.gizway.com")]
+    [InlineData("https://gizlet.cc:8443", "https://dl.gizway.com")]
+    [InlineData("https://mirror.example", "https://dl.gizway.com")]
+    [InlineData("https://gizlet.cc", "https://dl.gizway.com.example")]
+    [InlineData("https://gizlet.cc", "http://dl.gizway.com")]
+    [InlineData("https://gizlet.cc", "https://dl.gizway.com:8443")]
+    [InlineData("https://gizlet.cc", "https://user@dl.gizway.com")]
+    [InlineData("https://gizlet.cc", "https://dl.gizway.com", "?v=1")]
+    [InlineData("https://gizlet.cc", "https://dl.gizway.com", "#fragment")]
+    [InlineData("https://gizlet.cc", "https://dl.gizway.com", ".other")]
     public async Task RefusesUnexpectedCdnOriginsAndPathChanges(string origin, string target, string suffix = "")
     {
         using var temp = new TempDirectory();
@@ -205,7 +205,7 @@ public class OsImagesTests
             if (!path.EndsWith(".img.gz", StringComparison.Ordinal)) return;
             Assert.Equal("1", Assert.Single(request.Headers.GetValues("X-Gizlet-Download-Redirect")));
             ranges.Add(request.Headers.Range?.Ranges.Single().From);
-            request.RequestUri = new Uri($"https://gizlet.gizway.com{path}");
+            request.RequestUri = new Uri($"https://dl.gizway.com{path}");
         });
         var release = await images.LatestAsync();
         // Cut short after the last byte, before the rename: asking for the rest answers 416.
