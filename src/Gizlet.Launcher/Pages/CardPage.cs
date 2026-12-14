@@ -35,6 +35,7 @@ sealed partial class CardPage : LauncherPage
     IReadOnlyList<CardDisk> disks = [];
     CardDisk? selected;
     bool listing;
+    bool savingBoardSelection;
     CancellationTokenSource? running;
     /// <summary>The board chosen for a card that does not say which handheld it is in; kept with the Launcher, like the card's changes.</summary>
     (CardDisk Card, string Board)? ChosenBoard
@@ -499,6 +500,10 @@ sealed partial class CardPage : LauncherPage
         var facts = new StackPanel { Spacing = 8 };
         facts.Children.Add(Fact(S.ModelLabel, current.Boot.Model ?? S.NotKnown));
         facts.Children.Add(Fact(S.LastBoot, current.Boot.LastBoot is { } when ? S.DayTime(when) : S.NotKnown));
+        if (current.Boot.BoardConfig is { SupportsSelection: true } boardConfig)
+        {
+            facts.Children.Add(BuildPickBoardSelector(current, boardConfig));
+        }
         facts.Children.Add(Ui.Secondary(S.OpenCardHint));
         var open = Ui.Button(S.OpenCard, () => _ = OpenAsync(current, then: null), accent: true);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(open, "CardOpen");
@@ -535,6 +540,96 @@ sealed partial class CardPage : LauncherPage
         Grid.SetColumn(text, 1);
         grid.Children.Add(text);
         return grid;
+    }
+
+    sealed record BoardSelectionItem(string Value, string Label);
+
+    static List<BoardSelectionItem> BuildBoardItems(CardBoardConfig config)
+    {
+        var items = new List<BoardSelectionItem> { new(BoardSelection.Auto, S.StartBoardAuto) };
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var availableSet = new HashSet<string>(config.AvailableDtbs, StringComparer.OrdinalIgnoreCase);
+        if (config.Catalog is { Boards: { Count: > 0 } boards })
+        {
+            foreach (var board in boards)
+            {
+                var dtb = board.Dtb.ToLowerInvariant();
+                if (availableSet.Count > 0 && !availableSet.Contains(dtb)) continue;
+                if (!known.Add(dtb)) continue;
+                var hint = board.LocalizedHint(S.Language);
+                var label = hint.Length > 0 ? $"{board.Name} — {hint}" : board.Name;
+                items.Add(new BoardSelectionItem(dtb, label));
+            }
+        }
+        foreach (var dtb in config.AvailableDtbs)
+        {
+            var lower = dtb.ToLowerInvariant();
+            if (!known.Add(lower)) continue;
+            items.Add(new BoardSelectionItem(lower, S.StartBoardCustom(lower)));
+        }
+        if (!string.Equals(config.Selection, BoardSelection.Auto, StringComparison.OrdinalIgnoreCase)
+            && !known.Contains(config.Selection))
+        {
+            items.Add(new BoardSelectionItem(config.Selection, S.StartBoardMissing(config.Selection)));
+        }
+        return items;
+    }
+
+    StackPanel BuildPickBoardSelector(CardDisk current, CardBoardConfig config)
+    {
+        var items = BuildBoardItems(config);
+        var combo = new ComboBox
+        {
+            ItemsSource = items,
+            DisplayMemberPath = "Label",
+            SelectedItem = items.FirstOrDefault(i => string.Equals(i.Value, config.Selection, StringComparison.OrdinalIgnoreCase)) ?? items[0],
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            IsEnabled = running is null && !Launcher.Flash.Busy && !savingBoardSelection,
+        };
+        Ui.AutomationName(combo, S.StartBoardLabel);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(combo, "CardPickStartBoard");
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (combo.SelectedItem is not BoardSelectionItem chosen) return;
+            if (string.Equals(chosen.Value, config.Selection, StringComparison.OrdinalIgnoreCase) && config.InvalidToken is null) return;
+            _ = SavePickBoardSelectionAsync(current, chosen.Value);
+        };
+        var row = new Grid { ColumnSpacing = 16 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var label = Ui.Text(S.StartBoardLabel, wrap: false);
+        label.VerticalAlignment = VerticalAlignment.Center;
+        row.Children.Add(label);
+        Grid.SetColumn(combo, 1);
+        row.Children.Add(combo);
+        var hint = config.InvalidToken is { } bad
+            ? Ui.Secondary(S.StartBoardInvalidHint(bad))
+            : Ui.Secondary(S.StartBoardCardHint);
+        return Ui.Stack(4, row, hint);
+    }
+
+    async Task SavePickBoardSelectionAsync(CardDisk disk, string selection)
+    {
+        if (savingBoardSelection || running is not null || Launcher.Flash.Busy) return;
+        savingBoardSelection = true;
+        status.IsOpen = false;
+        Build();
+        try
+        {
+            await source.SetBoardSelectionAsync(disk, selection);
+            App.Log($"Card: set dtbs/selection.txt on disk {disk.Disk.Number} to {selection}.");
+            await ListAsync(force: true);
+        }
+        catch (Exception e)
+        {
+            App.Log($"Card: setting dtbs/selection.txt on disk {disk.Disk.Number} failed", e);
+            Show(InfoBarSeverity.Error, S.StartBoardWriteFailed(e.Message));
+        }
+        finally
+        {
+            savingBoardSelection = false;
+            Build();
+        }
     }
 
     // ---------- opening and closing

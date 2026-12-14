@@ -302,7 +302,7 @@ sealed partial class CardPage
             App.Log($"Card: writing changes (uninstall {uninstall}, install {install}, update {update}, system {system}, image {image?.Tag ?? "kept"}; {apps.Count} on the card, inbox {(stage ? "written" : "kept")}).");
             if (image is not null)
             {
-                await open.Client.UpdateSystemAsync(image, StepProgress(), token);
+                await open.Client.UpdateSystemAsync(image, StepProgress(), cancellationToken: token);
                 StepTo(++at);
             }
             token.ThrowIfCancellationRequested();
@@ -441,7 +441,7 @@ sealed partial class CardPage
         try
         {
             BeginSteps(S.WritingCard(open.Disk.Name), [S.StepSystem, S.StepCheck, S.StepInbox, S.StepCheckAgain]);
-            await open.Client.UpdateSystemAsync(found.Image, StepProgress(), token);
+            await open.Client.UpdateSystemAsync(found.Image, StepProgress(), cancellationToken: token);
             var features = await Task.Run(() =>
             {
                 using var image = File.OpenRead(found.Image.Path);

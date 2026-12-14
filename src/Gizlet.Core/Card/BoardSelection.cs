@@ -1,0 +1,212 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Gizlet.Core.Card;
+
+/// <summary>One supported RK3326 board profile described in <c>GIZLETBOOT/dtbs/boards.json</c>.</summary>
+public sealed record BoardOption
+{
+    [JsonPropertyName("id")]
+    public string Id { get; init; } = "";
+
+    [JsonPropertyName("dtb")]
+    public string Dtb { get; init; } = "";
+
+    [JsonPropertyName("name")]
+    public string Name { get; init; } = "";
+
+    [JsonPropertyName("hint")]
+    public Dictionary<string, string> Hint { get; init; } = [];
+
+    [JsonPropertyName("root")]
+    public string Root { get; init; } = "";
+
+    /// <summary>Returns the localized silkscreen/panel hint for <paramref name="languageTag"/> (<c>en</c>, <c>zh-CN</c>, <c>zh-TW</c>, <c>ja</c>).</summary>
+    public string LocalizedHint(string languageTag)
+    {
+        if (Hint.TryGetValue(languageTag, out var exact) && exact.Length > 0) return exact;
+        if (Hint.TryGetValue("en", out var english) && english.Length > 0) return english;
+        foreach (var pair in Hint.OrderBy(p => p.Key, StringComparer.Ordinal))
+        {
+            if (pair.Value.Length > 0) return pair.Value;
+        }
+        return "";
+    }
+}
+
+/// <summary>Board catalog parsed from <c>GIZLETBOOT/dtbs/boards.json</c>.</summary>
+public sealed record BoardCatalog
+{
+    [JsonPropertyName("schema_version")]
+    public int SchemaVersion { get; init; } = 1;
+
+    [JsonPropertyName("default_dtb")]
+    public string DefaultDtb { get; init; } = "";
+
+    [JsonPropertyName("boards")]
+    public List<BoardOption> Boards { get; init; } = [];
+
+    public static BoardCatalog? TryParse(ReadOnlySpan<byte> utf8)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize(utf8, BoardCatalogJson.Default.BoardCatalog);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+}
+
+[JsonSerializable(typeof(BoardCatalog))]
+internal sealed partial class BoardCatalogJson : JsonSerializerContext;
+
+/// <summary>Board selection state read from a mounted <c>GIZLETBOOT</c> volume's <c>dtbs/</c> directory.</summary>
+public sealed record CardBoardConfig(
+    string Selection,
+    string? InvalidToken,
+    BoardCatalog? Catalog,
+    IReadOnlyList<string> AvailableDtbs,
+    bool HasSelectionFile)
+{
+    /// <summary><see langword="true"/> for Gizlet OS &gt;= v0.13.0 cards that carry <c>GIZLETBOOT/dtbs/</c>.</summary>
+    public bool SupportsSelection => HasSelectionFile || Catalog is not null || AvailableDtbs.Count > 0;
+}
+
+/// <summary>
+/// Validation and parsing for <c>GIZLETBOOT/dtbs/selection.txt</c>, matching U-Boot's
+/// <c>gizlet_parse_selection</c> rules.
+/// </summary>
+public static class BoardSelection
+{
+    public const string Auto = "auto";
+    public const int MaxFileNameLength = 64;
+
+    static readonly (string Flag, string Dtb)[] LegacyForceFlags =
+    [
+        ("force-r36s", "r36s-v30.dtb"),
+        ("force-r36max-1024", "r36max-1024.dtb"),
+        ("force-r36s-v12", "r36s-v12.dtb"),
+        ("force-g80c", "g80c.dtb"),
+        ("force-r36s-v20", "r36s-v20.dtb"),
+    ];
+
+    /// <summary>Whether <paramref name="name"/> is a safe single-segment <c>*.dtb</c> filename.</summary>
+    public static bool IsValidDtbFileName(string? name)
+    {
+        if (string.IsNullOrEmpty(name) || name.Length < 5 || name.Length > MaxFileNameLength || name[0] == '.')
+        {
+            return false;
+        }
+        var prevDot = false;
+        foreach (var c in name)
+        {
+            var allowed = (c is >= 'a' and <= 'z') || (c is >= 'A' and <= 'Z') || (c is >= '0' and <= '9') || c is '.' or '_' or '-';
+            if (!allowed) return false;
+            if (c == '.')
+            {
+                if (prevDot) return false;
+                prevDot = true;
+            }
+            else
+            {
+                prevDot = false;
+            }
+        }
+        return name.EndsWith(".dtb", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Parses <c>dtbs/selection.txt</c> contents into <c>"auto"</c> or a lowercase <c>*.dtb</c> filename.
+    /// Returns <see langword="false"/> when the first non-comment line is invalid.
+    /// </summary>
+    public static bool TryParse(string? text, out string normalized)
+    {
+        normalized = Auto;
+        if (string.IsNullOrEmpty(text)) return true;
+
+        var span = text.AsSpan();
+        if (span.Length > 0 && span[0] == '\uFEFF') span = span[1..];
+
+        var i = 0;
+        while (i < span.Length)
+        {
+            var start = i;
+            while (i < span.Length && span[i] != '\n' && span[i] != '\r') i++;
+            var line = span[start..i].Trim(" \t");
+            while (i < span.Length && (span[i] == '\n' || span[i] == '\r')) i++;
+
+            if (line.IsEmpty || line[0] == '#') continue;
+            if (line.Equals(Auto, StringComparison.OrdinalIgnoreCase))
+            {
+                normalized = Auto;
+                return true;
+            }
+            var token = line.ToString();
+            if (IsValidDtbFileName(token))
+            {
+                normalized = token.ToLowerInvariant();
+                return true;
+            }
+            normalized = Auto;
+            return false;
+        }
+
+        normalized = Auto;
+        return true;
+    }
+
+    /// <summary>First non-blank, non-comment trimmed line from <c>selection.txt</c>, if any.</summary>
+    public static string? FirstActiveToken(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return null;
+        var span = text.AsSpan();
+        if (span.Length > 0 && span[0] == '\uFEFF') span = span[1..];
+
+        var i = 0;
+        while (i < span.Length)
+        {
+            var start = i;
+            while (i < span.Length && span[i] != '\n' && span[i] != '\r') i++;
+            var line = span[start..i].Trim(" \t");
+            while (i < span.Length && (span[i] == '\n' || span[i] == '\r')) i++;
+            if (line.IsEmpty || line[0] == '#') continue;
+            return line.ToString();
+        }
+        return null;
+    }
+
+    /// <summary>Parses raw UTF-8 bytes from <c>dtbs/selection.txt</c>, defaulting to <c>"auto"</c> when absent or invalid.</summary>
+    public static string ParseOrAuto(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.IsEmpty) return Auto;
+        var slice = bytes.Length > 512 ? bytes[..512] : bytes;
+        var text = Encoding.UTF8.GetString(slice);
+        return TryParse(text, out var normalized) ? normalized : Auto;
+    }
+
+    /// <summary>Encodes a normalized selection (<c>"auto"</c> or <c>"*.dtb"</c>) as UTF-8 bytes with trailing LF.</summary>
+    public static byte[] FormatBytes(string selection)
+    {
+        if (!TryParse(selection, out var normalized))
+        {
+            throw new ArgumentException($"Invalid board selection: {selection}", nameof(selection));
+        }
+        return Encoding.UTF8.GetBytes(normalized + "\n");
+    }
+
+    /// <summary>
+    /// One-way migration from pre-v0.13.0 root <c>force-*</c> flags (preserving old <c>boot.cmd</c>
+    /// precedence) when upgrading an older card without <c>dtbs/selection.txt</c>.
+    /// </summary>
+    public static string MigrateLegacyForceFlag(Func<string, bool> hasRootFile)
+    {
+        foreach (var (flag, dtb) in LegacyForceFlags)
+        {
+            if (hasRootFile(flag)) return dtb;
+        }
+        return Auto;
+    }
+}

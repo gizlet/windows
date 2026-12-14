@@ -14,10 +14,11 @@ public interface IBlockDevice
     void Flush();
 }
 
-/// <summary>What will be written over the card: the image with its grown MBR, then the grow blocks.</summary>
+/// <summary>What will be written over the card: the image with its grown MBR, optional board selection patch, then the grow blocks.</summary>
 public sealed record CardPlan(long ImageBytes, byte[] Mbr, IReadOnlyList<CardLayout.Block> Blocks)
 {
     public bool PartitionTableLast { get; init; }
+    public Fat16SelectionPatch? SelectionPatch { get; init; }
     public long TotalBytes => ImageBytes + Blocks.Count(b => b.Offset >= ImageBytes) * 4096L;
 }
 
@@ -30,7 +31,7 @@ public static class CardWriter
     /// Checks the image against its expected size and SHA-256, reading the stream the write will use,
     /// and plans the write for a card of <paramref name="diskBytes"/>.
     /// </summary>
-    public static CardPlan Prepare(Stream image, long expectedSize, string expectedSha256, long diskBytes, IProgress<(long Done, long Total)>? progress = null, CancellationToken cancellationToken = default)
+    public static CardPlan Prepare(Stream image, long expectedSize, string expectedSha256, long diskBytes, IProgress<(long Done, long Total)>? progress = null, string? boardSelection = null, CancellationToken cancellationToken = default)
     {
         CheckImage(image, expectedSize, expectedSha256, diskBytes, progress, cancellationToken);
         var mbr = new byte[512];
@@ -47,7 +48,12 @@ public static class CardWriter
             blocks = CardLayout.GrowFilesystem(grown, head);
         }
         if (blocks.Any(b => b.Offset % 4096 != 0 || b.Offset + 4096 > diskBytes)) throw new GizletException(GizletError.ImageBadLayout, "grow block outside the card");
-        return new CardPlan(image.Length, grown, blocks);
+        Fat16SelectionPatch? selectionPatch = null;
+        if (!string.IsNullOrEmpty(boardSelection))
+        {
+            selectionPatch = Fat16Boot.TryCreateSelectionPatch(image, boardSelection);
+        }
+        return new CardPlan(image.Length, grown, blocks) { SelectionPatch = selectionPatch };
     }
 
     public static void CheckImage(Stream image, long expectedSize, string expectedSha256, long diskBytes, IProgress<(long Done, long Total)>? progress, CancellationToken cancellationToken)
@@ -83,6 +89,7 @@ public static class CardWriter
             var length = Fill(image, buffer, plan.ImageBytes - offset);
             CardLayout.Overlay(buffer.AsSpan(0, length), offset, plan.Mbr, []);
             var padded = Pad(buffer, length, device.SectorSize);
+            plan.SelectionPatch?.Apply(buffer.AsSpan(0, padded), offset);
             device.Write(offset, buffer.AsSpan(0, padded));
             offset += length;
             progress?.Report((offset, plan.TotalBytes));
@@ -115,6 +122,7 @@ public static class CardWriter
             var length = Fill(image, expected, plan.ImageBytes - offset);
             CardLayout.Overlay(expected.AsSpan(0, length), offset, plan.Mbr, plan.Blocks);
             var padded = Pad(expected, length, device.SectorSize);
+            plan.SelectionPatch?.Apply(expected.AsSpan(0, padded), offset);
             device.Read(offset, actual.AsSpan(0, padded));
             if (!actual.AsSpan(0, padded).SequenceEqual(expected.AsSpan(0, padded)))
             {

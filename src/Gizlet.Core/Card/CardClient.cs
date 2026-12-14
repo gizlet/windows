@@ -280,22 +280,27 @@ public sealed class CardClient : IDisposable
     }
 
     /// <summary>The helper's: replaces the boot and system areas with <paramref name="image"/>, keeping the data partition.</summary>
-    public Task UpdateSystemAsync(Flash.CardImage image, IProgress<CardProgress>? progress = null, CancellationToken cancellationToken = default) =>
-        RequestAsync("system", ImageArguments(image), progress, cancellationToken);
+    public Task UpdateSystemAsync(Flash.CardImage image, IProgress<CardProgress>? progress = null, string? boardSelection = null, CancellationToken cancellationToken = default) =>
+        RequestAsync("system", ImageArguments(image, boardSelection), progress, cancellationToken);
 
     /// <summary>The helper's: erases the card and writes <paramref name="image"/>, its data partition grown to the card.</summary>
-    public Task WriteImageAsync(Flash.CardImage image, IProgress<CardProgress>? progress = null, CancellationToken cancellationToken = default) =>
-        RequestAsync("write", ImageArguments(image), progress, cancellationToken);
+    public Task WriteImageAsync(Flash.CardImage image, IProgress<CardProgress>? progress = null, string? boardSelection = null, CancellationToken cancellationToken = default) =>
+        RequestAsync("write", ImageArguments(image, boardSelection), progress, cancellationToken);
 
     /// <summary>The helper's: takes the card's volumes offline and ejects it.</summary>
     public Task EjectAsync(CancellationToken cancellationToken = default) => RequestAsync("eject", cancellationToken: cancellationToken);
 
-    static JsonObject ImageArguments(Flash.CardImage image) => new()
+    static JsonObject ImageArguments(Flash.CardImage image, string? boardSelection = null)
     {
-        ["image_path"] = image.Path,
-        ["image_size"] = image.Size,
-        ["image_sha256"] = image.Sha256,
-    };
+        var args = new JsonObject
+        {
+            ["image_path"] = image.Path,
+            ["image_size"] = image.Size,
+            ["image_sha256"] = image.Sha256,
+        };
+        if (!string.IsNullOrEmpty(boardSelection)) args["board_selection"] = boardSelection;
+        return args;
+    }
 
     static CardCopy Copy(JsonNode? result)
     {

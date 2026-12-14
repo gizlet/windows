@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using Gizlet.Core.Card;
 
 namespace Gizlet.Core.Flash;
 
@@ -11,7 +12,7 @@ public static class CardUpdate
     static ReadOnlySpan<byte> ProfilesUuid => [0xce, 0xf5, 0x8f, 0x4f, 0xa7, 0xa3, 0x40, 0xac, 0x9c, 0xb3, 0xbd, 0x8d, 0x89, 0xaa, 0xb6, 0x5f];
 
     /// <param name="machineModel">The model the card's kernel last reported (<c>gizlet.log</c>), checked against the image's update models.</param>
-    public static CardPlan Prepare(Stream image, IBlockDevice card, string? machineModel = null)
+    public static CardPlan Prepare(Stream image, IBlockDevice card, string? machineModel = null, string? boardSelection = null)
     {
         if (card.SectorSize != SectorSize) throw Incompatible("logical sector size is not 512 bytes");
         var imageMbr = new byte[SectorSize];
@@ -34,7 +35,9 @@ public static class CardUpdate
         CheckDataFilesystem(superblock);
         card.Read(cardStart + 1024, superblock);
         CheckDataFilesystem(superblock);
-        CheckBootFiles(card, Start(cardMbr, BootEntry), Sectors(cardMbr, BootEntry) * SectorSize);
+        var bootStart = Start(cardMbr, BootEntry);
+        var bootLength = Sectors(cardMbr, BootEntry) * SectorSize;
+        CheckBootFiles(card, bootStart, bootLength);
 
         // The boards the image's system supports must include this card's, unless the card has the same list.
         var imageModels = new byte[UpdateModels.Bytes];
@@ -47,8 +50,24 @@ public static class CardUpdate
             throw new GizletException(GizletError.CardUpdateModel, $"the image's update models do not list {machineModel ?? "an unknown model"}");
         }
 
+        // Preserve existing dtbs/selection.txt across keep-data updates (or migrate legacy force-* once).
+        string effectiveSelection;
+        if (!string.IsNullOrEmpty(boardSelection))
+        {
+            effectiveSelection = boardSelection;
+        }
+        else if (Fat16Boot.ReadFile(card, bootStart, bootLength, "dtbs/selection.txt", limit: 4096) is { } existingSel)
+        {
+            effectiveSelection = BoardSelection.ParseOrAuto(existingSel);
+        }
+        else
+        {
+            effectiveSelection = BoardSelection.MigrateLegacyForceFlag(flag => Fat16Boot.FileExists(card, bootStart, bootLength, flag));
+        }
+        var selectionPatch = Fat16Boot.TryCreateSelectionPatch(image, effectiveSelection);
+
         cardMbr.AsSpan(DataEntry, 16).CopyTo(imageMbr.AsSpan(DataEntry));
-        return new CardPlan(cardStart, imageMbr, []) { PartitionTableLast = true };
+        return new CardPlan(cardStart, imageMbr, []) { PartitionTableLast = true, SelectionPatch = selectionPatch };
     }
 
     /// <summary>

@@ -563,7 +563,7 @@ sealed class CardHost : IDisposable
                         ImageWrite.Run(confirmed, image, size, request.Text("image_sha256")!, keepData: request.Op == "system",
                             _ => { },
                             stage => new Progress(output, request.Id, stage.ToString().ToLowerInvariant()),
-                            cancel.Token);
+                            request.Text("board_selection"), cancel.Token);
                     }
                     finally
                     {

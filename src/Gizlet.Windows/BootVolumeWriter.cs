@@ -9,11 +9,11 @@ using Microsoft.Win32.SafeHandles;
 namespace Gizlet.Windows;
 
 /// <summary>
-/// Unelevated, handle-bound writer for <c>GIZLETBOOT</c> diagnostic flag files (<c>diag-safe</c>,
-/// <c>force-*</c>) and log cleanup. Never uses drive letters (<c>MountPoint</c>); opens the
+/// Unelevated, handle-bound writer for <c>GIZLETBOOT</c> diagnostic flags (<c>diag-safe</c>),
+/// <c>dtbs/selection.txt</c>, and log cleanup. Never uses drive letters (<c>MountPoint</c>); opens the
 /// volume's <c>\\?\Volume{GUID}\</c> directory handle directly while holding the disk query handle,
 /// verifies disk identity, media-change count, volume label and volume serial on open handles, and
-/// executes every file create/delete strictly relative to that open volume directory handle via
+/// executes every file create/write/delete strictly relative to that open volume directory handle via
 /// <c>NtCreateFile</c> and <c>SetFileInformationByHandle</c>.
 /// </summary>
 public static unsafe class BootVolumeWriter
@@ -34,46 +34,20 @@ public static unsafe class BootVolumeWriter
         else session.DeleteFile(CardBootLogs.DiagSafeFileName);
     }
 
-    /// <summary>Sets a single <c>force-*</c> override file (or clears all when null/empty) on the verified <c>GIZLETBOOT</c> volume.</summary>
-    public static void SetForceFlag(DiskInfo disk, string? flagName, IEnumerable<string>? protectedPaths = null)
+    /// <summary>Writes <c>dtbs/selection.txt</c> (<c>"auto\n"</c> or <c>"&lt;file&gt;.dtb\n"</c>) on the verified <c>GIZLETBOOT</c> volume.</summary>
+    public static void SetBoardSelection(DiskInfo disk, string selection, IEnumerable<string>? protectedPaths = null)
     {
-        if (!string.IsNullOrEmpty(flagName) && !CardBootLogs.IsValidForceFlagName(flagName))
-        {
-            throw new ArgumentException($"Invalid force flag name: {flagName}", nameof(flagName));
-        }
-
+        var payload = BoardSelection.FormatBytes(selection);
         using var session = OpenVerified(disk, protectedPaths);
-
-        // Collect candidate force-* filenames (read-only), then delete each strictly via the open volume handle.
-        var candidates = new HashSet<string>(CardBootLogs.KnownForceFlags, StringComparer.OrdinalIgnoreCase);
-        try
-        {
-            foreach (var path in Directory.EnumerateFiles(session.VolumeGuidPath, "force-*", SafeRootOptions))
-            {
-                var name = Path.GetFileName(path);
-                if (CardBootLogs.IsValidForceFlagName(name)) candidates.Add(name);
-            }
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SecurityException)
-        {
-        }
-
-        foreach (var candidate in candidates)
-        {
-            session.DeleteFile(candidate);
-        }
-
-        if (!string.IsNullOrEmpty(flagName))
-        {
-            session.CreateEmptyMarker(flagName);
-        }
+        using var dtbsHandle = session.OpenSubdirectoryRequired(CardBootLogs.DtbsDirName);
+        session.WriteFileIn(dtbsHandle, CardBootLogs.SelectionFileName, payload);
     }
 
     /// <summary>
     /// Deletes old diagnostic log/dump files (root <c>*.log</c>, <c>emmc-*.dtb</c>, <c>emmc-boot.txt</c>,
     /// and regular files inside <c>diagnostics/</c>) from the verified <c>GIZLETBOOT</c> volume.
     /// Never follows reparse points or deletes protected files (<c>setup.ini</c>, <c>authorized_keys</c>,
-    /// <c>*.key</c>, <c>*.pem</c>, <c>features</c>, <c>diag-safe</c>, <c>force-*</c>, <c>Image</c>, <c>boot.scr</c>, standard <c>*.dtb</c>).
+    /// <c>*.key</c>, <c>*.pem</c>, <c>features</c>, <c>diag-safe</c>, <c>Image</c>, <c>boot.scr</c>, or <c>dtbs/</c>).
     /// </summary>
     public static void ClearOldLogs(DiskInfo disk, IEnumerable<string>? protectedPaths = null)
     {
@@ -196,6 +170,40 @@ public static unsafe class BootVolumeWriter
 
         EnsureRegularFile(fileHandle, fileName);
         verifyOpenedHandle?.Invoke(fileHandle);
+        if (!Native.FlushFileBuffers(fileHandle))
+        {
+            throw new Win32Exception(Marshal.GetLastPInvokeError());
+        }
+    }
+
+    /// <summary>
+    /// Creates or overwrites a regular file strictly relative to <paramref name="directoryHandle"/>
+    /// via <c>NtCreateFile</c> without following reparse points, writing <paramref name="payload"/>
+    /// and flushing to media.
+    /// </summary>
+    public static void WriteFileRelative(SafeFileHandle directoryHandle, string fileName, ReadOnlySpan<byte> payload, Action<SafeFileHandle>? verifyOpenedHandle = null)
+    {
+        ArgumentNullException.ThrowIfNull(directoryHandle);
+        if (!InboxNames.IsWindowsName(fileName))
+        {
+            throw new ArgumentException($"Unsafe file name: {fileName}", nameof(fileName));
+        }
+
+        using var fileHandle = OpenRelative(
+            directoryHandle,
+            fileName,
+            Native.FileWriteData | Native.FileWriteAttributes | Native.FileReadAttributes | Native.Synchronize,
+            Native.FileOpenIf,
+            out var status);
+        if (fileHandle is null)
+        {
+            throw new IOException(string.Create(CultureInfo.InvariantCulture, $"NtCreateFile failed for '{fileName}' (NTSTATUS 0x{(uint)status:x8})."));
+        }
+
+        EnsureRegularFile(fileHandle, fileName);
+        verifyOpenedHandle?.Invoke(fileHandle);
+        RandomAccess.SetLength(fileHandle, 0);
+        if (!payload.IsEmpty) RandomAccess.Write(fileHandle, payload, 0);
         if (!Native.FlushFileBuffers(fileHandle))
         {
             throw new Win32Exception(Marshal.GetLastPInvokeError());
@@ -521,6 +529,32 @@ public static unsafe class BootVolumeWriter
         }
 
         public void DeleteFile(string fileName) => DeleteFileIn(volumeHandle, fileName);
+
+        public SafeFileHandle OpenSubdirectoryRequired(string directoryName)
+        {
+            VerifyDiskHandle(diskHandle, disk);
+            VerifyVolumeMatches(volumeHandle, expectedSerial);
+            return OpenSubdirectoryRelative(
+                volumeHandle,
+                directoryName,
+                Native.FileListDirectory | Native.FileReadAttributes | Native.Synchronize,
+                opened =>
+                {
+                    VerifyVolumeMatches(opened, expectedSerial);
+                    VerifyDiskHandle(diskHandle, disk);
+                }) ?? throw new DirectoryNotFoundException($"Missing {directoryName}/ directory on GIZLETBOOT.");
+        }
+
+        public void WriteFileIn(SafeFileHandle parentHandle, string fileName, ReadOnlySpan<byte> payload)
+        {
+            VerifyDiskHandle(diskHandle, disk);
+            VerifyVolumeMatches(parentHandle, expectedSerial);
+            WriteFileRelative(parentHandle, fileName, payload, opened =>
+            {
+                VerifyVolumeMatches(opened, expectedSerial);
+                VerifyDiskHandle(diskHandle, disk);
+            });
+        }
 
         public void DeleteFileIn(SafeFileHandle parentHandle, string fileName)
         {

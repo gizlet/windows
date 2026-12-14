@@ -347,10 +347,22 @@ public class WindowsTests
             Assert.True(BootVolumeWriter.DeleteEmptyDirectoryRelative(dirHandle, "diagnostics"));
             Assert.False(Directory.Exists(diagPath));
 
+            // Relative file write inside a verified subdirectory (dtbs/selection.txt).
+            var dtbsPath = Path.Combine(root, "dtbs");
+            Directory.CreateDirectory(dtbsPath);
+            using (var dtbsHandle = BootVolumeWriter.OpenSubdirectoryRelative(dirHandle, "dtbs", 0x00100081))
+            {
+                Assert.NotNull(dtbsHandle);
+                BootVolumeWriter.WriteFileRelative(dtbsHandle, "selection.txt", "g80c.dtb\n"u8);
+                Assert.Equal("g80c.dtb\n", File.ReadAllText(Path.Combine(dtbsPath, "selection.txt")));
+                BootVolumeWriter.WriteFileRelative(dtbsHandle, "selection.txt", "auto\n"u8);
+                Assert.Equal("auto\n", File.ReadAllText(Path.Combine(dtbsPath, "selection.txt")));
+            }
+
             // System / fixed / non-GIZLETBOOT disks are always refused.
             var systemDisk = DiskEnumerator.List().First(d => d.HoldsSystem);
             Assert.Throws<InvalidOperationException>(() => BootVolumeWriter.SetDiagSafe(systemDisk, true));
-            Assert.Throws<InvalidOperationException>(() => BootVolumeWriter.SetForceFlag(systemDisk, "force-g80c"));
+            Assert.Throws<InvalidOperationException>(() => BootVolumeWriter.SetBoardSelection(systemDisk, "g80c.dtb"));
             Assert.Throws<InvalidOperationException>(() => BootVolumeWriter.ClearOldLogs(systemDisk));
         }
         finally
