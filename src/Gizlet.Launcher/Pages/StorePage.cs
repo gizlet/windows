@@ -316,7 +316,7 @@ sealed class StorePage : LauncherPage
             for (var pages = 0; pages < 10; pages++)
             {
                 var page = browsingShelf
-                    ? await source.BrowseAsync(ShelfCategory, platform, cursor, 48, token)
+                    ? await source.BrowseAsync(ShelfCategory, platform, cursor, 48, cancellationToken: token)
                     : await source.SearchAsync(query, cursor, 48, token);
                 IEnumerable<StoreGizlet> items = page.Gizlets;
                 if (browsingShelf && platform is not null)

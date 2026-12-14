@@ -167,7 +167,7 @@ public sealed class StoreClient
     /// Browses a Store shelf (<c>category=game</c> or <c>category=app</c>) with an optional game
     /// <paramref name="platform"/> or curator <paramref name="mark"/> filter, hiding shared runtime entries defensively.
     /// </summary>
-    public async Task<StoreSearch> BrowseAsync(string? category = null, string? platform = null, string? cursor = null, int limit = 48, CancellationToken cancellationToken = default, string? mark = null)
+    public async Task<StoreSearch> BrowseAsync(string? category = null, string? platform = null, string? cursor = null, int limit = 48, string? mark = null, CancellationToken cancellationToken = default)
     {
         var parts = new List<string> { $"limit={limit}", ListChannel };
         if (category is { Length: > 0 }) parts.Add($"category={Uri.EscapeDataString(category)}");
