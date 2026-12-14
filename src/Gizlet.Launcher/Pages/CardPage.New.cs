@@ -487,7 +487,7 @@ sealed partial class CardPage
             card = open;
             Launcher.Flash.Card = open;
             EndReport();
-            await open.Client.WriteImageAsync(image, StepProgress(), token, selectedBoard);
+            await open.Client.WriteImageAsync(image, StepProgress(), selectedBoard, token);
             StepTo(1);
             open.Disk = open.Disk with { Boot = open.Disk.Boot with { Features = await Task.Run(() => { using var stream = File.OpenRead(image.Path); return BootInfo.ImageFeatures(stream); }, CancellationToken.None) } };
             openState = open.State = await open.Client.OpenAsync(CancellationToken.None);
@@ -593,7 +593,7 @@ sealed partial class CardPage
                 case FlashStage.Writing: Report($"{S.StageWriting} {S.Size(flashEvent.Done)} / {S.Size(flashEvent.Total)}", fraction); break;
                 case FlashStage.Verifying: Report($"{S.StageVerifying} {S.Size(flashEvent.Done)} / {S.Size(flashEvent.Total)}", fraction); break;
             }
-        }), () => DispatcherQueue.TryEnqueue(() => Report(S.AskingPermission, null)), token, boardSelection);
+        }), () => DispatcherQueue.TryEnqueue(() => Report(S.AskingPermission, null)), boardSelection, token);
         App.Log("Flash: card written and verified.");
         Show(InfoBarSeverity.Success, S.FlashDone);
         view = View.Pick;

@@ -373,7 +373,7 @@ sealed class FlashSession : ICardImageSource
     /// Writes and verifies <paramref name="image"/> on <paramref name="confirmed"/>.
     /// Updates and closing the window wait for the helper to finish.
     /// </summary>
-    public async Task WriteAsync(DiskIdentity confirmed, CardImage image, bool keepData, Action<FlashEvent> progress, Action asking, CancellationToken cancellationToken, string? boardSelection = null)
+    public async Task WriteAsync(DiskIdentity confirmed, CardImage image, bool keepData, Action<FlashEvent> progress, Action asking, string? boardSelection = null, CancellationToken cancellationToken = default)
     {
         if (Busy) throw new InvalidOperationException("busy");
         writing = true;

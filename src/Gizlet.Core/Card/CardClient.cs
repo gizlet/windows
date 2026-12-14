@@ -280,11 +280,11 @@ public sealed class CardClient : IDisposable
     }
 
     /// <summary>The helper's: replaces the boot and system areas with <paramref name="image"/>, keeping the data partition.</summary>
-    public Task UpdateSystemAsync(Flash.CardImage image, IProgress<CardProgress>? progress = null, CancellationToken cancellationToken = default, string? boardSelection = null) =>
+    public Task UpdateSystemAsync(Flash.CardImage image, IProgress<CardProgress>? progress = null, string? boardSelection = null, CancellationToken cancellationToken = default) =>
         RequestAsync("system", ImageArguments(image, boardSelection), progress, cancellationToken);
 
     /// <summary>The helper's: erases the card and writes <paramref name="image"/>, its data partition grown to the card.</summary>
-    public Task WriteImageAsync(Flash.CardImage image, IProgress<CardProgress>? progress = null, CancellationToken cancellationToken = default, string? boardSelection = null) =>
+    public Task WriteImageAsync(Flash.CardImage image, IProgress<CardProgress>? progress = null, string? boardSelection = null, CancellationToken cancellationToken = default) =>
         RequestAsync("write", ImageArguments(image, boardSelection), progress, cancellationToken);
 
     /// <summary>The helper's: takes the card's volumes offline and ejects it.</summary>

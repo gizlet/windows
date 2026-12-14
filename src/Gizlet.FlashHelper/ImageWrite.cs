@@ -13,8 +13,7 @@ namespace Gizlet.FlashHelper;
 static class ImageWrite
 {
     public static void Run(DiskIdentity confirmed, FileStream image, long imageSize, string imageSha256, bool keepData,
-        Action<FlashStage> stage, Func<FlashStage, IProgress<(long Done, long Total)>> progress, CancellationToken cancellationToken,
-        string? boardSelection = null)
+        Action<FlashStage> stage, Func<FlashStage, IProgress<(long Done, long Total)>> progress, string? boardSelection = null, CancellationToken cancellationToken = default)
     {
         stage(FlashStage.Checking);
         var disk = Identify(confirmed, [image.Name, AppContext.BaseDirectory], imageSize);
@@ -23,7 +22,7 @@ static class ImageWrite
         if (keepData)
             CardWriter.CheckImage(image, imageSize, imageSha256, disk.Size, checking, cancellationToken);
         else
-            erasePlan = CardWriter.Prepare(image, imageSize, imageSha256, disk.Size, checking, cancellationToken, boardSelection);
+            erasePlan = CardWriter.Prepare(image, imageSize, imageSha256, disk.Size, checking, boardSelection, cancellationToken);
 
         // The checks again, as late as possible: the card may have been swapped while the image was hashed.
         disk = Identify(confirmed, [image.Name, AppContext.BaseDirectory], imageSize);

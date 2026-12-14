@@ -31,7 +31,7 @@ public static class CardWriter
     /// Checks the image against its expected size and SHA-256, reading the stream the write will use,
     /// and plans the write for a card of <paramref name="diskBytes"/>.
     /// </summary>
-    public static CardPlan Prepare(Stream image, long expectedSize, string expectedSha256, long diskBytes, IProgress<(long Done, long Total)>? progress = null, CancellationToken cancellationToken = default, string? boardSelection = null)
+    public static CardPlan Prepare(Stream image, long expectedSize, string expectedSha256, long diskBytes, IProgress<(long Done, long Total)>? progress = null, string? boardSelection = null, CancellationToken cancellationToken = default)
     {
         CheckImage(image, expectedSize, expectedSha256, diskBytes, progress, cancellationToken);
         var mbr = new byte[512];
