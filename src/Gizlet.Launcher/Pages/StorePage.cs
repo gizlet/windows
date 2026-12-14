@@ -155,7 +155,7 @@ sealed class StorePage : LauncherPage
         else _ = LoadModeAsync();
     }
 
-    Task LoadModeAsync() => mode == StoreMode.Discover ? LoadFeaturedAsync() : LoadShelfAsync();
+    Task LoadModeAsync() => mode == StoreMode.Discover ? LoadDiscoverAsync() : LoadShelfAsync();
 
     CancellationToken Begin()
     {
@@ -196,7 +196,7 @@ sealed class StorePage : LauncherPage
 
     static ProgressRing Spinner() => new() { IsActive = true, Width = 32, Height = 32, Margin = new Thickness(0, 48, 0, 48), HorizontalAlignment = HorizontalAlignment.Center };
 
-    async Task LoadFeaturedAsync()
+    async Task LoadDiscoverAsync()
     {
         detail = null;
         query = "";
@@ -206,12 +206,12 @@ sealed class StorePage : LauncherPage
         {
             await Launcher.Ready.WaitAsync(token);
             source = Launcher.Store;
-            var featured = await source.FeaturedAsync(token);
+            var discover = await source.DiscoverAsync(token);
             Fresh();
             var panel = new StackPanel { Spacing = 24 };
-            if (featured.Hero.Count > 0) panel.Children.Add(Hero(featured.Hero[0]));
-            if (featured.Hero.Count > 1) panel.Children.Add(Shelf(featured.Hero.Skip(1)));
-            foreach (var section in featured.Sections) panel.Children.Add(Ui.Stack(8, Ui.Subtitle(section.TitleIn(S.Language)), Shelf(section.Gizlets)));
+            if (discover.Hero.Count > 0) panel.Children.Add(Hero(discover.Hero[0]));
+            if (discover.Hero.Count > 1) panel.Children.Add(Shelf(discover.Hero.Skip(1)));
+            foreach (var section in discover.Sections) panel.Children.Add(Ui.Stack(8, Ui.Subtitle(section.TitleIn(S.Language)), Shelf(section.Gizlets)));
             if (panel.Children.Count == 0)
             {
                 // Nothing hand-picked for Windows yet: page through the whole catalogue instead.
@@ -225,7 +225,7 @@ sealed class StorePage : LauncherPage
         }
         catch (Exception e)
         {
-            Offline(e, () => _ = LoadFeaturedAsync());
+            Offline(e, () => _ = LoadDiscoverAsync());
         }
     }
 
@@ -316,7 +316,7 @@ sealed class StorePage : LauncherPage
             for (var pages = 0; pages < 10; pages++)
             {
                 var page = browsingShelf
-                    ? await source.BrowseAsync(ShelfCategory, platform, cursor, 48, token)
+                    ? await source.BrowseAsync(ShelfCategory, platform, cursor, 48, cancellationToken: token)
                     : await source.SearchAsync(query, cursor, 48, token);
                 IEnumerable<StoreGizlet> items = page.Gizlets;
                 if (browsingShelf && platform is not null)

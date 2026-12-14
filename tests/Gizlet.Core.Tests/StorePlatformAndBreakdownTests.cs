@@ -82,6 +82,74 @@ public class StorePlatformAndBreakdownTests
         Assert.Contains("category=app", handler.Requests.Last().Query, StringComparison.Ordinal);
         Assert.Contains("platform=nes", handler.Requests.Last().Query, StringComparison.Ordinal);
         Assert.Single(browseApps.Gizlets);
+
+        var awesome = await store.AwesomeAsync(cancellationToken: Ct);
+        Assert.Equal(["Micro Mages"], awesome.Gizlets.Select(g => g.Name));
+        Assert.Contains("mark=awesome", handler.Requests.Last().Query, StringComparison.Ordinal);
+        Assert.DoesNotContain("sort=", handler.Requests.Last().Query, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task DiscoverUsesAwesomeMarkAndDefaultShelvesWithoutCallingFeatured()
+    {
+        var handler = new Server(request =>
+        {
+            if (request.RequestUri!.AbsolutePath != "/api/v1/gizlets")
+            {
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            }
+            var q = request.RequestUri.Query;
+            if (q.Contains("mark=awesome", StringComparison.Ordinal))
+            {
+                return Json("""
+                    {
+                      "gizlets":[
+                        {"repo":"github.com/gizlet/runtime-frt","id":"io.gizlet.runtime-frt","name":"FRT","kind":"runtime"},
+                        {"repo":"github.com/gizlet/overeaten","id":"io.gizlet.overeaten","name":"Overeaten","kind":"app","category":"game"}
+                      ]
+                    }
+                    """);
+            }
+            if (q.Contains("category=game", StringComparison.Ordinal))
+            {
+                return Json("""
+                    {
+                      "gizlets":[
+                        {"repo":"github.com/gizlet/micromages","id":"io.gizlet.micromages","name":"Micro Mages","kind":"app","category":"game","platform":"nes"}
+                      ]
+                    }
+                    """);
+            }
+            return Json("""
+                {
+                  "gizlets":[
+                    {"repo":"github.com/gizlet/browser","id":"io.gizlet.browser","name":"Browser","kind":"app","category":"app"}
+                  ]
+                }
+                """);
+        });
+        var store = new StoreClient(new HttpClient(handler), new WindowsTarget(Architecture.X64));
+
+        var discover = await store.DiscoverAsync(Ct);
+        Assert.Equal(["Overeaten"], discover.Hero.Select(g => g.Name));
+        Assert.Equal(["games", "apps"], discover.Sections.Select(s => s.Id));
+        Assert.Equal(["Micro Mages"], discover.Sections[0].Gizlets.Select(g => g.Name));
+        Assert.Equal(["Browser"], discover.Sections[1].Gizlets.Select(g => g.Name));
+        Assert.All(handler.Requests, r => Assert.Equal("/api/v1/gizlets", r.AbsolutePath));
+        Assert.All(handler.Requests, r => Assert.DoesNotContain("sort=", r.Query, StringComparison.Ordinal));
+
+        var fallback = StoreClient.BuildDiscover(
+            [],
+            [
+                new StoreGizlet { Repo = "github.com/a/g1", Name = "G1", Kind = "app", Category = "game" },
+                new StoreGizlet { Repo = "github.com/a/g2", Name = "G2", Kind = "app", Category = "game" },
+            ],
+            [
+                new StoreGizlet { Repo = "github.com/a/g1", Name = "G1 dup", Kind = "app", Category = "app" },
+                new StoreGizlet { Repo = "github.com/a/a1", Name = "A1", Kind = "app", Category = "app" },
+                new StoreGizlet { Repo = "github.com/a/a2", Name = "A2", Kind = "app", Category = "app" },
+            ]);
+        Assert.Equal(["G1", "G2", "A1"], fallback.Hero.Select(g => g.Name));
     }
 
     [Fact]
