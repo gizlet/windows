@@ -148,11 +148,42 @@ public sealed partial class OsImages
         && string.IsNullOrEmpty(url.Query) && string.IsNullOrEmpty(url.Fragment)
         && !url.AbsolutePath.Contains("/../", StringComparison.Ordinal);
 
-    static bool OnReleaseHost(Uri url, string host) =>
+    static bool OnReleaseHost(Uri url, string host, bool allowQuery = false) =>
         url.IsAbsoluteUri && url.Scheme == Uri.UriSchemeHttps && url.IsDefaultPort
         && string.Equals(url.Host, host, StringComparison.OrdinalIgnoreCase)
         && url.AbsolutePath.StartsWith("/assets/releases/", StringComparison.Ordinal)
-        && url.UserInfo.Length == 0 && url.Query.Length == 0 && url.Fragment.Length == 0;
+        && url.UserInfo.Length == 0 && url.Fragment.Length == 0
+        && !url.OriginalString.Contains('#')
+        && (allowQuery
+            ? IsOptionalSafeSignedQuery(url)
+            : url.Query.Length == 0 && !url.OriginalString.Contains('?'));
+
+    static bool IsOptionalSafeSignedQuery(Uri url)
+    {
+        var raw = url.OriginalString;
+        var q = raw.IndexOf('?');
+        if (q < 0) return url.Query.Length == 0;
+        var query = raw[(q + 1)..];
+        if (query.Length == 0 || query.Length > 2048) return false;
+        for (var i = 0; i < query.Length; i++)
+        {
+            var c = query[i];
+            if (c == '%')
+            {
+                if (i + 2 >= query.Length || !char.IsAsciiHexDigit(query[i + 1]) || !char.IsAsciiHexDigit(query[i + 2]))
+                {
+                    return false;
+                }
+                i += 2;
+                continue;
+            }
+            if (!(char.IsAsciiLetterOrDigit(c) || "-_.~=&+/:,".Contains(c)))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
 
     // Only versioned release GETs opt in. Keep discovery on the active site.
     static HttpRequestMessage ReleaseRequest(Uri url)
@@ -168,7 +199,7 @@ public sealed partial class OsImages
         // Check against the original pinned URI, never a host supplied by the manifest.
         var final = response.RequestMessage?.RequestUri;
         if (final is not null && Pinned(final, tag)) return;
-        if (final is not null && OnReleaseHost(requested, "gizlet.cc") && OnReleaseHost(final, "dl.gizway.com")
+        if (final is not null && OnReleaseHost(requested, "gizlet.cc") && OnReleaseHost(final, "dl.gizway.com", allowQuery: true)
             && final.AbsolutePath == requested.AbsolutePath) return;
 
         throw new GizletException(GizletError.SignatureInvalid, $"unexpected redirect for {requested}");

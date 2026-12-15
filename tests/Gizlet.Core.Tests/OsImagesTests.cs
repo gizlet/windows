@@ -84,9 +84,11 @@ public class OsImagesTests
     static string Sums(byte[] image) => $"{Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(image))}  gizlet-os-r36s.img.gz\n";
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task OnlyGizletCcReleaseFilesOptInToCdnDeliveryAndKeepTheirSignedChecks(bool corrupt)
+    [InlineData(false, "")]
+    [InlineData(false, "?token=1797242700-rand-0-0123456789abcdef")]
+    [InlineData(false, "?t=1797242700&sign=AbC_123+x/y%3D")]
+    [InlineData(true, "?token=1797242700-rand-0-0123456789abcdef")]
+    public async Task OnlyGizletCcReleaseFilesOptInToCdnDeliveryAndKeepTheirSignedChecks(bool corrupt, string query)
     {
         using var temp = new TempDirectory();
         var image = Fixtures.Bytes("os-v9.9.9-image.img.gz").ToArray();
@@ -105,7 +107,7 @@ public class OsImagesTests
             }
             Assert.Equal("1", Assert.Single(request.Headers.GetValues("X-Gizlet-Download-Redirect")));
             files.Add(url.Segments[^1]);
-            request.RequestUri = new Uri($"https://dl.gizway.com:443{url.AbsolutePath}");
+            request.RequestUri = new Uri($"https://dl.gizway.com:443{url.AbsolutePath}{query}");
         });
         var release = await images.LatestAsync();
         Assert.Equal("gizlet.cc", release.Image.Host);
@@ -129,9 +131,14 @@ public class OsImagesTests
     [InlineData("https://gizlet.cc", "http://dl.gizway.com")]
     [InlineData("https://gizlet.cc", "https://dl.gizway.com:8443")]
     [InlineData("https://gizlet.cc", "https://user@dl.gizway.com")]
-    [InlineData("https://gizlet.cc", "https://dl.gizway.com", "?v=1")]
+    [InlineData("https://gizlet.cc", "https://dl.gizway.com", "?")]
+    [InlineData("https://gizlet.cc", "https://dl.gizway.com", "?token=abc?extra")]
+    [InlineData("https://gizlet.cc", "https://dl.gizway.com", "?token=abc#fragment")]
+    [InlineData("https://gizlet.cc", "https://dl.gizway.com", "?token=abc def")]
+    [InlineData("https://gizlet.cc", "https://dl.gizway.com", "?token=%ZZ")]
     [InlineData("https://gizlet.cc", "https://dl.gizway.com", "#fragment")]
     [InlineData("https://gizlet.cc", "https://dl.gizway.com", ".other")]
+    [InlineData("https://gizlet.cc", "https://dl.gizway.com", ".other?token=1")]
     public async Task RefusesUnexpectedCdnOriginsAndPathChanges(string origin, string target, string suffix = "")
     {
         using var temp = new TempDirectory();
@@ -141,6 +148,21 @@ public class OsImagesTests
             if (!path.StartsWith("/assets/", StringComparison.Ordinal)) return;
             Assert.Equal(origin == "https://gizlet.cc", request.Headers.Contains("X-Gizlet-Download-Redirect"));
             request.RequestUri = new Uri($"{target}{path}{suffix}");
+        });
+        var error = await Assert.ThrowsAsync<GizletException>(() => images.LatestAsync());
+        Assert.Equal(GizletError.SignatureInvalid, error.Error);
+    }
+
+    [Fact]
+    public async Task RefusesOversizedCdnQueryString()
+    {
+        using var temp = new TempDirectory();
+        var oversized = "?token=" + new string('a', 2049);
+        var images = Signed(temp.Path, "", origin: "https://gizlet.cc", redirect: request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (!path.StartsWith("/assets/", StringComparison.Ordinal)) return;
+            request.RequestUri = new Uri($"https://dl.gizway.com{path}{oversized}");
         });
         var error = await Assert.ThrowsAsync<GizletException>(() => images.LatestAsync());
         Assert.Equal(GizletError.SignatureInvalid, error.Error);
@@ -205,7 +227,7 @@ public class OsImagesTests
             if (!path.EndsWith(".img.gz", StringComparison.Ordinal)) return;
             Assert.Equal("1", Assert.Single(request.Headers.GetValues("X-Gizlet-Download-Redirect")));
             ranges.Add(request.Headers.Range?.Ranges.Single().From);
-            request.RequestUri = new Uri($"https://dl.gizway.com{path}");
+            request.RequestUri = new Uri($"https://dl.gizway.com{path}?token=1797242700-rand-0-deadbeef");
         });
         var release = await images.LatestAsync();
         // Cut short after the last byte, before the rename: asking for the rest answers 416.
