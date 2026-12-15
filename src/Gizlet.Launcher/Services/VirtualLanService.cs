@@ -1,24 +1,26 @@
 using System.Net;
 using Gizlet.Core.Lan;
+using Gizlet.Windows;
 using Microsoft.UI.Dispatching;
 
 namespace Gizlet.Launcher.Services;
 
 /// <summary>
 /// Manages the on-demand elevated <c>gizlet-lan</c> helper (<c>Gizlet.FlashHelper.exe --lan</c>),
-/// syncs the signed-in Gizlet account token + site origin over <c>\\.\pipe\gizlet-lan</c>,
-/// mints one-time <c>127.0.0.1</c> Router Dashboard launch URLs, and pushes Virtual LAN peer
-/// <c>(lan_key -&gt; 10.199.0.x)</c> addresses into <see cref="LanHandhelds"/>.
+/// authenticates the daemon's server PID on every <c>\\.\pipe\gizlet-lan</c> connection before
+/// syncing the signed-in Gizlet account token + site origin, mints one-time <c>127.0.0.1</c>
+/// Router Dashboard launch URLs, and pushes Virtual LAN peer <c>(lan_key -&gt; 10.199.0.x)</c>
+/// addresses into <see cref="LanHandhelds"/>.
 /// </summary>
 sealed class VirtualLanService : IDisposable
 {
     readonly Launcher launcher;
     readonly DispatcherQueue dispatcher = DispatcherQueue.GetForCurrentThread();
     readonly DispatcherQueueTimer pollTimer;
-    readonly VirtualLanClient client = new();
     OpenLanHelper? helper;
     bool disposed;
     bool polling;
+    bool pollQueued;
 
     public VirtualLanService(Launcher launcher)
     {
@@ -38,6 +40,13 @@ sealed class VirtualLanService : IDisposable
     public VirtualLanStatus Status { get; private set; } = new();
     public string? Error { get; private set; }
 
+    static VirtualLanClient ClientFor(OpenLanHelper active)
+    {
+        var expectedPid = active.DaemonProcessId;
+        return new VirtualLanClient(
+            verifyServer: handle => Native.GetNamedPipeServerProcessId(handle, out var serverPid) && serverPid == expectedPid);
+    }
+
     public async Task EnableDaemonAsync(CancellationToken ct = default)
     {
         if (Starting || disposed) return;
@@ -46,7 +55,7 @@ sealed class VirtualLanService : IDisposable
         Raise();
         try
         {
-            if (await ProbeReachableAsync(ct))
+            if (helper is { HasExited: false } existing && await ProbeReachableAsync(existing, ct))
             {
                 await RefreshAsync();
                 return;
@@ -54,10 +63,11 @@ sealed class VirtualLanService : IDisposable
             helper?.Dispose();
             helper = await FlashSession.StartLanHelperAsync(LanTool.DefaultDashboardPort, ct);
             pollTimer.Start();
-            // Give gizlet-lan a brief moment to bind \\.\pipe\gizlet-lan and 127.0.0.1:7780.
+            // Wait until the verified gizlet-lan PID binds \\.\pipe\gizlet-lan and 127.0.0.1:7780.
             for (var i = 0; i < 15; i++)
             {
-                if (await ProbeReachableAsync(ct)) break;
+                if (helper is null || helper.HasExited) break;
+                if (await ProbeReachableAsync(helper, ct)) break;
                 await Task.Delay(200, ct);
             }
             await RefreshAsync();
@@ -83,11 +93,25 @@ sealed class VirtualLanService : IDisposable
         pollTimer.Stop();
         var active = helper;
         helper = null;
-        _ = Task.Run(async () =>
+        if (active is not null)
         {
-            try { await client.StopAsync(); } catch { }
-            active?.Dispose();
-        });
+            var stopClient = ClientFor(active);
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    await stopClient.StopAsync(cts.Token);
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    active.Dispose();
+                }
+            });
+        }
         DaemonReachable = false;
         Status = new VirtualLanStatus();
         launcher.Lan.UpdateVirtualLanPeers(new Dictionary<string, IPAddress>(StringComparer.Ordinal));
@@ -96,8 +120,47 @@ sealed class VirtualLanService : IDisposable
 
     public async Task RefreshAsync()
     {
-        if (disposed || polling) return;
+        if (disposed) return;
+        if (polling)
+        {
+            pollQueued = true;
+            return;
+        }
         polling = true;
+        try
+        {
+            do
+            {
+                pollQueued = false;
+                await RefreshStepAsync();
+            } while (pollQueued && !disposed);
+        }
+        finally
+        {
+            polling = false;
+            Raise();
+        }
+    }
+
+    async Task RefreshStepAsync()
+    {
+        // Never talk to \\.\pipe\gizlet-lan unless this Launcher started and verified its PID via
+        // the elevated, SHA-256-pinned helper.
+        var active = helper;
+        if (active is null || active.HasExited)
+        {
+            if (active is not null)
+            {
+                active.Dispose();
+                if (ReferenceEquals(helper, active)) helper = null;
+            }
+            pollTimer.Stop();
+            DaemonReachable = false;
+            Status = new VirtualLanStatus();
+            launcher.Lan.UpdateVirtualLanPeers(new Dictionary<string, IPAddress>(StringComparer.Ordinal));
+            return;
+        }
+
         try
         {
             var token = launcher.Publishing.SessionToken;
@@ -107,6 +170,7 @@ sealed class VirtualLanService : IDisposable
             }
             var apiBase = launcher.Site.OriginText;
             var acct = launcher.Publishing.Account;
+            var client = ClientFor(active);
             var next = await Task.Run(async () =>
             {
                 if (!string.IsNullOrEmpty(token))
@@ -116,34 +180,39 @@ sealed class VirtualLanService : IDisposable
                 var st = await client.StatusAsync();
                 return st.SignedIn ? await client.AuthClearAsync() : st;
             });
+            if (!ReferenceEquals(helper, active)) return;
             DaemonReachable = true;
             Error = null;
             Status = next;
             if (!pollTimer.IsRunning) pollTimer.Start();
             launcher.Lan.UpdateVirtualLanPeers(next.PeerAddressesByLanKey());
         }
-        catch
+        catch (Exception e)
         {
-            if (helper is { HasExited: true })
+            if (active.HasExited)
             {
-                helper.Dispose();
-                helper = null;
+                active.Dispose();
+                if (ReferenceEquals(helper, active)) helper = null;
+                pollTimer.Stop();
+            }
+            if (e is UnauthorizedAccessException)
+            {
+                App.Log(e);
+                Error = e.Message;
             }
             DaemonReachable = false;
             Status = new VirtualLanStatus();
             launcher.Lan.UpdateVirtualLanPeers(new Dictionary<string, IPAddress>(StringComparer.Ordinal));
         }
-        finally
-        {
-            polling = false;
-            Raise();
-        }
     }
 
     public async Task<Uri?> MintDashboardUriAsync(bool darkTheme, string langCode)
     {
+        var active = helper;
+        if (active is null || active.HasExited) return null;
         try
         {
+            var client = ClientFor(active);
             var launch = await Task.Run(() => client.DashboardTokenAsync());
             var theme = darkTheme ? "dark" : "light";
             var sep = launch.Url.Contains('?', StringComparison.Ordinal) ? "&" : "?";
@@ -157,11 +226,11 @@ sealed class VirtualLanService : IDisposable
         }
     }
 
-    async Task<bool> ProbeReachableAsync(CancellationToken ct)
+    static async Task<bool> ProbeReachableAsync(OpenLanHelper active, CancellationToken ct)
     {
         try
         {
-            _ = await client.StatusAsync(ct);
+            _ = await ClientFor(active).StatusAsync(ct);
             return true;
         }
         catch

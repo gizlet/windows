@@ -639,9 +639,10 @@ sealed class FlashSession : ICardImageSource
             var reader = new StreamReader(pipe, new System.Text.UTF8Encoding(false), false, 4096, leaveOpen: true);
             var writer = new StreamWriter(pipe, new System.Text.UTF8Encoding(false), 4096, leaveOpen: true) { AutoFlush = true, NewLine = "\n" };
             var helperId = (uint)process.Id;
+            uint daemonPid = 0;
             while (true)
             {
-                var line = await reader.ReadLineAsync(cancellationToken).WaitAsync(TimeSpan.FromSeconds(30), cancellationToken)
+                var line = await reader.ReadLineAsync(cancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(30), cancellationToken)
                     ?? throw new IOException("LAN helper stopped before becoming ready");
                 if (System.Text.Json.Nodes.JsonNode.Parse(line) is not System.Text.Json.Nodes.JsonObject obj) continue;
                 var ev = Core.Card.Nodes.Text(obj["event"]);
@@ -651,6 +652,14 @@ sealed class FlashSession : ICardImageSource
                 }
                 else if (ev == "ready")
                 {
+                    if (obj["pid"] is System.Text.Json.Nodes.JsonValue pidVal && pidVal.TryGetValue<int>(out var pid) && pid > 0)
+                    {
+                        daemonPid = (uint)pid;
+                    }
+                    else
+                    {
+                        throw new IOException("LAN helper did not report daemon process ID");
+                    }
                     break;
                 }
                 else if (ev == "failed")
@@ -658,10 +667,10 @@ sealed class FlashSession : ICardImageSource
                     throw new InvalidOperationException(Core.Card.Nodes.Text(obj["detail"]) ?? "LAN helper failed");
                 }
             }
-            App.Log("LAN helper: gizlet-lan daemon ready.");
+            App.Log($"LAN helper: gizlet-lan daemon ready (PID {daemonPid}).");
             var running = process;
             process = null;
-            return new OpenLanHelper(pipe, writer, reader, running);
+            return new OpenLanHelper(pipe, writer, reader, running, daemonPid);
         }
         catch
         {
@@ -673,8 +682,9 @@ sealed class FlashSession : ICardImageSource
     }
 }
 
-sealed class OpenLanHelper(System.IO.Pipes.NamedPipeServerStream pipe, StreamWriter writer, StreamReader reader, Process process) : IDisposable
+sealed class OpenLanHelper(System.IO.Pipes.NamedPipeServerStream pipe, StreamWriter writer, StreamReader reader, Process process, uint daemonProcessId) : IDisposable
 {
+    public uint DaemonProcessId { get; } = daemonProcessId;
     public bool HasExited => process.HasExited;
 
     public void Dispose()

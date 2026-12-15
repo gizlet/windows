@@ -88,7 +88,7 @@ static class LanMode
                 psi.ArgumentList.Add(arg);
             }
             daemon = Process.Start(psi) ?? throw new IOException("gizlet-lan.exe did not start");
-            output.Send(Event("ready"));
+            output.Send(new JsonObject { ["event"] = "ready", ["pid"] = daemon.Id }.ToJsonString());
 
             // Wait until the Launcher disconnects, sends "stop", or gizlet-lan exits.
             while (!daemon.HasExited)

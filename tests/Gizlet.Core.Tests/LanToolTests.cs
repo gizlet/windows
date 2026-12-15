@@ -1,3 +1,4 @@
+using System.IO.Pipes;
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -99,6 +100,46 @@ public sealed class LanToolTests
         var found2 = await finder2.FindAsync([device], null, null, new Dictionary<string, IReadOnlyList<IPAddress>> { ["dev-1"] = [virtualIp] });
         Assert.Equal(PresenceKind.Found, found2.Presence["dev-1"].Kind);
         Assert.Equal(virtualIp, found2.Presence["dev-1"].Address);
+    }
+
+    [Fact]
+    public async Task VirtualLanClient_RefusesUnverifiedServerBeforeWritingCredentials()
+    {
+        var pipeName = $"gl-verify-{Guid.NewGuid():N}"[..24];
+        using var server = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        var receivedBytes = 0;
+        var serverTask = Task.Run(async () =>
+        {
+            await server.WaitForConnectionAsync();
+            var buf = new byte[256];
+            receivedBytes = await server.ReadAsync(buf);
+        });
+
+        var client = new VirtualLanClient(pipeName, connectTimeoutMs: 2000, exchangeTimeoutMs: 2000, verifyServer: _ => false);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            client.AuthSyncAsync("secret-bearer-token", "https://gizlet.io", "u_1", "alice"));
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(0, receivedBytes);
+    }
+
+    [Fact]
+    public async Task VirtualLanClient_TimesOutWhenServerStallsWithoutResponding()
+    {
+        var pipeName = $"gl-stall-{Guid.NewGuid():N}"[..24];
+        using var server = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        using var release = new CancellationTokenSource();
+        var serverTask = Task.Run(async () =>
+        {
+            await server.WaitForConnectionAsync(release.Token);
+            using var reader = new StreamReader(server, leaveOpen: true);
+            _ = await reader.ReadLineAsync(release.Token);
+            try { await Task.Delay(Timeout.Infinite, release.Token); } catch (OperationCanceledException) { }
+        });
+
+        var client = new VirtualLanClient(pipeName, connectTimeoutMs: 1000, exchangeTimeoutMs: 300, verifyServer: _ => true);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.StatusAsync());
+        release.Cancel();
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
     sealed class StubProbe(Func<IPAddress, string?> answer) : IHandheldProbe
