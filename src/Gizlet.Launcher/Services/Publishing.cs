@@ -81,6 +81,7 @@ sealed class Publishing
     // --- The account ---------------------------------------------------------------------------
 
     public bool SignedIn => token is not null;
+    internal string? SessionToken => token;
     public GizletAccount? Account { get; private set; }
 
     /// <summary>The code to confirm in the browser while signing in.</summary>

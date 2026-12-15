@@ -24,4 +24,16 @@
       <FileWrites Include="$(GizletCardPinFile)" />
     </ItemGroup>
   </Target>
+  <!-- The gizlet-lan + wintun pins from Directory.Build.props, checked by the elevated helper. -->
+  <Target Name="GizletLanPin" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <GizletLanPinFile>$(IntermediateOutputPath)LanToolPin.g.cs</GizletLanPinFile>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(GizletLanPinFile)" Overwrite="true" WriteOnlyWhenDifferent="true"
+      Lines="// Generated from Directory.Build.props.;namespace Gizlet.Core.Lan%3B;public static partial class LanTool;{;    /// &lt;summary&gt;The gizlet/lan release shipped.&lt;/summary&gt;;    public const string Version = &quot;$(GizletLanVersion)&quot;%3B;    /// &lt;summary&gt;The SHA-256 of gizlet-lan-windows-x64.exe, shipped as gizlet-lan.exe.&lt;/summary&gt;;    public const string Sha256 = &quot;$(GizletLanSha256)&quot;%3B;    /// &lt;summary&gt;The Wintun release shipped.&lt;/summary&gt;;    public const string WintunVersion = &quot;$(WintunVersion)&quot;%3B;    /// &lt;summary&gt;The SHA-256 of wintun.dll (amd64).&lt;/summary&gt;;    public const string WintunSha256 = &quot;$(WintunDllSha256)&quot;%3B;}" />
+    <ItemGroup>
+      <Compile Include="$(GizletLanPinFile)" />
+      <FileWrites Include="$(GizletLanPinFile)" />
+    </ItemGroup>
+  </Target>
 </Project>

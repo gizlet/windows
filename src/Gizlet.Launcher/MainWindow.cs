@@ -174,6 +174,7 @@ sealed partial class MainWindow : Window
         navigation.MenuItems.Add(Item("apps", S.Library, "\uE8F1"));
         navigation.MenuItems.Add(Item("updates", S.Updates, "\uE895"));
         navigation.MenuItems.Add(Item("flash", S.Flash, "\uE88E"));
+        navigation.MenuItems.Add(Item("lan", S.VirtualLan, "\uE968"));
         navigation.MenuItems.Add(Item("logs", S.Logs, "\uE9D9"));
         navigation.MenuItems.Add(new NavigationViewItemHeader { Content = S.Developer });
         navigation.MenuItems.Add(Item("publish", S.Publish, "\uE7B8"));
@@ -270,6 +271,7 @@ sealed partial class MainWindow : Window
                 "store-apps" => new StorePage(launcher, StoreMode.Apps),
                 "updates" => new UpdatesPage(launcher),
                 "flash" => new CardPage(launcher),
+                "lan" => new LanPage(launcher),
                 "publish" => new PublishPage(launcher),
                 "logs" => new LogsPage(launcher),
                 "settings" => new SettingsPage(launcher),

@@ -20,4 +20,17 @@
     <GizletCardSha256>0ad1b1daaefb32700aba602cca34bd24ffe9d1f82f1c14e4f2bc4feb182f48ae</GizletCardSha256>
     <GizletCardUrl>https://github.com/gizlet/card-tool/releases/download/$(GizletCardVersion)/gizlet-card-windows-x64.exe</GizletCardUrl>
   </PropertyGroup>
+  <!-- gizlet/lan's gizlet-lan daemon (MIT OR Apache-2.0) and WHQL-signed Wintun 0.14.1 driver DLL
+       for the Virtual LAN page. Downloaded from their pinned releases, checked against these SHA-256
+       digests, shipped beside the Launcher unmodified, and compiled into Gizlet.Core (Lan/LanTool.cs)
+       so the elevated helper stages and runs no other binary or driver DLL. -->
+  <PropertyGroup>
+    <GizletLanVersion>v0.1.0</GizletLanVersion>
+    <GizletLanSha256>d251684403e0a40106625d638bf53cd2fd22ccea75e22c44f07dd26688f12e2f</GizletLanSha256>
+    <GizletLanUrl>https://github.com/gizlet/lan/releases/download/$(GizletLanVersion)/gizlet-lan-windows-x64.exe</GizletLanUrl>
+    <WintunVersion>0.14.1</WintunVersion>
+    <WintunZipSha256>07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51</WintunZipSha256>
+    <WintunDllSha256>e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce</WintunDllSha256>
+    <WintunUrl>https://www.wintun.net/builds/wintun-$(WintunVersion).zip</WintunUrl>
+  </PropertyGroup>
 </Project>

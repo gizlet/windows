@@ -22,6 +22,7 @@ static class Program
     static int Main(string[] args)
     {
         if (args.Length == 2 && args[0] == Core.Card.CardHelperRequest.Argument) return CardMode.Run(args[1]);
+        if (args.Length == 2 && args[0] == Core.Lan.LanHelperRequest.Argument) return LanMode.Run(args[1]);
         FlashRequest request;
         try
         {

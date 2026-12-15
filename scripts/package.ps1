@@ -111,6 +111,24 @@ foreach ($notice in 'gizlet-card-LICENSE.txt', 'gizlet-card-NOTICE.txt') {
     if (-not (Test-Path (Join-Path $publish $notice))) { throw "$notice was not published" }
 }
 
+# gizlet-lan (gizlet/lan, MIT OR Apache-2.0) and WHQL-signed wintun.dll (Wintun 0.14.1), pinned
+# in Directory.Build.props. Shipped unmodified and never re-signed here: the elevated helper checks
+# both SHA-256 hashes before launching gizlet-lan.exe, and wintun.dll retains its WHQL signature.
+$propsXml = [xml](Get-Content -Raw 'Directory.Build.props')
+$lanPin = $propsXml.Project.PropertyGroup | ForEach-Object { $_.GizletLanSha256 } | Where-Object { $_ } | Select-Object -First 1
+$wintunPin = $propsXml.Project.PropertyGroup | ForEach-Object { $_.WintunDllSha256 } | Where-Object { $_ } | Select-Object -First 1
+$lanExe = Join-Path $publish 'gizlet-lan.exe'
+$wintunDll = Join-Path $publish 'wintun.dll'
+if (-not $lanPin) { throw 'Directory.Build.props pins no gizlet-lan' }
+if (-not $wintunPin) { throw 'Directory.Build.props pins no wintun.dll' }
+if (-not (Test-Path $lanExe)) { throw 'gizlet-lan.exe was not published' }
+if (-not (Test-Path $wintunDll)) { throw 'wintun.dll was not published' }
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $lanExe).Hash -ne $lanPin.ToUpperInvariant()) { throw 'The gizlet-lan checksum does not match its pin' }
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $wintunDll).Hash -ne $wintunPin.ToUpperInvariant()) { throw 'The wintun.dll checksum does not match its pin' }
+foreach ($notice in 'gizlet-lan-LICENSE-MIT.txt', 'gizlet-lan-LICENSE-APACHE.txt', 'wintun-LICENSE.txt') {
+    if (-not (Test-Path (Join-Path $publish $notice))) { throw "$notice was not published" }
+}
+
 # --- installer
 $iscc = @(
     "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe",

@@ -40,6 +40,28 @@ static class S
     public static string Library => T("Library", "游戏库", "ライブラリ", "遊戲庫");
     public static string Store => T("Store", "商店", "ストア", "商店");
     public static string Flash => T("TF card", "TF 卡", "TFカード", "TF 卡");
+    public static string VirtualLan => T("Virtual LAN", "虚拟局域网", "仮想 LAN", "虛擬區域網路");
+    public static string VirtualLanEnable => T("Enable Virtual LAN Service", "启用虚拟局域网服务", "仮想 LAN サービスを有効化", "啟用虛擬區域網路服務");
+    public static string VirtualLanIntro => T(
+        "Gizlet starts a verified local gizlet-lan helper with Wintun to create the 10.199.0.0/24 virtual network for cross-network multiplayer and remote handheld management.",
+        "Gizlet 将通过受校验的本地助手启动 gizlet-lan 与 Wintun 虚拟网卡（10.199.0.0/24），用于跨网联机与远程掌机管理。",
+        "Gizlet は検証済みローカルヘルパーで gizlet-lan と Wintun (10.199.0.0/24) を起動し、クロスネットワークマルチプレイとハンドヘルド管理を行います。",
+        "Gizlet 將透過受校驗的本機助手啟動 gizlet-lan 與 Wintun 虛擬網卡（10.199.0.0/24），用於跨網連線與遠端掌機管理。");
+    public static string VirtualLanOpenBrowser => T("Open in Browser", "在浏览器中打开", "ブラウザで開く", "在瀏覽器中開啟");
+    public static string VirtualLanStop => T("Stop Service", "停止服务", "サービスを停止", "停止服務");
+    public static string VirtualLanStarting => T("Starting Virtual LAN service…", "正在启动虚拟局域网服务…", "仮想 LAN サービスを起動中…", "正在啟動虛擬區域網路服務…");
+    public static string VirtualLanNotRunning => T("Background service not running", "后台服务未启动", "バックグラウンドサービス停止中", "背景服務未啟動");
+    public static string VirtualLanReady(int port) => T($"Ready · 127.0.0.1:{port}", $"就绪 · 127.0.0.1:{port}", $"待機中 · 127.0.0.1:{port}", $"就緒 · 127.0.0.1:{port}");
+    public static string VirtualLanHosting(string name, string ip, int peers) => T(
+        $"Hosting {name} · {ip} · {peers} peer(s)",
+        $"正在托管 {name} · {ip} · {peers} 台设备",
+        $"{name} をホスト中 · {ip} · {peers} 台",
+        $"正在託管 {name} · {ip} · {peers} 台裝置");
+    public static string VirtualLanConnected(string name, string ip) => T(
+        $"Connected to {name} · {ip}",
+        $"已连接 {name} · {ip}",
+        $"{name} に接続中 · {ip}",
+        $"已連線 {name} · {ip}");
     public static string Settings => T("Settings", "设置", "設定", "設定");
     public static string Cancel => T("Cancel", "取消", "キャンセル", "取消");
     public static string Close => T("Close", "关闭", "閉じる", "關閉");

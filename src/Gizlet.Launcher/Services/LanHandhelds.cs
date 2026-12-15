@@ -48,6 +48,7 @@ sealed class LanHandhelds : IDisposable
     readonly HandheldFinder finder = new(new TlsProbe(TimeSpan.FromSeconds(3)), ct => Mdns.BrowseAsync(Mdns.GizletService, TimeSpan.FromSeconds(2), ct));
     readonly Dictionary<string, HandheldClient> connections = new(StringComparer.Ordinal);
     readonly List<IPAddress> typed = [];
+    Dictionary<string, IPAddress> virtualLanPeers = new(StringComparer.Ordinal);
     readonly bool demo = DemoHandhelds.Enabled;
     readonly string usbSharePrefPath;
     UsbHandheldMonitor? usbMonitor;
@@ -245,6 +246,30 @@ sealed class LanHandhelds : IDisposable
     /// <summary>Its session, while it is open.</summary>
     public HandheldClient? Connected(string id) => connections.GetValueOrDefault(id);
 
+    /// <summary>Updates Virtual LAN peer (lan_key -> 10.199.0.x) addresses pushed by VirtualLanService.</summary>
+    public void UpdateVirtualLanPeers(IReadOnlyDictionary<string, IPAddress> peers)
+    {
+        var same = peers.Count == virtualLanPeers.Count
+            && peers.All(kv => virtualLanPeers.TryGetValue(kv.Key, out var cur) && cur.Equals(kv.Value));
+        if (same) return;
+        virtualLanPeers = new Dictionary<string, IPAddress>(peers, StringComparer.Ordinal);
+        if (SignedIn) _ = RefreshAsync();
+    }
+
+    Dictionary<string, IReadOnlyList<IPAddress>> VirtualLanFallbackAddresses(IReadOnlyList<AccountDevice> devices)
+    {
+        var map = new Dictionary<string, IReadOnlyList<IPAddress>>(StringComparer.Ordinal);
+        if (virtualLanPeers.Count == 0) return map;
+        foreach (var device in devices)
+        {
+            if (device.ValidLan is { } lan && virtualLanPeers.TryGetValue(lan.Key, out var ip))
+            {
+                map[device.Id] = [ip];
+            }
+        }
+        return map;
+    }
+
     /// <summary>An address typed in, looked at for every handheld from now on.</summary>
     public async Task AddAddressAsync(IPAddress address)
     {
@@ -294,14 +319,15 @@ sealed class LanHandhelds : IDisposable
             Error = null;
             Raise();
             var preferred = UsbPreferredAddresses(Devices);
-            var found = demo ? DemoHandhelds.Found : await finder.FindAsync(Devices, typed, preferred, cancel.Token);
+            var fallback = VirtualLanFallbackAddresses(Devices);
+            var found = demo ? DemoHandhelds.Found : await finder.FindAsync(Devices, typed, preferred, fallback, cancel.Token);
             // Something else answers in a handheld's place: its key may have changed since gizlet.io was asked.
             if (!demo && found.Presence.Values.Any(p => p.Kind == PresenceKind.Mismatch))
             {
                 var again = HandheldStates.Handhelds(await ReadDevicesAsync(cancel.Token));
                 if (Stale()) return;
                 Devices = again;
-                found = await finder.FindAsync(Devices, typed, UsbPreferredAddresses(Devices), cancel.Token);
+                found = await finder.FindAsync(Devices, typed, UsbPreferredAddresses(Devices), VirtualLanFallbackAddresses(Devices), cancel.Token);
             }
             if (Stale()) return;
             Found = found;

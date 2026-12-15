@@ -19,6 +19,7 @@ public sealed record DeviceAuthorization
 /// <summary>The signed-in Gizlet account, <c>GET /api/v1/me</c>'s <c>user</c>.</summary>
 public sealed record GizletAccount
 {
+    public string? Id { get; init; }
     public string? Name { get; init; }
     public string Handle { get; init; } = "";
     public Uri? Image { get; init; }

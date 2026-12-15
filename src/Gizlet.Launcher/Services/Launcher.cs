@@ -56,6 +56,7 @@ sealed class Launcher : IDisposable
         Updates = new LauncherUpdates(this);
         Publishing = new Publishing(this);
         Lan = new LanHandhelds(this);
+        VirtualLan = new VirtualLanService(this);
         Sites.SiteChanged += (_, _) => OnUiThread(OnSiteChanged);
         Sites.StateChanged += (_, _) => OnUiThread(OnSiteStateChanged);
         Profile = Profiles.Current(S.DefaultProfileName);
@@ -109,6 +110,9 @@ sealed class Launcher : IDisposable
 
     /// <summary>The account's handhelds on this PC's networks, opened over Wi-Fi.</summary>
     public LanHandhelds Lan { get; }
+
+    /// <summary>The local gizlet-lan Virtual LAN daemon and 127.0.0.1 Router Dashboard controller.</summary>
+    public VirtualLanService VirtualLan { get; }
 
     public Profile Profile { get; private set; }
     public ProfileSettings Settings { get; private set; }
@@ -370,6 +374,7 @@ sealed class Launcher : IDisposable
         // An open card: the helper sees the pipe close and gizlet-card marks the filesystem valid again.
         Flash.Card?.Dispose();
         Flash.Card = null;
+        VirtualLan.Dispose();
         Lan.Dispose();
         Sites.Dispose();
     }

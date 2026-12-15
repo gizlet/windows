@@ -29,4 +29,33 @@
     <DownloadFile Condition="!Exists('$(GizletCard)')" SourceUrl="$(GizletCardUrl)" DestinationFolder="$(GizletCardDir)" DestinationFileName="gizlet-card.exe" Retries="3" />
     <VerifyFileHash File="$(GizletCard)" Algorithm="SHA256" Hash="$(GizletCardSha256)" />
   </Target>
+
+  <!-- gizlet-lan.exe (gizlet/lan, MIT OR Apache-2.0) and WHQL-signed wintun.dll (Wintun 0.14.1),
+       pinned in Directory.Build.props. Shipped beside the Launcher; the elevated helper copies
+       both into its admin-only folder and verifies their pinned SHA-256 before starting the daemon. -->
+  <PropertyGroup Condition="'$(OS)' == 'Windows_NT' And '$(MSBuildProjectName)' == 'Gizlet.Launcher'">
+    <GizletLanDir>$(MSBuildProjectDirectory)\$(BaseIntermediateOutputPath)gizlet-lan-$(GizletLanVersion)</GizletLanDir>
+    <GizletLan>$(GizletLanDir)\gizlet-lan.exe</GizletLan>
+    <WintunDir>$(MSBuildProjectDirectory)\$(BaseIntermediateOutputPath)wintun-$(WintunVersion)</WintunDir>
+    <WintunZip>$(WintunDir)\wintun-$(WintunVersion).zip</WintunZip>
+    <WintunExtractDir>$(WintunDir)\extracted</WintunExtractDir>
+    <WintunDll>$(WintunExtractDir)\wintun\bin\amd64\wintun.dll</WintunDll>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(GizletLan)' != ''">
+    <Content Include="$(GizletLan)" Link="gizlet-lan.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="$(WintunDll)" Link="wintun.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="$(MSBuildThisFileDirectory)licenses\gizlet-lan-LICENSE-MIT.txt" Link="gizlet-lan-LICENSE-MIT.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="$(MSBuildThisFileDirectory)licenses\gizlet-lan-LICENSE-APACHE.txt" Link="gizlet-lan-LICENSE-APACHE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="$(MSBuildThisFileDirectory)licenses\wintun-LICENSE.txt" Link="wintun-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="FetchGizletLan" BeforeTargets="PrepareForBuild" Condition="'$(GizletLan)' != ''">
+    <MakeDir Directories="$(GizletLanDir)" />
+    <DownloadFile Condition="!Exists('$(GizletLan)')" SourceUrl="$(GizletLanUrl)" DestinationFolder="$(GizletLanDir)" DestinationFileName="gizlet-lan.exe" Retries="3" />
+    <VerifyFileHash File="$(GizletLan)" Algorithm="SHA256" Hash="$(GizletLanSha256)" />
+    <MakeDir Directories="$(WintunDir)" />
+    <DownloadFile Condition="!Exists('$(WintunZip)')" SourceUrl="$(WintunUrl)" DestinationFolder="$(WintunDir)" DestinationFileName="wintun-$(WintunVersion).zip" Retries="3" />
+    <VerifyFileHash File="$(WintunZip)" Algorithm="SHA256" Hash="$(WintunZipSha256)" />
+    <Unzip Condition="!Exists('$(WintunDll)')" SourceFiles="$(WintunZip)" DestinationFolder="$(WintunExtractDir)" OverwriteReadOnlyFiles="true" />
+    <VerifyFileHash File="$(WintunDll)" Algorithm="SHA256" Hash="$(WintunDllSha256)" />
+  </Target>
 </Project>

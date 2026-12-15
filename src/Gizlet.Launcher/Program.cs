@@ -47,6 +47,8 @@ static class Program
             _ = Core.Signing.SshPublicKey.Parse(Core.Updates.UpdateManifest.TrustedKey);
             if (!File.Exists(Path.Combine(AppContext.BaseDirectory, Services.FlashSession.HelperName))) return 3;
             if (!File.Exists(Path.Combine(AppContext.BaseDirectory, Core.Card.CardTool.FileName))) return 4;
+            if (!File.Exists(Path.Combine(AppContext.BaseDirectory, Core.Lan.LanTool.FileName))) return 5;
+            if (!File.Exists(Path.Combine(AppContext.BaseDirectory, Core.Lan.LanTool.WintunFileName))) return 6;
             _ = new Core.Card.HandheldCache(layout).List();
             // The publish console's settings and its DPAPI-protected sign-in.
             _ = new Core.Publish.PublishSettingsStore(layout.PublishSettings).Read();
