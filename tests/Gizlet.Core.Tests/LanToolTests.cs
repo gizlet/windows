@@ -110,9 +110,18 @@ public sealed class LanToolTests
         var receivedBytes = 0;
         var serverTask = Task.Run(async () =>
         {
-            await server.WaitForConnectionAsync();
-            var buf = new byte[256];
-            receivedBytes = await server.ReadAsync(buf);
+            try
+            {
+                await server.WaitForConnectionAsync();
+                var buf = new byte[256];
+                receivedBytes = await server.ReadAsync(buf);
+            }
+            catch (IOException)
+            {
+                // On Windows, closing the client handle immediately after rejecting the server
+                // can cause WaitForConnectionAsync/ReadAsync to observe ERROR_NO_DATA / pipe closing
+                // before any bytes are written.
+            }
         });
 
         var client = new VirtualLanClient(pipeName, connectTimeoutMs: 2000, exchangeTimeoutMs: 2000, verifyServer: _ => false);
