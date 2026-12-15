@@ -73,10 +73,15 @@ public sealed record FoundHandhelds(IReadOnlyDictionary<string, HandheldPresence
 public sealed class HandheldFinder(IHandheldProbe probe, Func<CancellationToken, Task<IReadOnlyList<MdnsService>>>? browse)
 {
     public Task<FoundHandhelds> FindAsync(IReadOnlyList<AccountDevice> devices, IEnumerable<IPAddress>? extra = null, CancellationToken cancellationToken = default) =>
-        FindAsync(devices, extra, preferred: null, cancellationToken);
+        FindAsync(devices, extra, preferred: null, fallback: null, cancellationToken);
+
+    public Task<FoundHandhelds> FindAsync(IReadOnlyList<AccountDevice> devices, IEnumerable<IPAddress>? extra,
+        IReadOnlyDictionary<string, IReadOnlyList<IPAddress>>? preferred, CancellationToken cancellationToken = default) =>
+        FindAsync(devices, extra, preferred, fallback: null, cancellationToken);
 
     public async Task<FoundHandhelds> FindAsync(IReadOnlyList<AccountDevice> devices, IEnumerable<IPAddress>? extra,
-        IReadOnlyDictionary<string, IReadOnlyList<IPAddress>>? preferred, CancellationToken cancellationToken = default)
+        IReadOnlyDictionary<string, IReadOnlyList<IPAddress>>? preferred,
+        IReadOnlyDictionary<string, IReadOnlyList<IPAddress>>? fallback, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(devices);
         var mine = devices.Where(d => d.IsHandheld && d.ValidLan is not null).ToList();
@@ -120,6 +125,21 @@ public sealed class HandheldFinder(IHandheldProbe probe, Func<CancellationToken,
         }
         var others = services.Where(s => !keys.Any(key => LanKey.HasPrefix(key, s["k"])))
             .Select(s => s.Instance).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+
+        if (fallback is not null)
+        {
+            foreach (var device in wanted)
+            {
+                if (fallback.TryGetValue(device.Id, out var extraAddrs))
+                {
+                    foreach (var address in extraAddrs.Where(a => !own[device.Id].Contains(a)))
+                    {
+                        own[device.Id].Add(address);
+                        _ = Probe(address);
+                    }
+                }
+            }
+        }
 
         var presence = new Dictionary<string, HandheldPresence>(StringComparer.Ordinal);
         foreach (var device in wanted)

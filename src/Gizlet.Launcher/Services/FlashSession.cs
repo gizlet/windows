@@ -594,4 +594,111 @@ sealed class FlashSession : ICardImageSource
             throw;
         }
     }
+
+    /// <summary>
+    /// Starts the verified <c>Gizlet.FlashHelper.exe</c> once through UAC in <c>--lan</c> mode so
+    /// it stages and verifies <c>gizlet-lan.exe</c> + <c>wintun.dll</c> in an admin-only folder and
+    /// serves <c>\\.\pipe\gizlet-lan</c> exclusively to the signed-in user SID until disposed.
+    /// </summary>
+    public static async Task<OpenLanHelper> StartLanHelperAsync(int dashboardPort, CancellationToken cancellationToken)
+    {
+        var (helper, pinned) = await PinnedHelperAsync(cancellationToken);
+        var pipeName = Core.Lan.LanHelperRequest.PipePrefix + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12));
+        var request = new Core.Lan.LanHelperRequest { Pipe = pipeName, DashboardPort = dashboardPort };
+        var pipe = FlashPipe.CreateServer(pipeName);
+        Process? process = null;
+        try
+        {
+            try
+            {
+                process = Process.Start(new ProcessStartInfo(helper, $"{Core.Lan.LanHelperRequest.Argument} {request.Encode()}") { UseShellExecute = true, Verb = "runas" })
+                    ?? throw new IOException("LAN helper did not start");
+            }
+            catch (Win32Exception e) when (e.NativeErrorCode == ErrorCancelled)
+            {
+                throw new OperationCanceledException(S.PermissionDenied, e);
+            }
+            App.Log("LAN helper: started; waiting for connection.");
+            using (var connect = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                connect.CancelAfter(TimeSpan.FromSeconds(30));
+                try
+                {
+                    await pipe.WaitForConnectionAsync(connect.Token);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    throw new InvalidOperationException(S.HelperConnectionTimeout);
+                }
+            }
+            await pinned.DisposeAsync();
+            if (!Native.GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var client) || client != (uint)process.Id)
+            {
+                throw new InvalidOperationException("another process answered on the LAN helper pipe");
+            }
+            var reader = new StreamReader(pipe, new System.Text.UTF8Encoding(false), false, 4096, leaveOpen: true);
+            var writer = new StreamWriter(pipe, new System.Text.UTF8Encoding(false), 4096, leaveOpen: true) { AutoFlush = true, NewLine = "\n" };
+            var helperId = (uint)process.Id;
+            uint daemonPid = 0;
+            while (true)
+            {
+                var line = await reader.ReadLineAsync(cancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(30), cancellationToken)
+                    ?? throw new IOException("LAN helper stopped before becoming ready");
+                if (System.Text.Json.Nodes.JsonNode.Parse(line) is not System.Text.Json.Nodes.JsonObject obj) continue;
+                var ev = Core.Card.Nodes.Text(obj["event"]);
+                if (ev == "identify")
+                {
+                    _ = HandOverAsync(Core.Card.Nodes.Text(obj["detail"]), helperId);
+                }
+                else if (ev == "ready")
+                {
+                    if (obj["pid"] is System.Text.Json.Nodes.JsonValue pidVal && pidVal.TryGetValue<int>(out var pid) && pid > 0)
+                    {
+                        daemonPid = (uint)pid;
+                    }
+                    else
+                    {
+                        throw new IOException("LAN helper did not report daemon process ID");
+                    }
+                    break;
+                }
+                else if (ev == "failed")
+                {
+                    throw new InvalidOperationException(Core.Card.Nodes.Text(obj["detail"]) ?? "LAN helper failed");
+                }
+            }
+            App.Log($"LAN helper: gizlet-lan daemon ready (PID {daemonPid}).");
+            var running = process;
+            process = null;
+            return new OpenLanHelper(pipe, writer, reader, running, daemonPid);
+        }
+        catch
+        {
+            await pinned.DisposeAsync();
+            await pipe.DisposeAsync();
+            process?.Dispose();
+            throw;
+        }
+    }
+}
+
+sealed class OpenLanHelper(System.IO.Pipes.NamedPipeServerStream pipe, StreamWriter writer, StreamReader reader, Process process, uint daemonProcessId) : IDisposable
+{
+    public uint DaemonProcessId { get; } = daemonProcessId;
+    public bool HasExited => process.HasExited;
+
+    public void Dispose()
+    {
+        try
+        {
+            writer.WriteLine("stop");
+        }
+        catch
+        {
+        }
+        try { writer.Dispose(); } catch { }
+        try { reader.Dispose(); } catch { }
+        try { pipe.Dispose(); } catch { }
+        try { process.Dispose(); } catch { }
+    }
 }
