@@ -1,4 +1,5 @@
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 
@@ -20,4 +21,8 @@ public static class FlashPipe
 
     public static NamedPipeClientStream OpenClient(string name) =>
         new(".", name, Access, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification, HandleInheritability.None);
+
+    /// <summary>Checks that the named pipe handle is served by <paramref name="processId"/>.</summary>
+    public static bool IsServerProcess(SafeHandle pipe, uint processId) =>
+        Native.GetNamedPipeServerProcessId(pipe, out var serverPid) && serverPid == processId;
 }

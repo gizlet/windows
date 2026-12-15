@@ -44,7 +44,7 @@ sealed class VirtualLanService : IDisposable
     {
         var expectedPid = active.DaemonProcessId;
         return new VirtualLanClient(
-            verifyServer: handle => Gizlet.Windows.Native.GetNamedPipeServerProcessId(handle, out var serverPid) && serverPid == expectedPid);
+            verifyServer: handle => FlashPipe.IsServerProcess(handle, expectedPid));
     }
 
     public async Task EnableDaemonAsync(CancellationToken ct = default)
