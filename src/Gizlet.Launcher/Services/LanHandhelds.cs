@@ -246,7 +246,10 @@ sealed class LanHandhelds : IDisposable
     /// <summary>Its session, while it is open.</summary>
     public HandheldClient? Connected(string id) => connections.GetValueOrDefault(id);
 
-    /// <summary>Updates Virtual LAN peer (lan_key -> 10.199.0.x) addresses pushed by VirtualLanService.</summary>
+    /// <summary>
+    /// The account's handhelds on the LANs this PC hosts (LAN key → <c>10.199.n.x</c>), merged by <see cref="VirtualLanService"/>
+    /// from every running host's status page; looked at after this network's own addresses.
+    /// </summary>
     public void UpdateVirtualLanPeers(IReadOnlyDictionary<string, IPAddress> peers)
     {
         var same = peers.Count == virtualLanPeers.Count

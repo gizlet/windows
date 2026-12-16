@@ -11,8 +11,9 @@ namespace Gizlet.Core.Publish;
 /// The unified publishing API (gizlet/gizlet's docs/hosted-publish.md) on the active site, for both
 /// hosted (<c>gizlet.io/*</c>) and GitHub-linked (<c>github.com/*</c>) gizlets: device sign-in with
 /// <c>client_id</c> <c>gizlet-desktop</c>, the account, 4-step zero-copy builds with per-build
-/// <c>upload_token</c>, synchronous stable pointer switches, hosted GitHub binding, and handhelds.
-/// Every request sends <c>X-Gizlet-Client: windows</c>.
+/// <c>upload_token</c>, synchronous stable pointer switches, hosted GitHub binding, handhelds, and the
+/// Virtual LANs (gateways) the account owns, joined or was invited to, managed exactly as the website's
+/// <c>/account#gateways</c> manages them. Every request sends <c>X-Gizlet-Client: windows</c>.
 /// </summary>
 public sealed class PublishClient
 {
@@ -259,6 +260,61 @@ public sealed class PublishClient
         ArgumentException.ThrowIfNullOrEmpty(deviceId);
         var answer = await SendAsync<TicketAnswer>(HttpMethod.Post, $"v1/me/devices/{Uri.EscapeDataString(deviceId)}/lan-ticket", new { nonce, name }, cancellationToken).ConfigureAwait(false);
         return answer.Ticket is { Length: > 0 } ticket ? ticket : throw new PublishException(200, PublishErrors.Server, "no ticket in the answer");
+    }
+
+    // --- Virtual LANs (gateways) -----------------------------------------------------------------------
+
+    /// <summary>The account's LANs, the invites it has and the requests to join it sent (<c>GET /api/v1/me/gateways</c>).</summary>
+    public Task<MyGateways> GatewaysAsync(CancellationToken cancellationToken = default) =>
+        SendAsync<MyGateways>(HttpMethod.Get, "v1/me/gateways", null, cancellationToken);
+
+    /// <summary>A new LAN this account owns; <see cref="GatewayErrors.BadName"/>, <see cref="GatewayErrors.TooManyGateways"/>.</summary>
+    public Task<GatewaySummary> CreateGatewayAsync(string name, CancellationToken cancellationToken = default) =>
+        SendAsync<GatewaySummary>(HttpMethod.Post, "v1/gateways", new { name }, cancellationToken);
+
+    /// <summary>Asks to join the LAN with this join code, or joins it at once when invited already.</summary>
+    public Task<GatewayJoin> ApplyToGatewayAsync(string joinCode, CancellationToken cancellationToken = default) =>
+        SendAsync<GatewayJoin>(HttpMethod.Post, "v1/gateways/apply", new { join_code = joinCode }, cancellationToken);
+
+    /// <summary>Renames a LAN, changes how many devices it takes, opens or closes requests to join, or resets its join code.</summary>
+    public Task<GatewaySummary> UpdateGatewayAsync(string id, GatewayChange change, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        return SendAsync<GatewaySummary>(HttpMethod.Patch, GatewayPath(id), change, cancellationToken);
+    }
+
+    public Task DeleteGatewayAsync(string id, CancellationToken cancellationToken = default) =>
+        SendNoContentAsync(HttpMethod.Delete, GatewayPath(id), null, cancellationToken);
+
+    /// <summary>Everyone in a LAN or on the way in or out; for its admins.</summary>
+    public Task<GatewayMembers> GatewayMembersAsync(string id, CancellationToken cancellationToken = default) =>
+        SendAsync<GatewayMembers>(HttpMethod.Get, $"{GatewayPath(id)}/members", null, cancellationToken);
+
+    /// <summary>Invites an account by its handle (with or without <c>@</c>).</summary>
+    public Task<GatewayInvited> InviteToGatewayAsync(string id, string handle, CancellationToken cancellationToken = default) =>
+        SendAsync<GatewayInvited>(HttpMethod.Post, $"{GatewayPath(id)}/invite", new { handle }, cancellationToken);
+
+    /// <summary>An admin approves a request to join; an invited account approving itself accepts the invite.</summary>
+    public Task ApproveGatewayMemberAsync(string id, string userId, CancellationToken cancellationToken = default) =>
+        SendNoContentAsync(HttpMethod.Post, $"{GatewayPath(id)}/members/{MemberSegment(userId)}/approve", new { }, cancellationToken);
+
+    /// <summary>
+    /// An admin removes a member (kept as kicked), rejects a request or cancels an invite; an account removing
+    /// itself declines an invite, withdraws its request or leaves.
+    /// </summary>
+    public Task<GatewayRemoval> RemoveGatewayMemberAsync(string id, string userId, CancellationToken cancellationToken = default) =>
+        SendAsync<GatewayRemoval>(HttpMethod.Delete, $"{GatewayPath(id)}/members/{MemberSegment(userId)}", null, cancellationToken);
+
+    static string GatewayPath(string id)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(id);
+        return $"v1/gateways/{Uri.EscapeDataString(id)}";
+    }
+
+    static string MemberSegment(string userId)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(userId);
+        return Uri.EscapeDataString(userId);
     }
 
     /// <summary>A sha256 as the API writes it: 64 lower-case hex digits.</summary>

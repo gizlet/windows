@@ -41,27 +41,161 @@ static class S
     public static string Store => T("Store", "商店", "ストア", "商店");
     public static string Flash => T("TF card", "TF 卡", "TFカード", "TF 卡");
     public static string VirtualLan => T("Virtual LAN", "虚拟局域网", "仮想 LAN", "虛擬區域網路");
+
+    // Virtual LAN: the background service that hosts this PC's LANs (one UAC prompt per Launcher run)
     public static string VirtualLanEnable => T("Enable Virtual LAN Service", "启用虚拟局域网服务", "仮想 LAN サービスを有効化", "啟用虛擬區域網路服務");
     public static string VirtualLanIntro => T(
-        "Gizlet starts a verified local gizlet-lan helper with Wintun to create the 10.199.0.0/24 virtual network for cross-network multiplayer and remote handheld management.",
-        "Gizlet 将通过受校验的本地助手启动 gizlet-lan 与 Wintun 虚拟网卡（10.199.0.0/24），用于跨网联机与远程掌机管理。",
-        "Gizlet は検証済みローカルヘルパーで gizlet-lan と Wintun (10.199.0.0/24) を起動し、クロスネットワークマルチプレイとハンドヘルド管理を行います。",
-        "Gizlet 將透過受校驗的本機助手啟動 gizlet-lan 與 Wintun 虛擬網卡（10.199.0.0/24），用於跨網連線與遠端掌機管理。");
-    public static string VirtualLanOpenBrowser => T("Open in Browser", "在浏览器中打开", "ブラウザで開く", "在瀏覽器中開啟");
-    public static string VirtualLanStop => T("Stop Service", "停止服务", "サービスを停止", "停止服務");
+        "To host a LAN, Gizlet starts its verified gizlet-lan background service with administrator permission. Each LAN you host gets its own Wintun network adapter (10.199.n.1); the service stops when Gizlet quits.",
+        "要托管局域网，Gizlet 会以管理员权限启动经过校验的 gizlet-lan 后台服务。每个托管的局域网有自己的 Wintun 虚拟网卡（10.199.n.1）；退出 Gizlet 时服务随之停止。",
+        "LAN をホストするため、Gizlet は検証済みの gizlet-lan バックグラウンドサービスを管理者権限で起動します。ホストする LAN ごとに Wintun ネットワークアダプタ（10.199.n.1）が作られ、Gizlet を終了するとサービスも停止します。",
+        "要託管區域網路，Gizlet 會以系統管理員權限啟動經過校驗的 gizlet-lan 背景服務。每個託管的區域網路有自己的 Wintun 虛擬網卡（10.199.n.1）；結束 Gizlet 時服務隨之停止。");
     public static string VirtualLanStarting => T("Starting Virtual LAN service…", "正在启动虚拟局域网服务…", "仮想 LAN サービスを起動中…", "正在啟動虛擬區域網路服務…");
-    public static string VirtualLanNotRunning => T("Background service not running", "后台服务未启动", "バックグラウンドサービス停止中", "背景服務未啟動");
-    public static string VirtualLanReady(int port) => T($"Ready · 127.0.0.1:{port}", $"就绪 · 127.0.0.1:{port}", $"待機中 · 127.0.0.1:{port}", $"就緒 · 127.0.0.1:{port}");
-    public static string VirtualLanHosting(string name, string ip, int peers) => T(
-        $"Hosting {name} · {ip} · {peers} peer(s)",
-        $"正在托管 {name} · {ip} · {peers} 台设备",
-        $"{name} をホスト中 · {ip} · {peers} 台",
-        $"正在託管 {name} · {ip} · {peers} 台裝置");
-    public static string VirtualLanConnected(string name, string ip) => T(
-        $"Connected to {name} · {ip}",
-        $"已连接 {name} · {ip}",
-        $"{name} に接続中 · {ip}",
-        $"已連線 {name} · {ip}");
+    public static string VirtualLanNotRunning => T("The Virtual LAN background service is not running", "虚拟局域网后台服务没有运行", "仮想 LAN のバックグラウンドサービスが動いていません", "虛擬區域網路背景服務沒有執行");
+    public static string VirtualLanPermissionDenied => T("Administrator permission was not given, so the background service did not start.", "没有获得管理员权限，后台服务没有启动。",
+        "管理者権限が許可されなかったため、バックグラウンドサービスは起動しませんでした。", "沒有獲得系統管理員權限，背景服務沒有啟動。");
+
+    // Virtual LAN page
+    public static string LanSummaryHosting(int lans, int devices) => T(
+        $"This computer is hosting {lans} LAN(s) · {devices} device(s) online",
+        $"这台电脑正在托管 {lans} 个局域网 · {devices} 台设备在线",
+        $"このコンピュータは {lans} 個の LAN をホスト中 · {devices} 台がオンライン",
+        $"這台電腦正在託管 {lans} 個區域網路 · {devices} 台裝置在線上");
+    public static string LanSummaryIdle => T("This computer isn't hosting a LAN", "这台电脑没有在托管局域网", "このコンピュータは LAN をホストしていません", "這台電腦沒有在託管區域網路");
+    public static string LanJoinPlaceholder => T("Join code GW-XXXX-XXXX", "申请码 GW-XXXX-XXXX", "参加コード GW-XXXX-XXXX", "申請碼 GW-XXXX-XXXX");
+    public static string LanRequestToJoin => T("Request to join", "申请加入", "参加を申請", "申請加入");
+    public static string LanNew => T("New LAN", "新建局域网", "新しい LAN", "新增區域網路");
+    public static string LanWaitingHeader => T("Waiting for you", "待处理", "対応待ち", "待處理");
+    public static string LanInviteRow(string owner, string name) => T($"@{owner} invited you to “{name}”", $"@{owner} 邀请你加入「{name}」", $"@{owner} さんが「{name}」に招待しています", $"@{owner} 邀請你加入「{name}」");
+    public static string LanInviteSub => T("Accept to let your handhelds join this LAN", "接受后，你的掌机就能连这个局域网", "承諾すると、ハンドヘルドからこの LAN に接続できます", "接受後，你的掌機就能連這個區域網路");
+    public static string LanAccept => T("Accept", "接受", "承諾", "接受");
+    public static string LanDecline => T("Decline", "拒绝", "拒否", "拒絕");
+    public static string LanApplicationRow(string user, string name) => T($"@{user} asked to join “{name}”", $"@{user} 申请加入「{name}」", $"@{user} さんが「{name}」への参加を申請しています", $"@{user} 申請加入「{name}」");
+    public static string LanApplicationSub => T("Used the join code", "用申请码申请", "参加コードで申請", "用申請碼申請");
+    public static string LanApprove => T("Approve", "批准", "承認", "批准");
+    public static string LanReject => T("Reject", "拒绝", "拒否", "拒絕");
+    public static string LanOwnedHeader => T("My LANs", "我建的局域网", "自分の LAN", "我建立的區域網路");
+    public static string LanOwnedSub => T("Hosted by this computer; several can run at once", "由这台电脑托管，可以同时开好几个", "このコンピュータでホストします。複数同時に動かせます", "由這台電腦託管，可以同時開好幾個");
+    public static string LanJoinedHeader => T("LANs I joined", "我加入的局域网", "参加している LAN", "我加入的區域網路");
+    public static string LanJoinedSub => T("Join them from a handheld; this computer stays out", "用掌机连，电脑不连进去", "ハンドヘルドから接続します。このコンピュータは参加しません", "用掌機連線，電腦不連進去");
+    public static string LanStateHosting => T("Hosting", "托管中", "ホスト中", "託管中");
+    public static string LanDevicesOnline(int count) => T($"{count} device(s) online", $"{count} 台设备在线", $"{count} 台がオンライン", $"{count} 台裝置在線上");
+    public static string LanStarting => T("Starting…", "正在启动…", "起動中…", "正在啟動…");
+    public static string LanStopping => T("Stopping…", "正在停止…", "停止中…", "正在停止…");
+    public static string LanNotHosted => T("Not hosted", "未托管", "ホストしていません", "未託管");
+    public static string LanHostedElsewhere => T("Hosted on another computer", "在另一台电脑上托管", "別のコンピュータでホスト中", "在另一台電腦上託管");
+    public static string LanMemberCount(int count) => T($"{count} member(s)", $"{count} 位成员", $"メンバー {count} 人", $"{count} 位成員");
+    public static string LanRequestCount(int count) => T($"{count} request(s)", $"{count} 个申请", $"申請 {count} 件", $"{count} 個申請");
+    public static string LanStatusPage => T("Status page", "状态页", "状態ページ", "狀態頁");
+    public static string LanMembers => T("Members", "成员", "メンバー", "成員");
+    public static string LanMore => T("More", "更多", "その他", "更多");
+    public static string LanSettingsMenu => T("LAN settings…", "局域网设置…", "LAN の設定…", "區域網路設定…");
+    public static string LanDelete => T("Delete LAN", "删除局域网", "LAN を削除", "刪除區域網路");
+    public static string LanHostToggle(string name) => T($"Host “{name}”", $"托管「{name}」", $"「{name}」をホスト", $"託管「{name}」");
+    public static string LanFailConflict => T("Another computer is hosting it", "另一台电脑正在托管它", "別のコンピュータがホストしています", "另一台電腦正在託管它");
+    public static string LanFailPort(int port) => T($"Port {port} is used by another program", $"端口 {port} 被别的程序占用", $"ポート {port} が別のプログラムで使われています", $"連接埠 {port} 被其他程式佔用");
+    public static string LanFailTun => T("Couldn't create the virtual network adapter", "建不了虚拟网卡", "仮想ネットワークアダプタを作成できません", "無法建立虛擬網卡");
+    public static string LanFailAuth => T("Your sign-in expired; sign in again", "登录已失效，请重新登录", "サインインの有効期限が切れました。もう一度サインインしてください", "登入已失效，請重新登入");
+    public static string LanFailNotFound => T("This LAN no longer exists", "这个局域网已经不存在", "この LAN はもう存在しません", "這個區域網路已不存在");
+    public static string LanFailNetwork => T("Can't reach gizlet.io", "连不上 gizlet.io", "gizlet.io に接続できません", "連不上 gizlet.io");
+    public static string LanFailGeneric(string message) => T($"Couldn't start: {message}", $"启动失败：{message}", $"起動できません：{message}", $"啟動失敗：{message}");
+    public static string LanNoFreeSubnet => T("Couldn't start: every subnet from 10.199.1.0/24 to 10.199.255.0/24 is in use on this computer",
+        "启动失败：这台电脑上 10.199.1.0/24 到 10.199.255.0/24 都被占用了",
+        "起動できません：このコンピュータでは 10.199.1.0/24〜10.199.255.0/24 がすべて使われています",
+        "啟動失敗：這台電腦上 10.199.1.0/24 到 10.199.255.0/24 都被佔用了");
+    public static string LanEndedTakenOver => T("Another computer took over hosting", "改在另一台电脑上托管了", "別のコンピュータがホストを引き継ぎました", "改在另一台電腦上託管了");
+    public static string LanEndedDeleted => T("This LAN was deleted", "这个局域网已经被删除", "この LAN は削除されました", "這個區域網路已被刪除");
+    public static string LanOnline => T("Online", "在线", "オンライン", "在線");
+    public static string LanOffline => T("Offline", "离线", "オフライン", "離線");
+    public static string LanCreatedBy(string owner) => T($"Created by @{owner}", $"@{owner} 建的", $"@{owner} さんが作成", $"@{owner} 建立的");
+    public static string LanRequested(string owner) => T($"Requested · waiting for @{owner}", $"已申请 · 等 @{owner} 批准", $"申請済み · @{owner} さんの承認待ち", $"已申請 · 等 @{owner} 批准");
+    public static string LanLeave => T("Leave", "退出", "退出", "退出");
+    public static string LanWithdraw => T("Withdraw", "撤回申请", "申請を取り消す", "撤回申請");
+    public static string LanEmptyOwned => T("No LANs yet. Choose New LAN to create one.", "还没有局域网。点「新建局域网」建一个。", "まだ LAN がありません。「新しい LAN」で作成してください。", "還沒有區域網路。點「新增區域網路」建立一個。");
+    public static string LanEmptyJoined => T("You haven't joined anyone's LAN. Enter a join code at the top to ask.", "还没有加入别人的局域网。拿到申请码后在上方输入。",
+        "他の人の LAN には参加していません。参加コードを上で入力してください。", "還沒有加入別人的區域網路。拿到申請碼後在上方輸入。");
+    public static string LanTakeoverTitle(string name) => T($"“{name}” is hosted on another computer", $"「{name}」正在另一台电脑上托管", $"「{name}」は別のコンピュータでホスト中です", $"「{name}」正在另一台電腦上託管");
+    public static string LanTakeoverBody => T("If this computer takes over, the other one stops hosting and connected handhelds reconnect here.",
+        "改在这台电脑上托管后，那台电脑停止托管，连着的掌机断开后重新连到这台电脑。",
+        "このコンピュータでホストすると、もう一方はホストを停止し、接続中のハンドヘルドはこちらに接続し直します。",
+        "改在這台電腦上託管後，那台電腦停止託管，連著的掌機斷開後重新連到這台電腦。");
+    public static string LanTakeoverConfirm => T("Host on this computer", "在这台电脑上托管", "このコンピュータでホスト", "在這台電腦上託管");
+    public static string LanNewBody => T("After creating it, turn on hosting so members' handhelds can join.", "建好后打开它的托管开关，成员的掌机就能连进来。",
+        "作成したらホストをオンにすると、メンバーのハンドヘルドが接続できます。", "建立後開啟它的託管開關，成員的掌機就能連進來。");
+    public static string LanName => T("Name", "名称", "名前", "名稱");
+    public static string LanCreate => T("Create", "新建", "作成", "建立");
+    public static string LanBadName => T("Use 1 to 48 characters", "名称 1 到 48 个字", "1〜48 文字で入力してください", "名稱 1 到 48 個字");
+    public static string LanTooMany => T("Each account can create up to 16 LANs", "每个账号最多建 16 个局域网", "1 アカウントで作成できる LAN は 16 個までです", "每個帳號最多建立 16 個區域網路");
+    public static string LanSettingsTitle(string name) => T($"“{name}” settings", $"「{name}」设置", $"「{name}」の設定", $"「{name}」設定");
+    public static string LanMaxDevices => T("Devices online at once (2–253)", "最多同时在线设备（2–253）", "同時接続できる端末数（2〜253）", "最多同時在線裝置（2–253）");
+    public static string LanBadMaxDevices => T("Enter a number from 2 to 253", "设备数在 2 到 253 之间", "2〜253 の数を入力してください", "裝置數在 2 到 253 之間");
+    public static string LanSave => T("Save", "保存", "保存", "儲存");
+    public static string LanDeleteTitle(string name) => T($"Delete “{name}”?", $"删除「{name}」？", $"「{name}」を削除しますか？", $"刪除「{name}」？");
+    public static string LanDeleteBody => T("Its members are removed too, and no one's handhelds can join it anymore.", "删除后成员关系一起删掉，所有人的掌机都连不进来了。",
+        "メンバーも削除され、誰のハンドヘルドも接続できなくなります。", "刪除後成員關係一併刪除，所有人的掌機都連不進來了。");
+    public static string LanMembersTitle(string name) => T($"{name} · Members", $"{name} · 成员", $"{name} · メンバー", $"{name} · 成員");
+    public static string LanMembersSub(int members, int devices) => T(
+        $"{members} member(s) · up to {devices} devices online at once",
+        $"{members} 位成员 · 最多 {devices} 台设备同时在线",
+        $"メンバー {members} 人 · 同時接続は最大 {devices} 台",
+        $"{members} 位成員 · 最多 {devices} 台裝置同時在線");
+    public static string LanJoinCode => T("Join code", "申请码", "参加コード", "申請碼");
+    public static string LanReset => T("Reset", "重置", "リセット", "重設");
+    public static string LanAcceptApplies => T("Let people ask to join with the join code", "允许别人用申请码申请加入", "参加コードでの参加申請を受け付ける", "允許別人用申請碼申請加入");
+    public static string LanInvitePlaceholder => T("@handle", "@用户名", "@ハンドル", "@使用者名稱");
+    public static string LanInvite => T("Invite", "邀请", "招待", "邀請");
+    public static string LanTagOwner => T("Owner", "创建者", "作成者", "建立者");
+    public static string LanTagMember => T("Member", "成员", "メンバー", "成員");
+    public static string LanTagApplied => T("Asked to join", "申请加入", "参加申請", "申請加入");
+    public static string LanTagInvited => T("Invited, waiting", "已邀请，等对方接受", "招待済み・承諾待ち", "已邀請，等對方接受");
+    public static string LanTagKicked => T("Removed", "已踢出", "削除済み", "已踢出");
+    public static string LanKick => T("Remove", "踢出", "削除", "踢出");
+    public static string LanRevokeInvite => T("Cancel invite", "撤回邀请", "招待を取り消す", "撤回邀請");
+    public static string LanReinvite => T("Invite again", "重新邀请", "再招待", "重新邀請");
+    public static string LanDeviceOnline => T("Device online", "设备在线", "端末オンライン", "裝置在線上");
+    public static string LanKickNote => T("Removing someone disconnects all their devices within 45 seconds.", "踢出后，这个账号的所有设备最多 45 秒内断开。",
+        "削除すると、そのアカウントのすべての端末が 45 秒以内に切断されます。", "踢出後，這個帳號的所有裝置最多 45 秒內斷線。");
+    public static string LanDone => T("Done", "完成", "完了", "完成");
+    public static string LanKickTitle(string handle) => T($"Remove @{handle}?", $"踢出 @{handle}？", $"@{handle} さんを削除しますか？", $"踢出 @{handle}？");
+    public static string LanLeaveTitle(string name) => T($"Leave “{name}”?", $"退出「{name}」？", $"「{name}」から退出しますか？", $"退出「{name}」？");
+    public static string LanLeaveBody => T("Your handhelds can't join it after you leave. To come back, ask again or wait for an invite.",
+        "退出后，你的掌机连不进这个局域网；想再加入，要重新申请或等对方邀请。",
+        "退出するとハンドヘルドから接続できなくなります。戻るには再度申請するか招待を待ってください。",
+        "退出後，你的掌機連不進這個區域網路；想再加入，要重新申請或等對方邀請。");
+    public static string LanErrJoinNotFound => T("No LAN uses that join code", "没有这个申请码对应的局域网", "その参加コードの LAN はありません", "沒有這個申請碼對應的區域網路");
+    public static string LanErrKicked => T("You were removed from this LAN", "你被这个局域网移出了", "この LAN から削除されています", "你被這個區域網路移出了");
+    public static string LanErrAppliesClosed => T("This LAN isn't taking requests", "这个局域网现在不接受申请", "この LAN は参加申請を受け付けていません", "這個區域網路現在不接受申請");
+    public static string LanErrAlreadyMember => T("You're already a member", "你已经是成员了", "すでにメンバーです", "你已經是成員了");
+    public static string LanErrAlreadyPending => T("Your request is waiting for approval", "你的申请还在等批准", "申請は承認待ちです", "你的申請還在等批准");
+    public static string LanErrBadJoinCode => T("Check the join code", "申请码格式不对", "参加コードを確認してください", "申請碼格式不對");
+    public static string LanErrUserNotFound => T("No account has that handle", "没有这个用户名的账号", "そのハンドルのアカウントはありません", "沒有這個使用者名稱的帳號");
+    public static string LanErrAlreadyInvited => T("Already invited; waiting for them", "已经邀请过了，等对方接受", "招待済みです。承諾を待っています", "已經邀請過了，等對方接受");
+    public static string LanErrSelfInvite => T("You can't invite yourself", "不能邀请自己", "自分は招待できません", "不能邀請自己");
+    public static string LanErrBadHandle => T("Check the handle", "用户名格式不对", "ハンドルを確認してください", "使用者名稱格式不對");
+    public static string LanErrInviteeMember(string handle) => T($"@{handle} is already a member", $"@{handle} 已经是成员了", $"@{handle} さんはすでにメンバーです", $"@{handle} 已經是成員了");
+    public static string LanApplied(string name) => T($"Asked to join “{name}”; waiting for approval", $"已申请加入「{name}」，等对方批准", $"「{name}」に参加を申請しました。承認を待っています", $"已申請加入「{name}」，等對方批准");
+    public static string LanJoinedNotice(string name) => T($"Joined “{name}”", $"已加入「{name}」", $"「{name}」に参加しました", $"已加入「{name}」");
+    public static string LanSignedOut => T("Sign in to Gizlet to manage and host LANs.", "登录 Gizlet 后才能管理和托管局域网。", "LAN の管理とホストには Gizlet へのサインインが必要です。", "登入 Gizlet 後才能管理和託管區域網路。");
+
+    /// <summary>
+    /// A gizlet.io gateway error in the page's words: <paramref name="joining"/> for a join code, <paramref name="invitee"/>
+    /// for an invite; other errors as the publish console says them.
+    /// </summary>
+    public static string LanError(Core.Publish.PublishException e, string? host, bool joining = false, string? invitee = null) => e.Code switch
+    {
+        "bad_name" => LanBadName,
+        "too_many_gateways" => LanTooMany,
+        "bad_join_code" => LanErrBadJoinCode,
+        "kicked" => LanErrKicked,
+        "applies_closed" => LanErrAppliesClosed,
+        "already_member" => invitee is null ? LanErrAlreadyMember : LanErrInviteeMember(invitee),
+        "already_pending" => LanErrAlreadyPending,
+        "bad_handle" => LanErrBadHandle,
+        "user_not_found" => LanErrUserNotFound,
+        "self_invite" => LanErrSelfInvite,
+        "already_invited" => LanErrAlreadyInvited,
+        "not_found" => joining ? LanErrJoinNotFound : LanFailNotFound,
+        _ => PublishError(e, host: host),
+    };
     public static string Settings => T("Settings", "设置", "設定", "設定");
     public static string Cancel => T("Cancel", "取消", "キャンセル", "取消");
     public static string Close => T("Close", "关闭", "閉じる", "關閉");

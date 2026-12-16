@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -9,7 +8,7 @@ namespace Gizlet.Core.Lan;
 /// pinned at build time from <c>Directory.Build.props</c>. The Launcher ships both beside itself;
 /// only the elevated Native AOT helper (<c>Gizlet.FlashHelper.exe --lan</c>) stages them into an
 /// admin-only folder, checks both SHA-256 digests against these compiled constants, and launches
-/// <c>gizlet-lan.exe</c>.
+/// <c>gizlet-lan.exe serve</c>, which starts one <c>gizlet-lan host</c> per LAN this computer hosts.
 /// </summary>
 public static partial class LanTool
 {
@@ -17,7 +16,6 @@ public static partial class LanTool
     public const string WintunFileName = "wintun.dll";
     public const string PipeName = "gizlet-lan";
     public const string FullPipePath = @"\\.\pipe\gizlet-lan";
-    public const int DefaultDashboardPort = 7780;
 
     /// <summary>Whether <paramref name="sha256"/> matches the pinned <c>gizlet-lan.exe</c> build.</summary>
     public static bool AllowsDaemon(string sha256) =>
@@ -34,31 +32,32 @@ public static partial class LanTool
         && sid.Length <= 128
         && sid.All(c => char.IsAsciiDigit(c) || c == '-' || c == 'S');
 
-    /// <summary>Builds the exact argument vector for the staged <c>gizlet-lan.exe</c> process.</summary>
-    public static IReadOnlyList<string> ServeArguments(string allowSid, string wintunPath, int dashboardPort = DefaultDashboardPort)
+    /// <summary>
+    /// Builds the exact argument vector for the staged <c>gizlet-lan.exe</c> process. The daemon serves
+    /// no web page of its own: each hosted LAN's <c>gizlet-lan host</c> serves its status page.
+    /// </summary>
+    public static IReadOnlyList<string> ServeArguments(string allowSid, string wintunPath)
     {
         if (!IsValidSid(allowSid)) throw new ArgumentException("Invalid Windows SID", nameof(allowSid));
         if (string.IsNullOrWhiteSpace(wintunPath)) throw new ArgumentException("Missing wintun path", nameof(wintunPath));
-        if (dashboardPort is < 1024 or > 65535) throw new ArgumentOutOfRangeException(nameof(dashboardPort));
         return [
             "serve",
             "--pipe", FullPipePath,
             "--allow-sid", allowSid,
             "--wintun-path", wintunPath,
-            "--dashboard-port", dashboardPort.ToString(CultureInfo.InvariantCulture),
         ];
     }
 }
 
 /// <summary>
-/// What the unelevated Launcher passes to <c>Gizlet.FlashHelper.exe --lan &lt;encoded&gt;</c>.
-/// Treated as untrusted by the helper.
+/// What the unelevated Launcher passes to <c>Gizlet.FlashHelper.exe --lan &lt;encoded&gt;</c>: only the
+/// name of the pipe it waits on. Treated as untrusted by the helper, which refuses any other field.
 /// </summary>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record LanHelperRequest
 {
     public int Schema { get; init; } = 1;
     public string Pipe { get; init; } = "";
-    public int DashboardPort { get; init; } = LanTool.DefaultDashboardPort;
 
     public const string Argument = "--lan";
     public const string PipePrefix = "gizlet-lan-ctl-";
@@ -68,6 +67,7 @@ public sealed record LanHelperRequest
 
     public static LanHelperRequest Decode(string text)
     {
+        ArgumentNullException.ThrowIfNull(text);
         if (text.Length > 4096) throw new FormatException("Request too long");
         var base64 = text.Replace('-', '+').Replace('_', '/');
         base64 += new string('=', (4 - base64.Length % 4) % 4);
@@ -78,7 +78,6 @@ public sealed record LanHelperRequest
         {
             throw new FormatException("Bad pipe name");
         }
-        if (request.DashboardPort is < 1024 or > 65535) throw new FormatException("Bad dashboard port");
         return request;
     }
 }

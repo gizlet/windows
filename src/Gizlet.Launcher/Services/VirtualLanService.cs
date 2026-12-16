@@ -1,252 +1,482 @@
-using System.Net;
+using System.Globalization;
 using Gizlet.Core.Lan;
+using Gizlet.Core.Publish;
 using Gizlet.Windows;
 using Microsoft.UI.Dispatching;
 
 namespace Gizlet.Launcher.Services;
 
 /// <summary>
-/// Manages the on-demand elevated <c>gizlet-lan</c> helper (<c>Gizlet.FlashHelper.exe --lan</c>),
-/// authenticates the daemon's server PID on every <c>\\.\pipe\gizlet-lan</c> connection before
-/// syncing the signed-in Gizlet account token + site origin, mints one-time <c>127.0.0.1</c>
-/// Router Dashboard launch URLs, and pushes Virtual LAN peer <c>(lan_key -&gt; 10.199.0.x)</c>
-/// addresses into <see cref="LanHandhelds"/>.
+/// The Virtual LAN page's model. The account's LANs come from gizlet.io and are managed with the same API calls
+/// as the website (<c>/account#gateways</c>), with the account's token. This PC hosts the LANs the account owns,
+/// several at once, through the gizlet-lan daemon that the elevated helper (<c>Gizlet.FlashHelper.exe --lan</c>)
+/// runs once it is started through UAC; every connection to <c>\\.\pipe\gizlet-lan</c> is checked to be served by
+/// that daemon's process before anything is sent. One connection starts and owns the hosts, another watches them.
+/// Nothing is hosted when the Launcher starts; signing out stops every host, and quitting stops them and waits up
+/// to 3 seconds for them to leave gizlet.io. The account's handhelds on the LANs hosted here go to
+/// <see cref="LanHandhelds"/>. <c>GIZLET_DEMO_LAN=1</c> uses <see cref="DemoLan"/> instead of gizlet.io and the daemon.
 /// </summary>
 sealed class VirtualLanService : IDisposable
 {
+    static readonly TimeSpan ListEvery = TimeSpan.FromSeconds(15);
+    static readonly TimeSpan StatusEvery = TimeSpan.FromSeconds(4);
+    static readonly TimeSpan QuitWait = TimeSpan.FromSeconds(3);
+
     readonly Launcher launcher;
     readonly DispatcherQueue dispatcher = DispatcherQueue.GetForCurrentThread();
-    readonly DispatcherQueueTimer pollTimer;
+    readonly DispatcherQueueTimer listTimer;
+    readonly DispatcherQueueTimer statusTimer;
+    readonly DemoLan? demo = DemoLan.Enabled ? new DemoLan() : null;
+    readonly HttpClient statusHttp = LanHostStatus.CreateHttpClient();
+    readonly HttpClient? demoHttp;
+    readonly LanHosting hosting;
+    readonly HashSet<string> staleOnline = new(StringComparer.Ordinal);
+    readonly HashSet<string> wasLive = new(StringComparer.Ordinal);
+    readonly HashSet<string> wasRunning = new(StringComparer.Ordinal);
+    Dictionary<string, GatewayMembers> members = new(StringComparer.Ordinal);
     OpenLanHelper? helper;
-    bool disposed;
+    string? helperError;
+    bool signedIn;
+    bool visible;
     bool polling;
-    bool pollQueued;
+    bool disposed;
+    long listRequest;
+    int changeQueued;
 
     public VirtualLanService(Launcher launcher)
     {
         this.launcher = launcher;
-        pollTimer = dispatcher.CreateTimer();
-        pollTimer.Interval = TimeSpan.FromSeconds(4);
-        pollTimer.IsRepeating = true;
-        pollTimer.Tick += (_, _) => _ = RefreshAsync();
-        launcher.Publishing.Changed += (_, _) => _ = RefreshAsync();
-        launcher.SiteChanged += (_, _) => _ = RefreshAsync();
+        signedIn = launcher.Publishing.SignedIn;
+        listTimer = dispatcher.CreateTimer();
+        listTimer.Interval = ListEvery;
+        listTimer.IsRepeating = true;
+        listTimer.Tick += (_, _) => _ = RefreshAsync();
+        statusTimer = dispatcher.CreateTimer();
+        statusTimer.Interval = StatusEvery;
+        statusTimer.IsRepeating = true;
+        statusTimer.Tick += (_, _) => _ = PollAsync();
+        if (demo is not null)
+        {
+            demoHttp = new HttpClient(demo.CreateServer());
+            var kept = new LanSettingsStore(null);
+            foreach (var (id, n) in DemoLan.Nets) kept.Keep(id, n);
+            hosting = new LanHosting(demo.Daemon, kept, () => new LocalNetworkUse(), demo.StatusAsync);
+        }
+        else
+        {
+            // Only the daemon process of the helper this Launcher started and checked: never another pipe server.
+            var daemon = new VirtualLanClient(verifyServer: handle =>
+                Volatile.Read(ref helper) is { HasExited: false } running && FlashPipe.IsServerProcess(handle, running.DaemonProcessId));
+            hosting = new LanHosting(daemon, new LanSettingsStore(launcher.Layout.LanSettings), LocalNetworkUse.Read,
+                (host, cancellationToken) => LanHostStatus.ReadAsync(statusHttp, host.StatusPort, cancellationToken));
+        }
+        hosting.Changed += (_, _) => QueueChanged();
+        hosting.Conflict += (_, id) => dispatcher.TryEnqueue(() =>
+        {
+            if (!disposed) TakeoverNeeded?.Invoke(this, id);
+        });
+        launcher.Publishing.Changed += (_, _) => OnAccountChanged();
+        launcher.SiteChanged += (_, _) =>
+        {
+            if (visible) _ = RefreshAsync();
+        };
+        // The demo hosts one LAN, which only a signed-in account can.
+        if (demo is not null && signedIn) _ = hosting.ConnectAsync();
     }
 
+    /// <summary>Something the page shows changed. Always on the UI thread.</summary>
     public event EventHandler? Changed;
 
-    public bool DaemonReachable { get; private set; }
-    public bool Starting { get; private set; }
-    public VirtualLanStatus Status { get; private set; } = new();
-    public string? Error { get; private set; }
+    /// <summary>A LAN turned on here found another computer hosting it: the page asks whether to take it over.</summary>
+    public event EventHandler<string>? TakeoverNeeded;
 
-    static VirtualLanClient ClientFor(OpenLanHelper active)
+    /// <summary>The account's LANs, invites and requests; null until read.</summary>
+    public MyGateways? List { get; private set; }
+
+    /// <summary>Why the list could not be read, the last time.</summary>
+    public string? ListError { get; private set; }
+
+    public bool Loading { get; private set; }
+
+    /// <summary>The members of the account's LANs read so far: those with requests waiting, and those opened.</summary>
+    public IReadOnlyDictionary<string, GatewayMembers> Members => members;
+
+    /// <summary>How many LANs this PC hosts now.</summary>
+    public int HostedHere => hosting.Hosts.Values.Count(host => host.State == LanHost.Running);
+
+    /// <summary>The background service runs: hosts can be started.</summary>
+    public bool DaemonReachable => hosting.Connected;
+
+    /// <summary>The background service is being started (UAC).</summary>
+    public bool Enabling { get; private set; }
+
+    /// <summary>Why the background service did not start, or went away.</summary>
+    public string? DaemonError => helperError ?? hosting.Error;
+
+    /// <summary>The account's user id, for accepting an invite, leaving, and knowing oneself among members.</summary>
+    public string? MyUserId => launcher.Publishing.Account?.Id is { Length: > 0 } id ? id : demo is not null ? DemoLan.MyUserId : null;
+
+    /// <summary>Each LAN's subnet number kept on this PC.</summary>
+    public IReadOnlyDictionary<string, int> KeptNets() => hosting.KeptNets();
+
+    /// <summary>An owned LAN's row, given <see cref="KeptNets"/>.</summary>
+    public LanRowState Row(GatewaySummary gateway, IReadOnlyDictionary<string, int> kept)
     {
-        var expectedPid = active.DaemonProcessId;
-        return new VirtualLanClient(
-            verifyServer: handle => FlashPipe.IsServerProcess(handle, expectedPid));
+        ArgumentNullException.ThrowIfNull(gateway);
+        ArgumentNullException.ThrowIfNull(kept);
+        return LanView.Row(gateway, hosting.Hosts.GetValueOrDefault(gateway.Id), hosting.IsRequesting(gateway.Id), hosting.Failures.GetValueOrDefault(gateway.Id),
+            kept.TryGetValue(gateway.Id, out var n) ? n : null, hosting.Statuses.GetValueOrDefault(gateway.Id), staleOnline.Contains(gateway.Id));
     }
 
-    public async Task EnableDaemonAsync(CancellationToken ct = default)
+    /// <summary>What the status page of a LAN hosted here said last.</summary>
+    public LanHostStatus? StatusOf(string gatewayId) => hosting.Statuses.GetValueOrDefault(gatewayId);
+
+    /// <summary>The page is shown: the list is read now and every 15 seconds.</summary>
+    public void Shown()
     {
-        if (Starting || disposed) return;
-        Starting = true;
-        Error = null;
+        visible = true;
+        if (!launcher.Publishing.SignedIn) return;
+        listTimer.Start();
+        _ = RefreshAsync();
+    }
+
+    public void Hidden()
+    {
+        visible = false;
+        listTimer.Stop();
+    }
+
+    /// <summary>Reads the account's LANs, and the members of those with requests to join waiting.</summary>
+    public async Task RefreshAsync()
+    {
+        if (disposed || !launcher.Publishing.SignedIn) return;
+        var request = ++listRequest;
+        var session = launcher.Publishing.Session;
+        // gizlet.io may still list a host that stopped here a moment ago; a list read from now on knows.
+        var settled = staleOnline.ToList();
+        Loading = true;
         Raise();
         try
         {
-            if (helper is { HasExited: false } existing && await ProbeReachableAsync(existing, ct))
+            if (demo is null && launcher.Publishing.Account is null) _ = launcher.Publishing.LoadAccountAsync();
+            var client = Client();
+            var list = await client.GatewaysAsync();
+            if (request != listRequest) return;
+            var read = new Dictionary<string, GatewayMembers>(StringComparer.Ordinal);
+            foreach (var id in LanView.WithRequests(list))
             {
-                await RefreshAsync();
-                return;
+                try
+                {
+                    read[id] = await client.GatewayMembersAsync(id);
+                }
+                catch (PublishException e) when (e.Status != 401 && e.Code != PublishErrors.Unauthorized)
+                {
+                    // Its requests show with the next list that reads them.
+                    if (members.TryGetValue(id, out var known)) read[id] = known;
+                }
             }
-            helper?.Dispose();
-            helper = await FlashSession.StartLanHelperAsync(LanTool.DefaultDashboardPort, ct);
-            pollTimer.Start();
-            // Wait until the verified gizlet-lan PID binds \\.\pipe\gizlet-lan and 127.0.0.1:7780.
-            for (var i = 0; i < 15; i++)
-            {
-                if (helper is null || helper.HasExited) break;
-                if (await ProbeReachableAsync(helper, ct)) break;
-                await Task.Delay(200, ct);
-            }
-            await RefreshAsync();
+            if (request != listRequest) return;
+            List = list;
+            members = read;
+            ListError = null;
+            foreach (var id in settled) staleOnline.Remove(id);
         }
-        catch (OperationCanceledException e)
+        catch (PublishException e)
         {
-            Error = e.Message;
-        }
-        catch (Exception e)
-        {
-            App.Log(e);
-            Error = e.Message;
+            if (request == listRequest && !launcher.Publishing.TokenRefused(e, session)) ListError = S.PublishError(e, host: launcher.Site.Host);
         }
         finally
         {
-            Starting = false;
+            if (request == listRequest)
+            {
+                Loading = false;
+                Raise();
+            }
+        }
+    }
+
+    /// <summary>A LAN's members now, read again for its Members sheet.</summary>
+    public async Task<GatewayMembers> MembersAsync(string gatewayId)
+    {
+        var read = await ManageAsync(client => client.GatewayMembersAsync(gatewayId), refresh: false);
+        members = new Dictionary<string, GatewayMembers>(members, StringComparer.Ordinal) { [gatewayId] = read };
+        Raise();
+        return read;
+    }
+
+    public Task<GatewaySummary> CreateAsync(string name) => ManageAsync(client => client.CreateGatewayAsync(name));
+
+    public Task<GatewayJoin> ApplyAsync(string joinCode) => ManageAsync(client => client.ApplyToGatewayAsync(joinCode));
+
+    public Task<GatewaySummary> UpdateAsync(string gatewayId, GatewayChange change) => ManageAsync(client => client.UpdateGatewayAsync(gatewayId, change));
+
+    public Task<GatewayInvited> InviteAsync(string gatewayId, string handle) => ManageAsync(client => client.InviteToGatewayAsync(gatewayId, handle));
+
+    /// <summary>Approves a request to join one of the account's LANs.</summary>
+    public Task ApproveAsync(string gatewayId, string userId) => ManageAsync(async client =>
+    {
+        await client.ApproveGatewayMemberAsync(gatewayId, userId);
+        return true;
+    });
+
+    /// <summary>Removes a member (kept as removed), rejects a request or cancels an invite.</summary>
+    public Task RemoveAsync(string gatewayId, string userId) => ManageAsync(client => client.RemoveGatewayMemberAsync(gatewayId, userId));
+
+    /// <summary>Accepts an invite to someone's LAN.</summary>
+    public async Task AcceptInviteAsync(string gatewayId)
+    {
+        var me = await MyIdAsync();
+        await ApproveAsync(gatewayId, me);
+    }
+
+    /// <summary>Declines an invite, withdraws a request to join, or leaves someone's LAN.</summary>
+    public async Task LeaveAsync(string gatewayId)
+    {
+        var me = await MyIdAsync();
+        await RemoveAsync(gatewayId, me);
+    }
+
+    /// <summary>Deletes one of the account's LANs: stopped here first, and its subnet number on this PC is free again.</summary>
+    public async Task DeleteAsync(string gatewayId)
+    {
+        if (hosting.Hosts.ContainsKey(gatewayId)) await hosting.StopAsync(gatewayId);
+        await ManageAsync(async client =>
+        {
+            await client.DeleteGatewayAsync(gatewayId);
+            return true;
+        });
+        hosting.Forget(gatewayId);
+    }
+
+    /// <summary>
+    /// Turns hosting of one of the account's LANs on, starting the background service first (one UAC prompt) when it
+    /// is not running, or off. <paramref name="takeover"/> moves the hosting from the computer that has it now.
+    /// </summary>
+    public async Task SetHostingAsync(GatewaySummary gateway, bool on, bool takeover = false)
+    {
+        ArgumentNullException.ThrowIfNull(gateway);
+        if (disposed) return;
+        if (!on)
+        {
+            await hosting.StopAsync(gateway.Id);
+            return;
+        }
+        if (launcher.Publishing.SessionToken is not { } token) return;
+        if (!hosting.Connected) await EnableDaemonAsync();
+        if (!hosting.Connected)
+        {
+            hosting.Refuse(gateway.Id, new LanHostFailure(LanHostFailure.Daemon, DaemonError ?? S.VirtualLanNotRunning));
+            return;
+        }
+        staleOnline.Remove(gateway.Id);
+        await hosting.StartAsync(gateway.Id, token, launcher.Site.OriginText, ComputerName.Current(), takeover);
+    }
+
+    /// <summary>Starts the background service through UAC (once per Launcher run) and connects to it.</summary>
+    public async Task EnableDaemonAsync()
+    {
+        if (Enabling || disposed || demo is not null) return;
+        Enabling = true;
+        helperError = null;
+        Raise();
+        try
+        {
+            if (helper is not { HasExited: false })
+            {
+                helper?.Dispose();
+                helper = null;
+                helper = await FlashSession.StartLanHelperAsync(CancellationToken.None);
+            }
+            // The daemon opens its pipe a moment after it starts.
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    await hosting.ConnectAsync();
+                    break;
+                }
+                catch (Exception e) when (attempt < 4 && e is TimeoutException or IOException && helper is { HasExited: false })
+                {
+                    await Task.Delay(500);
+                }
+            }
+            App.Log("Virtual LAN: connected to the gizlet-lan daemon.");
+        }
+        catch (OperationCanceledException e)
+        {
+            helperError = e.Message;
+        }
+        catch (Exception e)
+        {
+            App.Log("Virtual LAN: the background service did not start", e);
+            helperError = e.Message;
+        }
+        finally
+        {
+            Enabling = false;
             Raise();
         }
     }
 
-    public void StopDaemon()
+    /// <summary>Opens a LAN hosted here's status page in the default browser, in this language and theme.</summary>
+    public void OpenStatusPage(string gatewayId, bool dark)
     {
-        pollTimer.Stop();
-        var active = helper;
-        helper = null;
-        if (active is not null)
+        if (hosting.Hosts.GetValueOrDefault(gatewayId) is not { State: LanHost.Running, StatusPort: > 0 } host) return;
+        Launcher.OpenUrl(new Uri(string.Create(CultureInfo.InvariantCulture, $"http://127.0.0.1:{host.StatusPort}/?lang={S.Language}&theme={(dark ? "dark" : "light")}")));
+    }
+
+    PublishClient Client() => demoHttp is not null ? new PublishClient(demoHttp, launcher.Site, "demo") : launcher.Publishing.AccountClient();
+
+    /// <summary>
+    /// A management request for the page, which shows its error; an answer that the token is no longer good signs
+    /// out first. The list is read again after it.
+    /// </summary>
+    async Task<T> ManageAsync<T>(Func<PublishClient, Task<T>> request, bool refresh = true)
+    {
+        var session = launcher.Publishing.Session;
+        try
         {
-            var stopClient = ClientFor(active);
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                    await stopClient.StopAsync(cts.Token);
-                }
-                catch
-                {
-                }
-                finally
-                {
-                    active.Dispose();
-                }
-            });
+            return await request(Client());
         }
-        DaemonReachable = false;
-        Status = new VirtualLanStatus();
-        launcher.Lan.UpdateVirtualLanPeers(new Dictionary<string, IPAddress>(StringComparer.Ordinal));
+        catch (PublishException e)
+        {
+            launcher.Publishing.TokenRefused(e, session);
+            throw;
+        }
+        finally
+        {
+            if (refresh) _ = RefreshAsync();
+        }
+    }
+
+    async Task<string> MyIdAsync()
+    {
+        if (MyUserId is { } id) return id;
+        await launcher.Publishing.LoadAccountAsync();
+        return MyUserId ?? throw new PublishException(0, PublishErrors.Network, "the account could not be read");
+    }
+
+    void OnAccountChanged()
+    {
+        if (disposed || launcher.Publishing.SignedIn == signedIn) return;
+        signedIn = launcher.Publishing.SignedIn;
+        // Whatever was read belongs to the other sign-in.
+        listRequest++;
+        List = null;
+        ListError = null;
+        Loading = false;
+        members = new Dictionary<string, GatewayMembers>(StringComparer.Ordinal);
+        staleOnline.Clear();
+        if (!signedIn)
+        {
+            // The hosts ran on the account's token: signing out stops every one of them.
+            listTimer.Stop();
+            _ = hosting.StopAllAsync(TimeSpan.Zero);
+        }
+        else
+        {
+            if (demo is not null) _ = hosting.ConnectAsync();
+            if (visible)
+            {
+                listTimer.Start();
+                _ = RefreshAsync();
+            }
+        }
         Raise();
     }
 
-    public async Task RefreshAsync()
+    void QueueChanged()
+    {
+        if (Interlocked.Exchange(ref changeQueued, 1) == 1) return;
+        dispatcher.TryEnqueue(() =>
+        {
+            Volatile.Write(ref changeQueued, 0);
+            OnHostingChanged();
+        });
+    }
+
+    /// <summary>On the UI thread: the hosts, their devices or a failure changed.</summary>
+    void OnHostingChanged()
     {
         if (disposed) return;
-        if (polling)
+        var hosts = hosting.Hosts;
+        var live = hosts.Values.Where(host => host.IsLive).Select(host => host.GatewayId).ToHashSet(StringComparer.Ordinal);
+        // gizlet.io says a LAN whose host just stopped here is online until it is asked again.
+        var stopped = wasLive.Where(id => !live.Contains(id)).ToList();
+        foreach (var id in stopped) staleOnline.Add(id);
+        wasLive.Clear();
+        wasLive.UnionWith(live);
+        if (stopped.Count > 0) _ = RefreshSoonAsync();
+        var running = hosts.Values.Where(host => host.State == LanHost.Running).Select(host => host.GatewayId).ToHashSet(StringComparer.Ordinal);
+        var started = !running.SetEquals(wasRunning);
+        wasRunning.Clear();
+        wasRunning.UnionWith(running);
+        if (running.Count > 0)
         {
-            pollQueued = true;
-            return;
+            if (!statusTimer.IsRunning) statusTimer.Start();
+            if (started) _ = PollAsync();
         }
+        else
+        {
+            statusTimer.Stop();
+        }
+        if (!hosting.Connected && helper is { HasExited: true } ended)
+        {
+            ended.Dispose();
+            helper = null;
+        }
+        launcher.Lan.UpdateVirtualLanPeers(hosting.HandheldAddresses());
+        Raise();
+    }
+
+    async Task RefreshSoonAsync()
+    {
+        await Task.Delay(TimeSpan.FromSeconds(2));
+        if (!disposed && visible) await RefreshAsync();
+    }
+
+    async Task PollAsync()
+    {
+        if (polling || disposed) return;
         polling = true;
         try
         {
-            do
-            {
-                pollQueued = false;
-                await RefreshStepAsync();
-            } while (pollQueued && !disposed);
+            await hosting.PollAsync();
         }
         finally
         {
             polling = false;
-            Raise();
         }
     }
 
-    async Task RefreshStepAsync()
+    void Raise()
     {
-        // Never talk to \\.\pipe\gizlet-lan unless this Launcher started and verified its PID via
-        // the elevated, SHA-256-pinned helper.
-        var active = helper;
-        if (active is null || active.HasExited)
-        {
-            if (active is not null)
-            {
-                active.Dispose();
-                if (ReferenceEquals(helper, active)) helper = null;
-            }
-            pollTimer.Stop();
-            DaemonReachable = false;
-            Status = new VirtualLanStatus();
-            launcher.Lan.UpdateVirtualLanPeers(new Dictionary<string, IPAddress>(StringComparer.Ordinal));
-            return;
-        }
-
-        try
-        {
-            var token = launcher.Publishing.SessionToken;
-            if (token is not null && launcher.Publishing.Account is null)
-            {
-                await launcher.Publishing.LoadAccountAsync();
-            }
-            var apiBase = launcher.Site.OriginText;
-            var acct = launcher.Publishing.Account;
-            var client = ClientFor(active);
-            var next = await Task.Run(async () =>
-            {
-                if (!string.IsNullOrEmpty(token))
-                {
-                    return await client.AuthSyncAsync(token, apiBase, acct?.Id, acct?.Handle);
-                }
-                var st = await client.StatusAsync();
-                return st.SignedIn ? await client.AuthClearAsync() : st;
-            });
-            if (!ReferenceEquals(helper, active)) return;
-            DaemonReachable = true;
-            Error = null;
-            Status = next;
-            if (!pollTimer.IsRunning) pollTimer.Start();
-            launcher.Lan.UpdateVirtualLanPeers(next.PeerAddressesByLanKey());
-        }
-        catch (Exception e)
-        {
-            if (active.HasExited)
-            {
-                active.Dispose();
-                if (ReferenceEquals(helper, active)) helper = null;
-                pollTimer.Stop();
-            }
-            if (e is UnauthorizedAccessException)
-            {
-                App.Log(e);
-                Error = e.Message;
-            }
-            DaemonReachable = false;
-            Status = new VirtualLanStatus();
-            launcher.Lan.UpdateVirtualLanPeers(new Dictionary<string, IPAddress>(StringComparer.Ordinal));
-        }
+        if (!disposed) Changed?.Invoke(this, EventArgs.Empty);
     }
 
-    public async Task<Uri?> MintDashboardUriAsync(bool darkTheme, string langCode)
-    {
-        var active = helper;
-        if (active is null || active.HasExited) return null;
-        try
-        {
-            var client = ClientFor(active);
-            var launch = await Task.Run(() => client.DashboardTokenAsync());
-            var theme = darkTheme ? "dark" : "light";
-            var sep = launch.Url.Contains('?', StringComparison.Ordinal) ? "&" : "?";
-            return new Uri($"{launch.Url}{sep}theme={Uri.EscapeDataString(theme)}&lang={Uri.EscapeDataString(langCode)}");
-        }
-        catch (Exception e)
-        {
-            Error = e.Message;
-            Raise();
-            return null;
-        }
-    }
-
-    static async Task<bool> ProbeReachableAsync(OpenLanHelper active, CancellationToken ct)
-    {
-        try
-        {
-            _ = await ClientFor(active).StatusAsync(ct);
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    void Raise() => dispatcher.TryEnqueue(() => Changed?.Invoke(this, EventArgs.Empty));
-
+    /// <summary>
+    /// Quitting: every host is stopped and given up to 3 seconds to leave gizlet.io before the helper stops the
+    /// daemon; then the helper goes.
+    /// </summary>
     public void Dispose()
     {
         if (disposed) return;
         disposed = true;
-        pollTimer.Stop();
+        listTimer.Stop();
+        statusTimer.Stop();
+        try
+        {
+            using var limit = new CancellationTokenSource(QuitWait + TimeSpan.FromSeconds(1));
+            Task.Run(() => hosting.StopAllAsync(QuitWait, limit.Token)).Wait(QuitWait + TimeSpan.FromSeconds(1));
+        }
+        catch (AggregateException e)
+        {
+            App.Log(e);
+        }
+        hosting.Dispose();
         helper?.Dispose();
         helper = null;
+        statusHttp.Dispose();
+        demoHttp?.Dispose();
     }
 }

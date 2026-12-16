@@ -15,8 +15,8 @@ namespace Gizlet.Launcher;
 
 /// <summary>
 /// The window: Mica behind a title bar of its own, a Fluent side bar (Discover, Games, Apps,
-/// Library, Updates, TF card, Gizlets, Logs, the account's handhelds, the current profile and
-/// Settings) and the Launcher update banner.
+/// Library, Updates, TF card, Virtual LAN with how many LANs this PC hosts, Gizlets, Logs, the
+/// account's handhelds, the current profile and Settings) and the Launcher update banner.
 /// </summary>
 sealed partial class MainWindow : Window
 {
@@ -28,6 +28,8 @@ sealed partial class MainWindow : Window
     readonly Dictionary<string, LauncherPage> pages = [];
     readonly List<object> handheldItems = [];
     string? handheldsShown;
+    NavigationViewItem? lanItem;
+    int lanBadge = -1;
     readonly TextBlock titleText = new();
     string current = "apps";
     Core.SemVersion? dismissedUpdate;
@@ -87,6 +89,7 @@ sealed partial class MainWindow : Window
         });
         launcher.ProfileChanged += (_, _) => Rebuild();
         launcher.Lan.Changed += (_, _) => DispatcherQueue.TryEnqueue(ShowHandhelds);
+        launcher.VirtualLan.Changed += (_, _) => ShowLanBadge();
         // Quit Gizlet in the tray's menu ends an upload, which can go on later; never a card write.
         trayIcon = new TrayIcon(Handle, () => App.Current?.BringToFront(), () =>
         {
@@ -174,7 +177,10 @@ sealed partial class MainWindow : Window
         navigation.MenuItems.Add(Item("apps", S.Library, "\uE8F1"));
         navigation.MenuItems.Add(Item("updates", S.Updates, "\uE895"));
         navigation.MenuItems.Add(Item("flash", S.Flash, "\uE88E"));
-        navigation.MenuItems.Add(Item("lan", S.VirtualLan, "\uE968"));
+        lanItem = Item("lan", S.VirtualLan, "\uE968");
+        lanBadge = -1;
+        ShowLanBadge();
+        navigation.MenuItems.Add(lanItem);
         navigation.MenuItems.Add(Item("logs", S.Logs, "\uE9D9"));
         navigation.MenuItems.Add(new NavigationViewItemHeader { Content = S.Developer });
         navigation.MenuItems.Add(Item("publish", S.Publish, "\uE7B8"));
@@ -232,6 +238,15 @@ sealed partial class MainWindow : Window
         foreach (var item in handheldItems) navigation.MenuItems.Add(item);
         var selected = navigation.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(item => item.Tag as string == current);
         if (selected is not null && !ReferenceEquals(navigation.SelectedItem, selected)) navigation.SelectedItem = selected;
+    }
+
+    /// <summary>How many LANs this PC hosts, on the side bar's Virtual LAN item.</summary>
+    void ShowLanBadge()
+    {
+        var hosted = launcher.VirtualLan.HostedHere;
+        if (lanItem is null || hosted == lanBadge) return;
+        lanBadge = hosted;
+        lanItem.InfoBadge = hosted > 0 ? new InfoBadge { Value = hosted } : null;
     }
 
     /// <summary>A dot in the color of a handheld's state: success on this network, caution when it needs something, grey otherwise.</summary>
