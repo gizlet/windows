@@ -69,13 +69,7 @@ sealed class TestPackage
         if (Platform is not null) obj["platform"] = Platform;
         if (Assets is not null)
         {
-            obj["assets"] = new System.Text.Json.Nodes.JsonArray(Assets.Select(a => (System.Text.Json.Nodes.JsonNode)new System.Text.Json.Nodes.JsonObject
-            {
-                ["name"] = a.Name,
-                ["mount"] = a.Mount,
-                ["size"] = a.Size,
-                ["sha256"] = a.Sha256,
-            }).ToArray());
+            obj["assets"] = new System.Text.Json.Nodes.JsonArray(Assets.Select(a => (System.Text.Json.Nodes.JsonNode)a.ToJsonObject(schema5: Schema >= 5)).ToArray());
         }
         return obj.ToJsonString();
     }

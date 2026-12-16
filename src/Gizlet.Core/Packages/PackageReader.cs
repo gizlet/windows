@@ -1017,6 +1017,15 @@ public static class PackageReader
         PackageManifest manifest,
         ManifestAsset slot,
         string gzlaPath,
+        CancellationToken cancellationToken = default) =>
+        InstallAssetCore(appDirectory, manifest, slot, gzlaPath, beforeCommitMove: null, cancellationToken);
+
+    internal static void InstallAssetCore(
+        string appDirectory,
+        PackageManifest manifest,
+        ManifestAsset slot,
+        string gzlaPath,
+        Action<string>? beforeCommitMove,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(manifest);
@@ -1180,7 +1189,13 @@ public static class PackageReader
                 {
                 }
             }
-            // Validate every path component of stale-file targets before modifying any file in appDirectory.
+            // Validate every target path (new entries + stale files) before modifying anything in appDirectory.
+            foreach (var entry in archive.Entries)
+            {
+                var (rel, _) = Split(entry.FullName);
+                if (rel is AssetMetaName or ChecksumsName) continue;
+                EnsureSafeRelativePath(appDirectory, PackageManifest.JoinMount(declared.Mount, rel));
+            }
             foreach (var oldMounted in prevMountedFiles)
             {
                 if (newMountedFiles.Contains(oldMounted)) continue;
@@ -1189,34 +1204,37 @@ public static class PackageReader
                 EnsureSafeRelativePath(appDirectory, oldMounted);
             }
 
-            System.IO.Directory.CreateDirectory(assetsDir);
-            var addingSumsPath = Path.Combine(assetsDir, $".adding-{metaBase}.{ChecksumsName}");
-            File.WriteAllBytes(addingSumsPath, checksumsBytes);
-
-            long totalUnpacked = metaBytes.Length + checksumsBytes.Length;
-            var buffer = new byte[1 << 16];
-            foreach (var entry in archive.Entries)
+            // Phase 1: Stage and SHA-256-verify the entire .gzla pack under .gizlet/ (same filesystem)
+            // BEFORE modifying any live files under appDirectory.
+            var gizletDir = Path.Combine(appDirectory, ".gizlet");
+            System.IO.Directory.CreateDirectory(gizletDir);
+            var stagingDir = Path.Combine(gizletDir, $"staging-{metaBase}-{Guid.NewGuid():N}");
+            var backupDir = Path.Combine(stagingDir, ".backup");
+            System.IO.Directory.CreateDirectory(stagingDir);
+            var stagedDirs = new List<string>();
+            var stagedFiles = new List<(string Mounted, string StagedPath)>();
+            try
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var (rel, isDirectory) = Split(entry.FullName);
-                if (rel is AssetMetaName or ChecksumsName) continue;
-                var mounted = PackageManifest.JoinMount(declared.Mount, rel);
-                var full = PackagePath.Resolve(appDirectory, mounted);
-                if (isDirectory)
+                long totalUnpacked = metaBytes.Length + checksumsBytes.Length;
+                var buffer = new byte[1 << 16];
+                foreach (var entry in archive.Entries)
                 {
-                    EnsureSafeRelativePath(appDirectory, mounted);
-                    System.IO.Directory.CreateDirectory(full);
-                    continue;
-                }
-                EnsureSafeRelativePath(appDirectory, mounted);
-                System.IO.Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-                var tmp = $"{full}.{Guid.NewGuid():N}.tmp";
-                using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-                try
-                {
-                    using (var input = entry.Open())
-                    using (var output = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16))
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var (rel, isDirectory) = Split(entry.FullName);
+                    if (rel is AssetMetaName or ChecksumsName) continue;
+                    var mounted = PackageManifest.JoinMount(declared.Mount, rel);
+                    if (isDirectory)
                     {
+                        stagedDirs.Add(mounted);
+                        continue;
+                    }
+                    var stagedPath = PackagePath.Resolve(stagingDir, mounted);
+                    System.IO.Directory.CreateDirectory(Path.GetDirectoryName(stagedPath)!);
+                    using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                    try
+                    {
+                        using var input = entry.Open();
+                        using var output = new FileStream(stagedPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16);
                         long written = 0;
                         int read;
                         while ((read = input.Read(buffer)) > 0)
@@ -1231,23 +1249,121 @@ public static class PackageReader
                         if (written != entry.Length)
                             throw new GizletException(GizletError.PackageBadAsset, $"{mounted} is cut short");
                     }
+                    catch (InvalidDataException e)
+                    {
+                        throw new GizletException(GizletError.PackageBadAsset, $"{mounted}: {e.Message}", e);
+                    }
                     var actualHash = Convert.ToHexStringLower(hash.GetHashAndReset());
                     if (!string.Equals(listedHashes[rel], actualHash, StringComparison.Ordinal))
                         throw new GizletException(GizletError.PackageChecksums, $"{declared.Name}: {rel} does not match");
-                    File.Move(tmp, full, overwrite: true);
+                    stagedFiles.Add((mounted, stagedPath));
+                }
+
+                // Phase 2: Commit staged files into live appDirectory with full backup & rollback on failure.
+                System.IO.Directory.CreateDirectory(assetsDir);
+                var addingSumsPath = Path.Combine(assetsDir, $".adding-{metaBase}.{ChecksumsName}");
+                var dirsPath = Path.Combine(assetsDir, $"{metaBase}.{AssetDirsSuffix}");
+                var appRootFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(appDirectory));
+                var createdDirs = new List<string>();
+                var committedFiles = new List<(string LivePath, string? BackupPath)>();
+                string? dirsBackupPath = null;
+                var wroteDirs = false;
+                try
+                {
+                    File.WriteAllBytes(addingSumsPath, checksumsBytes);
+                    foreach (var mountedDir in stagedDirs)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        EnsureSafeRelativePath(appDirectory, mountedDir);
+                        CreateDirectoriesTracked(appRootFull, PackagePath.Resolve(appDirectory, mountedDir), createdDirs);
+                    }
+                    foreach (var (mounted, stagedPath) in stagedFiles)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        EnsureSafeRelativePath(appDirectory, mounted);
+                        var livePath = PackagePath.Resolve(appDirectory, mounted);
+                        CreateDirectoriesTracked(appRootFull, Path.GetDirectoryName(livePath)!, createdDirs);
+                        beforeCommitMove?.Invoke(mounted);
+                        string? backupPath = null;
+                        if (File.Exists(livePath))
+                        {
+                            var attrs = File.GetAttributes(livePath);
+                            if ((attrs & FileAttributes.ReadOnly) != 0) File.SetAttributes(livePath, attrs & ~FileAttributes.ReadOnly);
+                            System.IO.Directory.CreateDirectory(backupDir);
+                            backupPath = Path.Combine(backupDir, $"file-{committedFiles.Count:D6}.bak");
+                            File.Move(livePath, backupPath);
+                        }
+                        File.Move(stagedPath, livePath);
+                        committedFiles.Add((livePath, backupPath));
+                    }
+
+                    explicitDirs.Sort(StringComparer.Ordinal);
+                    var dirsBytes = explicitDirs.Count == 0 ? [] : Encoding.UTF8.GetBytes(string.Join('\n', explicitDirs) + '\n');
+                    if (File.Exists(dirsPath) && !IsReparsePoint(dirsPath))
+                    {
+                        System.IO.Directory.CreateDirectory(backupDir);
+                        dirsBackupPath = Path.Combine(backupDir, "meta.DIRS.bak");
+                        File.Copy(dirsPath, dirsBackupPath, overwrite: true);
+                    }
+                    File.WriteAllBytes(dirsPath, dirsBytes);
+                    wroteDirs = true;
+                    File.Move(addingSumsPath, finalSumsPath, overwrite: true);
                 }
                 catch
                 {
-                    try { File.Delete(tmp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                    try { if (File.Exists(addingSumsPath) && !IsReparsePoint(addingSumsPath)) File.Delete(addingSumsPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                    if (wroteDirs)
+                    {
+                        try
+                        {
+                            if (dirsBackupPath is not null && File.Exists(dirsBackupPath))
+                                File.Move(dirsBackupPath, dirsPath, overwrite: true);
+                            else if (File.Exists(dirsPath) && !IsReparsePoint(dirsPath))
+                                File.Delete(dirsPath);
+                        }
+                        catch (IOException) { }
+                        catch (UnauthorizedAccessException) { }
+                    }
+                    for (var i = committedFiles.Count - 1; i >= 0; i--)
+                    {
+                        var (livePath, backupPath) = committedFiles[i];
+                        try
+                        {
+                            if (File.Exists(livePath) && !IsReparsePoint(livePath))
+                            {
+                                var attrs = File.GetAttributes(livePath);
+                                if ((attrs & FileAttributes.ReadOnly) != 0) File.SetAttributes(livePath, attrs & ~FileAttributes.ReadOnly);
+                                File.Delete(livePath);
+                            }
+                            if (backupPath is not null && File.Exists(backupPath))
+                            {
+                                File.Move(backupPath, livePath, overwrite: true);
+                            }
+                        }
+                        catch (IOException) { }
+                        catch (UnauthorizedAccessException) { }
+                    }
+                    for (var i = createdDirs.Count - 1; i >= 0; i--)
+                    {
+                        var dir = createdDirs[i];
+                        try
+                        {
+                            if (System.IO.Directory.Exists(dir) && !IsReparsePoint(dir)
+                                && !System.IO.Directory.EnumerateFileSystemEntries(dir).Any())
+                            {
+                                System.IO.Directory.Delete(dir, recursive: false);
+                            }
+                        }
+                        catch (IOException) { }
+                        catch (UnauthorizedAccessException) { }
+                    }
                     throw;
                 }
             }
-
-            explicitDirs.Sort(StringComparer.Ordinal);
-            var dirsBytes = explicitDirs.Count == 0 ? [] : Encoding.UTF8.GetBytes(string.Join('\n', explicitDirs) + '\n');
-            var dirsPath = Path.Combine(assetsDir, $"{metaBase}.{AssetDirsSuffix}");
-            File.WriteAllBytes(dirsPath, dirsBytes);
-            File.Move(addingSumsPath, finalSumsPath, overwrite: true);
+            finally
+            {
+                try { SafeDeleteDirectory(stagingDir); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
 
             // Prune stale files from a previous install of this exact slot, verifying every component from appDirectory.
             foreach (var oldMounted in prevMountedFiles)
@@ -1380,6 +1496,28 @@ public static class PackageReader
         File.Delete(sumsPath);
         if (File.Exists(dirsPath) && !IsReparsePoint(dirsPath)) File.Delete(dirsPath);
         return true;
+    }
+
+    static void CreateDirectoriesTracked(string rootFull, string targetDirFull, List<string> createdDirs)
+    {
+        if (System.IO.Directory.Exists(targetDirFull)) return;
+        var toCreate = new Stack<string>();
+        var cur = Path.TrimEndingDirectorySeparator(Path.GetFullPath(targetDirFull));
+        while (cur.Length > rootFull.Length
+            && cur.StartsWith(rootFull + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+            && !System.IO.Directory.Exists(cur))
+        {
+            toCreate.Push(cur);
+            var parent = Path.GetDirectoryName(cur);
+            if (string.IsNullOrEmpty(parent)) break;
+            cur = Path.TrimEndingDirectorySeparator(parent);
+        }
+        while (toCreate.Count > 0)
+        {
+            var dir = toCreate.Pop();
+            System.IO.Directory.CreateDirectory(dir);
+            createdDirs.Add(dir);
+        }
     }
 
     static void EnsureSafeRelativePath(string root, string mountedRelPath)

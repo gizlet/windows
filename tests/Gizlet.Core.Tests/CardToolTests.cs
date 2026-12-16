@@ -4,6 +4,7 @@ using System.IO.Pipelines;
 using System.Security.Cryptography;
 using System.Text;
 using Gizlet.Core.Card;
+using Gizlet.Core.Packages;
 
 namespace Gizlet.Core.Tests;
 
@@ -686,6 +687,144 @@ public sealed class CardToolTests : IDisposable
         var installed2 = await client.InstallAsync(installV2, cancellationToken: ct);
         Assert.Equal("1.1.0", installed2.Version);
         Assert.Equal("1.0.0", installed2.Replaced);
+
+        var closed = await client.CloseAsync(ct);
+        Assert.True(closed.Ok, string.Join("; ", closed.Problems));
+    }
+
+    static void RequireSchema5Assets(string tool)
+    {
+        if (GizletVersion.Compare(ToolVersion(tool), "0.6.0") >= 0) return;
+        var pinned = GizletVersion.Compare(CardTool.Version.TrimStart('v'), "0.6.0") >= 0;
+        Assert.False(pinned && OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("GIZLET_CARD") is not { Length: > 0 }, "the pinned gizlet-card does not support Schema 5 assets (0.6.0)");
+        Assert.Skip("this gizlet-card predates Schema 5 assets (0.6.0)");
+    }
+
+    /// <summary>
+    /// End-to-end against real gizlet-card v0.6.0: installs a Schema 5 app (skipping optional hosted
+    /// DLC and download=false local slot), verifies info reports installed_assets, adds optional DLC via
+    /// asset_add, confirms asset_remove refuses required slots with asset_required and removes optional
+    /// DLC cleanly, and stages + reads back an Inbox Schema 3 plan.
+    /// </summary>
+    [Fact]
+    public async Task ManagesSchema5AssetSlotsAndInboxV3OnARealCard()
+    {
+        var tool = RequireTool();
+        RequireSchema5Assets(tool);
+        var image = Image();
+        var ct = TestContext.Current.CancellationToken;
+        var dir = temp.Combine("s5-card");
+
+        var basePack = new TestAssetPack { Id = "io.gizlet.s5card", Name = "base", Mount = "base" };
+        basePack.Files["core.bin"] = RandomNumberGenerator.GetBytes(64_000);
+        var (basePath, baseRaw) = basePack.WriteTo(dir);
+        var baseAsset = baseRaw with { Download = true, Required = true };
+
+        var zhPack = new TestAssetPack { Id = "io.gizlet.s5card", Name = "zh-patch", Mount = "patches/zh" };
+        zhPack.Files["zh.pak"] = RandomNumberGenerator.GetBytes(32_000);
+        var (zhPath, zhRaw) = zhPack.WriteTo(dir);
+        var zhAsset = zhRaw with { Download = true, Required = false };
+
+        var localAsset = new ManifestAsset("gamedata", "gamedata", 0, "") { Kind = AssetKind.Dir, Download = false, Required = false };
+
+        var code = new TestPackage
+        {
+            Schema = 5,
+            Id = "io.gizlet.s5card",
+            Version = "1.0.0",
+            Kind = "app",
+            Target = HandheldTarget.Gnu,
+            Tier = "lite",
+            Entry = "bin/main",
+            Assets = [baseAsset, zhAsset, localAsset],
+        };
+        code.Files["bin/main"] = RandomNumberGenerator.GetBytes(20_000);
+        code.UnixModes["bin/main"] = 0x81ED;
+        var codePath = code.WriteTo(dir);
+
+        using var client = Serve(tool, image);
+        Assert.Equal(CardOpenState.Clean, (await client.OpenAsync(ct)).State);
+
+        // Install Schema 5 app passing ONLY the required hosted pack (omitting optional zh-patch & local gamedata).
+        var install = new InstallRequest(
+            "io.gizlet.s5card",
+            codePath,
+            null,
+            new FileInfo(codePath).Length,
+            Sha(codePath),
+            new InstallOrigin("github.com/gizlet/s5card", 105, "stable"),
+            Favorite: false)
+        {
+            Assets = [new InstallAsset(baseAsset.Name, baseAsset.Mount, baseAsset.Size, baseAsset.Sha256, Source: basePath)],
+        };
+        var installed = await client.InstallAsync(install, cancellationToken: ct);
+        Assert.Equal("1.0.0", installed.Version);
+
+        var info = await client.InfoAsync(ct);
+        var pkg = info.Packages.Single(p => p.Id == "io.gizlet.s5card");
+        Assert.Equal(5, pkg.Schema);
+        Assert.Equal(["base"], pkg.InstalledAssets);
+        Assert.True(info.CanReuseAsset("io.gizlet.s5card", baseAsset));
+        Assert.False(info.CanReuseAsset("io.gizlet.s5card", zhAsset));
+        Assert.False(info.CanReuseAsset("io.gizlet.s5card", localAsset));
+
+        // Add optional DLC via asset_add and verify installed_assets updates.
+        var added = await client.AssetAddAsync(
+            new AssetAddRequest("io.gizlet.s5card", zhAsset.Name, zhAsset.Mount, zhAsset.Size, zhAsset.Sha256, Source: zhPath),
+            cancellationToken: ct);
+        Assert.Equal("zh-patch", added.Name);
+        Assert.False(added.Replaced);
+        info = await client.InfoAsync(ct);
+        Assert.Equal(["base", "zh-patch"], info.Packages.Single(p => p.Id == "io.gizlet.s5card").InstalledAssets);
+        Assert.True(info.CanReuseAsset("io.gizlet.s5card", zhAsset));
+
+        // Refuses removing required slot with asset_required.
+        var reqErr = await Assert.ThrowsAsync<CardToolException>(() => client.AssetRemoveAsync("io.gizlet.s5card", "base", ct));
+        Assert.Equal(CardToolException.AssetRequired, reqErr.Code);
+
+        // Removes optional slot cleanly and updates installed_assets.
+        var removed = await client.AssetRemoveAsync("io.gizlet.s5card", "zh-patch", ct);
+        Assert.True(removed.Removed);
+        info = await client.InfoAsync(ct);
+        Assert.Equal(["base"], info.Packages.Single(p => p.Id == "io.gizlet.s5card").InstalledAssets);
+
+        // Stage and read back an Inbox Schema 3 plan containing asset_add and asset_remove.
+        var zhInboxName = PackageManifest.AssetFileName("io.gizlet.s5card", "zh-patch");
+        var v3Plan = new InboxPlan
+        {
+            Id = InboxPlan.NewId(DateTimeOffset.UtcNow),
+            From = "Gizlet Launcher Test",
+            Created = "2026-12-16T00:00:00Z",
+            Changes =
+            [
+                new PlanChange
+                {
+                    Op = PlanChange.AssetAdd,
+                    Id = "io.gizlet.s5card",
+                    AssetName = zhAsset.Name,
+                    AssetMount = zhAsset.Mount,
+                    File = zhInboxName,
+                    Size = zhAsset.Size,
+                    Sha256 = zhAsset.Sha256,
+                },
+                new PlanChange
+                {
+                    Op = PlanChange.AssetRemove,
+                    Id = "io.gizlet.s5card",
+                    AssetName = zhAsset.Name,
+                },
+            ],
+        };
+        Assert.Equal(InboxPlan.AssetOpsSchema, v3Plan.EffectiveSchema);
+        await client.StageAsync(
+            new StageRequest(v3Plan, [new StageFile(zhInboxName, zhPath, zhAsset.Size, zhAsset.Sha256)], []),
+            cancellationToken: ct);
+        info = await client.InfoAsync(ct);
+        Assert.False(info.PlanUnreadable);
+        Assert.NotNull(info.Plan);
+        Assert.Equal(InboxPlan.AssetOpsSchema, info.Plan.EffectiveSchema);
+        Assert.Equal(2, info.Plan.Changes.Count);
+        Assert.Contains(info.Staged, e => e.Name == zhInboxName);
 
         var closed = await client.CloseAsync(ct);
         Assert.True(closed.Ok, string.Join("; ", closed.Problems));

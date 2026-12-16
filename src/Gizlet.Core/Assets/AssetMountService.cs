@@ -244,7 +244,10 @@ public static class AssetMountService
             if (!File.Exists(full))
                 throw new GizletException(GizletError.AssetSlotOffline, full);
 
-            if (string.Equals(Path.GetExtension(full), ".zip", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(resolvedZipEntry))
+            var targetsZipDirectly = slot.Detect.Any(r => r.Extensions?.Contains(".zip", StringComparer.OrdinalIgnoreCase) == true);
+            if (!targetsZipDirectly
+                && string.Equals(Path.GetExtension(full), ".zip", StringComparison.OrdinalIgnoreCase)
+                && string.IsNullOrEmpty(resolvedZipEntry))
             {
                 resolvedZipEntry = PickSingleZipRomEntry(full, slot);
             }
@@ -439,60 +442,91 @@ public static class AssetMountService
         var nextMounts = new List<LocalMountRecord>();
         var activeSlots = new HashSet<string>(StringComparer.Ordinal);
         var envList = new List<BoundAssetEnv>(resolved.Count);
+        var mountedThisAttempt = new List<(LocalMountRecord NewRec, LocalMountRecord? ReplacedPrev, bool WasExistingSame)>();
 
-        foreach (var item in resolved)
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!item.IsReady) continue;
-
-            var slot = item.Slot;
-            if (item.Status == AssetSlotStatus.Hosted)
+            foreach (var item in resolved)
             {
-                var hostedPath = slot.Mount.Length > 0 ? PackagePath.Resolve(app.Directory, slot.Mount) : app.Directory;
-                envList.Add(new BoundAssetEnv(slot.Name, slot.Kind, slot.Mount, hostedPath, AssetBindingMode.Hosted));
-                continue;
-            }
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!item.IsReady) continue;
 
-            var binding = item.Binding!;
-            if (PathSafety.IsForbiddenPath(binding.Path, allowNonSystemDriveRoot: false))
-                throw new GizletException(GizletError.SensitivePathForbidden, binding.Path);
-            if (PathSafety.IsReparsePointOrSymlink(binding.Path))
-                throw new GizletException(GizletError.PackageLink, binding.Path);
-
-            var resolvedSource = slot.IsFile && !string.IsNullOrEmpty(binding.ZipEntry)
-                ? RomCache.PrepareZipEntry(layout, app.Id, slot.Name, binding.Path, binding.ZipEntry, cancellationToken)
-                : binding.Path;
-
-            string effectivePath;
-            if (slot.Mount.Length > 0)
-            {
-                var mountPath = PackagePath.Resolve(app.Directory, slot.Mount);
-                var isCopy = false;
-                if (prevBySlot.TryGetValue(slot.Name, out var oldRec)
-                    && (!string.Equals(oldRec.Mount, slot.Mount, StringComparison.Ordinal)
-                        || !string.Equals(oldRec.SourcePath, resolvedSource, StringComparison.OrdinalIgnoreCase)))
+                var slot = item.Slot;
+                if (item.Status == AssetSlotStatus.Hosted)
                 {
-                    SafeUnmountRecord(app.Directory, oldRec, mounter);
+                    var hostedPath = slot.Mount.Length > 0 ? PackagePath.Resolve(app.Directory, slot.Mount) : app.Directory;
+                    envList.Add(new BoundAssetEnv(slot.Name, slot.Kind, slot.Mount, hostedPath, AssetBindingMode.Hosted));
+                    continue;
                 }
 
-                if (slot.IsFile)
+                var binding = item.Binding!;
+                if (PathSafety.IsForbiddenPath(binding.Path, allowNonSystemDriveRoot: false))
+                    throw new GizletException(GizletError.SensitivePathForbidden, binding.Path);
+                if (PathSafety.IsReparsePointOrSymlink(binding.Path))
+                    throw new GizletException(GizletError.PackageLink, binding.Path);
+
+                var resolvedSource = slot.IsFile && !string.IsNullOrEmpty(binding.ZipEntry)
+                    ? RomCache.PrepareZipEntry(layout, app.Id, slot.Name, binding.Path, binding.ZipEntry, cancellationToken)
+                    : binding.Path;
+
+                string effectivePath;
+                if (slot.Mount.Length > 0)
                 {
-                    mounter.MountFile(mountPath, resolvedSource, out isCopy);
+                    var mountPath = PackagePath.Resolve(app.Directory, slot.Mount);
+                    var isCopy = false;
+                    var hasPrev = prevBySlot.TryGetValue(slot.Name, out var oldRec);
+                    var replacedPrev = hasPrev
+                        && (!string.Equals(oldRec!.Mount, slot.Mount, StringComparison.Ordinal)
+                            || !string.Equals(oldRec.SourcePath, resolvedSource, StringComparison.OrdinalIgnoreCase));
+                    if (replacedPrev)
+                    {
+                        SafeUnmountRecord(app.Directory, oldRec!, mounter);
+                    }
+
+                    if (slot.IsFile)
+                    {
+                        mounter.MountFile(mountPath, resolvedSource, out isCopy);
+                    }
+                    else
+                    {
+                        mounter.MountDirectory(mountPath, resolvedSource);
+                    }
+                    var newRec = new LocalMountRecord(slot.Name, slot.Mount, slot.Kind, isCopy, resolvedSource);
+                    mountedThisAttempt.Add((newRec, replacedPrev ? oldRec : null, hasPrev && !replacedPrev));
+                    nextMounts.Add(newRec);
+                    activeSlots.Add(slot.Name);
+                    effectivePath = mountPath;
                 }
                 else
                 {
-                    mounter.MountDirectory(mountPath, resolvedSource);
+                    effectivePath = resolvedSource;
                 }
-                nextMounts.Add(new LocalMountRecord(slot.Name, slot.Mount, slot.Kind, isCopy, resolvedSource));
-                activeSlots.Add(slot.Name);
-                effectivePath = mountPath;
-            }
-            else
-            {
-                effectivePath = resolvedSource;
-            }
 
-            envList.Add(new BoundAssetEnv(slot.Name, slot.Kind, slot.Mount, effectivePath, binding.Mode));
+                envList.Add(new BoundAssetEnv(slot.Name, slot.Kind, slot.Mount, effectivePath, binding.Mode));
+            }
+        }
+        catch
+        {
+            // Roll back any fresh or replaced mounts created before the failure so no orphan mounts remain.
+            var restoredPrev = new List<LocalMountRecord>();
+            var droppedPrevSlots = new HashSet<string>(StringComparer.Ordinal);
+            for (var i = mountedThisAttempt.Count - 1; i >= 0; i--)
+            {
+                var (newRec, replacedPrev, wasExistingSame) = mountedThisAttempt[i];
+                if (wasExistingSame) continue;
+                SafeUnmountRecord(app.Directory, newRec, mounter);
+                if (replacedPrev is not null)
+                {
+                    droppedPrevSlots.Add(replacedPrev.SlotName);
+                    restoredPrev.Add(replacedPrev);
+                }
+            }
+            if (droppedPrevSlots.Count > 0)
+            {
+                WriteMounts(app.Directory, prevMounts.Where(m => !droppedPrevSlots.Contains(m.SlotName)).ToList());
+                RestoreMounts(app.Directory, restoredPrev, mounter);
+            }
+            throw;
         }
 
         // Unmount any stale mounts from previously bound slots that are no longer locally mounted.

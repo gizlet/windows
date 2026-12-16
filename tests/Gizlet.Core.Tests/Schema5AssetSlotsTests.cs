@@ -1520,6 +1520,206 @@ public sealed class Schema5AssetSlotsTests : IDisposable
         public void UnmountFile(string mountPath, bool wasCopy) => inner.UnmountFile(mountPath, wasCopy);
     }
 
+    [Fact]
+    public async Task InstallAssetStagesAndRollsBackCleanlySoRestoreMountsSucceeds()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var id = "io.gizlet.stage-rollback";
+
+        // Build a .gzla whose 2nd payload file fails CHECKSUMS verification during staging.
+        var badDir = temp.Combine("rb-bad");
+        Directory.CreateDirectory(badDir);
+        var badMeta = Encoding.UTF8.GetBytes(new JsonObject
+        {
+            ["schema"] = 1,
+            ["id"] = id,
+            ["name"] = "hd",
+            ["mount"] = "packs/hd",
+        }.ToJsonString() + "\n");
+        var f1 = "FILE-ONE"u8.ToArray();
+        var f2 = "FILE-TWO"u8.ToArray();
+        var badSums = Encoding.UTF8.GetBytes(
+            $"{Sha(badMeta)}  asset.json\n{Sha(f1)}  a_first.pak\n{new string('0', 64)}  b_second.pak\n");
+        var badGzlaPath = Path.Combine(badDir, $"{id}-assets-hd.gzla");
+        File.WriteAllBytes(badGzlaPath, CreateZip(
+            ("asset.json", badMeta, 0u),
+            ("CHECKSUMS", badSums, 0u),
+            ("a_first.pak", f1, 0u),
+            ("b_second.pak", f2, 0u)));
+        var badGzlaBytes = File.ReadAllBytes(badGzlaPath);
+        var badSlot = new ManifestAsset("hd", "packs/hd", badGzlaBytes.Length, Sha(badGzlaBytes))
+        {
+            Kind = AssetKind.Dir,
+            Download = true,
+            Required = false,
+        };
+
+        var gzl = WriteSchema5Package(badDir, id, "1.0.0", "x86_64-pc-windows-msvc", [badSlot]);
+        var layout = new DataLayout(temp.Combine("rb-layout"));
+        var library = new AppLibrary(layout, X64);
+        var app = library.Install(gzl, origin: null, assets: [], _ => false);
+
+        var localDir = temp.Combine("rb-local");
+        Directory.CreateDirectory(localDir);
+        File.WriteAllText(Path.Combine(localDir, "local.pak"), "LOCAL");
+
+        var indexStore = new AssetIndexStore(layout.AssetIndex);
+        var bindingsStore = new AssetBindingsStore(layout.AssetBindings);
+        var coordinator = new AppAssetCoordinator();
+        AssetMountService.BindManual(app, badSlot, localDir, bindingsStore);
+        AssetMountService.PrepareForLaunch(app, layout, bindingsStore, indexStore, DefaultAssetMounter.Instance, ct);
+
+        // 1) Failure on 2nd payload file checksum during Phase 1 staging: zero live files created & local mount restored cleanly!
+        var stageErr = await Assert.ThrowsAsync<GizletException>(() => coordinator.InstallHostedDlcAsync(
+            app,
+            "hd",
+            layout,
+            bindingsStore,
+            DefaultAssetMounter.Instance,
+            isProcessRunning: _ => false,
+            installAsset: token => PackageReader.InstallAsset(app.Directory, app.Manifest, badSlot, badGzlaPath, token),
+            ct));
+        Assert.Equal(GizletError.PackageChecksums, stageErr.Error);
+        Assert.False(File.Exists(Path.Combine(app.Directory, "packs", "hd", "a_first.pak")));
+        Assert.Equal("LOCAL", File.ReadAllText(Path.Combine(app.Directory, "packs", "hd", "local.pak")));
+        Assert.Equal(AssetBindingMode.Manual, bindingsStore.ForApp(id)["hd"].Mode);
+        Assert.Empty(Directory.GetDirectories(Path.Combine(app.Directory, ".gizlet"), "staging-*"));
+
+        // 2) Valid .gzla with 2 files where Phase 2 commit fails on 2nd file move: 1st committed file & newly created dirs roll back so RestoreMounts succeeds!
+        var goodGzla = WriteGzla(temp.Combine("rb-good"), id, "hd", "packs/hd",
+            ("a_first.pak", "GOOD-ONE"u8.ToArray()),
+            ("b_second.pak", "GOOD-TWO"u8.ToArray()));
+        var goodSlot = new ManifestAsset("hd", "packs/hd", goodGzla.Size, goodGzla.Sha256)
+        {
+            Kind = AssetKind.Dir,
+            Download = true,
+            Required = false,
+        };
+        var manifestGood = app.Manifest with { Assets = [goodSlot] };
+
+        var moveErr = await Assert.ThrowsAsync<IOException>(() => coordinator.InstallHostedDlcAsync(
+            app,
+            "hd",
+            layout,
+            bindingsStore,
+            DefaultAssetMounter.Instance,
+            isProcessRunning: _ => false,
+            installAsset: token => PackageReader.InstallAssetCore(
+                app.Directory,
+                manifestGood,
+                goodSlot,
+                goodGzla.Path,
+                beforeCommitMove: mounted =>
+                {
+                    if (mounted.EndsWith("b_second.pak", StringComparison.Ordinal))
+                        throw new IOException("simulated mid-commit failure");
+                },
+                token),
+            ct));
+        Assert.Contains("simulated mid-commit failure", moveErr.Message, StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(app.Directory, "packs", "hd", "a_first.pak")));
+        Assert.Equal("LOCAL", File.ReadAllText(Path.Combine(app.Directory, "packs", "hd", "local.pak")));
+        Assert.Equal(AssetBindingMode.Manual, bindingsStore.ForApp(id)["hd"].Mode);
+        Assert.Empty(Directory.GetDirectories(Path.Combine(app.Directory, ".gizlet"), "staging-*"));
+    }
+
+    [Fact]
+    public void PrepareForLaunchRollsBackEarlierMountsWhenLaterSlotFails()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var id = "io.gizlet.launch-rollback";
+        var slot1 = new ManifestAsset("data1", "mount1", 0, "") { Kind = AssetKind.Dir, Download = false, Required = true };
+        var slot2 = new ManifestAsset("data2", "mount2", 0, "") { Kind = AssetKind.Dir, Download = false, Required = true };
+        var gzl = WriteSchema5Package(temp.Combine("lrb-pkg"), id, "1.0.0", "x86_64-pc-windows-msvc", [slot1, slot2]);
+        var layout = new DataLayout(temp.Combine("lrb-layout"));
+        var library = new AppLibrary(layout, X64);
+        var app = library.Install(gzl, origin: null, assets: [], _ => false);
+
+        var dir1 = temp.Combine("lrb-dir1");
+        var dir2 = temp.Combine("lrb-dir2");
+        Directory.CreateDirectory(dir1);
+        Directory.CreateDirectory(dir2);
+        File.WriteAllText(Path.Combine(dir1, "one.pak"), "ONE");
+        File.WriteAllText(Path.Combine(dir2, "two.pak"), "TWO");
+
+        var indexStore = new AssetIndexStore(layout.AssetIndex);
+        var bindingsStore = new AssetBindingsStore(layout.AssetBindings);
+        AssetMountService.BindManual(app, slot1, dir1, bindingsStore);
+        AssetMountService.BindManual(app, slot2, dir2, bindingsStore);
+
+        var failOnSecond = new FailingSecondMountMounter(DefaultAssetMounter.Instance, failSuffix: "mount2");
+        var err = Assert.Throws<IOException>(() =>
+            AssetMountService.PrepareForLaunch(app, layout, bindingsStore, indexStore, failOnSecond, ct));
+        Assert.Contains("simulated mount2 failure", err.Message, StringComparison.Ordinal);
+
+        // Slot 1's mount MUST have been rolled back so zero orphan mount or tracking file remains!
+        Assert.False(Directory.Exists(Path.Combine(app.Directory, "mount1")));
+        Assert.False(Directory.Exists(Path.Combine(app.Directory, "mount2")));
+        Assert.False(File.Exists(Path.Combine(app.Directory, ".gizlet", "local-mounts.json")));
+        // Source files untouched!
+        Assert.Equal("ONE", File.ReadAllText(Path.Combine(dir1, "one.pak")));
+        Assert.Equal("TWO", File.ReadAllText(Path.Combine(dir2, "two.pak")));
+    }
+
+    sealed class FailingSecondMountMounter(IAssetMounter inner, string failSuffix) : IAssetMounter
+    {
+        public void MountDirectory(string mountPath, string sourceDirectory)
+        {
+            if (mountPath.EndsWith(failSuffix, StringComparison.OrdinalIgnoreCase))
+                throw new IOException($"simulated {failSuffix} failure");
+            inner.MountDirectory(mountPath, sourceDirectory);
+        }
+
+        public void MountFile(string mountPath, string sourceFile, out bool isCopy) =>
+            inner.MountFile(mountPath, sourceFile, out isCopy);
+
+        public void UnmountDirectory(string mountPath) => inner.UnmountDirectory(mountPath);
+
+        public void UnmountFile(string mountPath, bool wasCopy) => inner.UnmountFile(mountPath, wasCopy);
+    }
+
+    [Fact]
+    public void CompiledRuleTreeEvaluatesDirectZipRulesBeforeTransparentRomInspection()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var arcadeZip = temp.Combine("mslug.zip");
+        File.WriteAllBytes(arcadeZip, CreateZip(
+            ("201-p1.p1", "PROG"u8.ToArray(), 0u),
+            ("201-c1.c1", "CHAR"u8.ToArray(), 0u)));
+
+        var zipSlotRule = new AssetDetectRule
+        {
+            Extensions = [".zip"],
+            Checks = [new AssetCheck { ZipEntries = ["201-p1.p1", "201-c1.c1"] }],
+        };
+        var tree = CompiledRuleTree.Compile([
+            new RuleSource("io.gizlet.fbneo-mslug", "romset", AssetKind.File, [zipSlotRule]),
+        ]);
+
+        var matches = tree.MatchFile(arcadeZip, ct);
+        var hit = Assert.Single(matches);
+        Assert.Equal("io.gizlet.fbneo-mslug", hit.Rule.AppId);
+        Assert.Equal("romset", hit.Rule.SlotName);
+        Assert.Equal(arcadeZip, hit.MatchedPath);
+        Assert.Null(hit.ZipEntry); // Matched the .zip archive directly, not an extracted inner file!
+
+        // BindManual on a .zip-targeted slot also binds the .zip file directly (ZipEntry == null).
+        var slot = new ManifestAsset("romset", "roms/mslug.zip", 0, "")
+        {
+            Kind = AssetKind.File,
+            Download = false,
+            Required = true,
+            Detect = [zipSlotRule],
+        };
+        var gzl = WriteSchema5Package(temp.Combine("zip-slot-pkg"), "io.gizlet.fbneo-mslug", "1.0.0", "x86_64-pc-windows-msvc", [slot]);
+        var layout = new DataLayout(temp.Combine("zip-slot-layout"));
+        var app = new AppLibrary(layout, X64).Install(gzl, origin: null, assets: [], _ => false);
+        var bindingsStore = new AssetBindingsStore(layout.AssetBindings);
+        var binding = AssetMountService.BindManual(app, slot, arcadeZip, bindingsStore);
+        Assert.Null(binding.ZipEntry);
+        Assert.Equal(Path.GetFullPath(arcadeZip), binding.Path);
+    }
+
     static void CreateDirLinkOrJunction(string linkPath, string targetPath)
     {
         try

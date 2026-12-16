@@ -315,7 +315,25 @@ public sealed class CompiledRuleTree
         var ext = Path.GetExtension(filePath).ToLowerInvariant();
         if (ext == ".zip")
         {
-            return MatchZipRom(filePath, cancellationToken);
+            var results = new List<RuleMatch>();
+            if (fileBuckets.TryGetValue(".zip", out var zipBucket))
+            {
+                try
+                {
+                    var info = new FileInfo(filePath);
+                    if (info.Exists && info.Length > 0)
+                    {
+                        using var probe = new DiskFileProbe(filePath, info.Length);
+                        results.AddRange(MatchBucket(zipBucket, probe, filePath, zipEntry: null, cancellationToken));
+                    }
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+            var romMatches = MatchZipRom(filePath, cancellationToken);
+            if (romMatches.Count > 0) results.AddRange(romMatches);
+            return results;
         }
         if (!fileBuckets.TryGetValue(ext, out var bucket)) return [];
         try

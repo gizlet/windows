@@ -14,13 +14,10 @@
   </PropertyGroup>
   <!-- gizlet/card-tool's gizlet-card, which reads and writes a card's ext4 data partition for the
        TF card page. Downloaded from this release, checked against this SHA-256, shipped beside the
-       Launcher, and compiled into Gizlet.Core (Card/CardTool.cs) so the elevated helper runs no other.
-       Note: CardClient/CardRelay/CardMode/InboxPlan support both v0.5.0 and v0.6.0 (Schema 5,
-       installed_assets, asset_add, asset_remove, Inbox v3). Update GizletCardVersion and
-       GizletCardSha256 to v0.6.0 once gizlet/card-tool v0.6.0 is tagged and published. -->
+       Launcher, and compiled into Gizlet.Core (Card/CardTool.cs) so the elevated helper runs no other. -->
   <PropertyGroup>
-    <GizletCardVersion>v0.5.0</GizletCardVersion>
-    <GizletCardSha256>d83683e417daba5ac7d081903f28962f02765b874c8317b5127f1ec74e98bab4</GizletCardSha256>
+    <GizletCardVersion>v0.6.0</GizletCardVersion>
+    <GizletCardSha256>8bc79bb721b787b15c23299912773253eebefff7cc45fedddffb2a640fa535f8</GizletCardSha256>
     <GizletCardUrl>https://github.com/gizlet/card-tool/releases/download/$(GizletCardVersion)/gizlet-card-windows-x64.exe</GizletCardUrl>
   </PropertyGroup>
   <!-- gizlet/lan's gizlet-lan daemon (MIT OR Apache-2.0) and WHQL-signed Wintun 0.14.1 driver DLL
