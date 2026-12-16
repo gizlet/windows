@@ -36,6 +36,9 @@ public class StorePlatformAndBreakdownTests
         Assert.Null(service.EffectiveGamePlatform);
         Assert.Null(runtime.EffectiveGamePlatform);
         Assert.True(runtime.IsRuntime);
+        Assert.True(StoreGamePlatforms.IsKnown("dc"));
+        Assert.True(StoreGamePlatforms.IsKnown("naomi"));
+        Assert.True(StoreGamePlatforms.IsKnown("atomiswave"));
     }
 
     [Fact]

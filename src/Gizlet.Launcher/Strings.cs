@@ -199,6 +199,9 @@ static class S
         StoreGamePlatforms.Pce => "PCE",
         StoreGamePlatforms.WSwan => "WonderSwan",
         StoreGamePlatforms.Psp => "PSP",
+        StoreGamePlatforms.Dc => "DC",
+        StoreGamePlatforms.Naomi => "NAOMI",
+        StoreGamePlatforms.Atomiswave => "Atomiswave",
         _ => platform,
     };
 
