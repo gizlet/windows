@@ -45,6 +45,9 @@ public sealed record InstalledApp(PackageManifest Manifest, string Directory, Ap
         ? PackagePath.Resolve(Directory, entry)
         : throw new GizletException(GizletError.PackageNoEntry, Manifest.Id);
     public string? IconPath => Manifest.Icon is null ? null : PackagePath.Resolve(Directory, Manifest.Icon);
+
+    /// <summary>Sorted hosted asset slot names currently installed in <see cref="Directory"/>.</summary>
+    public IReadOnlyList<string> InstalledHostedAssets() => PackageReader.ListInstalledHostedAssets(Directory, Manifest);
 }
 
 /// <summary>
@@ -140,7 +143,7 @@ public sealed class AppLibrary(DataLayout layout, WindowsTarget target)
                 resolveSiblingAssets: assets is null,
                 cancellationToken: cancellationToken);
             var id = unpacked.Manifest.Id;
-            var installedAssets = unpacked.Manifest.IsSplit ? unpacked.Manifest.Assets : null;
+            var installedAssets = unpacked.InstalledAssets.Count > 0 ? unpacked.InstalledAssets : null;
             lock (gate)
             {
                 var origins = ReadOrigins();
@@ -205,6 +208,70 @@ public sealed class AppLibrary(DataLayout layout, WindowsTarget target)
             WriteOrigins(origins);
             return Load(layout.App(id), origins) ?? throw new GizletException(GizletError.AppNotInstalled, id);
         }
+    }
+
+    /// <summary>
+    /// Installs or replaces a single hosted (<c>download = true</c>) <c>.gzla</c> asset pack for an
+    /// already installed Schema 4 or Schema 5 app and syncs <c>origins.json</c> in manifest order.
+    /// </summary>
+    public InstalledApp InstallAsset(
+        string id,
+        string assetName,
+        string gzlaPath,
+        Func<string, bool> isRunning,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(gzlaPath);
+        if (!PackageManifest.IsValidId(id)) throw new GizletException(GizletError.AppNotInstalled, id);
+        lock (gate)
+        {
+            var final = layout.App(id);
+            if (!Directory.Exists(final)) throw new GizletException(GizletError.AppNotInstalled, id);
+            if (isRunning(id)) throw new GizletException(GizletError.AppRunning, id);
+            var manifest = PackageManifest.Parse(File.ReadAllBytes(Path.Combine(final, "manifest.json")));
+            var slot = manifest.Assets.FirstOrDefault(a => string.Equals(a.Name, assetName, StringComparison.Ordinal))
+                ?? throw new GizletException(GizletError.PackageBadAsset, $"asset `{assetName}` not declared in manifest");
+            PackageReader.InstallAsset(final, manifest, slot, gzlaPath, cancellationToken);
+            var origins = ReadOrigins();
+            SyncOriginAssets(origins, id, final, manifest);
+            return Load(final, origins) ?? throw new GizletException(GizletError.PackageBadManifest, id);
+        }
+    }
+
+    /// <summary>
+    /// Removes an optional hosted (<c>download = true</c>, <c>required = false</c>) asset pack from an
+    /// installed app using <c>.gizlet/assets/&lt;name&gt;.CHECKSUMS</c>, keeping the base app and saves intact.
+    /// </summary>
+    public bool RemoveAsset(
+        string id,
+        string assetName,
+        Func<string, bool> isRunning,
+        CancellationToken cancellationToken = default)
+    {
+        if (!PackageManifest.IsValidId(id)) throw new GizletException(GizletError.AppNotInstalled, id);
+        lock (gate)
+        {
+            var final = layout.App(id);
+            if (!Directory.Exists(final)) throw new GizletException(GizletError.AppNotInstalled, id);
+            if (isRunning(id)) throw new GizletException(GizletError.AppRunning, id);
+            var manifest = PackageManifest.Parse(File.ReadAllBytes(Path.Combine(final, "manifest.json")));
+            var removed = PackageReader.RemoveAsset(final, manifest, assetName, cancellationToken);
+            var origins = ReadOrigins();
+            SyncOriginAssets(origins, id, final, manifest);
+            return removed;
+        }
+    }
+
+    void SyncOriginAssets(Dictionary<string, AppOrigin> origins, string id, string appDirectory, PackageManifest manifest)
+    {
+        if (!origins.TryGetValue(id, out var origin)) return;
+        var installedNames = PackageReader.ListInstalledHostedAssets(appDirectory, manifest).ToHashSet(StringComparer.Ordinal);
+        var updated = manifest.Assets
+            .Where(a => a.Download && installedNames.Contains(a.Name))
+            .Select(a => a.ToOriginAsset())
+            .ToList();
+        origins[id] = origin with { Assets = updated.Count > 0 ? updated : null };
+        WriteOrigins(origins);
     }
 
     /// <summary>Removes an app's package and Store record. Every profile keeps its saves.</summary>
@@ -274,7 +341,7 @@ public sealed class AppLibrary(DataLayout layout, WindowsTarget target)
     {
         try
         {
-            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+            PackageReader.SafeDeleteDirectory(directory);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

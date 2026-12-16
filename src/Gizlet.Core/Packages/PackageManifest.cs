@@ -1,16 +1,151 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace Gizlet.Core.Packages;
 
-/// <summary>One shared <c>.gzla</c> asset pack referenced by a Schema 4 <c>manifest.json</c> (or persisted in <c>origins.json</c>).</summary>
-public sealed record ManifestAsset(string Name, string Mount, long Size, string Sha256)
+/// <summary>
+/// One asset slot declared by a Schema 4 or Schema 5 <c>manifest.json</c> (or persisted in <c>origins.json</c>).
+/// Schema 4 slots are always hosted required directory packs (<c>kind="dir"</c>, <c>download=true</c>, <c>required=true</c>);
+/// Schema 5 adds optional hosted DLCs (<c>required=false</c>), unhosted local slots (<c>download=false</c>),
+/// single-file ROM slots (<c>kind="file"</c>), localized titles, and declarative <c>detect</c> rules.
+/// </summary>
+public sealed record ManifestAsset(string Name, string Mount, long Size = 0, string Sha256 = "")
 {
+    static readonly IReadOnlyDictionary<string, string> EmptyTitles = new Dictionary<string, string>(StringComparer.Ordinal);
+
+    public string Kind { get; init; } = AssetKind.Dir;
+    public bool Download { get; init; } = true;
+    public bool Required { get; init; } = true;
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Title { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyDictionary<string, string> Titles { get; init; } = EmptyTitles;
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<AssetDetectRule> Detect { get; init; } = [];
+
+    [JsonIgnore]
+    public bool IsFile => string.Equals(Kind, AssetKind.File, StringComparison.Ordinal);
+
+    [JsonIgnore]
+    public bool IsHosted => Download;
+
+    [JsonIgnore]
+    public bool IsRequiredHosted => Download && Required;
+
+    [JsonIgnore]
+    public bool IsOptionalHosted => Download && !Required;
+
+    [JsonIgnore]
+    public bool IsLocalMountable => !Download || Detect.Count > 0;
+
+    /// <summary>Whether any Schema 5 field diverges from Schema 4's fixed defaults.</summary>
+    [JsonIgnore]
+    public bool NeedsSchema5 =>
+        !string.Equals(Kind, AssetKind.Dir, StringComparison.Ordinal)
+        || !Download
+        || !Required
+        || Title is not null
+        || Titles.Count > 0
+        || Detect.Count > 0;
+
+    /// <summary>Localized display title for <paramref name="language"/>, falling back to <see cref="Title"/> then <see cref="Name"/>.</summary>
+    public string TitleIn(string language) =>
+        Titles.TryGetValue(language, out var localized) && localized.Length > 0 ? localized
+        : !string.IsNullOrEmpty(Title) ? Title
+        : Name;
+
     public bool SameContent(ManifestAsset other) =>
-        string.Equals(Name, other.Name, StringComparison.Ordinal)
+        Download && other.Download
+        && string.Equals(Name, other.Name, StringComparison.Ordinal)
         && string.Equals(Mount, other.Mount, StringComparison.Ordinal)
         && Size == other.Size
+        && Size > 0
         && string.Equals(Sha256, other.Sha256, StringComparison.OrdinalIgnoreCase);
+
+    public bool Equals(ManifestAsset? other)
+    {
+        if (other is null) return false;
+        if (ReferenceEquals(this, other)) return true;
+        return string.Equals(Name, other.Name, StringComparison.Ordinal)
+            && string.Equals(Mount, other.Mount, StringComparison.Ordinal)
+            && Size == other.Size
+            && string.Equals(Sha256, other.Sha256, StringComparison.Ordinal)
+            && string.Equals(Kind, other.Kind, StringComparison.Ordinal)
+            && Download == other.Download
+            && Required == other.Required
+            && string.Equals(Title, other.Title, StringComparison.Ordinal)
+            && TitlesEqual(Titles, other.Titles)
+            && DetectEqual(Detect, other.Detect);
+    }
+
+    public override int GetHashCode() => HashCode.Combine(Name, Mount, Size, Sha256, Kind, Download, Required, Title);
+
+    static bool TitlesEqual(IReadOnlyDictionary<string, string> a, IReadOnlyDictionary<string, string> b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a.Count != b.Count) return false;
+        foreach (var (k, v) in a)
+        {
+            if (!b.TryGetValue(k, out var bv) || !string.Equals(v, bv, StringComparison.Ordinal)) return false;
+        }
+        return true;
+    }
+
+    static bool DetectEqual(IReadOnlyList<AssetDetectRule> a, IReadOnlyList<AssetDetectRule> b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a.Count != b.Count) return false;
+        for (var i = 0; i < a.Count; i++)
+        {
+            if (!JsonNode.DeepEquals(a[i].ToJsonObject(), b[i].ToJsonObject())) return false;
+        }
+        return true;
+    }
+
+    /// <summary>Strips Schema 5 metadata for compact <c>origins.json</c> persistence of installed hosted packs.</summary>
+    public ManifestAsset ToOriginAsset() => new(Name, Mount, Size, Sha256.ToLowerInvariant());
+
+    public JsonObject ToJsonObject(bool schema5)
+    {
+        var obj = new JsonObject
+        {
+            ["name"] = Name,
+            ["mount"] = Mount,
+        };
+        if (schema5)
+        {
+            obj["kind"] = Kind;
+            obj["download"] = Download;
+            obj["required"] = Required;
+            if (Title is not null) obj["title"] = Title;
+            if (Titles.Count > 0)
+            {
+                var map = new JsonObject();
+                foreach (var (lang, text) in Titles.OrderBy(kv => kv.Key, StringComparer.Ordinal)) map[lang] = text;
+                obj["titles"] = map;
+            }
+            if (Download)
+            {
+                obj["size"] = Size;
+                obj["sha256"] = Sha256.ToLowerInvariant();
+            }
+            if (Detect.Count > 0)
+            {
+                obj["detect"] = new JsonArray(Detect.Select(d => (JsonNode)d.ToJsonObject()).ToArray());
+            }
+        }
+        else
+        {
+            obj["sha256"] = Sha256.ToLowerInvariant();
+            obj["size"] = Size;
+        }
+        return obj;
+    }
 }
 
 /// <summary>Validated root <c>asset.json</c> (Schema 1) inside a <c>.gzla</c> shared asset archive.</summary>
@@ -73,6 +208,8 @@ public sealed record AssetPackMeta(int Schema, string Id, string Name, string Mo
 /// <summary>A package's <c>manifest.json</c>, as gizlet/gizlet's docs/gizlet-toml.md specifies it.</summary>
 public sealed partial record PackageManifest
 {
+    public const int Schema4 = 4;
+    public const int Schema5 = 5;
     public const int MaxAssets = 8;
     public const long MaxAssetPackBytes = 1L << 30;
     public const long MaxSplitUnpackedBytes = 4L << 30;
@@ -106,7 +243,49 @@ public sealed partial record PackageManifest
 
     public bool HasRunner => Schema >= 3 && Kind == "app" && Runner is { Length: > 0 };
 
-    public bool IsSplit => Schema == 4 && Assets.Count > 0;
+    public bool IsSplit => Schema is 4 or 5 && Assets.Count > 0;
+
+    public IReadOnlyList<ManifestAsset> HostedAssets => Assets.Where(a => a.Download).ToList();
+    public IReadOnlyList<ManifestAsset> RequiredHostedAssets => Assets.Where(a => a.IsRequiredHosted).ToList();
+    public IReadOnlyList<ManifestAsset> OptionalHostedAssets => Assets.Where(a => a.IsOptionalHosted).ToList();
+    public IReadOnlyList<ManifestAsset> LocalAssets => Assets.Where(a => !a.Download).ToList();
+
+    /// <summary>
+    /// Whether <paramref name="entryPath"/> is covered by a <c>download = false</c> local asset slot
+    /// for a Schema 5 runner app without a <c>payload</c>.
+    /// </summary>
+    public bool EntryCoveredByLocalSlot(string entryPath)
+    {
+        if (Schema != 5 || !HasRunner || Payload is not null) return false;
+        return IsEntryCoveredByLocalSlot(Assets, entryPath);
+    }
+
+    internal static bool IsEntryCoveredByLocalSlot(IReadOnlyList<ManifestAsset> assets, string entryPath)
+    {
+        foreach (var slot in assets)
+        {
+            if (slot.Download) continue;
+            if (slot.IsFile)
+            {
+                if (string.Equals(slot.Mount, entryPath, StringComparison.Ordinal)) return true;
+            }
+            else if (slot.Mount.Length == 0
+                || entryPath.StartsWith(slot.Mount + "/", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>Whether two normalized mounts are equal or one is an ancestor of the other (case-insensitive).</summary>
+    public static bool MountsOverlap(string a, string b)
+    {
+        if (a.Length == 0 || b.Length == 0) return true;
+        if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return true;
+        return a.StartsWith(b + "/", StringComparison.OrdinalIgnoreCase)
+            || b.StartsWith(a + "/", StringComparison.OrdinalIgnoreCase);
+    }
 
     public string? NonEmptyEntry => string.IsNullOrWhiteSpace(Entry) ? null : Entry;
 
@@ -133,13 +312,17 @@ public sealed partial record PackageManifest
     public static bool IsValidId(string id) => id.Length <= 200 && IdPattern().IsMatch(id);
 
     /// <summary>Whether <paramref name="name"/> is a valid <c>[[assets]].name</c>.</summary>
-    public static bool IsValidAssetName(string? name) => name is { Length: > 0 and <= 32 } && AssetNamePattern().IsMatch(name);
+    public static bool IsValidAssetName(string? name) =>
+        name is { Length: > 0 and <= 32 }
+        && !name.Contains("..", StringComparison.Ordinal)
+        && AssetNamePattern().IsMatch(name);
 
     /// <summary>Whether <paramref name="mount"/> is empty (app root) or a canonical relative POSIX path outside <c>.gizlet/</c>.</summary>
     public static bool IsValidAssetMount(string? mount)
     {
         if (mount is null) return false;
         if (mount.Length == 0) return true;
+        if (mount.Length > 200) return false;
         if (!PackagePath.IsCanonicalRelative(mount)) return false;
         if (mount.Any(char.IsControl)) return false;
         return !IsGizletPath(mount);
@@ -208,7 +391,7 @@ public sealed partial record PackageManifest
         JsonDocument document;
         try
         {
-            document = JsonDocument.Parse(json.ToArray(), new JsonDocumentOptions { MaxDepth = 8 });
+            document = JsonDocument.Parse(json.ToArray(), new JsonDocumentOptions { MaxDepth = 16 });
         }
         catch (JsonException e)
         {
@@ -230,7 +413,7 @@ public sealed partial record PackageManifest
                     break;
                 case 3 when kind is "app" or "service" or "runtime":
                     break;
-                case 4 when kind is "app" or "service":
+                case 4 or 5 when kind is "app" or "service":
                     break;
                 default:
                     throw Bad($"schema {schema} with kind {kind ?? "(none)"} is not supported");
@@ -344,23 +527,112 @@ public sealed partial record PackageManifest
                 if (!seen.Add(name)) throw Bad($"duplicate asset `{name}`");
                 var mount = OptionalString(item, "mount") ?? "";
                 if (!IsValidAssetMount(mount)) throw Bad($"asset `{name}` mount `{mount}` is invalid");
-                if (!item.TryGetProperty("size", out var sizeEl) || sizeEl.ValueKind != JsonValueKind.Number
-                    || !sizeEl.TryGetInt64(out var size) || size is < 1 or > MaxAssetPackBytes)
+
+                var kind = AssetKind.Dir;
+                var download = true;
+                var required = true;
+                string? title = null;
+                IReadOnlyDictionary<string, string> titles = new Dictionary<string, string>(StringComparer.Ordinal);
+                List<AssetDetectRule> detect = [];
+
+                if (schema >= 5)
                 {
-                    throw Bad($"asset `{name}` has an invalid size");
+                    kind = OptionalString(item, "kind") ?? AssetKind.Dir;
+                    if (!AssetKind.IsValid(kind)) throw Bad($"asset `{name}` kind `{kind}` is invalid");
+                    download = OptionalBool(item, "download", defaultValue: true);
+                    if (kind == AssetKind.File)
+                    {
+                        if (download)
+                            throw Bad($"asset `{name}` with kind=\"file\" requires download=false");
+                        if (mount.Length == 0)
+                            throw Bad($"asset `{name}` with kind=\"file\" requires a non-empty mount");
+                    }
+                    required = OptionalBool(item, "required", defaultValue: true);
+                    title = OptionalString(item, "title");
+                    if (title is { Length: > 80 }) throw Bad($"asset `{name}` title exceeds 80 characters");
+                    var parsedTitles = Languages(item, "titles");
+                    foreach (var (lang, text) in parsedTitles)
+                    {
+                        if (text.Length > 80) throw Bad($"asset `{name}` titles.{lang} exceeds 80 characters");
+                    }
+                    titles = parsedTitles;
+                    if (item.TryGetProperty("detect", out var detectEl) && detectEl.ValueKind != JsonValueKind.Null)
+                    {
+                        if (detectEl.ValueKind != JsonValueKind.Array) throw Bad($"asset `{name}` detect must be an array");
+                        foreach (var ruleEl in detectEl.EnumerateArray())
+                        {
+                            detect.Add(AssetDetectRule.Parse(ruleEl, kind));
+                        }
+                        if (detect.Count > AssetDetectRule.MaxRulesPerAsset)
+                            throw Bad($"asset `{name}` allows at most {AssetDetectRule.MaxRulesPerAsset} detect rules");
+                    }
                 }
-                var sha = RequiredString(item, "sha256");
-                if (!IsSha256Hex(sha)) throw Bad($"asset `{name}` has an invalid sha256");
-                result.Add(new ManifestAsset(name, mount, size, sha.ToLowerInvariant()));
+
+                long size = 0;
+                var sha = "";
+                if (download)
+                {
+                    if (!item.TryGetProperty("size", out var sizeEl) || sizeEl.ValueKind != JsonValueKind.Number
+                        || !sizeEl.TryGetInt64(out size) || size is < 1 or > MaxAssetPackBytes)
+                    {
+                        throw Bad($"asset `{name}` has an invalid size");
+                    }
+                    sha = RequiredString(item, "sha256");
+                    if (!IsSha256Hex(sha)) throw Bad($"asset `{name}` has an invalid sha256");
+                    sha = sha.ToLowerInvariant();
+                }
+                else
+                {
+                    if (item.TryGetProperty("size", out var sizeEl) && sizeEl.ValueKind != JsonValueKind.Null)
+                        throw Bad($"asset `{name}` with download=false must not declare size");
+                    if (item.TryGetProperty("sha256", out var shaEl) && shaEl.ValueKind != JsonValueKind.Null)
+                        throw Bad($"asset `{name}` with download=false must not declare sha256");
+                }
+
+                result.Add(new ManifestAsset(name, mount, size, sha)
+                {
+                    Kind = kind,
+                    Download = download,
+                    Required = required,
+                    Title = title,
+                    Titles = titles,
+                    Detect = detect,
+                });
             }
         }
-        if (schema < 4 && result.Count > 0) throw Bad("manifest assets require schema 4");
-        if (schema == 4)
+        if (schema < 4 && result.Count > 0) throw Bad("manifest assets require schema 4 or 5");
+        if (schema is 4 or 5)
         {
-            if (result.Count == 0) throw Bad("manifest schema 4 requires non-empty assets");
-            if (result.Count > MaxAssets) throw Bad($"manifest schema 4 allows at most {MaxAssets} assets");
+            if (result.Count == 0) throw Bad($"manifest schema {schema} requires non-empty assets");
+            if (result.Count > MaxAssets) throw Bad($"manifest schema {schema} allows at most {MaxAssets} assets");
+        }
+        if (schema == 5)
+        {
+            // Enforce pairwise non-overlapping mounts across all locally mountable slots.
+            var mountables = result.Where(a => a.IsLocalMountable).ToList();
+            for (var i = 0; i < mountables.Count; i++)
+            {
+                for (var j = i + 1; j < mountables.Count; j++)
+                {
+                    if (MountsOverlap(mountables[i].Mount, mountables[j].Mount))
+                    {
+                        throw Bad($"locally mountable assets `{mountables[i].Name}` and `{mountables[j].Name}` have overlapping mounts");
+                    }
+                }
+            }
         }
         return result;
+    }
+
+    static bool OptionalBool(JsonElement root, string name, bool defaultValue)
+    {
+        if (!root.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null) return defaultValue;
+        return value.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            _ => throw Bad($"{name} is not a boolean"),
+        };
     }
 
     static GizletException Bad(string detail) => new(GizletError.PackageBadManifest, detail);

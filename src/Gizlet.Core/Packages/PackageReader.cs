@@ -5,7 +5,11 @@ using System.Text;
 namespace Gizlet.Core.Packages;
 
 /// <summary>A package unpacked into a folder and checked: every rule below held.</summary>
-public sealed record UnpackedPackage(PackageManifest Manifest, string Directory, long Bytes);
+public sealed record UnpackedPackage(PackageManifest Manifest, string Directory, long Bytes)
+{
+    /// <summary>Hosted <c>.gzla</c> asset packs actually installed into <see cref="Directory"/> (in manifest order).</summary>
+    public IReadOnlyList<ManifestAsset> InstalledAssets { get; init; } = [];
+}
 
 /// <summary>
 /// One companion <c>.gzla</c> asset pack for installing a Schema 4 <c>.gzl</c>: either a local
@@ -86,8 +90,9 @@ public static class PackageReader
     }
 
     /// <summary>
-    /// Locates sibling <c>&lt;id&gt;-assets-&lt;name&gt;.gzla</c> files beside a local Schema 4 <c>.gzl</c>.
-    /// Throws <see cref="GizletError.PackageMissingAsset"/> if any declared asset pack is missing.
+    /// Locates sibling <c>&lt;id&gt;-assets-&lt;name&gt;.gzla</c> files beside a local Schema 4 or Schema 5 <c>.gzl</c>.
+    /// Required hosted slots throw <see cref="GizletError.PackageMissingAsset"/> if missing; optional hosted slots
+    /// are included when present; <c>download = false</c> local slots are skipped.
     /// </summary>
     public static IReadOnlyList<AssetInput> FindSiblingAssets(string packagePath, PackageManifest manifest)
     {
@@ -97,10 +102,14 @@ public static class PackageReader
         var inputs = new List<AssetInput>(manifest.Assets.Count);
         foreach (var asset in manifest.Assets)
         {
+            if (!asset.Download) continue;
             var fileName = PackageManifest.AssetFileName(manifest.Id, asset.Name);
             var full = Path.Combine(folder, fileName);
             if (!File.Exists(full))
-                throw new GizletException(GizletError.PackageMissingAsset, fileName);
+            {
+                if (asset.Required) throw new GizletException(GizletError.PackageMissingAsset, fileName);
+                continue;
+            }
             inputs.Add(new AssetInput(asset.Name, asset.Mount, asset.Size, asset.Sha256, FilePath: full));
         }
         return inputs;
@@ -247,6 +256,7 @@ public static class PackageReader
                 throw new GizletException(GizletError.PackageWrongPlatform, manifest.Id);
 
             var allFiles = new HashSet<string>(hashes.Keys, StringComparer.Ordinal);
+            var installedHostedAssets = new List<ManifestAsset>();
             if (manifest.Schema < 4)
             {
                 if (assets is { Count: > 0 })
@@ -254,36 +264,30 @@ public static class PackageReader
             }
             else
             {
-                // Schema 4: forbid reserved .gizlet/ entries inside code .gzl too.
+                // Schema 4/5: forbid reserved .gizlet/ entries inside code .gzl too.
+                var unhostedMounts = manifest.Assets.Where(a => !a.Download && a.Mount.Length > 0).ToList();
                 foreach (var entry in archive.Entries)
                 {
-                    var (path, _) = Split(entry.FullName);
+                    var (path, isDirectory) = Split(entry.FullName);
                     if (PackageManifest.IsGizletPath(path))
                         throw new GizletException(GizletError.PackageBadPath, $"{path} writes to reserved .gizlet/");
+                    foreach (var localSlot in unhostedMounts)
+                    {
+                        if (CollidesWithLocalMount(path, isDirectory, localSlot.Mount))
+                            throw new GizletException(GizletError.PackageBadAsset, $"{path} collides with local asset mount `{localSlot.Mount}`");
+                    }
                 }
                 if (totalEntries > PackageManifest.MaxSplitEntries)
                     throw new GizletException(GizletError.PackageTooLarge, $"{totalEntries} entries");
                 var effectiveAssets = assets is null && resolveSiblingAssets && packagePath is not null
                     ? FindSiblingAssets(packagePath, manifest)
-                    : assets;
-                if (effectiveAssets is null || effectiveAssets.Count == 0)
-                    throw new GizletException(GizletError.PackageMissingAsset, manifest.Assets[0].Name);
-                if (effectiveAssets.Count != manifest.Assets.Count)
-                    throw new GizletException(GizletError.PackageBadAsset, $"expected {manifest.Assets.Count} assets, got {effectiveAssets.Count}");
+                    : assets ?? [];
 
                 var resolvedReuseDir = reuseSourceDirectory ?? reuseDirectoryForId?.Invoke(manifest.Id);
-                for (var i = 0; i < manifest.Assets.Count; i++)
+                var toInstall = ResolveAssetsToInstall(manifest, effectiveAssets);
+                foreach (var (declared, provided) in toInstall)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var declared = manifest.Assets[i];
-                    var provided = effectiveAssets[i];
-                    if (!string.Equals(declared.Name, provided.Name, StringComparison.Ordinal)
-                        || !string.Equals(declared.Mount, provided.Mount, StringComparison.Ordinal)
-                        || declared.Size != provided.Size
-                        || !string.Equals(declared.Sha256, provided.Sha256, StringComparison.OrdinalIgnoreCase))
-                    {
-                        throw new GizletException(GizletError.PackageBadAsset, $"asset `{declared.Name}` metadata mismatch");
-                    }
                     if (provided.Reuse)
                     {
                         if (string.IsNullOrEmpty(resolvedReuseDir))
@@ -292,6 +296,7 @@ public static class PackageReader
                             resolvedReuseDir,
                             directory,
                             declared,
+                            unhostedMounts,
                             occupied,
                             allFiles,
                             ref totalEntries,
@@ -307,12 +312,14 @@ public static class PackageReader
                             directory,
                             manifest.Id,
                             declared,
+                            unhostedMounts,
                             occupied,
                             allFiles,
                             ref totalEntries,
                             ref total,
                             cancellationToken);
                     }
+                    installedHostedAssets.Add(declared.ToOriginAsset());
                 }
             }
 
@@ -337,7 +344,82 @@ public static class PackageReader
             }
 
             if (manifest.Icon is not null && !allFiles.Contains(manifest.Icon)) manifest = manifest with { Icon = null };
-            return new UnpackedPackage(manifest, directory, total);
+            return new UnpackedPackage(manifest, directory, total) { InstalledAssets = installedHostedAssets };
+        }
+    }
+
+    static bool CollidesWithLocalMount(string path, bool isDirectory, string localMount)
+    {
+        if (localMount.Length == 0) return false;
+        var pKey = PackagePath.CollisionKey(path);
+        var mKey = PackagePath.CollisionKey(localMount);
+        if (string.Equals(pKey, mKey, StringComparison.Ordinal)
+            || pKey.StartsWith(mKey + "/", StringComparison.Ordinal))
+        {
+            return true;
+        }
+        // A regular file at an ancestor path obstructs creating the mount underneath it;
+        // an explicit ancestor directory (e.g. `rom/` above `rom/game.gba`) is valid.
+        return !isDirectory && mKey.StartsWith(pKey + "/", StringComparison.Ordinal);
+    }
+
+    internal static List<(ManifestAsset Declared, AssetInput Provided)> ResolveAssetsToInstall(
+        PackageManifest manifest,
+        IReadOnlyList<AssetInput> effectiveAssets)
+    {
+        var result = new List<(ManifestAsset, AssetInput)>();
+        if (manifest.Schema == 4)
+        {
+            if (effectiveAssets.Count == 0)
+                throw new GizletException(GizletError.PackageMissingAsset, manifest.Assets[0].Name);
+            if (effectiveAssets.Count != manifest.Assets.Count)
+                throw new GizletException(GizletError.PackageBadAsset, $"expected {manifest.Assets.Count} assets, got {effectiveAssets.Count}");
+            for (var i = 0; i < manifest.Assets.Count; i++)
+            {
+                var declared = manifest.Assets[i];
+                var provided = effectiveAssets[i];
+                ValidateAssetMatch(declared, provided);
+                result.Add((declared, provided));
+            }
+            return result;
+        }
+
+        // Schema 5: assets[] passes only hosted (download = true) slots to install.
+        var byName = new Dictionary<string, AssetInput>(StringComparer.Ordinal);
+        foreach (var provided in effectiveAssets)
+        {
+            if (!byName.TryAdd(provided.Name, provided))
+                throw new GizletException(GizletError.PackageBadAsset, $"duplicate asset `{provided.Name}`");
+            var declared = manifest.Assets.FirstOrDefault(a => string.Equals(a.Name, provided.Name, StringComparison.Ordinal));
+            if (declared is null)
+                throw new GizletException(GizletError.PackageBadAsset, $"unknown asset `{provided.Name}`");
+            if (!declared.Download)
+                throw new GizletException(GizletError.PackageBadAsset, $"asset `{provided.Name}` has download=false and cannot be supplied as .gzla");
+            ValidateAssetMatch(declared, provided);
+        }
+        foreach (var declared in manifest.Assets)
+        {
+            if (!declared.Download) continue;
+            if (byName.TryGetValue(declared.Name, out var provided))
+            {
+                result.Add((declared, provided));
+            }
+            else if (declared.Required)
+            {
+                throw new GizletException(GizletError.PackageMissingAsset, PackageManifest.AssetFileName(manifest.Id, declared.Name));
+            }
+        }
+        return result;
+    }
+
+    static void ValidateAssetMatch(ManifestAsset declared, AssetInput provided)
+    {
+        if (!string.Equals(declared.Name, provided.Name, StringComparison.Ordinal)
+            || !string.Equals(declared.Mount, provided.Mount, StringComparison.Ordinal)
+            || declared.Size != provided.Size
+            || !string.Equals(declared.Sha256, provided.Sha256, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new GizletException(GizletError.PackageBadAsset, $"asset `{declared.Name}` metadata mismatch");
         }
     }
 
@@ -346,6 +428,7 @@ public static class PackageReader
         string stagingDirectory,
         string appId,
         ManifestAsset declared,
+        IReadOnlyList<ManifestAsset> unhostedMounts,
         PathOccupancy occupied,
         HashSet<string> allFiles,
         ref int totalEntries,
@@ -438,6 +521,11 @@ public static class PackageReader
                     throw new GizletException(GizletError.PackageBadPath, mounted);
                 if (PackageManifest.IsGizletPath(mounted) || PackageManifest.HasManifestBasename(mounted))
                     throw new GizletException(GizletError.PackageBadAsset, $"{declared.Name}: mounts onto reserved path `{mounted}`");
+                foreach (var localSlot in unhostedMounts)
+                {
+                    if (CollidesWithLocalMount(mounted, isDirectory, localSlot.Mount))
+                        throw new GizletException(GizletError.PackageBadAsset, $"{declared.Name}: `{mounted}` collides with local mount `{localSlot.Mount}`");
+                }
                 occupied.Add(mounted, isDirectory);
                 if (isDirectory) explicitDirs.Add(rel);
             }
@@ -563,7 +651,7 @@ public static class PackageReader
         if (!File.Exists(oldManifestPath) || IsReparsePoint(oldManifestPath))
             throw new GizletException(GizletError.AssetReuseInvalid, $"{declared.Name}: installed manifest missing");
         var oldManifest = PackageManifest.Parse(File.ReadAllBytes(oldManifestPath));
-        if (oldManifest.Schema != 4 || !oldManifest.Assets.Any(a => a.SameContent(declared)))
+        if (oldManifest.Schema is not (4 or 5) || !oldManifest.Assets.Any(a => a.SameContent(declared)))
             throw new GizletException(GizletError.AssetReuseInvalid, $"{declared.Name}: installed manifest does not match");
 
         var gizletDir = Path.Combine(oldAppDir, ".gizlet");
@@ -802,10 +890,10 @@ public static class PackageReader
             var name = Path.GetFileName(entry);
             var rel = $"{relPrefix}/{name}";
             var relKey = PackagePath.CollisionKey(rel);
-            if (IsReparsePoint(entry))
-                throw new GizletException(GizletError.AssetReuseInvalid, $"{assetName}: reparse point at {rel}");
             if (childMounts.Any(child => relKey == child || relKey.StartsWith(child + "/", StringComparison.Ordinal)))
                 continue;
+            if (IsReparsePoint(entry))
+                throw new GizletException(GizletError.AssetReuseInvalid, $"{assetName}: reparse point at {rel}");
             if (System.IO.Directory.Exists(entry))
             {
                 if (!allowedDirs.Contains(relKey))
@@ -823,6 +911,7 @@ public static class PackageReader
         string oldAppDir,
         string stagingDirectory,
         ManifestAsset declared,
+        IReadOnlyList<ManifestAsset> unhostedMounts,
         PathOccupancy occupied,
         HashSet<string> allFiles,
         ref int totalEntries,
@@ -837,10 +926,20 @@ public static class PackageReader
 
         foreach (var mountedDir in verified.Directories)
         {
+            foreach (var localSlot in unhostedMounts)
+            {
+                if (CollidesWithLocalMount(mountedDir, isDirectory: true, localSlot.Mount))
+                    throw new GizletException(GizletError.PackageBadAsset, $"{declared.Name}: `{mountedDir}` collides with local mount `{localSlot.Mount}`");
+            }
             occupied.Add(mountedDir, isDirectory: true);
         }
         foreach (var (mounted, _) in verified.Files)
         {
+            foreach (var localSlot in unhostedMounts)
+            {
+                if (CollidesWithLocalMount(mounted, isDirectory: false, localSlot.Mount))
+                    throw new GizletException(GizletError.PackageBadAsset, $"{declared.Name}: `{mounted}` collides with local mount `{localSlot.Mount}`");
+            }
             occupied.Add(mounted, isDirectory: false);
         }
         foreach (var mountedDir in verified.Directories)
@@ -882,8 +981,657 @@ public static class PackageReader
         File.WriteAllBytes(Path.Combine(dir, $"{metaBase}.{AssetDirsSuffix}"), dirsBytes);
     }
 
+    /// <summary>
+    /// Returns the hosted asset slot names currently installed in <paramref name="appDirectory"/>
+    /// (verified by presence of <c>.gizlet/assets/&lt;name&gt;.CHECKSUMS</c>, ignoring <c>.adding-*</c>).
+    /// </summary>
+    public static IReadOnlyList<string> ListInstalledHostedAssets(string appDirectory, PackageManifest manifest)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        if (!manifest.IsSplit || !System.IO.Directory.Exists(appDirectory) || IsReparsePoint(appDirectory)) return [];
+        var gizletDir = Path.Combine(appDirectory, ".gizlet");
+        var assetsDir = Path.Combine(gizletDir, "assets");
+        if (!System.IO.Directory.Exists(gizletDir) || IsReparsePoint(gizletDir)
+            || !System.IO.Directory.Exists(assetsDir) || IsReparsePoint(assetsDir))
+        {
+            return [];
+        }
+        var installed = new List<string>();
+        foreach (var slot in manifest.Assets)
+        {
+            if (!slot.Download) continue;
+            var sumsPath = Path.Combine(assetsDir, $"{AssetMetaBaseName(slot.Name)}.{ChecksumsName}");
+            if (File.Exists(sumsPath) && !IsReparsePoint(sumsPath)) installed.Add(slot.Name);
+        }
+        installed.Sort(StringComparer.Ordinal);
+        return installed;
+    }
+
+    /// <summary>
+    /// Installs or replaces a single hosted (<c>download = true</c>) <c>.gzla</c> asset pack into an
+    /// already installed Schema 4 or Schema 5 app directory, checking collisions against code files,
+    /// other installed assets, and <c>download = false</c> local mounts before writing.
+    /// </summary>
+    public static void InstallAsset(
+        string appDirectory,
+        PackageManifest manifest,
+        ManifestAsset slot,
+        string gzlaPath,
+        CancellationToken cancellationToken = default) =>
+        InstallAssetCore(appDirectory, manifest, slot, gzlaPath, beforeCommitMove: null, cancellationToken);
+
+    internal static void InstallAssetCore(
+        string appDirectory,
+        PackageManifest manifest,
+        ManifestAsset slot,
+        string gzlaPath,
+        Action<string>? beforeCommitMove,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentNullException.ThrowIfNull(slot);
+        if (manifest.Schema is not (4 or 5))
+            throw new GizletException(GizletError.PackageBadAsset, "single asset install requires schema 4 or 5");
+        var declared = manifest.Assets.FirstOrDefault(a => string.Equals(a.Name, slot.Name, StringComparison.Ordinal))
+            ?? throw new GizletException(GizletError.PackageBadAsset, $"asset `{slot.Name}` not declared in manifest");
+        if (!declared.Download)
+            throw new GizletException(GizletError.PackageBadAsset, $"asset `{slot.Name}` has download=false");
+        if (!declared.SameContent(slot))
+            throw new GizletException(GizletError.PackageBadAsset, $"asset `{slot.Name}` metadata mismatch");
+        if (!System.IO.Directory.Exists(appDirectory) || IsReparsePoint(appDirectory))
+            throw new GizletException(GizletError.AppNotInstalled, manifest.Id);
+        if (!File.Exists(gzlaPath))
+            throw new GizletException(GizletError.PackageMissingAsset, Path.GetFileName(gzlaPath));
+        if (IsReparsePoint(gzlaPath))
+            throw new GizletException(GizletError.PackageLink, Path.GetFileName(gzlaPath));
+
+        using var file = new FileStream(gzlaPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
+        if (file.Length > PackageManifest.MaxAssetPackBytes)
+            throw new GizletException(GizletError.PackageTooLarge, $"{declared.Name}: {file.Length} bytes");
+        if (file.Length != declared.Size)
+            throw new GizletException(GizletError.PackageBadAsset, $"{declared.Name}: size {file.Length}, expected {declared.Size}");
+
+        using (var fileHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
+        {
+            var buf = new byte[1 << 16];
+            int read;
+            while ((read = file.Read(buf)) > 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                fileHash.AppendData(buf, 0, read);
+            }
+            if (!string.Equals(Convert.ToHexStringLower(fileHash.GetHashAndReset()), declared.Sha256, StringComparison.OrdinalIgnoreCase))
+                throw new GizletException(GizletError.PackageBadAsset, $"{declared.Name}: SHA-256 mismatch");
+        }
+        file.Position = 0;
+
+        ZipArchive archive;
+        try
+        {
+            archive = new ZipArchive(file, ZipArchiveMode.Read, leaveOpen: true, Encoding.UTF8);
+        }
+        catch (InvalidDataException e)
+        {
+            throw new GizletException(GizletError.PackageBadAsset, $"{declared.Name}: {e.Message}", e);
+        }
+
+        using (archive)
+        {
+            var files = CheckEntries(archive, windowsRules: true, maxEntries: PackageManifest.MaxSplitEntries, isAssetPack: true);
+            if (!files.TryGetValue(AssetMetaName, out var metaEntry) || metaEntry.Length > MaxManifestBytes)
+                throw new GizletException(GizletError.PackageBadAsset, $"{declared.Name}: {AssetMetaName} missing or too large");
+            if (!files.TryGetValue(ChecksumsName, out var checksumsEntry) || checksumsEntry.Length > MaxChecksumsBytes)
+                throw new GizletException(GizletError.PackageChecksums, $"{declared.Name}: {ChecksumsName} missing or too large");
+
+            var metaBytes = ReadBounded(metaEntry, MaxManifestBytes, GizletError.PackageBadAsset, AssetMetaName);
+            var meta = AssetPackMeta.Parse(metaBytes);
+            if (!string.Equals(meta.Id, manifest.Id, StringComparison.Ordinal)
+                || !string.Equals(meta.Name, declared.Name, StringComparison.Ordinal)
+                || !string.Equals(meta.Mount, declared.Mount, StringComparison.Ordinal))
+            {
+                throw new GizletException(GizletError.PackageBadAsset, $"{declared.Name}: asset.json mismatch");
+            }
+
+            var checksumsBytes = ReadBounded(checksumsEntry, MaxChecksumsBytes, GizletError.PackageChecksums, ChecksumsName);
+            var listedHashes = ParseChecksums(checksumsBytes);
+
+            // Seed occupancy with code CHECKSUMS and other installed hosted slots so collisions are rejected before writing.
+            var occupied = new PathOccupancy(windowsRules: true);
+            var totalEntries = archive.Entries.Count;
+            var codeSumsPath = Path.Combine(appDirectory, ChecksumsName);
+            if (File.Exists(codeSumsPath) && !IsReparsePoint(codeSumsPath))
+            {
+                var codeSums = ParseChecksums(File.ReadAllBytes(codeSumsPath));
+                totalEntries += codeSums.Count;
+                foreach (var rel in codeSums.Keys) occupied.Add(rel, isDirectory: false);
+            }
+
+            var assetsDir = Path.Combine(appDirectory, ".gizlet", "assets");
+            foreach (var other in manifest.Assets)
+            {
+                if (!other.Download || string.Equals(other.Name, declared.Name, StringComparison.Ordinal)) continue;
+                var otherMetaBase = AssetMetaBaseName(other.Name);
+                var otherSumsPath = Path.Combine(assetsDir, $"{otherMetaBase}.{ChecksumsName}");
+                if (File.Exists(otherSumsPath) && !IsReparsePoint(otherSumsPath))
+                {
+                    var otherSums = ParseChecksums(File.ReadAllBytes(otherSumsPath));
+                    totalEntries += otherSums.Count;
+                    foreach (var rel in otherSums.Keys)
+                    {
+                        if (rel == AssetMetaName) continue;
+                        occupied.Add(PackageManifest.JoinMount(other.Mount, rel), isDirectory: false);
+                    }
+                }
+                var otherDirsPath = Path.Combine(assetsDir, $"{otherMetaBase}.{AssetDirsSuffix}");
+                if (File.Exists(otherDirsPath) && !IsReparsePoint(otherDirsPath))
+                {
+                    foreach (var rel in ParseAssetDirs(File.ReadAllBytes(otherDirsPath), other.Name))
+                    {
+                        occupied.Add(PackageManifest.JoinMount(other.Mount, rel), isDirectory: true);
+                    }
+                }
+            }
+            if (totalEntries > PackageManifest.MaxSplitEntries)
+                throw new GizletException(GizletError.PackageTooLarge, $"combined entries exceed {PackageManifest.MaxSplitEntries}");
+
+            var unhostedMounts = manifest.Assets.Where(a => !a.Download && a.Mount.Length > 0).ToList();
+            var regularNames = new HashSet<string>(StringComparer.Ordinal);
+            var explicitDirs = new List<string>();
+            var newMountedFiles = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var entry in archive.Entries)
+            {
+                var (rel, isDirectory) = Split(entry.FullName);
+                if (!isDirectory && rel != ChecksumsName) regularNames.Add(rel);
+                if (rel is AssetMetaName or ChecksumsName) continue;
+                var mounted = PackageManifest.JoinMount(declared.Mount, rel);
+                if (!PackagePath.IsValid(mounted))
+                    throw new GizletException(GizletError.PackageBadPath, mounted);
+                if (PackageManifest.IsGizletPath(mounted) || PackageManifest.HasManifestBasename(mounted))
+                    throw new GizletException(GizletError.PackageBadAsset, $"{declared.Name}: mounts onto reserved path `{mounted}`");
+                foreach (var localSlot in unhostedMounts)
+                {
+                    if (CollidesWithLocalMount(mounted, isDirectory, localSlot.Mount))
+                        throw new GizletException(GizletError.PackageBadAsset, $"{declared.Name}: `{mounted}` collides with local mount `{localSlot.Mount}`");
+                }
+                occupied.Add(mounted, isDirectory);
+                if (isDirectory) explicitDirs.Add(rel);
+                else newMountedFiles.Add(mounted);
+            }
+
+            foreach (var rel in regularNames)
+            {
+                if (!listedHashes.ContainsKey(rel))
+                    throw new GizletException(GizletError.PackageChecksums, $"{declared.Name}: {rel} is not listed");
+            }
+            foreach (var rel in listedHashes.Keys)
+            {
+                if (!regularNames.Contains(rel))
+                    throw new GizletException(GizletError.PackageChecksums, $"{declared.Name}: {rel} is listed but missing");
+            }
+            if (!string.Equals(listedHashes[AssetMetaName], Convert.ToHexStringLower(SHA256.HashData(metaBytes)), StringComparison.Ordinal))
+                throw new GizletException(GizletError.PackageChecksums, $"{declared.Name}: {AssetMetaName} does not match");
+
+            // Track previous files of this slot (if replacing/repairing) so stale entries are pruned afterward.
+            EnsureSafeRelativePath(appDirectory, ".gizlet/assets");
+            var metaBase = AssetMetaBaseName(declared.Name);
+            var prevMountedFiles = new List<string>();
+            var finalSumsPath = Path.Combine(assetsDir, $"{metaBase}.{ChecksumsName}");
+            if (File.Exists(finalSumsPath) && !IsReparsePoint(finalSumsPath))
+            {
+                try
+                {
+                    foreach (var rel in ParseChecksums(File.ReadAllBytes(finalSumsPath)).Keys)
+                    {
+                        if (rel != AssetMetaName) prevMountedFiles.Add(PackageManifest.JoinMount(declared.Mount, rel));
+                    }
+                }
+                catch (GizletException)
+                {
+                }
+            }
+            // Validate every target path (new entries + stale files) before modifying anything in appDirectory.
+            foreach (var entry in archive.Entries)
+            {
+                var (rel, _) = Split(entry.FullName);
+                if (rel is AssetMetaName or ChecksumsName) continue;
+                EnsureSafeRelativePath(appDirectory, PackageManifest.JoinMount(declared.Mount, rel));
+            }
+            foreach (var oldMounted in prevMountedFiles)
+            {
+                if (newMountedFiles.Contains(oldMounted)) continue;
+                if (!PackagePath.IsValid(oldMounted) || PackageManifest.IsGizletPath(oldMounted) || PackageManifest.HasManifestBasename(oldMounted))
+                    continue;
+                EnsureSafeRelativePath(appDirectory, oldMounted);
+            }
+
+            // Phase 1: Stage and SHA-256-verify the entire .gzla pack under .gizlet/ (same filesystem)
+            // BEFORE modifying any live files under appDirectory.
+            var gizletDir = Path.Combine(appDirectory, ".gizlet");
+            System.IO.Directory.CreateDirectory(gizletDir);
+            var stagingDir = Path.Combine(gizletDir, $"staging-{metaBase}-{Guid.NewGuid():N}");
+            var backupDir = Path.Combine(stagingDir, ".backup");
+            System.IO.Directory.CreateDirectory(stagingDir);
+            var stagedDirs = new List<string>();
+            var stagedFiles = new List<(string Mounted, string StagedPath)>();
+            try
+            {
+                long totalUnpacked = metaBytes.Length + checksumsBytes.Length;
+                var buffer = new byte[1 << 16];
+                foreach (var entry in archive.Entries)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var (rel, isDirectory) = Split(entry.FullName);
+                    if (rel is AssetMetaName or ChecksumsName) continue;
+                    var mounted = PackageManifest.JoinMount(declared.Mount, rel);
+                    if (isDirectory)
+                    {
+                        stagedDirs.Add(mounted);
+                        continue;
+                    }
+                    var stagedPath = PackagePath.Resolve(stagingDir, mounted);
+                    System.IO.Directory.CreateDirectory(Path.GetDirectoryName(stagedPath)!);
+                    using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                    try
+                    {
+                        using var input = entry.Open();
+                        using var output = new FileStream(stagedPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16);
+                        long written = 0;
+                        int read;
+                        while ((read = input.Read(buffer)) > 0)
+                        {
+                            written += read;
+                            totalUnpacked += read;
+                            if (written > entry.Length || totalUnpacked > PackageManifest.MaxSplitUnpackedBytes)
+                                throw new GizletException(GizletError.PackageTooLarge, mounted);
+                            hash.AppendData(buffer, 0, read);
+                            output.Write(buffer, 0, read);
+                        }
+                        if (written != entry.Length)
+                            throw new GizletException(GizletError.PackageBadAsset, $"{mounted} is cut short");
+                    }
+                    catch (InvalidDataException e)
+                    {
+                        throw new GizletException(GizletError.PackageBadAsset, $"{mounted}: {e.Message}", e);
+                    }
+                    var actualHash = Convert.ToHexStringLower(hash.GetHashAndReset());
+                    if (!string.Equals(listedHashes[rel], actualHash, StringComparison.Ordinal))
+                        throw new GizletException(GizletError.PackageChecksums, $"{declared.Name}: {rel} does not match");
+                    stagedFiles.Add((mounted, stagedPath));
+                }
+
+                // Phase 2: Commit staged files into live appDirectory with full backup & rollback on failure.
+                System.IO.Directory.CreateDirectory(assetsDir);
+                var addingSumsPath = Path.Combine(assetsDir, $".adding-{metaBase}.{ChecksumsName}");
+                var dirsPath = Path.Combine(assetsDir, $"{metaBase}.{AssetDirsSuffix}");
+                var appRootFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(appDirectory));
+                var createdDirs = new List<string>();
+                var committedFiles = new List<(string LivePath, string? BackupPath)>();
+                string? dirsBackupPath = null;
+                var wroteDirs = false;
+                try
+                {
+                    File.WriteAllBytes(addingSumsPath, checksumsBytes);
+                    foreach (var mountedDir in stagedDirs)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        EnsureSafeRelativePath(appDirectory, mountedDir);
+                        CreateDirectoriesTracked(appRootFull, PackagePath.Resolve(appDirectory, mountedDir), createdDirs);
+                    }
+                    foreach (var (mounted, stagedPath) in stagedFiles)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        EnsureSafeRelativePath(appDirectory, mounted);
+                        var livePath = PackagePath.Resolve(appDirectory, mounted);
+                        CreateDirectoriesTracked(appRootFull, Path.GetDirectoryName(livePath)!, createdDirs);
+                        beforeCommitMove?.Invoke(mounted);
+                        string? backupPath = null;
+                        if (File.Exists(livePath))
+                        {
+                            var attrs = File.GetAttributes(livePath);
+                            if ((attrs & FileAttributes.ReadOnly) != 0) File.SetAttributes(livePath, attrs & ~FileAttributes.ReadOnly);
+                            System.IO.Directory.CreateDirectory(backupDir);
+                            backupPath = Path.Combine(backupDir, $"file-{committedFiles.Count:D6}.bak");
+                            File.Move(livePath, backupPath);
+                        }
+                        File.Move(stagedPath, livePath);
+                        committedFiles.Add((livePath, backupPath));
+                    }
+
+                    explicitDirs.Sort(StringComparer.Ordinal);
+                    var dirsBytes = explicitDirs.Count == 0 ? [] : Encoding.UTF8.GetBytes(string.Join('\n', explicitDirs) + '\n');
+                    if (File.Exists(dirsPath) && !IsReparsePoint(dirsPath))
+                    {
+                        System.IO.Directory.CreateDirectory(backupDir);
+                        dirsBackupPath = Path.Combine(backupDir, "meta.DIRS.bak");
+                        File.Copy(dirsPath, dirsBackupPath, overwrite: true);
+                    }
+                    File.WriteAllBytes(dirsPath, dirsBytes);
+                    wroteDirs = true;
+                    File.Move(addingSumsPath, finalSumsPath, overwrite: true);
+                }
+                catch
+                {
+                    try { if (File.Exists(addingSumsPath) && !IsReparsePoint(addingSumsPath)) File.Delete(addingSumsPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                    if (wroteDirs)
+                    {
+                        try
+                        {
+                            if (dirsBackupPath is not null && File.Exists(dirsBackupPath))
+                                File.Move(dirsBackupPath, dirsPath, overwrite: true);
+                            else if (File.Exists(dirsPath) && !IsReparsePoint(dirsPath))
+                                File.Delete(dirsPath);
+                        }
+                        catch (IOException) { }
+                        catch (UnauthorizedAccessException) { }
+                    }
+                    for (var i = committedFiles.Count - 1; i >= 0; i--)
+                    {
+                        var (livePath, backupPath) = committedFiles[i];
+                        try
+                        {
+                            if (File.Exists(livePath) && !IsReparsePoint(livePath))
+                            {
+                                var attrs = File.GetAttributes(livePath);
+                                if ((attrs & FileAttributes.ReadOnly) != 0) File.SetAttributes(livePath, attrs & ~FileAttributes.ReadOnly);
+                                File.Delete(livePath);
+                            }
+                            if (backupPath is not null && File.Exists(backupPath))
+                            {
+                                File.Move(backupPath, livePath, overwrite: true);
+                            }
+                        }
+                        catch (IOException) { }
+                        catch (UnauthorizedAccessException) { }
+                    }
+                    for (var i = createdDirs.Count - 1; i >= 0; i--)
+                    {
+                        var dir = createdDirs[i];
+                        try
+                        {
+                            if (System.IO.Directory.Exists(dir) && !IsReparsePoint(dir)
+                                && !System.IO.Directory.EnumerateFileSystemEntries(dir).Any())
+                            {
+                                System.IO.Directory.Delete(dir, recursive: false);
+                            }
+                        }
+                        catch (IOException) { }
+                        catch (UnauthorizedAccessException) { }
+                    }
+                    throw;
+                }
+            }
+            finally
+            {
+                try { SafeDeleteDirectory(stagingDir); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
+
+            // Prune stale files from a previous install of this exact slot, verifying every component from appDirectory.
+            foreach (var oldMounted in prevMountedFiles)
+            {
+                if (newMountedFiles.Contains(oldMounted)) continue;
+                if (!PackagePath.IsValid(oldMounted) || PackageManifest.IsGizletPath(oldMounted) || PackageManifest.HasManifestBasename(oldMounted))
+                    continue;
+                EnsureSafeRelativePath(appDirectory, oldMounted);
+                var full = PackagePath.Resolve(appDirectory, oldMounted);
+                if (File.Exists(full))
+                {
+                    var attrs = File.GetAttributes(full);
+                    if ((attrs & FileAttributes.ReadOnly) != 0) File.SetAttributes(full, attrs & ~FileAttributes.ReadOnly);
+                    File.Delete(full);
+                    PruneEmptyParents(Path.GetDirectoryName(full)!, appDirectory);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Removes an optional hosted (<c>download = true</c>, <c>required = false</c>) asset pack from an
+    /// installed app directory using <c>.gizlet/assets/&lt;name&gt;.CHECKSUMS</c>, keeping the base app,
+    /// other assets, and all saves intact. Returns <see langword="true"/> if files were removed.
+    /// </summary>
+    public static bool RemoveAsset(string appDirectory, PackageManifest manifest, string assetName, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        var declared = manifest.Assets.FirstOrDefault(a => string.Equals(a.Name, assetName, StringComparison.Ordinal))
+            ?? throw new GizletException(GizletError.PackageBadAsset, $"asset `{assetName}` not declared in manifest");
+        if (!declared.Download)
+            throw new GizletException(GizletError.PackageBadAsset, $"asset `{assetName}` has download=false");
+        if (declared.Required)
+            throw new GizletException(GizletError.AssetRequired, assetName);
+        if (!System.IO.Directory.Exists(appDirectory) || IsReparsePoint(appDirectory))
+            throw new GizletException(GizletError.AppNotInstalled, manifest.Id);
+
+        var assetsDir = Path.Combine(appDirectory, ".gizlet", "assets");
+        EnsureSafeRelativePath(appDirectory, ".gizlet/assets");
+        var metaBase = AssetMetaBaseName(assetName);
+        var addingPath = Path.Combine(assetsDir, $".adding-{metaBase}.{ChecksumsName}");
+        if (File.Exists(addingPath) && !IsReparsePoint(addingPath)) File.Delete(addingPath);
+
+        var sumsPath = Path.Combine(assetsDir, $"{metaBase}.{ChecksumsName}");
+        var dirsPath = Path.Combine(assetsDir, $"{metaBase}.{AssetDirsSuffix}");
+        if (!File.Exists(sumsPath))
+        {
+            if (File.Exists(dirsPath) && !IsReparsePoint(dirsPath)) File.Delete(dirsPath);
+            return false;
+        }
+        if (IsReparsePoint(sumsPath))
+            throw new GizletException(GizletError.PackageLink, sumsPath);
+
+        // Collect protected paths owned by code CHECKSUMS and other installed hosted slots.
+        var protectedKeys = new HashSet<string>(StringComparer.Ordinal);
+        var codeSumsPath = Path.Combine(appDirectory, ChecksumsName);
+        if (File.Exists(codeSumsPath) && !IsReparsePoint(codeSumsPath))
+        {
+            foreach (var rel in ParseChecksums(File.ReadAllBytes(codeSumsPath)).Keys)
+                protectedKeys.Add(PackagePath.CollisionKey(rel));
+        }
+        foreach (var other in manifest.Assets)
+        {
+            if (!other.Download || string.Equals(other.Name, assetName, StringComparison.Ordinal)) continue;
+            var otherSumsPath = Path.Combine(assetsDir, $"{AssetMetaBaseName(other.Name)}.{ChecksumsName}");
+            if (File.Exists(otherSumsPath) && !IsReparsePoint(otherSumsPath))
+            {
+                foreach (var rel in ParseChecksums(File.ReadAllBytes(otherSumsPath)).Keys)
+                {
+                    if (rel != AssetMetaName) protectedKeys.Add(PackagePath.CollisionKey(PackageManifest.JoinMount(other.Mount, rel)));
+                }
+            }
+        }
+
+        var listed = ParseChecksums(File.ReadAllBytes(sumsPath));
+        var mountedFiles = new List<string>(listed.Count);
+        foreach (var rel in listed.Keys)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (rel == AssetMetaName) continue;
+            if (!PackagePath.IsValid(rel) || PackageManifest.IsGizletPath(rel) || PackageManifest.HasManifestBasename(rel) || rel == ChecksumsName)
+                throw new GizletException(GizletError.PackageBadPath, rel);
+            var mounted = PackageManifest.JoinMount(declared.Mount, rel);
+            if (!PackagePath.IsValid(mounted) || PackageManifest.IsGizletPath(mounted) || PackageManifest.HasManifestBasename(mounted))
+                throw new GizletException(GizletError.PackageBadPath, mounted);
+            if (protectedKeys.Contains(PackagePath.CollisionKey(mounted)))
+                throw new GizletException(GizletError.PackageBadAsset, $"{assetName}: {mounted} overlaps protected file");
+            mountedFiles.Add(mounted);
+        }
+
+        var recordedDirs = new List<string>();
+        if (File.Exists(dirsPath) && !IsReparsePoint(dirsPath))
+        {
+            foreach (var rel in ParseAssetDirs(File.ReadAllBytes(dirsPath), assetName))
+                recordedDirs.Add(PackageManifest.JoinMount(declared.Mount, rel));
+        }
+
+        // Validate every path component from appDirectory down to each deletion target before deleting anything.
+        foreach (var mounted in mountedFiles)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            EnsureSafeRelativePath(appDirectory, mounted);
+        }
+
+        foreach (var mounted in mountedFiles)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            EnsureSafeRelativePath(appDirectory, mounted);
+            var full = PackagePath.Resolve(appDirectory, mounted);
+            if (File.Exists(full))
+            {
+                var attrs = File.GetAttributes(full);
+                if ((attrs & FileAttributes.ReadOnly) != 0) File.SetAttributes(full, attrs & ~FileAttributes.ReadOnly);
+                File.Delete(full);
+            }
+            if (Path.GetDirectoryName(full) is { } parent) PruneEmptyParents(parent, appDirectory);
+        }
+
+        // Remove recorded directories deepest-first when empty.
+        foreach (var dirRel in recordedDirs.OrderByDescending(d => d.Length))
+        {
+            var fullDir = PackagePath.Resolve(appDirectory, dirRel);
+            PruneEmptyParents(fullDir, appDirectory);
+        }
+        if (declared.Mount.Length > 0)
+        {
+            PruneEmptyParents(PackagePath.Resolve(appDirectory, declared.Mount), appDirectory);
+        }
+
+        File.Delete(sumsPath);
+        if (File.Exists(dirsPath) && !IsReparsePoint(dirsPath)) File.Delete(dirsPath);
+        return true;
+    }
+
+    static void CreateDirectoriesTracked(string rootFull, string targetDirFull, List<string> createdDirs)
+    {
+        if (System.IO.Directory.Exists(targetDirFull)) return;
+        var toCreate = new Stack<string>();
+        var cur = Path.TrimEndingDirectorySeparator(Path.GetFullPath(targetDirFull));
+        while (cur.Length > rootFull.Length
+            && cur.StartsWith(rootFull + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+            && !System.IO.Directory.Exists(cur))
+        {
+            toCreate.Push(cur);
+            var parent = Path.GetDirectoryName(cur);
+            if (string.IsNullOrEmpty(parent)) break;
+            cur = Path.TrimEndingDirectorySeparator(parent);
+        }
+        while (toCreate.Count > 0)
+        {
+            var dir = toCreate.Pop();
+            System.IO.Directory.CreateDirectory(dir);
+            createdDirs.Add(dir);
+        }
+    }
+
+    static void EnsureSafeRelativePath(string root, string mountedRelPath)
+    {
+        if (TryIsReparsePoint(root))
+            throw new GizletException(GizletError.PackageLink, mountedRelPath);
+        var cur = root;
+        foreach (var part in mountedRelPath.Split('/'))
+        {
+            cur = Path.Combine(cur, part);
+            if (TryIsReparsePoint(cur))
+                throw new GizletException(GizletError.PackageLink, mountedRelPath);
+        }
+    }
+
+    static bool HasReparsePointFromRoot(string rootFull, string targetFull)
+    {
+        if (TryIsReparsePoint(rootFull)) return true;
+        var rel = Path.GetRelativePath(rootFull, targetFull);
+        if (rel == "." || rel.StartsWith("..", StringComparison.Ordinal)) return true;
+        var cur = rootFull;
+        foreach (var part in rel.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
+        {
+            cur = Path.Combine(cur, part);
+            if (TryIsReparsePoint(cur)) return true;
+        }
+        return false;
+    }
+
+    static void PruneEmptyParents(string directory, string stopAtRoot)
+    {
+        var rootFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(stopAtRoot));
+        var gizletFull = Path.Combine(rootFull, ".gizlet");
+        var cur = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        if (HasReparsePointFromRoot(rootFull, cur)) return;
+        while (cur.Length > rootFull.Length
+            && cur.StartsWith(rootFull + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        {
+            if (string.Equals(cur, gizletFull, StringComparison.OrdinalIgnoreCase)
+                || cur.StartsWith(gizletFull + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            {
+                break;
+            }
+            if (!System.IO.Directory.Exists(cur) || IsReparsePoint(cur)) break;
+            try
+            {
+                if (System.IO.Directory.EnumerateFileSystemEntries(cur).Any()) break;
+                System.IO.Directory.Delete(cur, recursive: false);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                break;
+            }
+            var parent = Path.GetDirectoryName(cur);
+            if (string.IsNullOrEmpty(parent)) break;
+            cur = Path.TrimEndingDirectorySeparator(parent);
+        }
+    }
+
+    /// <summary>
+    /// Recursively deletes <paramref name="directory"/> without ever traversing into NTFS junctions or
+    /// symbolic links: reparse point directories are unlinked directly via <c>Directory.Delete(path, false)</c>,
+    /// guaranteeing user disk files mounted into an app directory are never deleted or modified.
+    /// </summary>
+    public static void SafeDeleteDirectory(string directory)
+    {
+        if (!System.IO.Directory.Exists(directory)) return;
+        if (IsReparsePoint(directory))
+        {
+            System.IO.Directory.Delete(directory, recursive: false);
+            return;
+        }
+        foreach (var entry in System.IO.Directory.EnumerateFileSystemEntries(directory))
+        {
+            var attrs = File.GetAttributes(entry);
+            var isLink = (attrs & FileAttributes.ReparsePoint) != 0;
+            if ((attrs & FileAttributes.Directory) != 0)
+            {
+                if (isLink || new DirectoryInfo(entry).LinkTarget is not null)
+                    System.IO.Directory.Delete(entry, recursive: false);
+                else
+                    SafeDeleteDirectory(entry);
+            }
+            else
+            {
+                if (!isLink && new FileInfo(entry).LinkTarget is null && (attrs & FileAttributes.ReadOnly) != 0)
+                    File.SetAttributes(entry, attrs & ~FileAttributes.ReadOnly);
+                File.Delete(entry);
+            }
+        }
+        var dirAttrs = File.GetAttributes(directory);
+        if ((dirAttrs & FileAttributes.ReadOnly) != 0)
+            File.SetAttributes(directory, dirAttrs & ~FileAttributes.ReadOnly);
+        System.IO.Directory.Delete(directory, recursive: false);
+    }
+
+    static bool TryIsReparsePoint(string path)
+    {
+        if (new FileInfo(path).LinkTarget is not null) return true;
+        try
+        {
+            var attrs = File.GetAttributes(path);
+            if ((attrs & FileAttributes.ReparsePoint) != 0) return true;
+            return (attrs & FileAttributes.Directory) != 0 && new DirectoryInfo(path).LinkTarget is not null;
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+    }
+
     static bool IsReparsePoint(string path)
     {
+        if (new FileInfo(path).LinkTarget is not null) return true;
         var attrs = File.GetAttributes(path);
         if ((attrs & FileAttributes.ReparsePoint) != 0) return true;
         FileSystemInfo info = (attrs & FileAttributes.Directory) != 0 ? new DirectoryInfo(path) : new FileInfo(path);

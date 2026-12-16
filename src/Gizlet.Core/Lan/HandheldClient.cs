@@ -282,8 +282,9 @@ public sealed partial class HandheldClient : IDisposable
 
     /// <summary>
     /// Resolves canonical sibling <c>&lt;id&gt;-assets-&lt;name&gt;.gzla</c> companion uploads for a local
-    /// <c>.gzl</c> file; returns an empty list for non-split packages and throws
-    /// <see cref="GizletError.PackageMissingAsset"/> if a declared companion is missing.
+    /// <c>.gzl</c> file; returns an empty list for non-split packages, skips <c>download = false</c>
+    /// slots, includes optional hosted packs if present, and throws <see cref="GizletError.PackageMissingAsset"/>
+    /// if a required hosted companion is missing.
     /// </summary>
     public static IReadOnlyList<CompanionUpload> ResolveSiblingCompanions(string packagePath)
     {
@@ -292,10 +293,14 @@ public sealed partial class HandheldClient : IDisposable
         var uploads = new List<CompanionUpload>(split.Assets.Count);
         foreach (var asset in split.Assets)
         {
+            if (!asset.Download) continue;
             var fileName = Packages.PackageManifest.AssetFileName(split.Id, asset.Name);
             var full = Path.Combine(folder, fileName);
             if (!File.Exists(full))
-                throw new GizletException(GizletError.PackageMissingAsset, fileName);
+            {
+                if (asset.Required) throw new GizletException(GizletError.PackageMissingAsset, fileName);
+                continue;
+            }
             uploads.Add(new CompanionUpload(full, fileName));
         }
         return uploads;

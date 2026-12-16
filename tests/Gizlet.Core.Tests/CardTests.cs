@@ -312,7 +312,7 @@ public class CardTests
     [Fact]
     public void APlanThisVersionCannotReadIsNotWrittenOver()
     {
-        var other = CardInfo.Parse(JsonNode.Parse("""{"free_bytes":1000000000,"plan":{"schema":3,"id":"20261206T120000Z-abcd","changes":[]}}"""));
+        var other = CardInfo.Parse(JsonNode.Parse("""{"free_bytes":1000000000,"plan":{"schema":4,"id":"20261206T120000Z-abcd","changes":[]}}"""));
         Assert.Null(other.Plan);
         Assert.True(other.PlanUnreadable);
         Assert.True(new CardEditor(other).Blocked);

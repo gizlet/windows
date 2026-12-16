@@ -48,6 +48,7 @@ sealed class Launcher : IDisposable
         Profiles = new ProfileStore(Layout);
         Sites = new SiteManager(Layout, Http, watchNetwork: true);
         Store = new StoreClient(Http, Target, Sites.Current);
+        LocalAssets = new LocalAssetsService(this);
         Runner = new AppRunner(this);
         _ = Task.Run(Runner.Rediscover);
         AppUpdates = new AppUpdates(this);
@@ -99,6 +100,7 @@ sealed class Launcher : IDisposable
         public bool Cancelling => Cancellation.IsCancellationRequested;
     }
     public AppRunner Runner { get; }
+    public LocalAssetsService LocalAssets { get; }
     public AppUpdates AppUpdates { get; }
     public FlashSession Flash { get; }
     /// <summary>Favorites' handheld packages, kept on this PC for TF cards.</summary>
@@ -265,10 +267,12 @@ sealed class Launcher : IDisposable
     public Task<InstalledApp> InstallAsync(string packagePath, AppOrigin? origin, CancellationToken cancellationToken = default) =>
         InstallAsync(packagePath, origin, assets: null, cancellationToken);
 
-    /// <summary>Installs a package file with explicit Schema 4 companion assets, then tells the pages.</summary>
+    /// <summary>Installs a package file with explicit Schema 4/5 companion assets, then tells the pages.</summary>
     public async Task<InstalledApp> InstallAsync(string packagePath, AppOrigin? origin, IReadOnlyList<AssetInput>? assets, CancellationToken cancellationToken = default)
     {
         var app = await Task.Run(() => Library.Install(packagePath, origin, assets, Runner.IsRunning, cancellationToken), cancellationToken);
+        // Zero disk traversal: only consults existing asset-index.json cache to auto-bind ready slots.
+        LocalAssets.ApplyCachedMatchesOnInstall(app);
         AppUpdates.Forget(app.Id);
         RaiseAppsChanged();
         return app;
@@ -472,13 +476,25 @@ sealed class Launcher : IDisposable
                 return await InstallAsync(file, origin);
             }
 
-            // Schema 4 split package: check reusable assets (0 B download), download code .gzl + missing .gzla with unified progress.
+            // Schema 4/5 split package: only download required hosted assets + already-installed optional DLCs
+            // (never download unhosted download=false slots or unchecked optional DLCs), reusing unchanged ones.
+            List<StoreAsset> SelectHostedAssets(string? knownId)
+            {
+                var installedOptional = !string.IsNullOrEmpty(knownId) && Library.Find(knownId) is { } existingApp
+                    ? existingApp.InstalledHostedAssets()
+                    : null;
+                return package.Assets
+                    .Where(a => a.Download && (a.Required || (installedOptional?.Contains(a.Name) == true)))
+                    .ToList();
+            }
+
+            var selectedAssets = SelectHostedAssets(appId);
             var reusable = new HashSet<string>(StringComparer.Ordinal);
-            if (!string.IsNullOrEmpty(appId))
+            if (!string.IsNullOrEmpty(appId) && selectedAssets.Count > 0)
             {
                 await Task.Run(() =>
                 {
-                    foreach (var asset in package.Assets)
+                    foreach (var asset in selectedAssets)
                     {
                         if (Library.CanReuseAsset(appId, asset.ToManifestAsset(), token))
                             reusable.Add(asset.Name);
@@ -487,7 +503,7 @@ sealed class Launcher : IDisposable
             }
 
             var codeSize = package.Size ?? 0;
-            var totalBytes = Math.Max(codeSize + package.Assets.Where(a => !reusable.Contains(a.Name)).Sum(a => a.Size), 1L);
+            var totalBytes = Math.Max(codeSize + selectedAssets.Where(a => !reusable.Contains(a.Name)).Sum(a => a.Size), 1L);
             long receivedBytes = 0;
             void OnBytes(long delta)
             {
@@ -502,20 +518,21 @@ sealed class Launcher : IDisposable
             if (string.IsNullOrEmpty(appId))
             {
                 var manifestId = await Task.Run(() => PackageReader.ReadManifest(codeFile).Id, token);
+                selectedAssets = SelectHostedAssets(manifestId);
                 await Task.Run(() =>
                 {
-                    foreach (var asset in package.Assets)
+                    foreach (var asset in selectedAssets)
                     {
                         if (Library.CanReuseAsset(manifestId, asset.ToManifestAsset(), token))
                             reusable.Add(asset.Name);
                     }
                 }, token);
-                totalBytes = Math.Max(codeSize + package.Assets.Where(a => !reusable.Contains(a.Name)).Sum(a => a.Size), 1L);
+                totalBytes = Math.Max(codeSize + selectedAssets.Where(a => !reusable.Contains(a.Name)).Sum(a => a.Size), 1L);
                 OnUiThread(() => ReportFraction((double)Volatile.Read(ref receivedBytes) / totalBytes));
             }
 
             var downloadedAssets = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var asset in package.Assets)
+            foreach (var asset in selectedAssets)
             {
                 if (reusable.Contains(asset.Name)) continue;
                 var assetFile = await store.DownloadAssetBytesAsync(asset, Layout.Downloads, OnBytes, token);
@@ -523,7 +540,7 @@ sealed class Launcher : IDisposable
                 downloadedAssets[asset.Name] = assetFile;
             }
 
-            List<AssetInput> BuildAssetInputs() => package.Assets.Select(a =>
+            List<AssetInput> BuildAssetInputs() => selectedAssets.Select(a =>
                 downloadedAssets.TryGetValue(a.Name, out var path)
                     ? new AssetInput(a.Name, a.Mount, a.Size, a.Sha256, FilePath: path, Reuse: false)
                     : new AssetInput(a.Name, a.Mount, a.Size, a.Sha256, FilePath: null, Reuse: true)).ToList();
@@ -539,7 +556,7 @@ sealed class Launcher : IDisposable
             {
                 // Seamless fallback: if an installed asset changed or failed verification, download the missing .gzla(s) and retry once.
                 task.Installing = false;
-                var fallbackAssets = package.Assets.Where(a => !downloadedAssets.ContainsKey(a.Name)).ToList();
+                var fallbackAssets = selectedAssets.Where(a => !downloadedAssets.ContainsKey(a.Name)).ToList();
                 var fallbackTotal = Math.Max(fallbackAssets.Sum(a => a.Size), 1L);
                 long fallbackReceived = 0;
                 ReportFraction(0);
@@ -588,7 +605,12 @@ sealed class Launcher : IDisposable
 
     public async Task UninstallAsync(string id)
     {
-        await Task.Run(() => Library.Uninstall(id, Runner.IsRunning));
+        await Task.Run(() =>
+        {
+            if (Library.Find(id) is { } existing) LocalAssetsService.UnmountForApp(existing.Directory);
+            Library.Uninstall(id, Runner.IsRunning);
+            Core.Assets.RomCache.ClearApp(Layout, id);
+        });
         AppUpdates.Forget(id);
         RaiseAppsChanged();
     }

@@ -64,6 +64,22 @@ public sealed record TomlAsset
     public string Name { get; init; } = "";
     public string Mount { get; init; } = "";
     public string File { get; init; } = "";
+    public string Kind { get; init; } = Packages.AssetKind.Dir;
+    public bool Download { get; init; } = true;
+    public bool Required { get; init; } = true;
+    public string? Title { get; init; }
+    public Dictionary<string, string>? Titles { get; init; }
+    public List<Packages.AssetDetectRule>? Detect { get; init; }
+
+    public Packages.ManifestAsset ToManifestAsset(long size = 0, string sha256 = "") => new(Name, Mount, Download ? size : 0, Download ? sha256.ToLowerInvariant() : "")
+    {
+        Kind = Packages.AssetKind.IsValid(Kind) ? Kind : Packages.AssetKind.Dir,
+        Download = Download,
+        Required = Required,
+        Title = Title,
+        Titles = Titles is { Count: > 0 } ? new Dictionary<string, string>(Titles, StringComparer.Ordinal) : new Dictionary<string, string>(StringComparer.Ordinal),
+        Detect = Detect is { Count: > 0 } ? Detect : [],
+    };
 }
 
 /// <summary>One <c>[[packages]]</c> entry and the platform slot it fills.</summary>
@@ -379,8 +395,31 @@ public sealed record ResolvedBuildAsset
     public long Size { get; init; }
     public string Sha256 { get; init; } = "";
     public bool Reused { get; init; }
+    public string? Kind { get; init; }
+    public bool? Download { get; init; }
+    public bool? Required { get; init; }
+    public string? Title { get; init; }
+    public Dictionary<string, string>? Titles { get; init; }
+    public List<Packages.AssetDetectRule>? Detect { get; init; }
 
-    public Packages.ManifestAsset ToManifestAsset() => new(Name, Mount, Size, Sha256.ToLowerInvariant());
+    public Packages.ManifestAsset ToManifestAsset(TomlAsset? fallback = null)
+    {
+        var download = Download ?? fallback?.Download ?? true;
+        var kind = Kind ?? fallback?.Kind ?? Packages.AssetKind.Dir;
+        var required = Required ?? fallback?.Required ?? true;
+        var title = Title ?? fallback?.Title;
+        var titles = Titles is { Count: > 0 } ? Titles : fallback?.Titles;
+        var detect = Detect is { Count: > 0 } ? Detect : fallback?.Detect;
+        return new Packages.ManifestAsset(Name, Mount, download ? Size : 0, download ? Sha256.ToLowerInvariant() : "")
+        {
+            Kind = Packages.AssetKind.IsValid(kind) ? kind : Packages.AssetKind.Dir,
+            Download = download,
+            Required = required,
+            Title = title,
+            Titles = titles is { Count: > 0 } ? new Dictionary<string, string>(titles, StringComparer.Ordinal) : new Dictionary<string, string>(StringComparer.Ordinal),
+            Detect = detect is { Count: > 0 } ? detect : [],
+        };
+    }
 }
 
 public sealed record BuildArt

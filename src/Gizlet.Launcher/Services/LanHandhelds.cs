@@ -475,7 +475,7 @@ sealed class LanHandhelds : IDisposable
     /// </summary>
     /// <param name="tag">The release to install, such as a spare development build: one the Store no longer keeps throws <see cref="ReleaseMovedException"/>.</param>
     public async Task<HandheldInstalled> InstallFromStoreAsync(HandheldClient client, string repo, ReleaseChannel channel, IProgress<double>? progress = null,
-        string? tag = null, CancellationToken cancellationToken = default)
+        string? tag = null, Func<StorePackage, Task<IReadOnlySet<string>?>>? selectOptionalAssets = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(client);
         var store = launcher.Store;
@@ -489,12 +489,23 @@ sealed class LanHandhelds : IDisposable
         {
             throw new ReleaseMovedException(tag);
         }
+        var pkgOffer = install.Package!;
+        IReadOnlySet<string>? chosenOptional = null;
+        if (pkgOffer.OptionalHostedAssets.Count > 0 && selectOptionalAssets is not null)
+        {
+            chosenOptional = await selectOptionalAssets(pkgOffer);
+            if (chosenOptional is null) throw new OperationCanceledException(cancellationToken);
+        }
+        // Only transfer hosted required packs + user-selected optional hosted DLCs; NEVER copy local disk assets across devices.
+        var hostedToTransfer = pkgOffer.Assets
+            .Where(a => a.Download && (a.Required || (chosenOptional?.Contains(a.Name) == true)))
+            .ToList();
+
         var stagingDir = Path.Combine(launcher.Layout.Downloads, $"{Guid.NewGuid():N}");
         Directory.CreateDirectory(stagingDir);
         try
         {
-            var pkgOffer = install.Package!;
-            var totalDownload = Math.Max(pkgOffer.TotalSize, 1L);
+            var totalDownload = Math.Max((pkgOffer.Size ?? 0) + hostedToTransfer.Sum(a => a.Size), 1L);
             long downloadedBytes = 0;
             Action<long>? onDownloadBytes = progress is null ? null : delta =>
             {
@@ -504,7 +515,7 @@ sealed class LanHandhelds : IDisposable
             var file = await store.DownloadPackageBytesAsync(pkgOffer, stagingDir, onDownloadBytes, cancellationToken);
             var companionFiles = new List<HandheldClient.CompanionUpload>();
             var assetInputs = new List<Core.Packages.AssetInput>();
-            foreach (var asset in pkgOffer.Assets)
+            foreach (var asset in hostedToTransfer)
             {
                 var assetFile = await store.DownloadAssetBytesAsync(asset, stagingDir, onDownloadBytes, cancellationToken);
                 var canonicalName = Core.Packages.PackageManifest.AssetFileName(install.Id, asset.Name);
@@ -527,9 +538,10 @@ sealed class LanHandhelds : IDisposable
             var info = await client.InfoAsync(cancellationToken);
             var size = new FileInfo(file).Length + companionFiles.Sum(f => new FileInfo(f.LocalPath).Length);
             long sent = 0;
+            var originAssets = hostedToTransfer.Count > 0 ? hostedToTransfer.Select(a => a.ToManifestAsset().ToOriginAsset()).ToList() : null;
             // Kept as a Store install, so it is offered updates on its channel.
             var installed = await client.InstallStoreFileAsync(file, info.Uploads, DevicePlace(info), package.Id,
-                new HandheldOrigin(install.Repo, install.RepositoryId, package.Version, install.Tag, package.Sha256, channel, package.Category, package.IsSplit ? package.Assets : null),
+                new HandheldOrigin(install.Repo, install.RepositoryId, package.Version, install.Tag, package.Sha256, channel, package.Category, originAssets),
                 companionFiles.Count > 0 ? companionFiles : null,
                 progress is null ? null : new Progress<long>(n => progress.Report(0.5 + 0.5 * (sent += n) / Math.Max(size, 1))), cancellationToken);
             App.Log($"Installed {installed.Id} {installed.Version} on a handheld from the Store ({channel.Name()}){(installed.OriginRecorded ? "" : ", its Store origin not recorded")}.");

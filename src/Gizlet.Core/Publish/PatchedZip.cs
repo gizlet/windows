@@ -151,19 +151,21 @@ public sealed class PatchedZip
         }
 
         var hasResolvedAssets = resolvedAssets is { Count: > 0 };
+        var existingSchema = manifestObj["schema"] is JsonValue esv && esv.TryGetValue<int>(out var es) ? es : 0;
+        var useSchema5 = hasResolvedAssets && (existingSchema == Packages.PackageManifest.Schema5 || resolvedAssets!.Any(a => a.NeedsSchema5));
         if (hasResolvedAssets)
         {
             var existingKind = manifestObj["kind"]?.GetValueKind() == JsonValueKind.String
                 ? manifestObj["kind"]!.GetValue<string>()
                 : null;
             if (string.Equals(existingKind, "runtime", StringComparison.Ordinal))
-                throw new InvalidDataException($"{fileName}: runtime packages cannot declare schema 4 assets");
+                throw new InvalidDataException($"{fileName}: runtime packages cannot declare split assets");
         }
 
         var currentVersion = manifestObj["version"]?.GetValueKind() == JsonValueKind.String
             ? manifestObj["version"]!.GetValue<string>()
             : null;
-        var assetsUpToDate = !hasResolvedAssets || AssetsAlreadyMatch(manifestObj, resolvedAssets!);
+        var assetsUpToDate = !hasResolvedAssets || AssetsAlreadyMatch(manifestObj, resolvedAssets!, useSchema5);
         if (string.Equals(currentVersion, targetVersion, StringComparison.Ordinal) && assetsUpToDate)
         {
             var noopSegments = new[] { new Segment(true, 0, fileSize) };
@@ -174,18 +176,12 @@ public sealed class PatchedZip
         manifestObj["version"] = targetVersion;
         if (hasResolvedAssets)
         {
-            manifestObj["schema"] = 4;
+            manifestObj["schema"] = useSchema5 ? Packages.PackageManifest.Schema5 : Packages.PackageManifest.Schema4;
             var existingKind = manifestObj["kind"]?.GetValueKind() == JsonValueKind.String
                 ? manifestObj["kind"]!.GetValue<string>()
                 : null;
             if (string.IsNullOrEmpty(existingKind)) manifestObj["kind"] = "app";
-            manifestObj["assets"] = new JsonArray(resolvedAssets!.Select(a => (JsonNode)new JsonObject
-            {
-                ["name"] = a.Name,
-                ["mount"] = a.Mount,
-                ["sha256"] = a.Sha256.ToLowerInvariant(),
-                ["size"] = a.Size,
-            }).ToArray());
+            manifestObj["assets"] = new JsonArray(resolvedAssets!.Select(a => (JsonNode)a.ToJsonObject(useSchema5)).ToArray());
         }
         var newManifestBytes = Encoding.UTF8.GetBytes(manifestObj.ToJsonString(ManifestJsonOptions) + "\n");
         var newManifestSha = Convert.ToHexStringLower(SHA256.HashData(newManifestBytes));
@@ -483,9 +479,10 @@ public sealed class PatchedZip
         return (entries, dirOffset, cd.Length);
     }
 
-    static bool AssetsAlreadyMatch(JsonObject manifestObj, IReadOnlyList<Packages.ManifestAsset> expected)
+    static bool AssetsAlreadyMatch(JsonObject manifestObj, IReadOnlyList<Packages.ManifestAsset> expected, bool useSchema5)
     {
-        if (manifestObj["schema"] is not JsonValue sv || !sv.TryGetValue<int>(out var schema) || schema != 4)
+        var wantSchema = useSchema5 ? Packages.PackageManifest.Schema5 : Packages.PackageManifest.Schema4;
+        if (manifestObj["schema"] is not JsonValue sv || !sv.TryGetValue<int>(out var schema) || schema != wantSchema)
             return false;
         if (manifestObj["kind"]?.GetValueKind() != JsonValueKind.String || string.IsNullOrEmpty(manifestObj["kind"]!.GetValue<string>()))
             return false;
@@ -494,18 +491,7 @@ public sealed class PatchedZip
         for (var i = 0; i < expected.Count; i++)
         {
             if (arr[i] is not JsonObject obj) return false;
-            var exp = expected[i];
-            var name = obj["name"]?.GetValueKind() == JsonValueKind.String ? obj["name"]!.GetValue<string>() : null;
-            var mount = obj["mount"]?.GetValueKind() == JsonValueKind.String ? obj["mount"]!.GetValue<string>() : null;
-            var sha = obj["sha256"]?.GetValueKind() == JsonValueKind.String ? obj["sha256"]!.GetValue<string>() : null;
-            if (obj["size"] is not JsonValue szVal || !szVal.TryGetValue<long>(out var size)) return false;
-            if (!string.Equals(name, exp.Name, StringComparison.Ordinal)
-                || !string.Equals(mount, exp.Mount, StringComparison.Ordinal)
-                || !string.Equals(sha, exp.Sha256.ToLowerInvariant(), StringComparison.Ordinal)
-                || size != exp.Size)
-            {
-                return false;
-            }
+            if (!JsonNode.DeepEquals(obj, expected[i].ToJsonObject(useSchema5))) return false;
         }
         return true;
     }

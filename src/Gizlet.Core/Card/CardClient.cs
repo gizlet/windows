@@ -244,6 +244,22 @@ public sealed class CardClient : IDisposable
         return CardUninstallResult.Parse(result);
     }
 
+    /// <summary>Installs or replaces a single hosted <c>.gzla</c> DLC pack for an already-installed Schema 5 app (gizlet-card 0.6.0+).</summary>
+    public async Task<CardAssetAddResult> AssetAddAsync(AssetAddRequest assetAdd, IProgress<CardProgress>? progress = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(assetAdd);
+        var result = await RequestAsync("asset_add", assetAdd.ToJson(), progress, cancellationToken).ConfigureAwait(false);
+        return CardAssetAddResult.Parse(assetAdd.AppId, assetAdd.Name, result);
+    }
+
+    /// <summary>Removes an optional hosted DLC pack from an installed Schema 5 app using its <c>.CHECKSUMS</c> (gizlet-card 0.6.0+).</summary>
+    public async Task<CardAssetRemoveResult> AssetRemoveAsync(string appId, string assetName, CancellationToken cancellationToken = default)
+    {
+        var args = new JsonObject { [InstallRequest.AppKey] = appId, ["name"] = assetName };
+        var result = await RequestAsync("asset_remove", args, cancellationToken: cancellationToken).ConfigureAwait(false);
+        return CardAssetRemoveResult.Parse(appId, assetName, result);
+    }
+
     public async Task<IReadOnlyList<CardEntry>> ListAsync(string path, CancellationToken cancellationToken = default)
     {
         var result = await RequestAsync("ls", new JsonObject { ["path"] = path }, cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -446,6 +462,58 @@ public sealed record CardInstall(string Id, string Version, long Files, long Byt
         Nodes.Number(result?["bytes"]) ?? 0,
         Nodes.Text(result?["replaced"]),
         Nodes.Bool(result?["starred"]));
+}
+
+/// <summary>What <c>asset_add</c> takes (gizlet-card 0.6.0+): installs one hosted <c>.gzla</c> DLC pack for an installed app.</summary>
+public sealed record AssetAddRequest(
+    string AppId,
+    string Name,
+    string Mount,
+    long Size,
+    string Sha256,
+    string? Source = null,
+    string? Inbox = null)
+{
+    public JsonObject ToJson()
+    {
+        var asset = new JsonObject
+        {
+            ["name"] = Name,
+            ["mount"] = Mount,
+            ["size"] = Size,
+            ["sha256"] = Sha256.ToLowerInvariant(),
+        };
+        if (Source is not null) asset["src"] = Source;
+        if (Inbox is not null) asset["inbox"] = Inbox;
+        return new JsonObject
+        {
+            [InstallRequest.AppKey] = AppId,
+            ["asset"] = asset,
+        };
+    }
+}
+
+/// <summary><c>asset_add</c>'s result (gizlet-card 0.6.0+).</summary>
+public sealed record CardAssetAddResult(string Id, string Name, string Mount, long Files, long Bytes, bool Replaced)
+{
+    internal static CardAssetAddResult Parse(string appId, string assetName, JsonNode? result) => new(
+        Nodes.Text(result?["id"]) ?? appId,
+        Nodes.Text(result?["name"]) ?? assetName,
+        Nodes.Text(result?["mount"]) ?? "",
+        Nodes.Number(result?["files"]) ?? 0,
+        Nodes.Number(result?["bytes"]) ?? 0,
+        Nodes.Bool(result?["replaced"]));
+}
+
+/// <summary><c>asset_remove</c>'s result (gizlet-card 0.6.0+).</summary>
+public sealed record CardAssetRemoveResult(string Id, string Name, bool Removed, long Files, long Bytes)
+{
+    internal static CardAssetRemoveResult Parse(string appId, string assetName, JsonNode? result) => new(
+        Nodes.Text(result?["id"]) ?? appId,
+        Nodes.Text(result?["name"]) ?? assetName,
+        Nodes.Bool(result?["removed"]),
+        Nodes.Number(result?["files"]) ?? 0,
+        Nodes.Number(result?["bytes"]) ?? 0);
 }
 
 /// <summary>A system update folder for the inbox: copied from <see cref="Source"/>, or kept when it is null.</summary>

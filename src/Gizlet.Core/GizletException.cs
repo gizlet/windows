@@ -60,6 +60,16 @@ public enum GizletError
     StoreLauncherUpgradeRequired,
     /// <summary>The card's Gizlet OS only supports inbox schema 1 and must be updated before staging split-asset changes.</summary>
     CardInboxUpgradeRequired,
+    /// <summary>Cannot remove an asset slot declared <c>required = true</c>.</summary>
+    AssetRequired,
+    /// <summary>An optional DLC for this installed version is no longer available on the Store; update the base app first.</summary>
+    AssetVersionOutdated,
+    /// <summary>A required local asset slot is not bound yet.</summary>
+    AssetSlotMissing,
+    /// <summary>A required local asset slot's bound path or removable drive is currently offline.</summary>
+    AssetSlotOffline,
+    /// <summary>The chosen folder or file lies inside a sensitive system or credential directory and cannot be scanned or bound.</summary>
+    SensitivePathForbidden,
 }
 
 public sealed class GizletException(GizletError error, string detail, Exception? inner = null)

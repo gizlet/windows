@@ -98,11 +98,15 @@ sealed class AppsPage : LauncherPage
         var badges = Ui.Row(6);
         if (running) badges.Children.Add(Ui.Badge(S.Running, accent: true));
         if (update is not null) badges.Children.Add(Ui.Badge(update.Downgrade ? S.StableAvailable : S.UpdateAvailable, accent: true));
+        if (manifest.IsSplit && Launcher.LocalAssets.ResolveSlots(app).Any(s => s.Slot.Required && !s.IsReady))
+        {
+            badges.Children.Add(Ui.Badge(S.AssetNeedsAttention));
+        }
         var details = S.Version(manifest.Version) + (app.Origin is { } origin ? $" · {origin.Repo}" : $" · {S.LocalPackage}");
         var text = Ui.Stack(2, Ui.Row(8, Ui.Strong(name, wrap: false), badges), Ui.Secondary(details, wrap: false));
         text.VerticalAlignment = VerticalAlignment.Center;
 
-        var open = Ui.Button(running ? S.Running : S.Open, () => Start(app), "\uE768", accent: true);
+        var open = Ui.Button(running ? S.Running : S.Open, () => _ = StartAsync(app), "\uE768", accent: true);
         open.IsEnabled = !working;
         var favorite = new ToggleButton
         {
@@ -128,6 +132,12 @@ sealed class AppsPage : LauncherPage
             menu.Items.Add(updateItem);
         }
         if (app.Origin is { } storeOrigin) menu.Items.Add(ChannelMenu(app, storeOrigin, name, menu, enabled: !working));
+        if (manifest.IsSplit)
+        {
+            var assetsItem = new MenuFlyoutItem { Text = S.ManageAssets, Icon = new FontIcon { Glyph = "\uE8B7" }, IsEnabled = !working };
+            assetsItem.Click += (_, _) => _ = AppAssetsSection.ShowDialogAsync(Launcher, app, Window.AppWindow.Id, XamlRoot);
+            menu.Items.Add(assetsItem);
+        }
         var folder = new MenuFlyoutItem { Text = S.OpenFolder, Icon = new FontIcon { Glyph = "\uE838" } };
         folder.Click += (_, _) => Services.Launcher.OpenInExplorer(Launcher.Profiles.SaveDirectory(Launcher.Profile.Id, app.Id));
         menu.Items.Add(folder);
@@ -147,6 +157,13 @@ sealed class AppsPage : LauncherPage
             updateButton.IsEnabled = !running && !working;
             actions.Children.Add(updateButton);
         }
+        if (manifest.IsSplit)
+        {
+            var assetsButton = Ui.Button(S.AssetsAndExpansions, () => _ = AppAssetsSection.ShowDialogAsync(Launcher, app, Window.AppWindow.Id, XamlRoot), "\uE8B7");
+            assetsButton.IsEnabled = !working;
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(assetsButton, $"AppAssets:{app.Id}");
+            actions.Children.Add(assetsButton);
+        }
         actions.Children.Add(open);
         actions.Children.Add(favorite);
         actions.Children.Add(more);
@@ -162,7 +179,7 @@ sealed class AppsPage : LauncherPage
         Grid.SetColumn(actions, 2);
         actions.VerticalAlignment = VerticalAlignment.Center;
         grid.Children.Add(actions);
-        grid.DoubleTapped += (_, _) => Start(app);
+        grid.DoubleTapped += (_, _) => _ = StartAsync(app);
         return Ui.Card(grid, 12);
     }
 
@@ -244,11 +261,11 @@ sealed class AppsPage : LauncherPage
         }
     }
 
-    void Start(InstalledApp app)
+    async Task StartAsync(InstalledApp app)
     {
         try
         {
-            Launcher.Runner.Start(app);
+            await Launcher.Runner.StartAsync(app);
             Launcher.RaiseAppsChanged();
         }
         catch (Exception e)

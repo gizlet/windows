@@ -5,6 +5,7 @@ using Gizlet.Launcher.Services;
 using Gizlet.Windows;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.Windows.Storage.Pickers;
 
 namespace Gizlet.Launcher.Pages;
 
@@ -28,6 +29,11 @@ sealed class SettingsPage : LauncherPage
     readonly TextBlock emptyDownloads = Ui.Secondary(S.NoDownloads);
     readonly TextBlock controlsStatus = Ui.Secondary("");
     readonly StackPanel account = new() { Spacing = 8 };
+    readonly InfoBar localAssetsStatus = new() { IsClosable = true };
+    readonly TextBlock scanStatusText = Ui.Secondary("");
+    readonly ProgressRing scanSpinner = new() { Width = 18, Height = 18, IsActive = false, Visibility = Visibility.Collapsed };
+    readonly StackPanel scanRootsList = new() { Spacing = 4 };
+    Button scanAssetsButton = null!;
     List<SiteChoice> regionOptions = [];
     List<SiteChoice> mirrorOptions = [];
     string[] mirrorHosts = [];
@@ -49,16 +55,19 @@ sealed class SettingsPage : LauncherPage
             Ui.Stack(8, Ui.Subtitle(S.GizletAccount), account),
             SiteSection(),
             StoreSection(),
+            LocalAssetsSection(),
             launcherCard,
             SystemSection());
         Content = Ui.Page(page);
         launcher.Profiles.Changed += OnProfilesChanged;
         launcher.SiteStateChanged += OnSiteStateChanged;
         launcher.Publishing.Changed += OnAccountChanged;
+        launcher.LocalAssets.Changed += OnLocalAssetsChanged;
         BuildProfiles();
         ShowSite();
         ShowDownloads();
         ShowAccount();
+        ShowLocalAssets();
     }
 
     void OnAccountChanged(object? sender, EventArgs e) => ShowAccount();
@@ -101,12 +110,15 @@ sealed class SettingsPage : LauncherPage
 
     void OnDownloadsChanged(object? sender, EventArgs e) => ShowDownloads();
 
+    void OnLocalAssetsChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(ShowLocalAssets);
+
     public override void Hidden()
     {
         Launcher.Profiles.Changed -= OnProfilesChanged;
         Launcher.SiteStateChanged -= OnSiteStateChanged;
         Launcher.StoreDownloadsChanged -= OnDownloadsChanged;
         Launcher.Publishing.Changed -= OnAccountChanged;
+        Launcher.LocalAssets.Changed -= OnLocalAssetsChanged;
     }
 
     public override void Shown()
@@ -119,11 +131,14 @@ sealed class SettingsPage : LauncherPage
         Launcher.StoreDownloadsChanged += OnDownloadsChanged;
         Launcher.Publishing.Changed -= OnAccountChanged;
         Launcher.Publishing.Changed += OnAccountChanged;
+        Launcher.LocalAssets.Changed -= OnLocalAssetsChanged;
+        Launcher.LocalAssets.Changed += OnLocalAssetsChanged;
         ShowAccount();
         _ = Launcher.Publishing.LoadAccountAsync();
         BuildProfiles();
         ShowSite();
         ShowDownloads();
+        ShowLocalAssets();
         ShowControls();
     }
 
@@ -240,6 +255,105 @@ sealed class SettingsPage : LauncherPage
 
     StackPanel StoreSection() =>
         Ui.Stack(8, Ui.Subtitle(S.Store), Ui.Card(Ui.Stack(8, Ui.Strong(S.DownloadCenter), emptyDownloads, downloadList)));
+
+    StackPanel LocalAssetsSection()
+    {
+        scanAssetsButton = Ui.Button(S.ScanLocalAssets, () => _ = ScanLocalAssetsAsync(), "\uE721", accent: true);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(scanAssetsButton, "SettingsScanAssets");
+        var addFolder = Ui.Button(S.AddScanFolder, () => _ = AddScanFolderAsync(), "\uE8DA");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(addFolder, "SettingsAddScanFolder");
+        var scanRow = Ui.Row(10, scanAssetsButton, scanSpinner, scanStatusText);
+        return Ui.Stack(8,
+            Ui.Subtitle(S.LocalAssetsTitle),
+            Ui.Secondary(S.LocalAssetsHelp, "BodyTextBlockStyle"),
+            localAssetsStatus,
+            Ui.Card(Ui.Stack(12,
+                scanRow,
+                Ui.Strong(S.ScanRootsLabel),
+                Ui.Secondary(S.ScanRootsDefaultHint),
+                scanRootsList,
+                addFolder)));
+    }
+
+    void ShowLocalAssets()
+    {
+        var svc = Launcher.LocalAssets;
+        scanAssetsButton.IsEnabled = !svc.Scanning;
+        scanSpinner.IsActive = svc.Scanning;
+        scanSpinner.Visibility = svc.Scanning ? Visibility.Visible : Visibility.Collapsed;
+        if (svc.Scanning)
+        {
+            scanStatusText.Text = svc.ScanProgress is { } p
+                ? S.ScanLocalAssetsProgress(p.FilesChecked, p.MatchesFound)
+                : S.ScanningLocalAssets;
+        }
+        else if (svc.LastScan is { } last)
+        {
+            scanStatusText.Text = S.ScanLocalAssetsSummary(last.VolumesScanned, last.FilesChecked, last.MatchesFound);
+        }
+        else
+        {
+            scanStatusText.Text = "";
+        }
+
+        scanRootsList.Children.Clear();
+        var roots = svc.CustomRoots;
+        if (roots.Count == 0)
+        {
+            scanRootsList.Children.Add(Ui.Secondary(S.NoCustomScanFolders));
+            return;
+        }
+        foreach (var root in roots)
+        {
+            var row = new Grid { ColumnSpacing = 12 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var label = Ui.Text(root);
+            label.VerticalAlignment = VerticalAlignment.Center;
+            label.TextWrapping = TextWrapping.Wrap;
+            row.Children.Add(label);
+            var remove = Ui.Button(S.Remove, () => svc.RemoveCustomRoot(root), "\uE74D");
+            remove.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(remove, 1);
+            row.Children.Add(remove);
+            scanRootsList.Children.Add(row);
+        }
+    }
+
+    async Task ScanLocalAssetsAsync()
+    {
+        localAssetsStatus.IsOpen = false;
+        try
+        {
+            var result = await Launcher.LocalAssets.ScanManualAsync();
+            localAssetsStatus.Severity = InfoBarSeverity.Success;
+            localAssetsStatus.Message = S.ScanLocalAssetsSummary(result.VolumesScanned, result.FilesChecked, result.MatchesFound);
+            localAssetsStatus.IsOpen = true;
+        }
+        catch (Exception e)
+        {
+            localAssetsStatus.Severity = InfoBarSeverity.Error;
+            localAssetsStatus.Message = S.Error(e);
+            localAssetsStatus.IsOpen = true;
+        }
+    }
+
+    async Task AddScanFolderAsync()
+    {
+        var picked = await new FolderPicker(Window.AppWindow.Id).PickSingleFolderAsync();
+        if (picked?.Path is not { Length: > 0 } path) return;
+        try
+        {
+            Launcher.LocalAssets.AddCustomRoot(path);
+            localAssetsStatus.IsOpen = false;
+        }
+        catch (Exception e)
+        {
+            localAssetsStatus.Severity = InfoBarSeverity.Error;
+            localAssetsStatus.Message = S.Error(e);
+            localAssetsStatus.IsOpen = true;
+        }
+    }
 
     void ShowDownloads()
     {

@@ -27,6 +27,8 @@ public sealed class CardToolException(string code, string message, Exception? in
     public const string Origin = "origin";
     /// <summary><c>install</c> (gizlet-card 0.5.0+): an asset pack marked <c>reuse: true</c> could not be verified on the card; download the <c>.gzla</c> and retry with <c>src</c>.</summary>
     public const string ReuseInvalid = "reuse_invalid";
+    /// <summary><c>asset_remove</c> (gizlet-card 0.6.0+): cannot remove an asset slot declared <c>required: true</c>.</summary>
+    public const string AssetRequired = "asset_required";
     /// <summary>The helper's own: the card was taken out, put back or swapped while open.</summary>
     public const string DiskChanged = "disk_changed";
     /// <summary>The helper's own: it stopped, or the connection to it ended.</summary>
@@ -119,12 +121,23 @@ public sealed record CardPackage
     public IReadOnlyList<string> Dependents { get; init; } = [];
     public string? Runner { get; init; }
     public IReadOnlyList<string> Runtimes { get; init; } = [];
-    /// <summary>Shared asset packs declared in this package's Schema 4 <c>manifest.json</c>; empty for non-split packages.</summary>
+    /// <summary>Manifest schema version (2, 3, 4, or 5).</summary>
+    public int Schema { get; init; } = 2;
+    /// <summary>Asset slots declared in this package's Schema 4 or Schema 5 <c>manifest.json</c>; empty for non-split packages.</summary>
     public IReadOnlyList<Packages.ManifestAsset> Assets { get; init; } = [];
+    /// <summary>
+    /// Sorted hosted asset slot names currently installed on the card (from <c>.gizlet/assets/&lt;name&gt;.CHECKSUMS</c>),
+    /// returned by gizlet-card 0.6.0+; null when returned by gizlet-card 0.5.0.
+    /// </summary>
+    public IReadOnlyList<string>? InstalledAssets { get; init; }
 
     public bool IsService => Kind == "service";
     public bool IsRuntime => Kind == "runtime";
     public bool IsSplit => Assets.Count > 0;
+    public bool IsHostedAssetInstalled(string name) =>
+        InstalledAssets is not null
+            ? InstalledAssets.Contains(name, StringComparer.Ordinal)
+            : Assets.Any(a => a.Download && string.Equals(a.Name, name, StringComparison.Ordinal));
     public IReadOnlyList<string> RuntimeDependencies => Gizlet.Core.Packages.PackageManifest.CollectRuntimeDeps(Runner, Runtimes);
     public string NameIn(string language) => Names.TryGetValue(language, out var name) ? name : Name;
 }
@@ -237,13 +250,19 @@ public sealed record CardInfo
     public bool CanReuseAsset(string id, Packages.ManifestAsset asset)
     {
         ArgumentNullException.ThrowIfNull(asset);
+        if (!asset.Download) return false;
         if (Packages.FirstOrDefault(p => p.Id == id) is not { } installed) return false;
+        if (installed.InstalledAssets is not null && !installed.InstalledAssets.Contains(asset.Name, StringComparer.Ordinal))
+            return false;
         if (installed.Assets.Any(a => a.SameContent(asset))) return true;
         return OriginFor(id)?.Assets?.Any(a => a.SameContent(asset)) == true;
     }
 
     /// <summary>Whether the handheld OS on this card supports Inbox Schema 2 (<c>device/info.json</c> <c>inbox &gt;= 2</c>).</summary>
     public bool SupportsSplitInbox => (Device?.Inbox ?? 0) >= InboxPlan.SplitSchema;
+
+    /// <summary>Whether the handheld OS on this card supports Inbox Schema 3 (<c>asset_add</c> / <c>asset_remove</c>).</summary>
+    public bool SupportsInboxV3 => (Device?.Inbox ?? 0) >= InboxPlan.AssetOpsSchema;
 
     /// <summary>An installed runtime matching dependency spec <paramref name="spec"/> (ID or origin repo) with at least <paramref name="minVersion"/>.</summary>
     public CardPackage? FindRuntime(string spec, string? minVersion = null) =>
@@ -342,7 +361,11 @@ public sealed record CardInfo
         }
         var dependents = item["dependents"] is JsonArray deps ? deps.Select(Nodes.Text).OfType<string>().ToList() : [];
         var runtimes = manifest?["runtimes"] is JsonArray rtList ? rtList.Select(Nodes.Text).OfType<string>().ToList() : [];
-        var assets = ParseAssets(manifest?["assets"]);
+        var schema = (int)(Nodes.Number(manifest?["schema"]) ?? 2);
+        var assets = ParseAssets(manifest?["assets"], schema);
+        IReadOnlyList<string>? installedAssets = item["installed_assets"] is JsonArray instList
+            ? instList.Select(Nodes.Text).OfType<string>().Where(Gizlet.Core.Packages.PackageManifest.IsValidAssetName).Order(StringComparer.Ordinal).ToList()
+            : null;
         return new CardPackage
         {
             Kind = kind is "service" or "runtime" ? kind : "app",
@@ -359,11 +382,13 @@ public sealed record CardInfo
             Dependents = dependents,
             Runner = Nodes.Text(manifest?["runner"]),
             Runtimes = runtimes,
+            Schema = schema,
             Assets = assets,
+            InstalledAssets = installedAssets,
         };
     }
 
-    static List<Gizlet.Core.Packages.ManifestAsset> ParseAssets(JsonNode? node)
+    static List<Gizlet.Core.Packages.ManifestAsset> ParseAssets(JsonNode? node, int schema)
     {
         if (node is not JsonArray list || list.Count == 0) return [];
         var assets = new List<Gizlet.Core.Packages.ManifestAsset>(list.Count);
@@ -371,17 +396,47 @@ public sealed record CardInfo
         {
             var name = Nodes.Text(item["name"]);
             var mount = item["mount"] is null ? "" : Nodes.Text(item["mount"]);
-            var size = Nodes.Number(item["size"]) ?? 0;
-            var sha = Nodes.Text(item["sha256"]);
-            if (name is null || mount is null || sha is null
+            if (name is null || mount is null
                 || !Gizlet.Core.Packages.PackageManifest.IsValidAssetName(name)
-                || !Gizlet.Core.Packages.PackageManifest.IsValidAssetMount(mount)
-                || size <= 0
-                || !Gizlet.Core.Packages.PackageManifest.IsSha256Hex(sha))
+                || !Gizlet.Core.Packages.PackageManifest.IsValidAssetMount(mount))
             {
                 continue;
             }
-            assets.Add(new Gizlet.Core.Packages.ManifestAsset(name, mount, size, sha.ToLowerInvariant()));
+            var kind = Nodes.Text(item["kind"]) ?? Gizlet.Core.Packages.AssetKind.Dir;
+            if (!Gizlet.Core.Packages.AssetKind.IsValid(kind)) continue;
+            var download = item["download"] is null || Nodes.Bool(item["download"]);
+            var required = item["required"] is null || Nodes.Bool(item["required"]);
+            var title = Nodes.Text(item["title"]);
+            var titles = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (item["titles"] is JsonObject titlesObj)
+            {
+                foreach (var (lang, val) in titlesObj)
+                {
+                    if (Nodes.Text(val) is { Length: > 0 } text) titles[lang] = text;
+                }
+            }
+            long size = 0;
+            var sha = "";
+            if (download)
+            {
+                size = Nodes.Number(item["size"]) ?? 0;
+                var rawSha = Nodes.Text(item["sha256"]);
+                if (size <= 0 || rawSha is null || !Gizlet.Core.Packages.PackageManifest.IsSha256Hex(rawSha))
+                    continue;
+                sha = rawSha.ToLowerInvariant();
+            }
+            else if (schema < Gizlet.Core.Packages.PackageManifest.Schema5)
+            {
+                continue;
+            }
+            assets.Add(new Gizlet.Core.Packages.ManifestAsset(name, mount, size, sha)
+            {
+                Kind = kind,
+                Download = download,
+                Required = required,
+                Title = title,
+                Titles = titles,
+            });
         }
         return assets;
     }

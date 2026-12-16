@@ -338,10 +338,10 @@ public sealed class SplitAssetPackagesTests : IDisposable
         await client.HandheldInstallAsync("github.com/gizlet/split", ReleaseChannel.Stable, ct);
         var updates = await client.UpdatesAsync([(new StoreInstalled("github.com/gizlet/split", 7, "io.gizlet.split", "0.9.0"), "x86_64-pc-windows-msvc")], ct);
 
-        Assert.Contains(seenRequests, r => r.Url.Contains("/v1/featured?") && r.Url.Contains("split=1"));
-        Assert.Contains(seenRequests, r => r.Url.Contains("/v1/gizlets?") && r.Url.Contains("split=1"));
-        Assert.Contains(seenRequests, r => r.Url.Contains("/install?") && r.Url.Contains("split=1"));
-        Assert.Contains(seenRequests, r => r.Url.Contains("/v1/updates") && r.Body is not null && JsonNode.Parse(r.Body)?["split"]?.GetValue<bool>() == true);
+        Assert.Contains(seenRequests, r => r.Url.Contains("/v1/featured?") && r.Url.Contains("split=2"));
+        Assert.Contains(seenRequests, r => r.Url.Contains("/v1/gizlets?") && r.Url.Contains("split=2"));
+        Assert.Contains(seenRequests, r => r.Url.Contains("/install?") && r.Url.Contains("split=2"));
+        Assert.Contains(seenRequests, r => r.Url.Contains("/v1/updates") && r.Body is not null && JsonNode.Parse(r.Body)?["split"]?.GetValue<int>() == 2);
         Assert.True(Assert.Single(updates).IsUpgradeRequired);
 
         // Both code URL and asset URL must be rewritten to the mirror origin.

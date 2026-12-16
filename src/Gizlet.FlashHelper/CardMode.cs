@@ -345,6 +345,23 @@ sealed class CardHost : IDisposable
                     });
                     break;
                 }
+                case "asset_add":
+                {
+                    CardRelay.StageAssetAddBody(body, (slotName, src, size, sha256) =>
+                    {
+                        var staged = Slot(slotName).Path;
+                        try
+                        {
+                            user.CopyInChecked(src, staged, size, sha256, cancellationToken: stop);
+                        }
+                        catch (InvalidDataException e)
+                        {
+                            throw new CardToolException(CardToolException.Checksum, e.Message);
+                        }
+                        return staged;
+                    });
+                    break;
+                }
             }
             var answer = Exchange(request.Id, body, stop);
             if (answer["ok"] is JsonValue ok && ok.TryGetValue<bool>(out var success) && success)

@@ -133,9 +133,10 @@ public sealed class BuildUploader(Func<PublishClient> clientFactory, RepoKey key
             throw new PublishException(201, PublishErrors.Server, "no upload_token in open-build answer");
         }
 
-        // Step 2: Zero-copy patch each .gzl package to opened.Version (and schema 4 resolved_assets subset) and register packages.
+        // Step 2: Zero-copy patch each .gzl package to opened.Version (and schema 4/5 resolved_assets subset) and register packages.
         report.Report(Snapshot(UploadStage.Patching, opened));
         var resolvedAssetsByName = opened.ResolvedAssets.ToDictionary(a => a.Name, StringComparer.Ordinal);
+        var tomlAssetsByName = scan.Toml.Assets.ToDictionary(a => a.Name, StringComparer.Ordinal);
         var patchedPackages = new List<(ScannedPackage Package, PatchedZip Patched)>(scan.Packages.Count);
         foreach (var pkg in scan.Packages)
         {
@@ -150,11 +151,19 @@ public sealed class BuildUploader(Func<PublishClient> clientFactory, RepoKey key
                 pkgResolvedAssets = new List<Packages.ManifestAsset>(pkg.Assets.Count);
                 foreach (var assetName in pkg.Assets)
                 {
-                    if (!resolvedAssetsByName.TryGetValue(assetName, out var resolved))
+                    var fallback = tomlAssetsByName.GetValueOrDefault(assetName);
+                    if (resolvedAssetsByName.TryGetValue(assetName, out var resolved))
+                    {
+                        pkgResolvedAssets.Add(resolved.ToManifestAsset(fallback));
+                    }
+                    else if (fallback is { Download: false })
+                    {
+                        pkgResolvedAssets.Add(fallback.ToManifestAsset());
+                    }
+                    else
                     {
                         throw new PublishException(201, PublishErrors.Server, $"resolved_assets missing `{assetName}`");
                     }
-                    pkgResolvedAssets.Add(resolved.ToManifestAsset());
                 }
             }
             PatchedZip patched;
@@ -200,7 +209,7 @@ public sealed class BuildUploader(Func<PublishClient> clientFactory, RepoKey key
         }
         foreach (var asset in scan.Assets)
         {
-            if (asset.HasLocal)
+            if (asset.Download && asset.HasLocal)
             {
                 sources.TryAdd(asset.LocalSha256!, new BlobSource(asset.LocalPath!, asset.LocalSize, asset.LocalModified, asset.LocalSize, null, []));
             }

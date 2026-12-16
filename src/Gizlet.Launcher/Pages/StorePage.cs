@@ -624,7 +624,7 @@ sealed class StorePage : LauncherPage
             {
                 primary = Ui.Button(S.Open, () =>
                 {
-                    if (Installed(gizlet) is { } app) OpenApp(app);
+                    if (Installed(gizlet) is { } app) _ = OpenAppAsync(app);
                 }, "\uE768");
             }
             if (detail?.Repo != gizlet.Repo) return primary;
@@ -649,11 +649,11 @@ sealed class StorePage : LauncherPage
         return get;
     }
 
-    void OpenApp(InstalledApp app)
+    async Task OpenAppAsync(InstalledApp app)
     {
         try
         {
-            Launcher.Runner.Start(app);
+            await Launcher.Runner.StartAsync(app);
         }
         catch (Exception e)
         {
@@ -671,7 +671,7 @@ sealed class StorePage : LauncherPage
             status.Message = "";
             var open = Ui.Button(S.Open, () =>
             {
-                if (Installed(gizlet) is { } current) OpenApp(current);
+                if (Installed(gizlet) is { } current) _ = OpenAppAsync(current);
             });
             open.Tag = app.Id;
             status.ActionButton = open;
@@ -836,6 +836,37 @@ sealed class StorePage : LauncherPage
         head.Children.Add(title);
 
         var panel = Ui.Stack(24, back, head);
+        if (gizlet.Packages.Any(p => p.HasRequiredLocalAssets))
+        {
+            panel.Children.Add(Looks.Notice(S.RequiresLocalAssetsNotice, Looks.Tone.Neutral, "\uE946"));
+        }
+        if (Installed(gizlet) is { Manifest.IsSplit: true } installedSplitApp)
+        {
+            panel.Children.Add(AppAssetsSection.BuildPanel(
+                Launcher,
+                installedSplitApp,
+                Window.AppWindow.Id,
+                XamlRoot,
+                Notice,
+                onChanged: () => { if (detail?.Repo == gizlet.Repo) ShowDetail(gizlet); }));
+        }
+        else
+        {
+            var optionalPreview = gizlet.Packages
+                .SelectMany(p => p.OptionalHostedAssets)
+                .DistinctBy(a => a.Name, StringComparer.Ordinal)
+                .ToList();
+            if (optionalPreview.Count > 0)
+            {
+                var optRows = new StackPanel { Spacing = 4 };
+                foreach (var opt in optionalPreview)
+                {
+                    var label = opt.Size > 0 ? $"{opt.TitleIn(S.Language)} · {S.Size(opt.Size)}" : opt.TitleIn(S.Language);
+                    optRows.Children.Add(Ui.Text(label));
+                }
+                panel.Children.Add(Ui.Stack(8, Ui.Subtitle(S.OptionalDlcsLabel), Ui.Card(optRows)));
+            }
+        }
         if (gizlet.Screenshots.Count > 0)
         {
             var shots = Ui.Row(12);
