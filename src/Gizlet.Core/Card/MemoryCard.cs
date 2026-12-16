@@ -368,7 +368,7 @@ public sealed class MemoryCard
                 {
                     var assetObj = change["asset"] as JsonObject ?? change;
                     var aFile = Nodes.Text(assetObj["file"]);
-                    if (aFile is null || !files.Any(f => Nodes.Text(f["name"]) == aFile && Nodes.Number(f["size"]) == Nodes.Number(assetObj["size"]) && Nodes.Text(f["sha256"]) == Nodes.Text(assetObj["sha256"])))
+                    if (aFile is null || !files.Any(f => Nodes.Text(f["name"]) == aFile && Nodes.Number(f["size"]) == Nodes.Number(assetObj["size"]) && string.Equals(Nodes.Text(f["sha256"]), Nodes.Text(assetObj["sha256"]), StringComparison.OrdinalIgnoreCase)))
                         throw new CardToolException(CardToolException.Invalid, $"the plan's {aFile} is not one of files");
                 }
             }

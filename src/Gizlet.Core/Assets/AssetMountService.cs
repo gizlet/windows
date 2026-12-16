@@ -165,19 +165,27 @@ public static class AssetMountService
                 continue;
             }
 
-            if (bindings.TryGetValue(slot.Name, out var binding) && !string.IsNullOrEmpty(binding.Path))
+            if (bindings.TryGetValue(slot.Name, out var binding))
             {
-                var online = IsTargetOnline(slot.IsFile, binding.Path);
-                var status = online
-                    ? binding.Mode switch
-                    {
-                        AssetBindingMode.Manual => AssetSlotStatus.Manual,
-                        AssetBindingMode.Unpacked => AssetSlotStatus.Unpacked,
-                        _ => AssetSlotStatus.Auto,
-                    }
-                    : AssetSlotStatus.Offline;
-                results.Add(new ResolvedAssetSlot(slot, status, binding, binding.Path));
-                continue;
+                if (AssetBindingMode.IsUnbound(binding.Mode))
+                {
+                    results.Add(new ResolvedAssetSlot(slot, AssetSlotStatus.Missing, Binding: null, EffectivePath: null));
+                    continue;
+                }
+                if (!string.IsNullOrEmpty(binding.Path))
+                {
+                    var online = IsTargetOnline(slot.IsFile, binding.Path);
+                    var status = online
+                        ? binding.Mode switch
+                        {
+                            AssetBindingMode.Manual => AssetSlotStatus.Manual,
+                            AssetBindingMode.Unpacked => AssetSlotStatus.Unpacked,
+                            _ => AssetSlotStatus.Auto,
+                        }
+                        : AssetSlotStatus.Offline;
+                    results.Add(new ResolvedAssetSlot(slot, status, binding, binding.Path));
+                    continue;
+                }
             }
 
             var cached = AssetScanner.FindBestCachedMatch(index, app.Id, slot);
@@ -262,9 +270,11 @@ public static class AssetMountService
 
     /// <summary>
     /// Unbinds a local asset slot: safely unlinks any mounted junction/symlink/cache copy under
-    /// <c>&lt;pkg_dir&gt;</c>, removes the binding from <c>asset-bindings.json</c>, and (only for
-    /// <c>unpacked</c> bindings) cleans <c>device/user-assets/&lt;id&gt;/&lt;name&gt;</c>. Never deletes or
-    /// modifies external source disk files.
+    /// <c>&lt;pkg_dir&gt;</c>, records an explicit <c>unbound</c> state in <c>asset-bindings.json</c>
+    /// (unless <paramref name="suppressAuto"/> is <see langword="false"/>) so cached
+    /// <c>asset-index.json</c> matches do not immediately re-bind it, and (only for <c>unpacked</c>
+    /// bindings) cleans <c>device/user-assets/&lt;id&gt;/&lt;name&gt;</c>. Never deletes or modifies
+    /// external source disk files.
     /// </summary>
     public static void Unbind(
         DataLayout layout,
@@ -272,7 +282,8 @@ public static class AssetMountService
         string slotName,
         AssetBindingsStore bindingsStore,
         IAssetMounter mounter,
-        bool deleteUnpackedFiles = true)
+        bool deleteUnpackedFiles = true,
+        bool suppressAuto = true)
     {
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentNullException.ThrowIfNull(app);
@@ -298,7 +309,22 @@ public static class AssetMountService
         WriteMounts(app.Directory, remaining);
 
         RomCache.ClearSlot(layout, app.Id, slotName);
-        bindingsStore.RemoveBinding(app.Id, slotName);
+        if (suppressAuto)
+        {
+            var slotKind = app.Manifest.Assets.FirstOrDefault(a => string.Equals(a.Name, slotName, StringComparison.Ordinal))?.Kind
+                ?? existing?.Kind
+                ?? AssetKind.Dir;
+            bindingsStore.SetBinding(app.Id, slotName, new AssetBinding
+            {
+                Mode = AssetBindingMode.Unbound,
+                Kind = slotKind,
+                Path = "",
+            });
+        }
+        else
+        {
+            bindingsStore.RemoveBinding(app.Id, slotName);
+        }
 
         if (deleteUnpackedFiles && string.Equals(existing?.Mode, AssetBindingMode.Unpacked, StringComparison.Ordinal))
         {

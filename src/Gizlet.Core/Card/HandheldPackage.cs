@@ -289,12 +289,17 @@ public static class HandheldPackage
         }
     }
 
-    static bool CollidesPosixMount(string path, string mount)
+    static bool CollidesPosixMount(string path, bool isDirectory, string mount)
     {
         if (mount.Length == 0) return false;
-        return string.Equals(path, mount, StringComparison.OrdinalIgnoreCase)
-            || path.StartsWith(mount + "/", StringComparison.OrdinalIgnoreCase)
-            || mount.StartsWith(path + "/", StringComparison.OrdinalIgnoreCase);
+        if (string.Equals(path, mount, StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith(mount + "/", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        // A regular file at an ancestor path obstructs creating the mount underneath it;
+        // an explicit ancestor directory (e.g. `rom/` above `rom/game.gba`) is valid.
+        return !isDirectory && mount.StartsWith(path + "/", StringComparison.OrdinalIgnoreCase);
     }
 
     public static HandheldPackageInfo Read(Stream package, HandheldTarget target, CancellationToken cancellationToken = default) =>
@@ -392,12 +397,13 @@ public static class HandheldPackage
                 var unhostedMounts = info.Assets.Where(a => !a.Download && a.Mount.Length > 0).ToList();
                 foreach (var entry in archive.Entries)
                 {
-                    var name = entry.FullName.EndsWith('/') ? entry.FullName[..^1] : entry.FullName;
+                    var isDirectory = entry.FullName.EndsWith('/');
+                    var name = isDirectory ? entry.FullName[..^1] : entry.FullName;
                     if (Packages.PackageManifest.IsGizletPath(name))
                         throw new GizletException(GizletError.PackageBadPath, $"{name} writes to reserved .gizlet/");
                     foreach (var localSlot in unhostedMounts)
                     {
-                        if (CollidesPosixMount(name, localSlot.Mount))
+                        if (CollidesPosixMount(name, isDirectory, localSlot.Mount))
                             throw new GizletException(GizletError.PackageBadAsset, $"{name} collides with local asset mount `{localSlot.Mount}`");
                     }
                 }
@@ -545,7 +551,7 @@ public static class HandheldPackage
                     throw new GizletException(GizletError.PackageBadAsset, $"{declared.Name}: forbidden mounted path {mounted}");
                 foreach (var localSlot in unhostedMounts)
                 {
-                    if (CollidesPosixMount(mounted, localSlot.Mount))
+                    if (CollidesPosixMount(mounted, isDirectory, localSlot.Mount))
                         throw new GizletException(GizletError.PackageBadAsset, $"{declared.Name}: `{mounted}` collides with local mount `{localSlot.Mount}`");
                 }
                 if (isDirectory)

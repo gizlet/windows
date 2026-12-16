@@ -136,6 +136,7 @@ public sealed class CardEditor
 
     readonly List<PlanChange> uninstalls = [];
     readonly List<InstallSource> installs = [];
+    readonly List<PlanChange> assetOps = [];
     readonly Dictionary<string, HashSet<string>> autoStagedRuntimes = new(StringComparer.Ordinal);
     readonly HashSet<string> manualInstalls = new(StringComparer.Ordinal);
 
@@ -168,6 +169,9 @@ public sealed class CardEditor
                         inboxAssets.Add(new InstallAsset(asset.Name, asset.Mount, asset.Size, asset.Sha256, Source: null, Inbox: asset.File, Reuse: asset.Reuse, UnpackedBytes: assetUnpacked));
                     }
                     installs.Add(new InstallSource(change, null, unpacked, name) { Assets = inboxAssets });
+                    break;
+                case PlanChange.AssetAdd or PlanChange.AssetRemove:
+                    assetOps.Add(change);
                     break;
                 case PlanChange.System when System is null:
                     var staged = card.Inbox.FirstOrDefault(e => e.Name == change.Dir);
@@ -249,6 +253,8 @@ public sealed class CardEditor
     public InboxPlan? Existing { get; }
     public IReadOnlyList<PlanChange> Uninstalls => uninstalls;
     public IReadOnlyList<InstallSource> Installs => installs;
+    /// <summary>Pending Inbox Schema 3 <c>asset_add</c> / <c>asset_remove</c> operations read from the card's plan that are not superseded by an uninstall or replacement.</summary>
+    public IReadOnlyList<PlanChange> AssetOps => ActiveAssetOps.ToList();
     public SystemSource? System { get; private set; }
 
     /// <summary>
@@ -321,14 +327,25 @@ public sealed class CardEditor
 
     IEnumerable<string> PendingIds => uninstalls.Select(c => c.Id!).Concat(installs.Select(i => i.Id));
 
+    bool IsAssetOpSuperseded(PlanChange op) =>
+        op.Id is { } id
+        && (uninstalls.Any(c => c.Id == id)
+            || installs.Any(i => i.Id == id && !i.InInbox));
+
+    IEnumerable<PlanChange> ActiveAssetOps => assetOps.Where(op => !IsAssetOpSuperseded(op));
+
     /// <summary>What writing the changes does, telling the changes made here from those already on the card.</summary>
     public ChangeSummary Summary
     {
         get
         {
-            var onCard = PendingIds.Count(OnCard) + (SystemOnCard ? 1 : 0);
+            var activeAssets = ActiveAssetOps.ToList();
+            var onCard = PendingIds.Count(OnCard) + activeAssets.Count + (SystemOnCard ? 1 : 0);
             var waiting = PendingIds.Count(Waiting);
-            var takenOff = (Existing?.Changes ?? []).Count(c => c.Op == PlanChange.System ? System is null : PendingFor(c.Id!) == Pending.None);
+            var takenOff = (Existing?.Changes ?? []).Count(c =>
+                c.Op == PlanChange.System ? System is null
+                : c.Op is PlanChange.AssetAdd or PlanChange.AssetRemove ? !activeAssets.Any(a => a.SameAs(c))
+                : PendingFor(c.Id!) == Pending.None);
             return new ChangeSummary(
                 uninstalls.Count(c => !FromCard(c.Id!)),
                 installs.Count(i => !i.InInbox && !IsInstalled(i.Id)),
@@ -433,7 +450,7 @@ public sealed class CardEditor
     public (int Uninstall, int Install, int Update, bool System) Counts =>
         (uninstalls.Count, installs.Count(i => !IsInstalled(i.Id)), installs.Count(i => IsInstalled(i.Id)), System is not null);
 
-    public bool Any => uninstalls.Count > 0 || installs.Count > 0 || System is not null;
+    public bool Any => uninstalls.Count > 0 || installs.Count > 0 || ActiveAssetOps.Any() || System is not null;
 
     static bool IsRuntime(PlanChange change) => change.Kind == "runtime";
     static bool IsRuntime(InstallSource install) => install.IsRuntime;
@@ -467,6 +484,7 @@ public sealed class CardEditor
         .. uninstalls.Where(c => IsRuntime(c) && (ThroughInbox(c) || (Waiting(c.Id!) && keep(c.Id!)))),
         .. installs.Where(i => IsRuntime(i) && (ThroughInbox(i) || (Waiting(i.Id) && keep(i.Id)))).Select(i => i.Change),
         .. installs.Where(i => !IsRuntime(i) && (ThroughInbox(i) || (Waiting(i.Id) && keep(i.Id)))).Select(i => i.Change),
+        .. ActiveAssetOps,
         .. System is { } system ? [system.Change] : Array.Empty<PlanChange>(),
     ];
 
@@ -535,17 +553,24 @@ public sealed class CardEditor
         var changes = plan?.Changes ?? [];
         var files = new List<StageFile>();
         var seenFiles = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var change in changes.Where(c => c.Op == PlanChange.Install))
+        foreach (var change in changes)
         {
-            var install = InstallOf(change.Id!) ?? throw new ArgumentException($"The plan installs {change.Id}, which is not pending", nameof(plan));
-            if (seenFiles.Add(install.Change.File!))
-                files.Add(new StageFile(install.Change.File!, install.Path, install.Change.Size, install.Change.Sha256!));
-            foreach (var asset in install.Change.Assets)
+            if (change.Op == PlanChange.Install)
             {
-                if (asset.File is null || !seenFiles.Add(asset.File)) continue;
-                var sourceAsset = install.Assets.FirstOrDefault(a => string.Equals(a.Name, asset.Name, StringComparison.Ordinal));
-                var hostSource = install.InInbox ? null : sourceAsset?.Source;
-                files.Add(new StageFile(asset.File, hostSource, asset.Size, asset.Sha256));
+                var install = InstallOf(change.Id!) ?? throw new ArgumentException($"The plan installs {change.Id}, which is not pending", nameof(plan));
+                if (seenFiles.Add(install.Change.File!))
+                    files.Add(new StageFile(install.Change.File!, install.Path, install.Change.Size, install.Change.Sha256!));
+                foreach (var asset in install.Change.Assets)
+                {
+                    if (asset.File is null || !seenFiles.Add(asset.File)) continue;
+                    var sourceAsset = install.Assets.FirstOrDefault(a => string.Equals(a.Name, asset.Name, StringComparison.Ordinal));
+                    var hostSource = install.InInbox ? null : sourceAsset?.Source;
+                    files.Add(new StageFile(asset.File, hostSource, asset.Size, asset.Sha256));
+                }
+            }
+            else if (change.Op == PlanChange.AssetAdd && change.File is not null && seenFiles.Add(change.File))
+            {
+                files.Add(new StageFile(change.File, Source: null, change.Size, change.Sha256!.ToLowerInvariant()));
             }
         }
         var dirs = System is { } system && changes.Any(c => c.Op == PlanChange.System)
@@ -651,6 +676,14 @@ public sealed class CardEditor
             var tempNeeded = install.NewUnpackedBytes;
             lowest = Math.Min(lowest, free - tempNeeded);
             free += install.InboxPackageBytes + FreedBytes(install) - tempNeeded;
+        }
+        foreach (var op in ActiveAssetOps)
+        {
+            if (op.Op != PlanChange.AssetAdd || op.File is null) continue;
+            var entry = Card.Inbox.FirstOrDefault(e => e.Name == op.File);
+            var unpacked = Math.Max(entry?.UnpackedBytes ?? 0, op.Size);
+            lowest = Math.Min(lowest, free - unpacked);
+            free += op.Size - unpacked;
         }
         if (System is { } system)
         {

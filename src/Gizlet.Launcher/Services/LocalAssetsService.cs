@@ -214,7 +214,7 @@ sealed class LocalAssetsService
             }
 
             // Safely unlink any local junction/symlink previously mounted at this slot before installing hosted files.
-            AssetMountService.Unbind(launcher.Layout, app, slot.Name, bindingsStore, WindowsAssetMounter.Instance, deleteUnpackedFiles: false);
+            AssetMountService.Unbind(launcher.Layout, app, slot.Name, bindingsStore, WindowsAssetMounter.Instance, deleteUnpackedFiles: false, suppressAuto: false);
             await Task.Run(() => launcher.Library.InstallAsset(app.Id, slot.Name, downloaded, launcher.Runner.IsRunning, cancellationToken), cancellationToken);
             Changed?.Invoke(this, EventArgs.Empty);
             launcher.RaiseAppsChanged();

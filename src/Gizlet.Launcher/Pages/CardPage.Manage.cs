@@ -871,31 +871,14 @@ sealed partial class CardPage
         var kept = false;
         try
         {
-            if (offer.Cached is { } cached)
-            {
-                var name = package.NameIn(S.Language);
-                if (cached.IsService && !wasService)
-                {
-                    if (!await ConfirmServiceAsync(name, Unprivileged, cached.Capabilities) || card != open || Editor is null) return;
-                    Launcher.Flash.Consent.Confirm(cached.Sha256);
-                }
-                if (card != open || Editor is not { } edit) return;
-                var specs = cached.RuntimeDeps
-                    ?? (await Task.Run(() => HandheldPackage.Read(cached.Path, target))).RuntimeDependencies.ToList();
-                var runtimeOffers = offer.Update?.Runtimes is { Count: > 0 } updateRuntimes ? updateRuntimes : cached.Runtimes;
-                var runtimes = await ResolveCardRuntimesAsync(specs, runtimeOffers, open, edit);
-                if (card != open || Editor != edit) return;
-                var baseSource = cached.Source(favorite: false, S.Language);
-                var change = baseSource.Change with { Channel = channel, Repo = origin.Repo, RepositoryId = cached.RepositoryId ?? offer.Update?.RepositoryId ?? origin.RepositoryId };
-                var updatedSource = (baseSource with { Change = change, Name = name, StoreAssets = offer.Update?.Package?.Assets ?? [] }).WithCardReuse(edit.Card);
-                edit.Install(updatedSource, runtimes);
-                return;
-            }
-            if (offer.Update is not { Package: { } storePackage } update) return;
-            // For Schema 5 optional hosted DLCs, let the user choose which optional hosted packs to include;
+            var storePackage = offer.Update?.Package;
+            if (offer.Cached is null && storePackage is null) return;
+
+            // Resolve optional hosted DLC selections BEFORE branching into cached vs uncached updates
+            // so updating a starred cached app preserves or lets the user select optional DLCs.
             // NEVER copy download=false local disk directories onto the TF card.
             HashSet<string>? selectedOptional = null;
-            if (storePackage.OptionalHostedAssets.Count > 0)
+            if (storePackage is { OptionalHostedAssets.Count: > 0 })
             {
                 var preselected = storePackage.OptionalHostedAssets
                     .Where(a => package.IsHostedAssetInstalled(a.Name))
@@ -909,65 +892,128 @@ sealed partial class CardPage
                     preselected);
                 if (selectedOptional is null || card != open || Editor is null) return;
             }
+
+            var folder = Path.Combine(Launcher.Layout.Downloads, "card");
+            if (offer.Cached is { } cached)
+            {
+                var name = package.NameIn(S.Language);
+                if (cached.IsService && !wasService)
+                {
+                    if (!await ConfirmServiceAsync(name, Unprivileged, cached.Capabilities) || card != open || Editor is null) return;
+                    Launcher.Flash.Consent.Confirm(cached.Sha256);
+                }
+                if (card != open || Editor is not { } edit) return;
+
+                if (storePackage is { OptionalHostedAssets.Count: > 0 })
+                {
+                    var selectedCachedStoreAssets = storePackage.Assets
+                        .Where(a => a.Download && (a.Required || (selectedOptional?.Contains(a.Name) == true)))
+                        .ToList();
+                    var (checkedCached, cachedInboxAssets, cachedInstallAssets) = await ResolveCardSplitPackageAsync(
+                        cached.Path,
+                        package.Id,
+                        selectedCachedStoreAssets,
+                        target,
+                        folder,
+                        downloadedAssetFiles);
+                    if (checkedCached.Id != package.Id) throw new GizletException(GizletError.HandheldBadId, checkedCached.Id);
+                    if (card != open || Editor != edit) return;
+                    var cachedRuntimeOffers = offer.Update?.Runtimes is { Count: > 0 } updRuntimes ? updRuntimes : cached.Runtimes;
+                    var cachedRuntimes = await ResolveCardRuntimesAsync(checkedCached.RuntimeDependencies, cachedRuntimeOffers, open, edit);
+                    if (card != open || Editor != edit) return;
+                    var cachedPlanChange = new PlanChange
+                    {
+                        Op = PlanChange.Install,
+                        File = checkedCached.File,
+                        Id = checkedCached.Id,
+                        Version = checkedCached.Version,
+                        Kind = checkedCached.Kind,
+                        Size = checkedCached.Size,
+                        Sha256 = checkedCached.Sha256,
+                        Repo = origin.Repo,
+                        RepositoryId = cached.RepositoryId ?? offer.Update?.RepositoryId ?? origin.RepositoryId,
+                        Channel = channel,
+                        Assets = cachedInboxAssets,
+                    };
+                    var cachedUpdatedSource = new InstallSource(cachedPlanChange, cached.Path, Math.Max(checkedCached.UnpackedBytes, checkedCached.Size), name)
+                    {
+                        Assets = cachedInstallAssets,
+                        StoreAssets = storePackage.Assets,
+                    }.WithCardReuse(edit.Card);
+                    edit.Install(cachedUpdatedSource, cachedRuntimes);
+                    foreach (var assetFile in downloadedAssetFiles) Launcher.Flash.CardDownloads.Add(Path.GetFullPath(assetFile));
+                    kept = true;
+                    return;
+                }
+
+                var cachedPkgInfo = await Task.Run(() => HandheldPackage.Read(cached.Path, target));
+                if (card != open || Editor != edit) return;
+                var specs = cached.RuntimeDeps ?? cachedPkgInfo.RuntimeDependencies.ToList();
+                var runtimeOffers = offer.Update?.Runtimes is { Count: > 0 } updateRuntimes ? updateRuntimes : cached.Runtimes;
+                var runtimes = await ResolveCardRuntimesAsync(specs, runtimeOffers, open, edit);
+                if (card != open || Editor != edit) return;
+                var baseSource = cached.Source(favorite: false, S.Language);
+                // Offline cached update of a Schema 5 package: preserve installed optional hosted DLCs that
+                // can be reused in place on the card or loaded from the local content-addressed asset cache.
+                if (cachedPkgInfo.OptionalHostedAssets.Count > 0)
+                {
+                    var extraInstall = new List<InstallAsset>(baseSource.Assets);
+                    var extraInbox = new List<InboxAsset>(baseSource.Change.Assets);
+                    var extraUnpacked = baseSource.UnpackedBytes;
+                    var existingNames = extraInstall.Select(a => a.Name).ToHashSet(StringComparer.Ordinal);
+                    foreach (var opt in cachedPkgInfo.OptionalHostedAssets)
+                    {
+                        if (existingNames.Contains(opt.Name) || !package.IsHostedAssetInstalled(opt.Name)) continue;
+                        if (edit.Card.CanReuseAsset(package.Id, opt))
+                        {
+                            extraInstall.Add(new InstallAsset(opt.Name, opt.Mount, opt.Size, opt.Sha256, Source: null, Inbox: null, Reuse: true));
+                            extraInbox.Add(new InboxAsset(opt.Name, opt.Mount, opt.Size, opt.Sha256, File: null, Reuse: true));
+                        }
+                        else if (Launcher.Handhelds.Cache.FindAsset(opt.Sha256, opt.Size) is { } cachedOptPath)
+                        {
+                            var optFile = Core.Packages.PackageManifest.AssetFileName(package.Id, opt.Name);
+                            extraInstall.Add(new InstallAsset(opt.Name, opt.Mount, opt.Size, opt.Sha256, Source: cachedOptPath, UnpackedBytes: opt.Size));
+                            extraInbox.Add(new InboxAsset(opt.Name, opt.Mount, opt.Size, opt.Sha256, File: optFile, Reuse: false));
+                            extraUnpacked += opt.Size;
+                        }
+                    }
+                    baseSource = baseSource with
+                    {
+                        Change = baseSource.Change with { Assets = extraInbox, Raw = null },
+                        Assets = extraInstall,
+                        UnpackedBytes = extraUnpacked,
+                    };
+                }
+                var change = baseSource.Change with { Channel = channel, Repo = origin.Repo, RepositoryId = cached.RepositoryId ?? offer.Update?.RepositoryId ?? origin.RepositoryId };
+                var updatedSource = (baseSource with { Change = change, Name = name, StoreAssets = storePackage?.Assets ?? [] }).WithCardReuse(edit.Card);
+                edit.Install(updatedSource, runtimes);
+                return;
+            }
+            if (offer.Update is not { } update || storePackage is null) return;
             var selectedStoreAssets = storePackage.Assets
                 .Where(a => a.Download && (a.Required || (selectedOptional?.Contains(a.Name) == true)))
                 .ToList();
 
-            var folder = Path.Combine(Launcher.Layout.Downloads, "card");
             file = await Launcher.Store.DownloadAsync(storePackage, folder);
 
             HandheldPackageInfo checkedPackage;
-            var inboxAssets = new List<InboxAsset>();
-            var installAssets = new List<InstallAsset>();
+            List<InboxAsset> inboxAssets;
+            List<InstallAsset> installAssets;
             if (!storePackage.IsSplit)
             {
                 checkedPackage = await Task.Run(() => HandheldPackage.Read(file, target));
+                inboxAssets = [];
+                installAssets = [];
             }
             else
             {
-                var assetInputs = new List<Core.Packages.AssetInput>(selectedStoreAssets.Count);
-                var assetPaths = new Dictionary<string, string>(StringComparer.Ordinal);
-                var reusedNames = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var storeAsset in selectedStoreAssets)
-                {
-                    if (info is { } cardInfo && cardInfo.CanReuseAsset(package.Id, storeAsset.ToManifestAsset()))
-                    {
-                        reusedNames.Add(storeAsset.Name);
-                        assetInputs.Add(new Core.Packages.AssetInput(storeAsset.Name, storeAsset.Mount, storeAsset.Size, storeAsset.Sha256, FilePath: null, Reuse: true));
-                    }
-                    else if (Launcher.Handhelds.Cache.FindAsset(storeAsset.Sha256, storeAsset.Size) is { } cachedAssetPath)
-                    {
-                        assetPaths[storeAsset.Name] = cachedAssetPath;
-                        assetInputs.Add(new Core.Packages.AssetInput(storeAsset.Name, storeAsset.Mount, storeAsset.Size, storeAsset.Sha256, FilePath: cachedAssetPath));
-                    }
-                    else
-                    {
-                        var downloadedAsset = await Launcher.Store.DownloadAssetAsync(storeAsset, folder);
-                        downloadedAssetFiles.Add(downloadedAsset);
-                        assetPaths[storeAsset.Name] = downloadedAsset;
-                        assetInputs.Add(new Core.Packages.AssetInput(storeAsset.Name, storeAsset.Mount, storeAsset.Size, storeAsset.Sha256, FilePath: downloadedAsset));
-                    }
-                }
-                checkedPackage = await Task.Run(() => HandheldPackage.ReadWithAssets(file, assetInputs, target));
-                foreach (var storeAsset in selectedStoreAssets)
-                {
-                    if (reusedNames.Contains(storeAsset.Name))
-                    {
-                        inboxAssets.Add(new InboxAsset(storeAsset.Name, storeAsset.Mount, storeAsset.Size, storeAsset.Sha256, File: null, Reuse: true));
-                        installAssets.Add(new InstallAsset(storeAsset.Name, storeAsset.Mount, storeAsset.Size, storeAsset.Sha256, Source: null, Inbox: null, Reuse: true));
-                    }
-                    else
-                    {
-                        var assetFileName = !string.IsNullOrEmpty(storeAsset.File)
-                            ? storeAsset.File
-                            : Core.Packages.PackageManifest.AssetFileName(checkedPackage.Id, storeAsset.Name);
-                        var localPath = assetPaths[storeAsset.Name];
-                        inboxAssets.Add(new InboxAsset(storeAsset.Name, storeAsset.Mount, storeAsset.Size, storeAsset.Sha256, File: assetFileName, Reuse: false));
-                        installAssets.Add(new InstallAsset(storeAsset.Name, storeAsset.Mount, storeAsset.Size, storeAsset.Sha256,
-                            Source: localPath,
-                            UnpackedBytes: checkedPackage.AssetUnpackedBytes.GetValueOrDefault(storeAsset.Name, storeAsset.Size)));
-                    }
-                }
+                (checkedPackage, inboxAssets, installAssets) = await ResolveCardSplitPackageAsync(
+                    file,
+                    package.Id,
+                    selectedStoreAssets,
+                    target,
+                    folder,
+                    downloadedAssetFiles);
             }
             if (checkedPackage.Id != package.Id) throw new GizletException(GizletError.HandheldBadId, checkedPackage.Id);
             if (card != open || Editor is not { } editNow) return;
@@ -1023,6 +1069,62 @@ sealed partial class CardPage
             fetching.Remove(package.Id);
             Build();
         }
+    }
+
+    async Task<(HandheldPackageInfo Package, List<InboxAsset> InboxAssets, List<InstallAsset> InstallAssets)> ResolveCardSplitPackageAsync(
+        string codeFilePath,
+        string appId,
+        List<StoreAsset> selectedStoreAssets,
+        HandheldTarget target,
+        string downloadFolder,
+        List<string> downloadedAssetFiles)
+    {
+        var inboxAssets = new List<InboxAsset>(selectedStoreAssets.Count);
+        var installAssets = new List<InstallAsset>(selectedStoreAssets.Count);
+        var assetInputs = new List<Core.Packages.AssetInput>(selectedStoreAssets.Count);
+        var assetPaths = new Dictionary<string, string>(StringComparer.Ordinal);
+        var reusedNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var storeAsset in selectedStoreAssets)
+        {
+            if (info is { } cardInfo && cardInfo.CanReuseAsset(appId, storeAsset.ToManifestAsset()))
+            {
+                reusedNames.Add(storeAsset.Name);
+                assetInputs.Add(new Core.Packages.AssetInput(storeAsset.Name, storeAsset.Mount, storeAsset.Size, storeAsset.Sha256, FilePath: null, Reuse: true));
+            }
+            else if (Launcher.Handhelds.Cache.FindAsset(storeAsset.Sha256, storeAsset.Size) is { } cachedAssetPath)
+            {
+                assetPaths[storeAsset.Name] = cachedAssetPath;
+                assetInputs.Add(new Core.Packages.AssetInput(storeAsset.Name, storeAsset.Mount, storeAsset.Size, storeAsset.Sha256, FilePath: cachedAssetPath));
+            }
+            else
+            {
+                var downloadedAsset = await Launcher.Store.DownloadAssetAsync(storeAsset, downloadFolder);
+                downloadedAssetFiles.Add(downloadedAsset);
+                assetPaths[storeAsset.Name] = downloadedAsset;
+                assetInputs.Add(new Core.Packages.AssetInput(storeAsset.Name, storeAsset.Mount, storeAsset.Size, storeAsset.Sha256, FilePath: downloadedAsset));
+            }
+        }
+        var checkedPackage = await Task.Run(() => HandheldPackage.ReadWithAssets(codeFilePath, assetInputs, target));
+        foreach (var storeAsset in selectedStoreAssets)
+        {
+            if (reusedNames.Contains(storeAsset.Name))
+            {
+                inboxAssets.Add(new InboxAsset(storeAsset.Name, storeAsset.Mount, storeAsset.Size, storeAsset.Sha256, File: null, Reuse: true));
+                installAssets.Add(new InstallAsset(storeAsset.Name, storeAsset.Mount, storeAsset.Size, storeAsset.Sha256, Source: null, Inbox: null, Reuse: true));
+            }
+            else
+            {
+                var assetFileName = !string.IsNullOrEmpty(storeAsset.File)
+                    ? storeAsset.File
+                    : Core.Packages.PackageManifest.AssetFileName(checkedPackage.Id, storeAsset.Name);
+                var localPath = assetPaths[storeAsset.Name];
+                inboxAssets.Add(new InboxAsset(storeAsset.Name, storeAsset.Mount, storeAsset.Size, storeAsset.Sha256, File: assetFileName, Reuse: false));
+                installAssets.Add(new InstallAsset(storeAsset.Name, storeAsset.Mount, storeAsset.Size, storeAsset.Sha256,
+                    Source: localPath,
+                    UnpackedBytes: checkedPackage.AssetUnpackedBytes.GetValueOrDefault(storeAsset.Name, storeAsset.Size)));
+            }
+        }
+        return (checkedPackage, inboxAssets, installAssets);
     }
 
     Border ChangesBar(Button eject)

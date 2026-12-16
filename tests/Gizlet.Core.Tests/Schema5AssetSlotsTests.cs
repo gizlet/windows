@@ -949,6 +949,364 @@ public sealed class Schema5AssetSlotsTests : IDisposable
         Assert.Equal(GizletError.PackageTooLarge, err.Error);
     }
 
+    // --- 9. Codex Review Regression Tests (PR #66) ---------------------------------------------
+
+    [Fact]
+    public async Task CardEditorPreservesPendingSchema3AssetOpsAcrossEditsAndStaging()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var card = new MemoryCard
+        {
+            VerifyHostFiles = false,
+            Info = new JsonObject
+            {
+                ["model"] = "R36S",
+                ["targets"] = new JsonArray(HandheldTarget.Gnu),
+                ["tier"] = "lite",
+                ["inbox"] = 3,
+            },
+        };
+        card.AddProfile("p1", "Player");
+        var dlcFile = WriteGzla(temp.Combine("s3-dlc"), "io.gizlet.app-a", "zh-patch", "patches/zh", ("zh.pak", "ZH"u8.ToArray()));
+        var dlcAsset = new ManifestAsset("zh-patch", "patches/zh", dlcFile.Size, dlcFile.Sha256) { Download = true, Required = false };
+        var oldDlcAsset = new ManifestAsset("old-dlc", "patches/old", 123, new string('b', 64)) { Download = true, Required = false };
+        card.AddPackage("app", "io.gizlet.app-a", "App A", "1.0.0", bytes: 500_000, assets: [dlcAsset, oldDlcAsset], installedAssets: ["old-dlc"]);
+        card.AddPackage("app", "io.gizlet.app-b", "App B", "1.0.0", bytes: 400_000);
+
+        var dlcInboxName = PackageManifest.AssetFileName("io.gizlet.app-a", "zh-patch");
+        card.Inbox[dlcInboxName] = dlcFile.Size;
+        card.InboxSha[dlcInboxName] = dlcFile.Sha256;
+        card.Plan = new JsonObject
+        {
+            ["schema"] = 3,
+            ["id"] = "20261216T000000Z-abcd",
+            ["from"] = "Handheld",
+            ["created"] = "2026-12-16T00:00:00Z",
+            ["changes"] = new JsonArray(
+                new JsonObject
+                {
+                    ["op"] = PlanChange.AssetAdd,
+                    ["id"] = "io.gizlet.app-a",
+                    ["name"] = "zh-patch",
+                    ["mount"] = "patches/zh",
+                    ["file"] = dlcInboxName,
+                    ["size"] = dlcFile.Size,
+                    ["sha256"] = dlcFile.Sha256,
+                },
+                new JsonObject
+                {
+                    ["op"] = PlanChange.AssetRemove,
+                    ["id"] = "io.gizlet.app-a",
+                    ["name"] = "old-dlc",
+                }),
+        };
+
+        var toCard = new Pipe();
+        var fromCard = new Pipe();
+        var serverTask = card.ServeAsync(new StreamReader(toCard.Reader.AsStream()), new StreamWriter(fromCard.Writer.AsStream()) { AutoFlush = true }, ct);
+        using var client = new CardClient(new StreamReader(fromCard.Reader.AsStream()), new StreamWriter(toCard.Writer.AsStream()) { AutoFlush = true });
+        var info = await client.InfoAsync(ct);
+
+        Assert.False(info.PlanUnreadable);
+        var features = new HashSet<string>(StringComparer.Ordinal) { BootInfo.CardInstall };
+        var editor = CardEditor.For(info, features);
+        Assert.False(editor.Blocked);
+        Assert.False(editor.NeedsInboxUpgrade);
+        Assert.False(editor.InboxChanged);
+        Assert.False(editor.Changed);
+        Assert.Equal(2, editor.AssetOps.Count);
+        Assert.Equal(2, editor.Summary.OnCard);
+        Assert.Equal(0, editor.Summary.TakenOff);
+        Assert.Equal(2, editor.WritingChanges.Count);
+
+        // Uninstalling app-a temporarily supersedes its pending asset ops; Undo restores them cleanly.
+        editor.Uninstall("io.gizlet.app-a");
+        Assert.Empty(editor.AssetOps);
+        Assert.Equal(2, editor.Summary.TakenOff);
+        editor.Undo("io.gizlet.app-a");
+        Assert.Equal(2, editor.AssetOps.Count);
+        Assert.Equal(0, editor.Summary.TakenOff);
+        Assert.False(editor.InboxChanged);
+
+        // Adding a service edit (goes through inbox) MUST preserve both asset_add and asset_remove and keep dlcInboxName in inbox.
+        var svcFile = new TestPackage { Schema = 2, Kind = "service", Id = "io.gizlet.svc-one", Version = "1.0.0", Target = HandheldTarget.Gnu, Tier = "lite" }.WriteTo(temp.Combine("s3-svc"));
+        var svcInfo = HandheldPackage.Read(svcFile, HandheldTarget.R36);
+        var svcChange = new PlanChange
+        {
+            Op = PlanChange.Install,
+            File = svcInfo.File,
+            Id = svcInfo.Id,
+            Version = svcInfo.Version,
+            Kind = svcInfo.Kind,
+            Size = svcInfo.Size,
+            Sha256 = svcInfo.Sha256,
+        };
+        editor.Install(new InstallSource(svcChange, svcFile, svcInfo.UnpackedBytes, svcInfo.Name));
+        Assert.True(editor.InboxChanged);
+
+        // Rebase after an unrelated card refresh must also preserve pending Schema 3 asset ops.
+        var rebased = CardEditor.Rebase(editor, info, features);
+        Assert.Equal(2, rebased.AssetOps.Count);
+        Assert.Equal(3, rebased.WritingChanges.Count);
+
+        var writingPlan = rebased.WritingPlan("Test", DateTimeOffset.UtcNow);
+        Assert.NotNull(writingPlan);
+        Assert.Equal(InboxPlan.AssetOpsSchema, writingPlan.EffectiveSchema);
+        var stage = rebased.Stage(writingPlan);
+        var keptDlc = Assert.Single(stage.Files, f => f.Name == dlcInboxName);
+        Assert.Null(keptDlc.Source);
+        Assert.Equal(dlcFile.Size, keptDlc.Size);
+        Assert.Equal(dlcFile.Sha256, keptDlc.Sha256);
+
+        await CardWrite.RunAsync(client, rebased, "Test", cancellationToken: ct);
+        var after = await client.InfoAsync(ct);
+        Assert.NotNull(after.Plan);
+        Assert.Equal(InboxPlan.AssetOpsSchema, after.Plan.EffectiveSchema);
+        Assert.Equal(3, after.Plan.Changes.Count);
+        Assert.Contains(after.Plan.Changes, c => c.Op == PlanChange.Install && c.Id == "io.gizlet.svc-one");
+        Assert.Contains(after.Plan.Changes, c => c.Op == PlanChange.AssetAdd && c.Id == "io.gizlet.app-a" && c.AssetName == "zh-patch");
+        Assert.Contains(after.Plan.Changes, c => c.Op == PlanChange.AssetRemove && c.Id == "io.gizlet.app-a" && c.AssetName == "old-dlc");
+        Assert.True(card.Inbox.ContainsKey(dlcInboxName));
+
+        toCard.Writer.Complete();
+        await serverTask;
+    }
+
+    [Fact]
+    public void RemoveAssetAndInstallAssetRejectParentJunctionsWithoutDeletingExternalFiles()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var id = "io.gizlet.junction-guard";
+        var packDir = temp.Combine("jg-packs");
+        var dlcV1 = WriteGzla(packDir, id, "hd", "packs/hd", ("sub/precious.dat", "V1"u8.ToArray()));
+        var dlcV2 = WriteGzla(temp.Combine("jg-packs-v2"), id, "hd", "packs/hd", ("other.dat", "V2"u8.ToArray()));
+        var slotV1 = new ManifestAsset("hd", "packs/hd", dlcV1.Size, dlcV1.Sha256) { Download = true, Required = false };
+        var slotV2 = new ManifestAsset("hd", "packs/hd", dlcV2.Size, dlcV2.Sha256) { Download = true, Required = false };
+
+        var gzl = WriteSchema5Package(packDir, id, "1.0.0", "x86_64-pc-windows-msvc", [slotV1]);
+        var layout = new DataLayout(temp.Combine("jg-layout"));
+        var library = new AppLibrary(layout, X64);
+        var app = library.Install(gzl, origin: null, assets: [new AssetInput("hd", "packs/hd", dlcV1.Size, dlcV1.Sha256, dlcV1.Path)], _ => false);
+
+        // Move packs/hd/sub to an external folder and replace it with a symlink/junction.
+        var externalDir = temp.Combine("external-precious");
+        Directory.CreateDirectory(externalDir);
+        var externalFile = Path.Combine(externalDir, "precious.dat");
+        File.WriteAllText(externalFile, "DO NOT DELETE");
+        var subDir = Path.Combine(app.Directory, "packs", "hd", "sub");
+        Directory.Delete(subDir, recursive: true);
+        CreateDirLinkOrJunction(subDir, externalDir);
+
+        // 1) RemoveAsset MUST detect the parent symlink/junction and never delete externalFile.
+        var removeErr = Assert.Throws<GizletException>(() => PackageReader.RemoveAsset(app.Directory, app.Manifest, "hd", ct));
+        Assert.Equal(GizletError.PackageLink, removeErr.Error);
+        Assert.True(File.Exists(externalFile));
+        Assert.Equal("DO NOT DELETE", File.ReadAllText(externalFile));
+
+        // 2) InstallAsset stale-file pruning MUST also detect the parent symlink/junction and never delete externalFile.
+        var manifestV2 = app.Manifest with { Assets = [slotV2] };
+        var installErr = Assert.Throws<GizletException>(() => PackageReader.InstallAsset(app.Directory, manifestV2, slotV2, dlcV2.Path, ct));
+        Assert.Equal(GizletError.PackageLink, installErr.Error);
+        Assert.True(File.Exists(externalFile));
+        Assert.Equal("DO NOT DELETE", File.ReadAllText(externalFile));
+    }
+
+    [Fact]
+    public void ExplicitAncestorDirectoriesDoNotCollideWithLocalMountsWhileFilesStillDo()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var localFileSlot = new ManifestAsset("rom", "rom/game.gba", 0, "") { Kind = AssetKind.File, Download = false, Required = true };
+        var localDirSlot = new ManifestAsset("extra", "rom/extra", 0, "") { Kind = AssetKind.Dir, Download = false, Required = false };
+
+        static string BuildCustomSchema5Gzl(
+            string path,
+            string target,
+            IReadOnlyList<ManifestAsset> assets,
+            IReadOnlyList<string> explicitDirs,
+            params (string RelPath, byte[] Data)[] extraFiles)
+        {
+            var manifest = new JsonObject
+            {
+                ["schema"] = 5,
+                ["kind"] = "app",
+                ["id"] = "io.gizlet.ancestor-test",
+                ["name"] = "Ancestor Test",
+                ["version"] = "1.0.0",
+                ["target"] = target,
+                ["tier"] = target.StartsWith("aarch64-", StringComparison.Ordinal) ? "lite" : "full",
+                ["entry"] = target.StartsWith("x86_64-", StringComparison.Ordinal) ? "app.exe" : "app.sh",
+                ["assets"] = new JsonArray(assets.Select(a => (JsonNode)a.ToJsonObject(schema5: true)).ToArray()),
+            };
+            var files = new Dictionary<string, byte[]>(StringComparer.Ordinal)
+            {
+                ["manifest.json"] = Encoding.UTF8.GetBytes(manifest.ToJsonString() + "\n"),
+                [target.StartsWith("x86_64-", StringComparison.Ordinal) ? "app.exe" : "app.sh"] = target.StartsWith("x86_64-", StringComparison.Ordinal)
+                    ? TestPackage.Pe(WindowsTarget.MachineAmd64)
+                    : Encoding.UTF8.GetBytes("#!/bin/sh\necho ok\n"),
+            };
+            foreach (var (rel, data) in extraFiles) files[rel] = data;
+            var checksums = string.Join('\n',
+                files.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => $"{Sha(kv.Value)}  {kv.Key}")) + "\n";
+            files["CHECKSUMS"] = Encoding.UTF8.GetBytes(checksums);
+
+            var entries = new List<(string Name, byte[] Data, uint ExternalAttrs)>();
+            foreach (var dir in explicitDirs) entries.Add((dir.EndsWith('/') ? dir : dir + "/", [], 0x41ED0000u));
+            foreach (var kv in files) entries.Add((kv.Key, kv.Value, 0u));
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllBytes(path, CreateZip(entries.ToArray()));
+            return path;
+        }
+
+        // Valid: explicit `rom/` directory + `rom/readme.txt` alongside local file mount `rom/game.gba` and dir mount `rom/extra`.
+        var validWin = BuildCustomSchema5Gzl(
+            temp.Combine("anc/valid-win.gzl"),
+            "x86_64-pc-windows-msvc",
+            [localFileSlot, localDirSlot],
+            ["rom/"],
+            ("rom/readme.txt", "hi"u8.ToArray()));
+        var unpacked = PackageReader.Unpack(validWin, temp.Combine("anc/stage-win"), X64, assets: [], cancellationToken: ct);
+        Assert.Equal(5, unpacked.Manifest.Schema);
+
+        var validHandheld = BuildCustomSchema5Gzl(
+            temp.Combine("anc/valid-hh.gzl"),
+            HandheldTarget.Gnu,
+            [localFileSlot, localDirSlot],
+            ["rom/"],
+            ("rom/readme.txt", "hi"u8.ToArray()));
+        var hhInfo = HandheldPackage.ReadWithAssets(validHandheld, assets: [], HandheldTarget.R36, cancellationToken: ct);
+        Assert.Equal(5, hhInfo.Schema);
+
+        // Invalid 1: regular file at `rom` obstructs ancestor of `rom/game.gba`.
+        var fileAtAncestorWin = BuildCustomSchema5Gzl(
+            temp.Combine("anc/bad-anc-win.gzl"),
+            "x86_64-pc-windows-msvc",
+            [localFileSlot],
+            [],
+            ("rom", "blocks dir"u8.ToArray()));
+        Assert.Equal(GizletError.PackageBadAsset,
+            Assert.Throws<GizletException>(() => PackageReader.Unpack(fileAtAncestorWin, temp.Combine("anc/stage-bad1"), X64, assets: [], cancellationToken: ct)).Error);
+
+        var fileAtAncestorHh = BuildCustomSchema5Gzl(
+            temp.Combine("anc/bad-anc-hh.gzl"),
+            HandheldTarget.Gnu,
+            [localFileSlot],
+            [],
+            ("rom", "blocks dir"u8.ToArray()));
+        Assert.Equal(GizletError.PackageBadAsset,
+            Assert.Throws<GizletException>(() => HandheldPackage.ReadWithAssets(fileAtAncestorHh, assets: [], HandheldTarget.R36, cancellationToken: ct)).Error);
+
+        // Invalid 2: regular file directly at local file mount `rom/game.gba`.
+        var fileAtMountWin = BuildCustomSchema5Gzl(
+            temp.Combine("anc/bad-eq-win.gzl"),
+            "x86_64-pc-windows-msvc",
+            [localFileSlot],
+            ["rom/"],
+            ("rom/game.gba", "collides"u8.ToArray()));
+        Assert.Equal(GizletError.PackageBadAsset,
+            Assert.Throws<GizletException>(() => PackageReader.Unpack(fileAtMountWin, temp.Combine("anc/stage-bad2"), X64, assets: [], cancellationToken: ct)).Error);
+
+        // Invalid 3: explicit directory directly at local dir mount `rom/extra/`.
+        var dirAtMountHh = BuildCustomSchema5Gzl(
+            temp.Combine("anc/bad-dir-hh.gzl"),
+            HandheldTarget.Gnu,
+            [localDirSlot],
+            ["rom/", "rom/extra/"]);
+        Assert.Equal(GizletError.PackageBadAsset,
+            Assert.Throws<GizletException>(() => HandheldPackage.ReadWithAssets(dirAtMountHh, assets: [], HandheldTarget.R36, cancellationToken: ct)).Error);
+    }
+
+    [Fact]
+    public void UnbindingAutoIndexedAssetPersistsUnboundStateAndSuppressesAutoFallback()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var id = "io.gizlet.unbind-auto";
+        var modsSlot = new ManifestAsset("mods", "mods", 0, "")
+        {
+            Kind = AssetKind.Dir,
+            Download = false,
+            Required = false,
+            Detect = [new AssetDetectRule { Dirs = ["my-auto-mods"], Files = ["mod.ini"] }],
+        };
+        var gzl = WriteSchema5Package(temp.Combine("ua-pkg"), id, "1.0.0", "x86_64-pc-windows-msvc", [modsSlot]);
+        var layout = new DataLayout(temp.Combine("ua-layout"));
+        var library = new AppLibrary(layout, X64);
+        var app = library.Install(gzl, origin: null, assets: [], _ => false);
+
+        var scanRoot = temp.Combine("ua-disk");
+        var modsDir = Path.Combine(scanRoot, "my-auto-mods");
+        Directory.CreateDirectory(modsDir);
+        var sentinel = Path.Combine(modsDir, "mod.ini");
+        File.WriteAllText(sentinel, "enabled=1");
+
+        var indexStore = new AssetIndexStore(layout.AssetIndex);
+        var bindingsStore = new AssetBindingsStore(layout.AssetBindings);
+        var catalog = new AssetRulesCatalog
+        {
+            Entries = [
+                new AssetRuleEntry
+                {
+                    Id = id,
+                    Asset = "mods",
+                    Kind = AssetKind.Dir,
+                    Detect = [new AssetDetectRule { Dirs = ["my-auto-mods"], Files = ["mod.ini"] }],
+                },
+            ],
+        };
+
+        // Case 1: Index-only match (no entry in asset-bindings.json yet) resolves as Auto.
+        AssetScanner.ScanManual([scanRoot], [], catalog, installedManifests: [], indexStore, bindingsStore, cancellationToken: ct);
+        Assert.Empty(bindingsStore.ForApp(id));
+        var before = Assert.Single(AssetMountService.ResolveSlots(app, bindingsStore, indexStore));
+        Assert.Equal(AssetSlotStatus.Auto, before.Status);
+        Assert.NotNull(before.Binding);
+
+        // Unbinding an auto-discovered slot persists Mode="unbound" and immediately resolves as Missing!
+        AssetMountService.Unbind(layout, app, "mods", bindingsStore, DefaultAssetMounter.Instance);
+        Assert.Equal(AssetBindingMode.Unbound, bindingsStore.ForApp(id)["mods"].Mode);
+        var afterUnbind = Assert.Single(AssetMountService.ResolveSlots(app, bindingsStore, indexStore));
+        Assert.Equal(AssetSlotStatus.Missing, afterUnbind.Status);
+        Assert.Null(afterUnbind.Binding);
+
+        // ApplyCachedMatches and full ScanManual MUST NOT re-bind an explicitly unbound slot.
+        AssetScanner.ApplyCachedMatches(app.Manifest, indexStore.Read(), bindingsStore);
+        AssetScanner.ScanManual([scanRoot], [], catalog, installedManifests: [app.Manifest], indexStore, bindingsStore, cancellationToken: ct);
+        var afterApply = Assert.Single(AssetMountService.ResolveSlots(app, bindingsStore, indexStore));
+        Assert.Equal(AssetSlotStatus.Missing, afterApply.Status);
+        Assert.Null(afterApply.Binding);
+
+        // Launching the app MUST NOT mount the unbound optional slot or export it in env.
+        var env = AssetMountService.PrepareForLaunch(app, layout, bindingsStore, indexStore, DefaultAssetMounter.Instance, ct);
+        Assert.Empty(env);
+        Assert.False(Directory.Exists(Path.Combine(app.Directory, "mods")));
+        Assert.Equal("enabled=1", File.ReadAllText(sentinel));
+
+        // Explicit manual re-bind cleanly clears Unbound and resolves as Manual.
+        AssetMountService.BindManual(app, modsSlot, modsDir, bindingsStore);
+        var afterRebind = Assert.Single(AssetMountService.ResolveSlots(app, bindingsStore, indexStore));
+        Assert.Equal(AssetSlotStatus.Manual, afterRebind.Status);
+        Assert.Equal(Path.GetFullPath(modsDir), afterRebind.EffectivePath);
+    }
+
+    static void CreateDirLinkOrJunction(string linkPath, string targetPath)
+    {
+        try
+        {
+            Directory.CreateSymbolicLink(linkPath, targetPath);
+        }
+        catch (Exception e) when (OperatingSystem.IsWindows() && e is UnauthorizedAccessException or IOException)
+        {
+            using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = $"/c mklink /J \"{linkPath}\" \"{targetPath}\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+            proc?.WaitForExit();
+            if (!Directory.Exists(linkPath)) throw;
+        }
+    }
+
     sealed class FakeHttp(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

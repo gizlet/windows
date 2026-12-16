@@ -307,7 +307,7 @@ public static class AssetScanner
         var updates = new Dictionary<string, AssetBinding>(StringComparer.Ordinal);
         foreach (var slot in manifest.Assets)
         {
-            if (existing.TryGetValue(slot.Name, out var current) && AssetBindingMode.IsUserPinned(current.Mode))
+            if (existing.TryGetValue(slot.Name, out var current) && AssetBindingMode.SuppressesAuto(current.Mode))
                 continue;
 
             var hit = FindBestCachedMatch(index, manifest.Id, slot);
@@ -331,7 +331,7 @@ public static class AssetScanner
                 : new Dictionary<string, AssetBinding>(StringComparer.Ordinal);
             foreach (var (name, binding) in updates)
             {
-                if (slots.TryGetValue(name, out var cur) && AssetBindingMode.IsUserPinned(cur.Mode)) continue;
+                if (slots.TryGetValue(name, out var cur) && AssetBindingMode.SuppressesAuto(cur.Mode)) continue;
                 slots[name] = binding;
             }
             apps[manifest.Id] = slots;

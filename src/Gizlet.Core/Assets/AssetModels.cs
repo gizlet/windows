@@ -41,10 +41,21 @@ public static class AssetBindingMode
     public const string Unpacked = "unpacked";
     public const string Auto = "auto";
     public const string Hosted = "hosted";
+    public const string Unbound = "unbound";
 
     public static bool IsUserPinned(string? mode) =>
         string.Equals(mode, Manual, StringComparison.Ordinal)
         || string.Equals(mode, Unpacked, StringComparison.Ordinal);
+
+    public static bool IsUnbound(string? mode) =>
+        string.Equals(mode, Unbound, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Whether a persisted binding represents an explicit user choice (<c>manual</c>, <c>unpacked</c>,
+    /// or <c>unbound</c>) that cached <c>asset-index.json</c> auto-matching must not overwrite.
+    /// </summary>
+    public static bool SuppressesAuto(string? mode) =>
+        IsUserPinned(mode) || IsUnbound(mode);
 }
 
 /// <summary>One active slot binding persisted in <c>device/store/asset-bindings.json</c>.</summary>
