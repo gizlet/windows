@@ -624,7 +624,7 @@ sealed class StorePage : LauncherPage
             {
                 primary = Ui.Button(S.Open, () =>
                 {
-                    if (Installed(gizlet) is { } app) OpenApp(app);
+                    if (Installed(gizlet) is { } app) _ = OpenAppAsync(app);
                 }, "\uE768");
             }
             if (detail?.Repo != gizlet.Repo) return primary;
@@ -649,11 +649,11 @@ sealed class StorePage : LauncherPage
         return get;
     }
 
-    void OpenApp(InstalledApp app)
+    async Task OpenAppAsync(InstalledApp app)
     {
         try
         {
-            Launcher.Runner.Start(app);
+            await Launcher.Runner.StartAsync(app);
         }
         catch (Exception e)
         {
@@ -671,7 +671,7 @@ sealed class StorePage : LauncherPage
             status.Message = "";
             var open = Ui.Button(S.Open, () =>
             {
-                if (Installed(gizlet) is { } current) OpenApp(current);
+                if (Installed(gizlet) is { } current) _ = OpenAppAsync(current);
             });
             open.Tag = app.Id;
             status.ActionButton = open;

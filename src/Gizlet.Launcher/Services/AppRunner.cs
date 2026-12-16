@@ -30,23 +30,41 @@ sealed class AppRunner
         timer.Start();
     }
 
-    public bool IsRunning(string id) => running.TryGetValue(id, out var job) && job.Running;
+    public bool IsProcessRunning(string id) => running.TryGetValue(id, out var job) && job.Running;
 
-    public bool AnyRunning => running.Values.Any(j => j.Running);
+    public bool IsRunning(string id) => launcher.LocalAssets.IsLaunching(id) || IsProcessRunning(id);
 
-    public void Start(InstalledApp app)
+    public bool AnyRunning => launcher.LocalAssets.AnyLaunching || running.Values.Any(j => j.Running);
+
+    public async Task StartAsync(InstalledApp app, CancellationToken cancellationToken = default)
     {
         if (running.TryGetValue(app.Id, out var job) && job.Running)
         {
             if (job.Main is { } main) Native.Focus(main);
             return;
         }
-        var boundAssets = launcher.LocalAssets.PrepareLaunchEnvironment(app);
-        var start = AppLaunch.StartInfo(app, launcher.Profile.Id, launcher.Layout, S.Language, launcher.Profiles.InputConfigPath(launcher.Profile.Id), boundAssets);
-        if (running.TryRemove(app.Id, out var old)) old.Dispose();
-        var sessions = new HostedSessions(launcher.Layout);
-        running[app.Id] = AppJob.Start(start, start.ArgumentList.Count == 0 ? null :
-            process => sessions.Remember(process.Id, process.StartTime.ToUniversalTime().Ticks, app.Id));
+        // Snapshot UI-thread profile/language state before running asset preparation off the UI thread.
+        var profileId = launcher.Profile.Id;
+        var language = S.Language;
+        var inputConfigPath = launcher.Profiles.InputConfigPath(profileId);
+        var started = await launcher.LocalAssets.PrepareAndStartAsync(
+            app,
+            IsProcessRunning,
+            boundAssets =>
+            {
+                var start = AppLaunch.StartInfo(app, profileId, launcher.Layout, language, inputConfigPath, boundAssets);
+                if (running.TryRemove(app.Id, out var old)) old.Dispose();
+                var sessions = new HostedSessions(launcher.Layout);
+                running[app.Id] = AppJob.Start(start, start.ArgumentList.Count == 0 ? null :
+                    process => sessions.Remember(process.Id, process.StartTime.ToUniversalTime().Ticks, app.Id));
+            },
+            onLaunchingChanged: () => dispatcher.TryEnqueue(launcher.RaiseAppsChanged),
+            cancellationToken);
+        if (!started)
+        {
+            if (running.TryGetValue(app.Id, out var active) && active.Running && active.Main is { } main) Native.Focus(main);
+            return;
+        }
         launcher.ChangeSettings(s => s with { Recent = [app.Id, .. s.Recent.Where(r => r != app.Id).Take(49)] }, rebuild: false);
     }
 

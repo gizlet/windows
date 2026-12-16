@@ -23,6 +23,7 @@ sealed class LocalAssetsService
     readonly AssetBindingsStore bindingsStore;
     readonly AssetScanSettingsStore settingsStore;
     readonly AssetRulesStore rulesStore;
+    readonly AppAssetCoordinator coordinator = new();
     readonly SemaphoreSlim scanGate = new(1, 1);
 
     public LocalAssetsService(Launcher launcher)
@@ -39,6 +40,8 @@ sealed class LocalAssetsService
     public bool Scanning { get; private set; }
     public AssetScanProgress? ScanProgress { get; private set; }
     public AssetScanResult? LastScan { get; private set; }
+    public bool IsLaunching(string appId) => coordinator.IsLaunching(appId);
+    public bool AnyLaunching => coordinator.AnyLaunching;
 
     public IReadOnlyList<string> CustomRoots => settingsStore.Read().CustomRoots;
 
@@ -142,7 +145,11 @@ sealed class LocalAssetsService
     {
         ArgumentNullException.ThrowIfNull(app);
         if (launcher.Runner.IsRunning(app.Id)) throw new GizletException(GizletError.AppRunning, app.Id);
-        var binding = AssetMountService.BindManual(app, slot, selectedPath, bindingsStore, WindowsVolumeResolver.Instance);
+        var binding = coordinator.TryRunExclusive(app.Id, () =>
+        {
+            if (launcher.Runner.IsRunning(app.Id)) throw new GizletException(GizletError.AppRunning, app.Id);
+            return AssetMountService.BindManual(app, slot, selectedPath, bindingsStore, WindowsVolumeResolver.Instance);
+        });
         Changed?.Invoke(this, EventArgs.Empty);
         launcher.RaiseAppsChanged();
         return binding;
@@ -153,8 +160,13 @@ sealed class LocalAssetsService
         ArgumentNullException.ThrowIfNull(app);
         ArgumentNullException.ThrowIfNull(slot);
         if (launcher.Runner.IsRunning(app.Id)) throw new GizletException(GizletError.AppRunning, app.Id);
-        var binding = await Task.Run(() => AssetImport.ImportArchive(launcher.Layout, app.Id, slot, sourcePath, cancellationToken), cancellationToken);
-        bindingsStore.SetBinding(app.Id, slot.Name, binding);
+        var binding = await coordinator.RunExclusiveAsync(app.Id, ct => Task.Run(() =>
+        {
+            if (launcher.Runner.IsProcessRunning(app.Id)) throw new GizletException(GizletError.AppRunning, app.Id);
+            var imported = AssetImport.ImportArchive(launcher.Layout, app.Id, slot, sourcePath, ct);
+            bindingsStore.SetBinding(app.Id, slot.Name, imported);
+            return imported;
+        }, ct), cancellationToken);
         Changed?.Invoke(this, EventArgs.Empty);
         launcher.RaiseAppsChanged();
         return binding;
@@ -164,7 +176,11 @@ sealed class LocalAssetsService
     {
         ArgumentNullException.ThrowIfNull(app);
         if (launcher.Runner.IsRunning(app.Id)) throw new GizletException(GizletError.AppRunning, app.Id);
-        AssetMountService.Unbind(launcher.Layout, app, slotName, bindingsStore, WindowsAssetMounter.Instance);
+        coordinator.TryRunExclusive(app.Id, () =>
+        {
+            if (launcher.Runner.IsRunning(app.Id)) throw new GizletException(GizletError.AppRunning, app.Id);
+            AssetMountService.Unbind(launcher.Layout, app, slotName, bindingsStore, WindowsAssetMounter.Instance);
+        });
         Changed?.Invoke(this, EventArgs.Empty);
         launcher.RaiseAppsChanged();
     }
@@ -213,9 +229,17 @@ sealed class LocalAssetsService
                 throw new GizletException(GizletError.AssetVersionOutdated, slot.Name, e);
             }
 
-            // Safely unlink any local junction/symlink previously mounted at this slot before installing hosted files.
-            AssetMountService.Unbind(launcher.Layout, app, slot.Name, bindingsStore, WindowsAssetMounter.Instance, deleteUnpackedFiles: false, suppressAuto: false);
-            await Task.Run(() => launcher.Library.InstallAsset(app.Id, slot.Name, downloaded, launcher.Runner.IsRunning, cancellationToken), cancellationToken);
+            // Serialize with app launch under the per-app gate: re-check IsProcessRunning BEFORE
+            // detaching any local mount, and restore the mount + keep local bindings if install fails.
+            await coordinator.InstallHostedDlcAsync(
+                app,
+                slot.Name,
+                launcher.Layout,
+                bindingsStore,
+                WindowsAssetMounter.Instance,
+                launcher.Runner.IsProcessRunning,
+                ct => launcher.Library.InstallAsset(app.Id, slot.Name, downloaded, launcher.Runner.IsProcessRunning, ct),
+                cancellationToken);
             Changed?.Invoke(this, EventArgs.Empty);
             launcher.RaiseAppsChanged();
         }
@@ -234,13 +258,30 @@ sealed class LocalAssetsService
     {
         ArgumentNullException.ThrowIfNull(app);
         if (launcher.Runner.IsRunning(app.Id)) throw new GizletException(GizletError.AppRunning, app.Id);
-        await Task.Run(() => launcher.Library.RemoveAsset(app.Id, slotName, launcher.Runner.IsRunning), cancellationToken);
+        await coordinator.RunExclusiveAsync(
+            app.Id,
+            ct => Task.Run(() => launcher.Library.RemoveAsset(app.Id, slotName, launcher.Runner.IsProcessRunning), ct),
+            cancellationToken);
         Changed?.Invoke(this, EventArgs.Empty);
         launcher.RaiseAppsChanged();
     }
 
-    public IReadOnlyList<BoundAssetEnv> PrepareLaunchEnvironment(InstalledApp app, CancellationToken cancellationToken = default) =>
-        AssetMountService.PrepareForLaunch(app, launcher.Layout, bindingsStore, indexStore, WindowsAssetMounter.Instance, cancellationToken);
+    public Task<bool> PrepareAndStartAsync(
+        InstalledApp app,
+        Func<string, bool> isProcessRunning,
+        Action<IReadOnlyList<BoundAssetEnv>> startProcess,
+        Action? onLaunchingChanged = null,
+        CancellationToken cancellationToken = default) =>
+        coordinator.PrepareAndStartAsync(
+            app,
+            launcher.Layout,
+            bindingsStore,
+            indexStore,
+            WindowsAssetMounter.Instance,
+            isProcessRunning,
+            startProcess,
+            onLaunchingChanged,
+            cancellationToken);
 
     public static void UnmountForApp(string appDirectory) =>
         AssetMountService.UnmountAllForApp(appDirectory, WindowsAssetMounter.Instance);

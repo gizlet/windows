@@ -106,7 +106,7 @@ sealed class AppsPage : LauncherPage
         var text = Ui.Stack(2, Ui.Row(8, Ui.Strong(name, wrap: false), badges), Ui.Secondary(details, wrap: false));
         text.VerticalAlignment = VerticalAlignment.Center;
 
-        var open = Ui.Button(running ? S.Running : S.Open, () => Start(app), "\uE768", accent: true);
+        var open = Ui.Button(running ? S.Running : S.Open, () => _ = StartAsync(app), "\uE768", accent: true);
         open.IsEnabled = !working;
         var favorite = new ToggleButton
         {
@@ -179,7 +179,7 @@ sealed class AppsPage : LauncherPage
         Grid.SetColumn(actions, 2);
         actions.VerticalAlignment = VerticalAlignment.Center;
         grid.Children.Add(actions);
-        grid.DoubleTapped += (_, _) => Start(app);
+        grid.DoubleTapped += (_, _) => _ = StartAsync(app);
         return Ui.Card(grid, 12);
     }
 
@@ -261,11 +261,11 @@ sealed class AppsPage : LauncherPage
         }
     }
 
-    void Start(InstalledApp app)
+    async Task StartAsync(InstalledApp app)
     {
         try
         {
-            Launcher.Runner.Start(app);
+            await Launcher.Runner.StartAsync(app);
             Launcher.RaiseAppsChanged();
         }
         catch (Exception e)

@@ -116,7 +116,7 @@ public sealed class DefaultAssetMounter : IAssetMounter
 /// </summary>
 public static class AssetMountService
 {
-    sealed record LocalMountRecord(string SlotName, string Mount, string Kind, bool IsCopy, string SourcePath);
+    internal sealed record LocalMountRecord(string SlotName, string Mount, string Kind, bool IsCopy, string SourcePath);
     sealed record LocalMountsState(List<LocalMountRecord> Mounts);
 
     /// <summary>
@@ -343,6 +343,64 @@ public static class AssetMountService
         var tracked = ReadMounts(appDirectory);
         foreach (var rec in tracked) SafeUnmountRecord(appDirectory, rec, mounter);
         WriteMounts(appDirectory, []);
+    }
+
+    internal static List<LocalMountRecord> DetachMountForSlot(string appDirectory, string slotName, IAssetMounter mounter)
+    {
+        var tracked = ReadMounts(appDirectory);
+        var detached = new List<LocalMountRecord>();
+        var remaining = new List<LocalMountRecord>(tracked.Count);
+        foreach (var rec in tracked)
+        {
+            if (string.Equals(rec.SlotName, slotName, StringComparison.Ordinal))
+            {
+                SafeUnmountRecord(appDirectory, rec, mounter);
+                detached.Add(rec);
+            }
+            else
+            {
+                remaining.Add(rec);
+            }
+        }
+        if (detached.Count > 0) WriteMounts(appDirectory, remaining);
+        return detached;
+    }
+
+    internal static void RestoreMounts(string appDirectory, List<LocalMountRecord> detached, IAssetMounter mounter)
+    {
+        if (detached.Count == 0) return;
+        var tracked = ReadMounts(appDirectory);
+        var restoredAny = false;
+        foreach (var rec in detached)
+        {
+            if (string.IsNullOrEmpty(rec.Mount) || !PackagePath.IsValid(rec.Mount)) continue;
+            if (PathSafety.IsForbiddenPath(rec.SourcePath, allowNonSystemDriveRoot: false)
+                || PathSafety.IsReparsePointOrSymlink(rec.SourcePath))
+            {
+                continue;
+            }
+            var isFile = string.Equals(rec.Kind, AssetKind.File, StringComparison.Ordinal);
+            if (!(isFile ? File.Exists(rec.SourcePath) : Directory.Exists(rec.SourcePath))) continue;
+            try
+            {
+                var mountPath = PackagePath.Resolve(appDirectory, rec.Mount);
+                if (isFile)
+                {
+                    mounter.MountFile(mountPath, rec.SourcePath, out var isCopy);
+                    tracked.Add(rec with { IsCopy = isCopy });
+                }
+                else
+                {
+                    mounter.MountDirectory(mountPath, rec.SourcePath);
+                    tracked.Add(rec);
+                }
+                restoredAny = true;
+            }
+            catch (Exception e) when (e is GizletException or IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+        if (restoredAny) WriteMounts(appDirectory, tracked);
     }
 
     /// <summary>

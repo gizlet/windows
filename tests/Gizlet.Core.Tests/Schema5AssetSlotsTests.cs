@@ -1327,6 +1327,199 @@ public sealed class Schema5AssetSlotsTests : IDisposable
         Assert.Equal(GizletError.PackageBadManifest, hhErr.Error);
     }
 
+    [Fact]
+    public async Task InstallHostedDlcPreservesActiveBindingAndMountWhenAppRunningOrInstallFails()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var id = "io.gizlet.dlc-tx";
+        var dlc = WriteGzla(temp.Combine("tx-dlc"), id, "hd", "packs/hd", ("hosted.pak", "HOSTED"u8.ToArray()));
+        var hdSlot = new ManifestAsset("hd", "packs/hd", dlc.Size, dlc.Sha256)
+        {
+            Kind = AssetKind.Dir,
+            Download = true,
+            Required = false,
+        };
+        var gzl = WriteSchema5Package(temp.Combine("tx-pkg"), id, "1.0.0", "x86_64-pc-windows-msvc", [hdSlot]);
+        var layout = new DataLayout(temp.Combine("tx-layout"));
+        var library = new AppLibrary(layout, X64);
+        var app = library.Install(gzl, origin: null, assets: [], _ => false);
+
+        var localDir = temp.Combine("tx-local-hd");
+        Directory.CreateDirectory(localDir);
+        var localSentinel = Path.Combine(localDir, "local.pak");
+        File.WriteAllText(localSentinel, "LOCAL");
+
+        var indexStore = new AssetIndexStore(layout.AssetIndex);
+        var bindingsStore = new AssetBindingsStore(layout.AssetBindings);
+        var coordinator = new AppAssetCoordinator();
+        AssetMountService.BindManual(app, hdSlot, localDir, bindingsStore);
+        AssetMountService.PrepareForLaunch(app, layout, bindingsStore, indexStore, DefaultAssetMounter.Instance, ct);
+        Assert.Equal("LOCAL", File.ReadAllText(Path.Combine(app.Directory, "packs", "hd", "local.pak")));
+
+        // 1) App is running: InstallHostedDlcAsync MUST fail with AppRunning BEFORE detaching mount or modifying bindings.
+        var installCalled = false;
+        var runErr = await Assert.ThrowsAsync<GizletException>(() => coordinator.InstallHostedDlcAsync(
+            app,
+            "hd",
+            layout,
+            bindingsStore,
+            DefaultAssetMounter.Instance,
+            isProcessRunning: _ => true,
+            installAsset: _ => installCalled = true,
+            ct));
+        Assert.Equal(GizletError.AppRunning, runErr.Error);
+        Assert.False(installCalled);
+        Assert.Equal("LOCAL", File.ReadAllText(Path.Combine(app.Directory, "packs", "hd", "local.pak")));
+        Assert.Equal(AssetBindingMode.Manual, bindingsStore.ForApp(id)["hd"].Mode);
+
+        // 2) App is NOT running, but InstallAsset fails (e.g. corrupt .gzla): mount & local binding MUST be restored.
+        var failErr = await Assert.ThrowsAsync<GizletException>(() => coordinator.InstallHostedDlcAsync(
+            app,
+            "hd",
+            layout,
+            bindingsStore,
+            DefaultAssetMounter.Instance,
+            isProcessRunning: _ => false,
+            installAsset: _ => throw new GizletException(GizletError.PackageBadAsset, "corrupt"),
+            ct));
+        Assert.Equal(GizletError.PackageBadAsset, failErr.Error);
+        Assert.Equal("LOCAL", File.ReadAllText(Path.Combine(app.Directory, "packs", "hd", "local.pak")));
+        Assert.Equal(AssetBindingMode.Manual, bindingsStore.ForApp(id)["hd"].Mode);
+
+        // 3) App is NOT running and InstallAsset succeeds: hosted DLC replaces local mount & clears binding, preserving source disk files.
+        await coordinator.InstallHostedDlcAsync(
+            app,
+            "hd",
+            layout,
+            bindingsStore,
+            DefaultAssetMounter.Instance,
+            isProcessRunning: _ => false,
+            installAsset: token => library.InstallAsset(id, "hd", dlc.Path, _ => false, token),
+            ct);
+        Assert.Equal("HOSTED", File.ReadAllText(Path.Combine(app.Directory, "packs", "hd", "hosted.pak")));
+        Assert.False(bindingsStore.ForApp(id).ContainsKey("hd"));
+        Assert.Equal(AssetSlotStatus.Hosted, Assert.Single(AssetMountService.ResolveSlots(app, bindingsStore, indexStore)).Status);
+        Assert.Equal("LOCAL", File.ReadAllText(localSentinel));
+    }
+
+    [Fact]
+    public async Task PrepareAndStartAsyncRunsOffCallingThreadSuppressesDoubleLaunchAndSerializesWithMutations()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var id = "io.gizlet.async-launch";
+        var dirSlot = new ManifestAsset("gamedata", "content", 0, "") { Kind = AssetKind.Dir, Download = false, Required = true };
+        var gzl = WriteSchema5Package(temp.Combine("al-pkg"), id, "1.0.0", "x86_64-pc-windows-msvc", [dirSlot]);
+        var layout = new DataLayout(temp.Combine("al-layout"));
+        var library = new AppLibrary(layout, X64);
+        var app = library.Install(gzl, origin: null, assets: [], _ => false);
+
+        var dataDir = temp.Combine("al-data");
+        Directory.CreateDirectory(dataDir);
+        File.WriteAllText(Path.Combine(dataDir, "data.pak"), "DATA");
+
+        var indexStore = new AssetIndexStore(layout.AssetIndex);
+        var bindingsStore = new AssetBindingsStore(layout.AssetBindings);
+        var coordinator = new AppAssetCoordinator();
+        AssetMountService.BindManual(app, dirSlot, dataDir, bindingsStore);
+
+        var enteredMount = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowFinish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var mounter = new BlockingAssetMounter(DefaultAssetMounter.Instance, enteredMount, allowFinish);
+
+        var processRunning = false;
+        var startCount = 0;
+        IReadOnlyList<BoundAssetEnv>? capturedEnv = null;
+
+        // Invoke PrepareAndStartAsync from a dedicated caller thread so thread separation is verified deterministically.
+        var callerThreadId = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var launch1TaskSource = new TaskCompletionSource<Task<bool>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var callerThread = new Thread(() =>
+        {
+            callerThreadId.SetResult(Environment.CurrentManagedThreadId);
+            launch1TaskSource.SetResult(coordinator.PrepareAndStartAsync(
+                app,
+                layout,
+                bindingsStore,
+                indexStore,
+                mounter,
+                isProcessRunning: _ => Volatile.Read(ref processRunning),
+                startProcess: env =>
+                {
+                    Interlocked.Increment(ref startCount);
+                    capturedEnv = env;
+                    Volatile.Write(ref processRunning, true);
+                },
+                cancellationToken: ct));
+        });
+        callerThread.Start();
+
+        var callerTid = await callerThreadId.Task;
+        var launch1 = await launch1TaskSource.Task;
+        var mountTid = await enteredMount.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.NotEqual(callerTid, mountTid);
+        Assert.True(coordinator.IsLaunching(id));
+        Assert.True(coordinator.AnyLaunching);
+
+        // Concurrent double-launch MUST return false immediately without starting a second copy.
+        var secondLaunch = await coordinator.PrepareAndStartAsync(
+            app,
+            layout,
+            bindingsStore,
+            indexStore,
+            DefaultAssetMounter.Instance,
+            isProcessRunning: _ => Volatile.Read(ref processRunning),
+            startProcess: _ => Interlocked.Increment(ref startCount),
+            cancellationToken: ct);
+        Assert.False(secondLaunch);
+
+        // Quick sync mutation while launch holds gate MUST fail immediately with AppRunning.
+        var syncErr = Assert.Throws<GizletException>(() => coordinator.TryRunExclusive(id, () => { }));
+        Assert.Equal(GizletError.AppRunning, syncErr.Error);
+
+        // Concurrent DLC mutation queues behind launch gate, then sees processRunning == true and fails without unmounting!
+        var dlcTask = coordinator.InstallHostedDlcAsync(
+            app,
+            "gamedata",
+            layout,
+            bindingsStore,
+            DefaultAssetMounter.Instance,
+            isProcessRunning: _ => Volatile.Read(ref processRunning),
+            installAsset: _ => throw new InvalidOperationException("must not run while app is running"),
+            ct);
+        Assert.False(dlcTask.IsCompleted);
+
+        allowFinish.SetResult();
+        Assert.True(await launch1);
+        Assert.Equal(1, startCount);
+        Assert.NotNull(capturedEnv);
+        Assert.Single(capturedEnv!);
+        Assert.False(coordinator.IsLaunching(id));
+        Assert.False(coordinator.AnyLaunching);
+
+        var dlcErr = await Assert.ThrowsAsync<GizletException>(() => dlcTask);
+        Assert.Equal(GizletError.AppRunning, dlcErr.Error);
+        Assert.Equal("DATA", File.ReadAllText(Path.Combine(app.Directory, "content", "data.pak")));
+        Assert.Equal(AssetBindingMode.Manual, bindingsStore.ForApp(id)["gamedata"].Mode);
+        callerThread.Join(TimeSpan.FromSeconds(5));
+    }
+
+    sealed class BlockingAssetMounter(IAssetMounter inner, TaskCompletionSource<int> enteredMount, TaskCompletionSource allowFinish) : IAssetMounter
+    {
+        public void MountDirectory(string mountPath, string sourceDirectory)
+        {
+            enteredMount.TrySetResult(Environment.CurrentManagedThreadId);
+            allowFinish.Task.GetAwaiter().GetResult();
+            inner.MountDirectory(mountPath, sourceDirectory);
+        }
+
+        public void MountFile(string mountPath, string sourceFile, out bool isCopy) =>
+            inner.MountFile(mountPath, sourceFile, out isCopy);
+
+        public void UnmountDirectory(string mountPath) => inner.UnmountDirectory(mountPath);
+
+        public void UnmountFile(string mountPath, bool wasCopy) => inner.UnmountFile(mountPath, wasCopy);
+    }
+
     static void CreateDirLinkOrJunction(string linkPath, string targetPath)
     {
         try
