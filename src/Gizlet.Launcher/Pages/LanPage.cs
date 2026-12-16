@@ -6,6 +6,7 @@ using Gizlet.Launcher.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
 using static Gizlet.Launcher.Pages.Looks;
 
 namespace Gizlet.Launcher.Pages;
@@ -311,58 +312,71 @@ sealed class LanPage : LauncherPage
         return RowGrid(left, buttons, new Thickness(8, 8, 12, 8));
     }
 
-    /// <summary>How a LAN of the account's is hosted, then how many members it has.</summary>
-    static FrameworkElement StateLine(GatewaySummary gateway, LanRowState state)
+    /// <summary>
+    /// How a LAN of the account's is hosted, then how many members it has. Beside its dot and state, the rest wraps
+    /// when the row is narrow rather than being cut off, as the hosting row's longer line was.
+    /// </summary>
+    static Grid StateLine(GatewaySummary gateway, LanRowState state)
     {
         var members = S.LanMemberCount(gateway.MemberCount);
-        if (state.Kind is LanRowKind.Failed or LanRowKind.Ended)
-        {
-            // A reason can be long: it wraps.
-            var tone = state.Kind == LanRowKind.Failed ? Tone.Critical : Tone.Caution;
-            var grid = new Grid { ColumnSpacing = 6 };
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            var dot = Dot(tone);
-            dot.VerticalAlignment = VerticalAlignment.Top;
-            dot.Margin = new Thickness(0, 5, 0, 0);
-            grid.Children.Add(dot);
-            var reason = ToneText($"{Reason(state)} · {members}", tone, wrap: true);
-            Grid.SetColumn(reason, 1);
-            grid.Children.Add(reason);
-            return grid;
-        }
-        var line = Ui.Row(6);
+        FrameworkElement mark;
+        TextBlock label;
+        TextBlock? details = null;
         switch (state.Kind)
         {
+            case LanRowKind.Failed or LanRowKind.Ended:
+                var tone = state.Kind == LanRowKind.Failed ? Tone.Critical : Tone.Caution;
+                mark = Dot(tone);
+                // A reason can be long: it takes the whole line.
+                label = ToneText($"{Reason(state)} · {members}", tone, wrap: true);
+                Grid.SetColumnSpan(label, 2);
+                break;
             case LanRowKind.Hosting:
-                line.Children.Add(Dot(Tone.Success));
-                line.Children.Add(ToneText(S.LanStateHosting, Tone.Success));
-                if (state.Net is { } hosted) line.Children.Add(Subnet(hosted));
-                line.Children.Add(Ui.Secondary($"· {S.LanDevicesOnline(state.Devices)}", wrap: false));
+                mark = Dot(Tone.Success);
+                label = ToneText(S.LanStateHosting, Tone.Success);
+                details = Details(state.Net, S.LanDevicesOnline(state.Devices), members);
                 break;
             case LanRowKind.Starting or LanRowKind.Stopping:
-                line.Children.Add(new ProgressRing { IsActive = true, Width = 10, Height = 10 });
-                line.Children.Add(Ui.Secondary(state.Kind == LanRowKind.Starting ? S.LanStarting : S.LanStopping, wrap: false));
-                if (state.Net is { } starting) line.Children.Add(Subnet(starting));
+                mark = new ProgressRing { IsActive = true, Width = 10, Height = 10 };
+                label = Ui.Secondary(state.Kind == LanRowKind.Starting ? S.LanStarting : S.LanStopping, wrap: false);
+                details = Details(state.Net, null, members);
                 break;
             case LanRowKind.Elsewhere:
-                line.Children.Add(Dot(Tone.Accent));
-                line.Children.Add(Ui.Secondary(S.LanHostedElsewhere, wrap: false));
+                mark = Dot(Tone.Accent);
+                label = Ui.Secondary(S.LanHostedElsewhere, wrap: false);
+                details = Details(null, null, members);
                 break;
             default:
-                line.Children.Add(Dot(Tone.Neutral));
-                line.Children.Add(Ui.Secondary(S.LanNotHosted, wrap: false));
-                if (state.Net is { } kept) line.Children.Add(Subnet(kept));
+                mark = Dot(Tone.Neutral);
+                label = Ui.Secondary(S.LanNotHosted, wrap: false);
+                details = Details(state.Net, null, members);
                 break;
         }
-        line.Children.Add(Ui.Secondary($"· {members}", wrap: false));
-        return line;
+        var grid = new Grid { ColumnSpacing = 6 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        // Level with the first line of text, however many lines it wraps to.
+        mark.VerticalAlignment = VerticalAlignment.Top;
+        mark.Margin = new Thickness(0, mark is ProgressRing ? 3 : 4, 0, 0);
+        grid.Children.Add(mark);
+        Grid.SetColumn(label, 1);
+        grid.Children.Add(label);
+        if (details is not null)
+        {
+            Grid.SetColumn(details, 2);
+            grid.Children.Add(details);
+        }
+        return grid;
     }
 
-    static TextBlock Subnet(int n)
+    /// <summary>The subnet (monospaced), the devices online and the members after a state, in one text that wraps.</summary>
+    static TextBlock Details(int? net, string? devices, string members)
     {
-        var text = Ui.Secondary(LanNets.Subnet(n), wrap: false);
-        text.FontFamily = Mono();
+        var text = Ui.Secondary("");
+        text.Inlines.Clear();
+        if (net is { } n) text.Inlines.Add(new Run { Text = LanNets.Subnet(n), FontFamily = Mono() });
+        text.Inlines.Add(new Run { Text = (net is null ? "· " : " · ") + (devices is null ? members : $"{devices} · {members}") });
         return text;
     }
 

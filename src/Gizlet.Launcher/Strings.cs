@@ -32,6 +32,9 @@ static class S
         _ => english,
     };
 
+    /// <summary>A count in English, its noun singular for one and plural otherwise: "1 LAN", "2 LANs", "0 LANs".</summary>
+    static string EnglishCount(int count, string one, string many) => $"{count} {(count == 1 ? one : many)}";
+
     public static string AppName => T("Gizlet Launcher", "Gizlet 启动器", "Gizletランチャー", "Gizlet 啟動器");
     public static string Discover => T("Discover", "发现", "見つける", "發現");
     public static string Games => T("Games", "游戏", "ゲーム", "遊戲");
@@ -56,7 +59,7 @@ static class S
 
     // Virtual LAN page
     public static string LanSummaryHosting(int lans, int devices) => T(
-        $"This computer is hosting {lans} LAN(s) · {devices} device(s) online",
+        $"This computer is hosting {EnglishCount(lans, "LAN", "LANs")} · {EnglishCount(devices, "device", "devices")} online",
         $"这台电脑正在托管 {lans} 个局域网 · {devices} 台设备在线",
         $"このコンピュータは {lans} 個の LAN をホスト中 · {devices} 台がオンライン",
         $"這台電腦正在託管 {lans} 個區域網路 · {devices} 台裝置在線上");
@@ -78,13 +81,13 @@ static class S
     public static string LanJoinedHeader => T("LANs I joined", "我加入的局域网", "参加している LAN", "我加入的區域網路");
     public static string LanJoinedSub => T("Join them from a handheld; this computer stays out", "用掌机连，电脑不连进去", "ハンドヘルドから接続します。このコンピュータは参加しません", "用掌機連線，電腦不連進去");
     public static string LanStateHosting => T("Hosting", "托管中", "ホスト中", "託管中");
-    public static string LanDevicesOnline(int count) => T($"{count} device(s) online", $"{count} 台设备在线", $"{count} 台がオンライン", $"{count} 台裝置在線上");
+    public static string LanDevicesOnline(int count) => T($"{EnglishCount(count, "device", "devices")} online",$"{count} 台设备在线", $"{count} 台がオンライン", $"{count} 台裝置在線上");
     public static string LanStarting => T("Starting…", "正在启动…", "起動中…", "正在啟動…");
     public static string LanStopping => T("Stopping…", "正在停止…", "停止中…", "正在停止…");
     public static string LanNotHosted => T("Not hosted", "未托管", "ホストしていません", "未託管");
     public static string LanHostedElsewhere => T("Hosted on another computer", "在另一台电脑上托管", "別のコンピュータでホスト中", "在另一台電腦上託管");
-    public static string LanMemberCount(int count) => T($"{count} member(s)", $"{count} 位成员", $"メンバー {count} 人", $"{count} 位成員");
-    public static string LanRequestCount(int count) => T($"{count} request(s)", $"{count} 个申请", $"申請 {count} 件", $"{count} 個申請");
+    public static string LanMemberCount(int count) => T(EnglishCount(count, "member", "members"), $"{count} 位成员", $"メンバー {count} 人", $"{count} 位成員");
+    public static string LanRequestCount(int count) => T(EnglishCount(count, "request", "requests"), $"{count} 个申请", $"申請 {count} 件", $"{count} 個申請");
     public static string LanStatusPage => T("Status page", "状态页", "状態ページ", "狀態頁");
     public static string LanMembers => T("Members", "成员", "メンバー", "成員");
     public static string LanMore => T("More", "更多", "その他", "更多");
@@ -134,7 +137,7 @@ static class S
         "メンバーも削除され、誰のハンドヘルドも接続できなくなります。", "刪除後成員關係一併刪除，所有人的掌機都連不進來了。");
     public static string LanMembersTitle(string name) => T($"{name} · Members", $"{name} · 成员", $"{name} · メンバー", $"{name} · 成員");
     public static string LanMembersSub(int members, int devices) => T(
-        $"{members} member(s) · up to {devices} devices online at once",
+        $"{EnglishCount(members, "member", "members")} · up to {devices} devices online at once",
         $"{members} 位成员 · 最多 {devices} 台设备同时在线",
         $"メンバー {members} 人 · 同時接続は最大 {devices} 台",
         $"{members} 位成員 · 最多 {devices} 台裝置同時在線");
