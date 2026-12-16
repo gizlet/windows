@@ -164,9 +164,10 @@ public sealed class VirtualLanClient(
     {
         ArgumentNullException.ThrowIfNull(onHosts);
         using var pipe = await ConnectAsync(cancellationToken).ConfigureAwait(false);
-        using var writer = new StreamWriter(pipe, Utf8NoBom, 4096, leaveOpen: true) { AutoFlush = true, NewLine = "\n" };
+        // Written straight to the pipe: a writer disposed at the end would flush into the pipe the daemon has
+        // closed by then, and on Windows that throws "Pipe is broken" instead of ending the watch.
+        await pipe.WriteAsync(Utf8NoBom.GetBytes("{\"op\":\"hosts_subscribe\"}\n"), cancellationToken).ConfigureAwait(false);
         using var reader = new StreamReader(pipe, Utf8NoBom, false, 4096, leaveOpen: true);
-        await writer.WriteLineAsync("""{"op":"hosts_subscribe"}""".AsMemory(), cancellationToken).ConfigureAwait(false);
         while (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
         {
             if (line.Length == 0) continue;
