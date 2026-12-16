@@ -30,6 +30,7 @@ public static class PackageReader
     const string ManifestName = "manifest.json";
     const string AssetMetaName = "asset.json";
     const string ChecksumsName = "CHECKSUMS";
+    const string AssetDirsSuffix = "DIRS";
 
     /// <summary>The largest <c>manifest.json</c> or <c>asset.json</c> read.</summary>
     public const int MaxManifestBytes = 64 * 1024;
@@ -426,6 +427,7 @@ public static class PackageReader
 
             // Validate mounted paths and register cross-pack occupancy before writing any file.
             var regularNames = new HashSet<string>(StringComparer.Ordinal);
+            var explicitDirs = new List<string>();
             foreach (var entry in archive.Entries)
             {
                 var (rel, isDirectory) = Split(entry.FullName);
@@ -437,6 +439,7 @@ public static class PackageReader
                 if (PackageManifest.IsGizletPath(mounted) || PackageManifest.HasManifestBasename(mounted))
                     throw new GizletException(GizletError.PackageBadAsset, $"{declared.Name}: mounts onto reserved path `{mounted}`");
                 occupied.Add(mounted, isDirectory);
+                if (isDirectory) explicitDirs.Add(rel);
             }
 
             // 1:1 coverage check before unpacking.
@@ -502,12 +505,54 @@ public static class PackageReader
                 allFiles.Add(mounted);
             }
 
-            WriteAssetChecksums(stagingDirectory, declared.Name, checksumsBytes);
+            explicitDirs.Sort(StringComparer.Ordinal);
+            var dirsBytes = explicitDirs.Count == 0
+                ? []
+                : Encoding.UTF8.GetBytes(string.Join('\n', explicitDirs) + '\n');
+            WriteAssetMetadata(stagingDirectory, declared.Name, checksumsBytes, dirsBytes);
             totalEntries += archive.Entries.Count;
         }
     }
 
-    sealed record VerifiedReusableAsset(byte[] ChecksumsBytes, List<(string Mounted, string SourceFullPath)> Files, int EntryCount, long TotalBytes);
+    sealed record VerifiedReusableAsset(
+        byte[] ChecksumsBytes,
+        byte[] DirsBytes,
+        List<(string Mounted, string SourceFullPath)> Files,
+        List<string> Directories,
+        int EntryCount,
+        long TotalBytes);
+
+    static List<string> ParseAssetDirs(byte[] raw, string assetName)
+    {
+        if (raw.Length == 0) return [];
+        var text = Encoding.UTF8.GetString(raw);
+        if (text.Contains('\r', StringComparison.Ordinal))
+            throw new GizletException(GizletError.AssetReuseInvalid, $"{assetName}: DIRS contains CR");
+        var lines = text.Split('\n');
+        if (lines[^1].Length != 0)
+            throw new GizletException(GizletError.AssetReuseInvalid, $"{assetName}: DIRS missing trailing newline");
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var result = new List<string>(lines.Length - 1);
+        for (var i = 0; i < lines.Length - 1; i++)
+        {
+            var rel = lines[i];
+            if (!PackagePath.IsValid(rel) || rel is AssetMetaName or ChecksumsName
+                || PackageManifest.IsGizletPath(rel) || PackageManifest.HasManifestBasename(rel))
+            {
+                throw new GizletException(GizletError.AssetReuseInvalid, $"{assetName}: invalid DIRS entry `{rel}`");
+            }
+            if (!seen.Add(PackagePath.CollisionKey(rel)))
+                throw new GizletException(GizletError.AssetReuseInvalid, $"{assetName}: duplicate DIRS entry `{rel}`");
+            result.Add(rel);
+        }
+        return result;
+    }
+
+    static void AddAncestors(HashSet<string> dirs, string collisionKey)
+    {
+        for (var slash = collisionKey.IndexOf('/', StringComparison.Ordinal); slash > 0; slash = collisionKey.IndexOf('/', slash + 1))
+            dirs.Add(collisionKey[..slash]);
+    }
 
     static VerifiedReusableAsset VerifyReusableAsset(string oldAppDir, ManifestAsset declared, CancellationToken cancellationToken)
     {
@@ -535,7 +580,16 @@ public static class PackageReader
         if (sumsInfo.Length > MaxChecksumsBytes)
             throw new GizletException(GizletError.AssetReuseInvalid, $"{declared.Name}: checksums too large");
 
+        var dirsPath = Path.Combine(assetsDir, $"{declared.Name}.{AssetDirsSuffix}");
+        if (!File.Exists(dirsPath) || IsReparsePoint(dirsPath))
+            throw new GizletException(GizletError.AssetReuseInvalid, $"{declared.Name}: missing directory manifest");
+        var dirsInfo = new FileInfo(dirsPath);
+        if (dirsInfo.Length > MaxChecksumsBytes)
+            throw new GizletException(GizletError.AssetReuseInvalid, $"{declared.Name}: directory manifest too large");
+
         var checksumsBytes = File.ReadAllBytes(sumsPath);
+        var dirsBytes = File.ReadAllBytes(dirsPath);
+        var recordedDirs = ParseAssetDirs(dirsBytes, declared.Name);
         Dictionary<string, string> listed;
         try
         {
@@ -550,8 +604,27 @@ public static class PackageReader
 
         var seenKeys = new HashSet<string>(StringComparer.Ordinal);
         var verifiedFiles = new List<(string Mounted, string SourceFullPath)>();
+        var verifiedDirs = new List<string>(recordedDirs.Count);
         long totalBytes = checksumsBytes.Length;
         var buffer = new byte[1 << 16];
+
+        foreach (var rel in recordedDirs)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var mounted = PackageManifest.JoinMount(declared.Mount, rel);
+            if (!PackagePath.IsValid(mounted) || PackageManifest.IsGizletPath(mounted) || PackageManifest.HasManifestBasename(mounted))
+                throw new GizletException(GizletError.AssetReuseInvalid, $"{declared.Name}: forbidden mounted directory {mounted}");
+            var cur = oldAppDir;
+            foreach (var part in mounted.Split('/'))
+            {
+                cur = Path.Combine(cur, part);
+                if (!System.IO.Directory.Exists(cur) || IsReparsePoint(cur))
+                    throw new GizletException(GizletError.AssetReuseInvalid, $"{declared.Name}: missing or linked directory {mounted}");
+            }
+            if (verifiedDirs.Count >= PackageManifest.MaxSplitEntries)
+                throw new GizletException(GizletError.AssetReuseInvalid, $"{declared.Name}: exceeds {PackageManifest.MaxSplitEntries} entries");
+            verifiedDirs.Add(mounted);
+        }
 
         foreach (var (rel, expectedSha) in listed)
         {
@@ -593,12 +666,12 @@ public static class PackageReader
             var actualSha = Convert.ToHexStringLower(hash.GetHashAndReset());
             if (!string.Equals(actualSha, expectedSha, StringComparison.Ordinal))
                 throw new GizletException(GizletError.AssetReuseInvalid, $"{declared.Name}: {mounted} SHA-256 mismatch");
-            if (verifiedFiles.Count >= PackageManifest.MaxSplitEntries)
+            if (verifiedFiles.Count + verifiedDirs.Count >= PackageManifest.MaxSplitEntries)
                 throw new GizletException(GizletError.AssetReuseInvalid, $"{declared.Name}: exceeds {PackageManifest.MaxSplitEntries} entries");
             verifiedFiles.Add((mounted, cur));
         }
 
-        // Reject unexpected extra files or reparse points under non-empty mount directories.
+        // Reject unexpected extra files, directories, or reparse points under non-empty mount directories.
         if (declared.Mount.Length > 0)
         {
             var mountKey = PackagePath.CollisionKey(declared.Mount);
@@ -610,19 +683,33 @@ public static class PackageReader
                 .ToList();
 
             var allowed = new HashSet<string>(verifiedFiles.Select(f => PackagePath.CollisionKey(f.Mounted)), StringComparer.Ordinal);
+            var allowedDirs = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var f in allowed) AddAncestors(allowedDirs, f);
+            foreach (var d in verifiedDirs)
+            {
+                var dk = PackagePath.CollisionKey(d);
+                allowedDirs.Add(dk);
+                AddAncestors(allowedDirs, dk);
+            }
+            foreach (var child in childMounts) AddAncestors(allowedDirs, child);
+
             var codeSumsPath = Path.Combine(oldAppDir, ChecksumsName);
             if (File.Exists(codeSumsPath) && !IsReparsePoint(codeSumsPath))
             {
                 try
                 {
                     foreach (var codeRel in ParseChecksums(File.ReadAllBytes(codeSumsPath)).Keys)
-                        allowed.Add(PackagePath.CollisionKey(codeRel));
+                    {
+                        var ck = PackagePath.CollisionKey(codeRel);
+                        allowed.Add(ck);
+                        AddAncestors(allowedDirs, ck);
+                    }
                 }
                 catch (GizletException)
                 {
                 }
             }
-            // Include sibling assets whose mount overlaps (root "" or same/ancestor mount) so extra files are still caught.
+            // Include sibling assets whose mount overlaps (root "" or same/ancestor mount) so extra entries are still caught.
             foreach (var other in oldManifest.Assets)
             {
                 if (string.Equals(other.Name, declared.Name, StringComparison.Ordinal)) continue;
@@ -632,17 +719,37 @@ public static class PackageReader
                     && !mountKey.StartsWith(otherMountKey + "/", StringComparison.Ordinal))
                     continue;
                 var otherSumsPath = Path.Combine(assetsDir, $"{other.Name}.{ChecksumsName}");
-                if (!File.Exists(otherSumsPath) || IsReparsePoint(otherSumsPath)) continue;
-                try
+                if (File.Exists(otherSumsPath) && !IsReparsePoint(otherSumsPath))
                 {
-                    foreach (var otherRel in ParseChecksums(File.ReadAllBytes(otherSumsPath)).Keys)
+                    try
                     {
-                        if (otherRel == AssetMetaName) continue;
-                        allowed.Add(PackagePath.CollisionKey(PackageManifest.JoinMount(other.Mount, otherRel)));
+                        foreach (var otherRel in ParseChecksums(File.ReadAllBytes(otherSumsPath)).Keys)
+                        {
+                            if (otherRel == AssetMetaName) continue;
+                            var ok = PackagePath.CollisionKey(PackageManifest.JoinMount(other.Mount, otherRel));
+                            allowed.Add(ok);
+                            AddAncestors(allowedDirs, ok);
+                        }
+                    }
+                    catch (GizletException)
+                    {
                     }
                 }
-                catch (GizletException)
+                var otherDirsPath = Path.Combine(assetsDir, $"{other.Name}.{AssetDirsSuffix}");
+                if (File.Exists(otherDirsPath) && !IsReparsePoint(otherDirsPath))
                 {
+                    try
+                    {
+                        foreach (var otherRel in ParseAssetDirs(File.ReadAllBytes(otherDirsPath), other.Name))
+                        {
+                            var dk = PackagePath.CollisionKey(PackageManifest.JoinMount(other.Mount, otherRel));
+                            allowedDirs.Add(dk);
+                            AddAncestors(allowedDirs, dk);
+                        }
+                    }
+                    catch (GizletException)
+                    {
+                    }
                 }
             }
 
@@ -668,17 +775,18 @@ public static class PackageReader
             }
             if (mountExists)
             {
-                CheckNoExtraUnderMount(cur, declared.Mount, allowed, childMounts, declared.Name, cancellationToken);
+                CheckNoExtraUnderMount(cur, declared.Mount, allowed, allowedDirs, childMounts, declared.Name, cancellationToken);
             }
         }
 
-        return new VerifiedReusableAsset(checksumsBytes, verifiedFiles, verifiedFiles.Count + 2, totalBytes);
+        return new VerifiedReusableAsset(checksumsBytes, dirsBytes, verifiedFiles, verifiedDirs, verifiedFiles.Count + verifiedDirs.Count + 2, totalBytes);
     }
 
     static void CheckNoExtraUnderMount(
         string directory,
         string relPrefix,
         HashSet<string> allowedFiles,
+        HashSet<string> allowedDirs,
         List<string> childMounts,
         string assetName,
         CancellationToken cancellationToken)
@@ -698,7 +806,9 @@ public static class PackageReader
                 continue;
             if (System.IO.Directory.Exists(entry))
             {
-                CheckNoExtraUnderMount(entry, rel, allowedFiles, childMounts, assetName, cancellationToken);
+                if (!allowedDirs.Contains(relKey))
+                    throw new GizletException(GizletError.AssetReuseInvalid, $"{assetName}: unexpected extra directory {rel}");
+                CheckNoExtraUnderMount(entry, rel, allowedFiles, allowedDirs, childMounts, assetName, cancellationToken);
             }
             else if (!allowedFiles.Contains(relKey))
             {
@@ -723,9 +833,18 @@ public static class PackageReader
         if (totalUnpacked + verified.TotalBytes > PackageManifest.MaxSplitUnpackedBytes)
             throw new GizletException(GizletError.PackageTooLarge, "combined unpacked size exceeds 4 GiB");
 
+        foreach (var mountedDir in verified.Directories)
+        {
+            occupied.Add(mountedDir, isDirectory: true);
+        }
         foreach (var (mounted, _) in verified.Files)
         {
             occupied.Add(mounted, isDirectory: false);
+        }
+        foreach (var mountedDir in verified.Directories)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            System.IO.Directory.CreateDirectory(PackagePath.Resolve(stagingDirectory, mountedDir));
         }
         foreach (var (mounted, sourceFullPath) in verified.Files)
         {
@@ -743,16 +862,17 @@ public static class PackageReader
             allFiles.Add(mounted);
         }
 
-        WriteAssetChecksums(stagingDirectory, declared.Name, verified.ChecksumsBytes);
+        WriteAssetMetadata(stagingDirectory, declared.Name, verified.ChecksumsBytes, verified.DirsBytes);
         totalEntries += verified.EntryCount;
         totalUnpacked += verified.TotalBytes;
     }
 
-    static void WriteAssetChecksums(string stagingDirectory, string assetName, byte[] checksumsBytes)
+    static void WriteAssetMetadata(string stagingDirectory, string assetName, byte[] checksumsBytes, byte[] dirsBytes)
     {
         var dir = Path.Combine(stagingDirectory, ".gizlet", "assets");
         System.IO.Directory.CreateDirectory(dir);
         File.WriteAllBytes(Path.Combine(dir, $"{assetName}.{ChecksumsName}"), checksumsBytes);
+        File.WriteAllBytes(Path.Combine(dir, $"{assetName}.{AssetDirsSuffix}"), dirsBytes);
     }
 
     static bool IsReparsePoint(string path)

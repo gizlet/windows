@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Gizlet.Core.Card;
+using Gizlet.Core.Lan;
 using Gizlet.Core.Library;
 using Gizlet.Core.Packages;
 using Gizlet.Core.Publish;
@@ -849,6 +850,258 @@ public sealed class SplitAssetPackagesTests : IDisposable
         var hhManifest = ReadManifestFromBytes(uploadedBlobs[registeredPackages[HandheldTarget.Gnu]]);
         Assert.Equal(4, hhManifest.Schema);
         Assert.Equal(["shared"], hhManifest.Assets.Select(a => a.Name));
+    }
+
+    [Fact]
+    public void WindowsReusePreservesPackagedEmptyDirectoriesAndRejectsMissingOrExtraDirs()
+    {
+        var layout = new DataLayout(temp.Combine("data-empty-dirs"));
+        var library = new AppLibrary(layout, X64);
+        var packDir = temp.Combine("packs-empty-dirs");
+
+        var assetPack = new TestAssetPack { Id = "io.gizlet.dirs", Name = "data", Mount = "assets" };
+        assetPack.Directories.Add("empty/nested/");
+        assetPack.Files["pack.bin"] = [1, 2, 3];
+        var (assetPath, assetDecl) = assetPack.WriteTo(packDir);
+
+        var v1 = new TestPackage
+        {
+            Schema = 4,
+            Id = "io.gizlet.dirs",
+            Version = "1.0.0",
+            Assets = [assetDecl],
+        };
+        var v1Path = v1.WriteTo(packDir);
+        var installed1 = library.Install(v1Path, origin: null, isRunning: _ => false);
+        Assert.True(Directory.Exists(Path.Combine(installed1.Directory, "assets", "empty", "nested")));
+        Assert.True(library.CanReuseAsset("io.gizlet.dirs", assetDecl));
+
+        // Reuse into v2 must recreate the explicit empty directory.
+        var v2 = new TestPackage
+        {
+            Schema = 4,
+            Id = "io.gizlet.dirs",
+            Version = "2.0.0",
+            Assets = [assetDecl],
+        };
+        var v2Path = v2.WriteTo(temp.Combine("v2-empty-dirs"));
+        var installed2 = library.Install(v2Path, origin: null,
+            assets: [new AssetInput(assetDecl.Name, assetDecl.Mount, assetDecl.Size, assetDecl.Sha256, FilePath: null, Reuse: true)],
+            isRunning: _ => false);
+        Assert.True(Directory.Exists(Path.Combine(installed2.Directory, "assets", "empty", "nested")));
+
+        // Creating an unexpected extra empty directory under mount invalidates reuse.
+        var rogueDir = Path.Combine(installed2.Directory, "assets", "rogue");
+        Directory.CreateDirectory(rogueDir);
+        Assert.False(library.CanReuseAsset("io.gizlet.dirs", assetDecl));
+        Directory.Delete(rogueDir);
+        Assert.True(library.CanReuseAsset("io.gizlet.dirs", assetDecl));
+
+        // Removing the packaged empty directory invalidates reuse (triggers fallback).
+        Directory.Delete(Path.Combine(installed2.Directory, "assets", "empty", "nested"));
+        Assert.False(library.CanReuseAsset("io.gizlet.dirs", assetDecl));
+        var err = Assert.Throws<GizletException>(() => library.Install(v2Path, origin: null,
+            assets: [new AssetInput(assetDecl.Name, assetDecl.Mount, assetDecl.Size, assetDecl.Sha256, FilePath: null, Reuse: true)],
+            isRunning: _ => false));
+        Assert.Equal(GizletError.AssetReuseInvalid, err.Error);
+    }
+
+    [Fact]
+    public void CardEditorSpaceDoesNotCreditReusedAssetsAsFreed()
+    {
+        const long mb = 1L << 20;
+        var sha = new string('a', 64);
+        var asset = new ManifestAsset("data", "assets", 200 * mb, sha);
+        var card = new CardInfo
+        {
+            FreeBytes = 100 * mb,
+            Packages =
+            [
+                new CardPackage
+                {
+                    Id = "io.gizlet.big",
+                    Name = "Big",
+                    Version = "1.0.0",
+                    Kind = "app",
+                    Bytes = 510 * mb,
+                    Assets = [asset],
+                },
+            ],
+            Device = new DeviceInfo { Inbox = 2 },
+        };
+
+        var editor = new CardEditor(card);
+        var bigChange = new PlanChange
+        {
+            Op = PlanChange.Install,
+            Id = "io.gizlet.big",
+            Kind = "app",
+            File = PlanChange.PackageFile("io.gizlet.big", "1.1.0", HandheldTarget.Gnu, "lite"),
+            Version = "1.1.0",
+            Size = 5 * mb,
+            Sha256 = sha,
+            Assets = [new InboxAsset("data", "assets", 200 * mb, sha, File: "io.gizlet.big-assets-data.gzla", Reuse: false)],
+        };
+        var bigSource = new InstallSource(bigChange, temp.Combine("big.gzl"), 510 * mb, "Big")
+        {
+            Assets = [new InstallAsset("data", "assets", 200 * mb, sha, Source: temp.Combine("data.gzla"), UnpackedBytes: 500 * mb)],
+        }.WithCardReuse(card);
+        Assert.Equal(500 * mb, bigSource.ReusedBytes);
+        Assert.Equal(10 * mb, bigSource.NewUnpackedBytes);
+
+        // Updating Big alone fits easily on 100 MB free because peak temp is only 10 MB.
+        editor.Install(bigSource);
+        Assert.True(editor.Space().Fits);
+
+        // Adding a 90 MB second app must NOT fit: reused 500 MB stayed allocated, so only 100 MB remained (100 - 90 < 16 MB Margin).
+        var secondChange = new PlanChange
+        {
+            Op = PlanChange.Install,
+            Id = "io.gizlet.second",
+            Kind = "app",
+            File = PlanChange.PackageFile("io.gizlet.second", "1.0.0", HandheldTarget.Gnu, "lite"),
+            Version = "1.0.0",
+            Size = 40 * mb,
+            Sha256 = sha,
+        };
+        editor.Install(new InstallSource(secondChange, temp.Combine("second.gzl"), 90 * mb, "Second"));
+        var check = editor.Space();
+        Assert.False(check.Fits);
+        Assert.Equal(6 * mb, check.Missing);
+
+        // Direct Store update with unknown reused unpacked size (UnpackedBytes = 0) conservatively credits 0 freed.
+        var directEditor = new CardEditor(card);
+        var directSource = new InstallSource(
+            bigChange with { Assets = [new InboxAsset("data", "assets", 200 * mb, sha, File: null, Reuse: true)] },
+            temp.Combine("big.gzl"), 10 * mb, "Big")
+        {
+            Assets = [new InstallAsset("data", "assets", 200 * mb, sha, Source: null, Reuse: true, UnpackedBytes: 0)],
+        };
+        directEditor.Install(directSource);
+        directEditor.Install(new InstallSource(secondChange, temp.Combine("second.gzl"), 80 * mb, "Second"));
+        var directCheck = directEditor.Space();
+        Assert.False(directCheck.Fits);
+        Assert.Equal(6 * mb, directCheck.Missing);
+    }
+
+    [Fact]
+    public async Task HandheldClientResolvesAndUploadsSplitCompanionsUnderCanonicalNames()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var layout = new DataLayout(temp.Combine("lan-cache-data"));
+        var cache = new HandheldCache(layout);
+        var packDir = temp.Combine("lan-packs");
+
+        var assetPack = new TestAssetPack { Id = "io.gizlet.wifi", Name = "data", Mount = "assets" };
+        assetPack.Files["level.bin"] = [10, 20, 30, 40];
+        var (assetPath, assetDecl) = assetPack.WriteTo(packDir);
+        var gzl = new TestPackage
+        {
+            Schema = 4,
+            Id = "io.gizlet.wifi",
+            Version = "1.0.0",
+            Target = HandheldTarget.Gnu,
+            Tier = "lite",
+            Entry = "bin/game",
+            Assets = [assetDecl],
+        };
+        gzl.Files["bin/game"] = [0x7F, (byte)'E', (byte)'L', (byte)'F'];
+        var gzlPath = gzl.WriteTo(packDir);
+
+        // Local sibling resolution returns canonical <id>-assets-<name>.gzla name.
+        var siblings = HandheldClient.ResolveSiblingCompanions(gzlPath);
+        var sibling = Assert.Single(siblings);
+        Assert.Equal("io.gizlet.wifi-assets-data.gzla", sibling.RemoteName);
+        Assert.Equal(assetPath, sibling.LocalPath);
+
+        // Cached handheld package stores .gzla by content hash; CompanionsFor maps it back to canonical remote name.
+        var assetCopy = temp.Combine("dl-data.gzla");
+        File.Copy(assetPath, assetCopy);
+        cache.AddAsset(assetCopy, assetDecl.Sha256, assetDecl.Size);
+        var gzlCopy = temp.Combine("dl-code.gzl");
+        File.Copy(gzlPath, gzlCopy);
+        var gzlBytes = File.ReadAllBytes(gzlCopy);
+        var gzlSha = Convert.ToHexStringLower(SHA256.HashData(gzlBytes));
+        var cached = cache.Add(gzlCopy, new CachedPackage
+        {
+            Id = "io.gizlet.wifi",
+            Version = "1.0.0",
+            Kind = "app",
+            Target = HandheldTarget.Gnu,
+            Tier = "lite",
+            File = PlanChange.PackageFile("io.gizlet.wifi", "1.0.0", HandheldTarget.Gnu, "lite"),
+            Size = gzlBytes.Length,
+            Sha256 = gzlSha,
+            UnpackedBytes = gzlBytes.Length + assetDecl.Size,
+            Repo = "github.com/gizlet/wifi",
+            Channel = "stable",
+            Assets =
+            [
+                new CachedAsset
+                {
+                    Name = assetDecl.Name,
+                    Mount = assetDecl.Mount,
+                    File = "io.gizlet.wifi-assets-data.gzla",
+                    Size = assetDecl.Size,
+                    Sha256 = assetDecl.Sha256,
+                    UnpackedBytes = assetDecl.Size,
+                },
+            ],
+        });
+        var cachedCompanions = HandheldClient.CompanionsFor(cached);
+        var cachedCompanion = Assert.Single(cachedCompanions);
+        Assert.EndsWith($"{assetDecl.Sha256}.gzla", cachedCompanion.LocalPath, StringComparison.Ordinal);
+        Assert.Equal("io.gizlet.wifi-assets-data.gzla", cachedCompanion.RemoteName);
+
+        // Upload over FakeHandheld verifies companion lands in same remoteDir under canonical filename and is deleted afterwards.
+        var uploadedPaths = new List<string>();
+        var deletedPaths = new List<string>();
+        var uploadSeq = 0;
+        var uploadSizes = new Dictionary<string, long>(StringComparer.Ordinal);
+        using var handheld = new FakeHandheld(asked =>
+        {
+            switch (asked.Method.Method, asked.Path)
+            {
+                case ("POST", "/api/uploads"):
+                    var id = $"u{++uploadSeq}";
+                    var remote = (string)asked.Json!["path"]!;
+                    uploadedPaths.Add(remote);
+                    uploadSizes[id] = (long)asked.Json["size"]!;
+                    return FakeHandheld.Json($$"""{"id":"{{id}}","path":"{{remote}}","offset":0}""");
+                case ("PUT", var p) when p.StartsWith("/api/uploads/", StringComparison.Ordinal):
+                    var uid = p["/api/uploads/".Length..];
+                    return FakeHandheld.Json($$"""{"offset":{{uploadSizes[uid]}},"done":true}""");
+                case ("POST", "/api/install"):
+                    return FakeHandheld.Json("""{"id":"io.gizlet.wifi","name":"Wifi","version":"1.0.0","kind":"app","updated":false,"origin_recorded":true}""");
+                case ("POST", "/api/delete"):
+                    if (asked.Json?["paths"] is JsonArray arr)
+                        deletedPaths.AddRange(arr.Select(n => n!.GetValue<string>()));
+                    return FakeHandheld.Json("""{"deleted":1}""");
+                default:
+                    return FakeHandheld.Json("""{"code":"not_found","message":"nope"}""", HttpStatusCode.NotFound);
+            }
+        });
+        using var client = handheld.Client();
+        client.Token = "tok";
+        var origin = new HandheldOrigin("github.com/gizlet/wifi", 1, "1.0.0", "v1.0.0", gzlSha, ReleaseChannel.Stable, Assets: [assetDecl]);
+        var installed = await client.InstallStoreFileAsync(cached.Path, "/data/device/remote-uploads", "/data/device", "io.gizlet.wifi", origin, cachedCompanions, cancellationToken: ct);
+        Assert.Equal("io.gizlet.wifi", installed.Id);
+        Assert.Equal(2, uploadedPaths.Count);
+        Assert.EndsWith("/io.gizlet.wifi-assets-data.gzla", uploadedPaths[0], StringComparison.Ordinal);
+        Assert.Equal(Path.GetDirectoryName(uploadedPaths[0]), Path.GetDirectoryName(uploadedPaths[1]));
+        Assert.Single(deletedPaths, p => p == uploadedPaths[0]);
+
+        // Also test local InstallFileAsync with resolved sibling companions, and missing sibling detection.
+        uploadedPaths.Clear();
+        deletedPaths.Clear();
+        var localInstalled = await client.InstallFileAsync(gzlPath, "/data/device/remote-uploads", siblings, cancellationToken: ct);
+        Assert.Equal("io.gizlet.wifi", localInstalled.Id);
+        Assert.Equal(2, uploadedPaths.Count);
+        Assert.EndsWith("/io.gizlet.wifi-assets-data.gzla", uploadedPaths[0], StringComparison.Ordinal);
+        Assert.Single(deletedPaths, p => p == uploadedPaths[0]);
+
+        File.Delete(assetPath);
+        Assert.Equal(GizletError.PackageMissingAsset, Assert.Throws<GizletException>(() => HandheldClient.ResolveSiblingCompanions(gzlPath)).Error);
     }
 
     static PackageManifest ReadManifestFromBytes(byte[] zipBytes)

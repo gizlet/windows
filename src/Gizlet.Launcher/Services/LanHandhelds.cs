@@ -502,7 +502,7 @@ sealed class LanHandhelds : IDisposable
                 progress.Report(Math.Clamp((double)now / totalDownload, 0, 1) * 0.5);
             };
             var file = await store.DownloadPackageBytesAsync(pkgOffer, stagingDir, onDownloadBytes, cancellationToken);
-            var companionFiles = new List<string>();
+            var companionFiles = new List<HandheldClient.CompanionUpload>();
             var assetInputs = new List<Core.Packages.AssetInput>();
             foreach (var asset in pkgOffer.Assets)
             {
@@ -513,7 +513,7 @@ sealed class LanHandhelds : IDisposable
                 {
                     File.Move(assetFile, canonicalPath, overwrite: true);
                 }
-                companionFiles.Add(canonicalPath);
+                companionFiles.Add(new HandheldClient.CompanionUpload(canonicalPath, canonicalName));
                 assetInputs.Add(new Core.Packages.AssetInput(asset.Name, asset.Mount, asset.Size, asset.Sha256, FilePath: canonicalPath));
             }
 
@@ -525,7 +525,7 @@ sealed class LanHandhelds : IDisposable
             File.Move(file, named, overwrite: true);
             file = named;
             var info = await client.InfoAsync(cancellationToken);
-            var size = new FileInfo(file).Length + companionFiles.Sum(f => new FileInfo(f).Length);
+            var size = new FileInfo(file).Length + companionFiles.Sum(f => new FileInfo(f.LocalPath).Length);
             long sent = 0;
             // Kept as a Store install, so it is offered updates on its channel.
             var installed = await client.InstallStoreFileAsync(file, info.Uploads, DevicePlace(info), package.Id,

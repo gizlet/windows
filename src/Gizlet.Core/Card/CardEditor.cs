@@ -12,6 +12,12 @@ public sealed record InstallSource(PlanChange Change, string? Path, long Unpacke
     /// <summary>Original local <c>.gzla</c> paths kept when <see cref="WithCardReuse"/> switches assets to <c>reuse: true</c>.</summary>
     public IReadOnlyList<InstallAsset> LocalAssetFallbacks { get; init; } = [];
 
+    /// <summary>Unpacked bytes of assets reused in place on the card (0 when nothing is reused).</summary>
+    public long ReusedBytes { get; init; }
+
+    /// <summary>Unpacked bytes newly written during install, excluding in-place reused assets.</summary>
+    public long NewUnpackedBytes => Math.Max(UnpackedBytes - ReusedBytes, Change.Size);
+
     public string Id => Change.Id!;
     public bool InInbox => Path is null;
     /// <summary>A service goes through the card's inbox, for the handheld to install; an app or runtime is installed on the card by this PC.</summary>
@@ -37,16 +43,23 @@ public sealed record InstallSource(PlanChange Change, string? Path, long Unpacke
         ArgumentNullException.ThrowIfNull(card);
         if (Assets.Count == 0 || InInbox) return this;
         var anyReused = false;
-        long savedUnpacked = 0;
+        long reusedUnpacked = 0;
         var nextAssets = new List<InstallAsset>(Assets.Count);
         var nextInboxAssets = new List<InboxAsset>(Assets.Count);
         for (var i = 0; i < Assets.Count; i++)
         {
             var asset = Assets[i];
-            if (!asset.Reuse && card.CanReuseAsset(Id, asset.ToManifestAsset()))
+            var assetBytes = asset.UnpackedBytes > 0 ? asset.UnpackedBytes : asset.Size;
+            if (asset.Reuse)
+            {
+                reusedUnpacked += assetBytes;
+                nextAssets.Add(asset);
+                nextInboxAssets.Add(new InboxAsset(asset.Name, asset.Mount, asset.Size, asset.Sha256, File: null, Reuse: true));
+            }
+            else if (card.CanReuseAsset(Id, asset.ToManifestAsset()))
             {
                 anyReused = true;
-                savedUnpacked += asset.UnpackedBytes > 0 ? asset.UnpackedBytes : asset.Size;
+                reusedUnpacked += assetBytes;
                 nextAssets.Add(asset with { Source = null, Inbox = null, Reuse = true });
                 nextInboxAssets.Add(new InboxAsset(asset.Name, asset.Mount, asset.Size, asset.Sha256, File: null, Reuse: true));
             }
@@ -54,8 +67,8 @@ public sealed record InstallSource(PlanChange Change, string? Path, long Unpacke
             {
                 nextAssets.Add(asset);
                 var existingInbox = i < Change.Assets.Count ? Change.Assets[i] : null;
-                var file = existingInbox?.File ?? (asset.Reuse ? null : Packages.PackageManifest.AssetFileName(Id, asset.Name));
-                nextInboxAssets.Add(new InboxAsset(asset.Name, asset.Mount, asset.Size, asset.Sha256, File: asset.Reuse ? null : file, Reuse: asset.Reuse));
+                var file = existingInbox?.File ?? Packages.PackageManifest.AssetFileName(Id, asset.Name);
+                nextInboxAssets.Add(new InboxAsset(asset.Name, asset.Mount, asset.Size, asset.Sha256, File: file, Reuse: false));
             }
         }
         if (!anyReused) return this;
@@ -64,7 +77,7 @@ public sealed record InstallSource(PlanChange Change, string? Path, long Unpacke
             Change = Change with { Assets = nextInboxAssets, Raw = null },
             Assets = nextAssets,
             LocalAssetFallbacks = LocalAssetFallbacks.Count > 0 ? LocalAssetFallbacks : Assets,
-            UnpackedBytes = Math.Max(UnpackedBytes - savedUnpacked, Change.Size),
+            ReusedBytes = reusedUnpacked,
         };
     }
 
@@ -146,11 +159,11 @@ public sealed class CardEditor
                     foreach (var asset in change.Assets)
                     {
                         long assetUnpacked = 0;
-                        if (asset.File is not null)
+                        if (!asset.Reuse && asset.File is not null)
                         {
                             var assetEntry = card.Inbox.FirstOrDefault(e => e.Name == asset.File);
                             assetUnpacked = Math.Max(assetEntry?.UnpackedBytes ?? 0, asset.Size);
-                            if (!asset.Reuse) unpacked += assetUnpacked;
+                            unpacked += assetUnpacked;
                         }
                         inboxAssets.Add(new InstallAsset(asset.Name, asset.Mount, asset.Size, asset.Sha256, Source: null, Inbox: asset.File, Reuse: asset.Reuse, UnpackedBytes: assetUnpacked));
                     }
@@ -576,8 +589,8 @@ public sealed class CardEditor
     /// <summary>The bytes the new service packages (including staged <c>.gzla</c> packs) and system update add to the inbox.</summary>
     public long InboxAdding => installs.Where(i => ThroughInbox(i) && !i.InInbox).Sum(i => i.AddedInboxBytes) + (System is { Directory: not null } s ? s.Bytes : 0);
 
-    /// <summary>The bytes writing adds: the inbox's new files and every app installed, unpacked.</summary>
-    public long Adding => InboxAdding + installs.Where(i => !ThroughInbox(i)).Sum(i => i.UnpackedBytes);
+    /// <summary>The bytes writing adds: the inbox's new files and every app's newly written unpacked bytes.</summary>
+    public long Adding => InboxAdding + installs.Where(i => !ThroughInbox(i)).Sum(i => i.NewUnpackedBytes);
 
     /// <summary>
     /// Whether the changes fit on the card, counted as they are made. First the inbox, when the write begins
@@ -599,28 +612,36 @@ public sealed class CardEditor
         var lowest = Math.Min(staging, free);
         foreach (var uninstall in uninstalls.Where(c => !ThroughInbox(c) && !IsRuntime(c))) free += Card.InstalledBytes(uninstall.Id!);
         foreach (var uninstall in uninstalls.Where(c => !ThroughInbox(c) && IsRuntime(c))) free += Card.InstalledBytes(uninstall.Id!);
+        long FreedBytes(InstallSource install) =>
+            install.Assets.Any(a => a.Reuse && a.UnpackedBytes <= 0)
+                ? 0
+                : Math.Max(0, Card.InstalledBytes(install.Id) - install.ReusedBytes);
         foreach (var install in installs.Where(i => !ThroughInbox(i) && IsRuntime(i)))
         {
-            lowest = Math.Min(lowest, free - install.UnpackedBytes);
-            free += Card.InstalledBytes(install.Id) - install.UnpackedBytes;
+            var tempNeeded = install.NewUnpackedBytes;
+            lowest = Math.Min(lowest, free - tempNeeded);
+            free += FreedBytes(install) - tempNeeded;
         }
         foreach (var install in installs.Where(i => !ThroughInbox(i) && !IsRuntime(i)))
         {
-            lowest = Math.Min(lowest, free - install.UnpackedBytes);
-            free += Card.InstalledBytes(install.Id) - install.UnpackedBytes;
+            var tempNeeded = install.NewUnpackedBytes;
+            lowest = Math.Min(lowest, free - tempNeeded);
+            free += FreedBytes(install) - tempNeeded;
         }
         if (DropsWaiting) free += staged.Where(e => !Named(InboxChanges).Contains(e.Name)).Sum(e => e.Bytes) - first;
         foreach (var uninstall in uninstalls.Where(c => ThroughInbox(c) && !IsRuntime(c))) free += Card.InstalledBytes(uninstall.Id!);
         foreach (var uninstall in uninstalls.Where(c => ThroughInbox(c) && IsRuntime(c))) free += Card.InstalledBytes(uninstall.Id!);
         foreach (var install in installs.Where(i => ThroughInbox(i) && IsRuntime(i)))
         {
-            lowest = Math.Min(lowest, free - install.UnpackedBytes);
-            free += install.InboxPackageBytes + Card.InstalledBytes(install.Id) - install.UnpackedBytes;
+            var tempNeeded = install.NewUnpackedBytes;
+            lowest = Math.Min(lowest, free - tempNeeded);
+            free += install.InboxPackageBytes + FreedBytes(install) - tempNeeded;
         }
         foreach (var install in installs.Where(i => ThroughInbox(i) && !IsRuntime(i)))
         {
-            lowest = Math.Min(lowest, free - install.UnpackedBytes);
-            free += install.InboxPackageBytes + Card.InstalledBytes(install.Id) - install.UnpackedBytes;
+            var tempNeeded = install.NewUnpackedBytes;
+            lowest = Math.Min(lowest, free - tempNeeded);
+            free += install.InboxPackageBytes + FreedBytes(install) - tempNeeded;
         }
         if (System is { } system)
         {

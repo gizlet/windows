@@ -26,6 +26,7 @@ sealed class TestPackage
     public IReadOnlyList<ManifestAsset>? Assets { get; set; }
     public ushort Machine { get; set; } = WindowsTarget.MachineAmd64;
     public Dictionary<string, byte[]> Files { get; } = [];
+    public List<string> Directories { get; } = [];
     public List<string> Unlisted { get; } = [];
     public Dictionary<string, string> WrongChecksums { get; } = [];
     public bool OmitChecksums { get; set; }
@@ -97,6 +98,11 @@ sealed class TestPackage
         using var output = new MemoryStream();
         using (var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
         {
+            foreach (var dir in Directories)
+            {
+                var entryName = dir.EndsWith('/') ? dir : dir + "/";
+                zip.CreateEntry(entryName);
+            }
             foreach (var (path, data) in files) Add(zip, path, data);
             if (!OmitChecksums) Add(zip, "CHECKSUMS", Encoding.UTF8.GetBytes(checksums.ToString()));
         }
@@ -130,6 +136,7 @@ sealed class TestAssetPack
     public bool OmitMount { get; set; }
     public Dictionary<string, string>? ExtraMeta { get; set; }
     public Dictionary<string, byte[]> Files { get; } = [];
+    public List<string> Directories { get; } = [];
     public bool OmitChecksums { get; set; }
     public bool OmitAssetJson { get; set; }
     public List<string> Unlisted { get; } = [];
@@ -164,6 +171,11 @@ sealed class TestAssetPack
         using var output = new MemoryStream();
         using (var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
         {
+            foreach (var dir in Directories)
+            {
+                var entryName = dir.EndsWith('/') ? dir : dir + "/";
+                zip.CreateEntry(entryName);
+            }
             foreach (var (path, data) in files)
             {
                 var entry = zip.CreateEntry(path);
