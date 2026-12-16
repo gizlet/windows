@@ -397,7 +397,7 @@ sealed partial class CardPage : LauncherPage
         return BoardDisplayName(catalog, selection) is { } dtbLabel ? $"{baseText} · {dtbLabel}" : baseText;
     }
 
-    FrameworkElement? BuildOsImagePicker(bool enabled, string automationId)
+    Grid? BuildOsImagePicker(bool enabled, string automationId)
     {
         var boards = Launcher.Flash.EraseBoards();
         if (boards.Count == 0) return null;
