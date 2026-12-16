@@ -2,6 +2,21 @@ using System.Text.Json;
 
 namespace Gizlet.Core.Card;
 
+/// <summary>One cached shared <c>.gzla</c> asset pack stored by content hash in <c>device/store/handheld/.assets/</c>.</summary>
+public sealed record CachedAsset
+{
+    public required string Name { get; init; }
+    public string Mount { get; init; } = "";
+    public required string File { get; init; }
+    public required long Size { get; init; }
+    public required string Sha256 { get; init; }
+    public long UnpackedBytes { get; init; }
+
+    /// <summary>Full path to the cached <c>.gzla</c> blob, populated when loaded from <see cref="HandheldCache"/>.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string Path { get; init; } = "";
+}
+
 /// <summary>
 /// A cached handheld package: <c>device/store/handheld/&lt;id&gt;/&lt;file&gt;</c> and, beside it,
 /// <c>&lt;file&gt;.json</c> with the fields of its <c>install</c> change and what the TF card page shows.
@@ -30,6 +45,8 @@ public sealed record CachedPackage
     public List<string>? RuntimeDeps { get; init; }
     /// <summary>Runtime packages returned by the Store beside this gizlet when cached.</summary>
     public List<Store.StoreRuntimePackage>? Runtimes { get; init; }
+    /// <summary>Shared <c>.gzla</c> asset packs attached to a Schema 4 cached package; null/empty for non-split packages.</summary>
+    public List<CachedAsset>? Assets { get; init; }
     public DateTimeOffset Downloaded { get; init; }
 
     /// <summary>The package file, set when read from the cache.</summary>
@@ -38,10 +55,16 @@ public sealed record CachedPackage
 
     public bool IsService => Kind == "service";
     public bool IsRuntime => Kind == "runtime";
+    public bool IsSplit => Assets is { Count: > 0 };
     public string NameIn(string language) => Names.TryGetValue(language, out var name) ? name : Name.Length > 0 ? Name : Id;
 
     public InstallSource Source(bool favorite, string language) =>
-        new(Change(favorite), Path, Math.Max(UnpackedBytes, Size), NameIn(language));
+        new(Change(favorite), Path, Math.Max(UnpackedBytes, Size + (Assets?.Sum(a => a.Size) ?? 0)), NameIn(language))
+        {
+            Assets = Assets is { Count: > 0 }
+                ? Assets.Select(a => new InstallAsset(a.Name, a.Mount, a.Size, a.Sha256, Source: a.Path, UnpackedBytes: Math.Max(a.UnpackedBytes, a.Size))).ToList()
+                : [],
+        };
 
     /// <summary>The <c>install</c> change that puts this package on a card.</summary>
     public PlanChange Change(bool favorite) => new()
@@ -57,6 +80,9 @@ public sealed record CachedPackage
         RepositoryId = RepositoryId,
         Channel = Channel,
         Favorite = favorite,
+        Assets = Assets is { Count: > 0 }
+            ? Assets.Select(a => new InboxAsset(a.Name, a.Mount, a.Size, a.Sha256, File: a.File, Reuse: false)).ToList()
+            : [],
     };
 }
 
@@ -69,6 +95,73 @@ public sealed class HandheldCache(DataLayout layout)
     readonly Lock gate = new();
 
     public string Root => System.IO.Path.Combine(layout.Store, "handheld");
+
+    /// <summary>Content-addressed shared <c>.gzla</c> asset cache (<c>device/store/handheld/.assets/&lt;sha256&gt;.gzla</c>).</summary>
+    public string AssetsRoot => System.IO.Path.Combine(Root, ".assets");
+
+    /// <summary>Full cache path for a <c>.gzla</c> blob identified by its lowercase SHA-256.</summary>
+    public string AssetPath(string sha256)
+    {
+        if (!Packages.PackageManifest.IsSha256Hex(sha256)) throw new ArgumentException($"Not a SHA-256: {sha256}", nameof(sha256));
+        return System.IO.Path.Combine(AssetsRoot, $"{sha256.ToLowerInvariant()}.gzla");
+    }
+
+    /// <summary>Returns the cached <c>.gzla</c> path if it exists with the expected byte size and SHA-256; otherwise null (removing unreferenced corrupted blobs).</summary>
+    public string? FindAsset(string sha256, long size)
+    {
+        if (!Packages.PackageManifest.IsSha256Hex(sha256) || size <= 0) return null;
+        lock (gate)
+        {
+            var path = AssetPath(sha256);
+            var info = new FileInfo(path);
+            if (!info.Exists) return null;
+            if (info.Length == size && MatchesSha256(path, sha256)) return path;
+            if (!Used(path)) TryDelete(path);
+            return null;
+        }
+    }
+
+    /// <summary>Moves a verified downloaded <c>.gzla</c> into the content-addressed cache and returns its path.</summary>
+    public string AddAsset(string downloaded, string sha256, long size)
+    {
+        if (!Packages.PackageManifest.IsSha256Hex(sha256)) throw new ArgumentException($"Not a SHA-256: {sha256}", nameof(sha256));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(size);
+        lock (gate)
+        {
+            Directory.CreateDirectory(AssetsRoot);
+            var target = AssetPath(sha256);
+            var existing = new FileInfo(target);
+            if (existing.Exists && existing.Length == size && MatchesSha256(target, sha256))
+            {
+                if (!string.Equals(System.IO.Path.GetFullPath(downloaded), System.IO.Path.GetFullPath(target), StringComparison.OrdinalIgnoreCase))
+                    TryDelete(downloaded);
+                return target;
+            }
+            System.IO.File.Move(downloaded, target, overwrite: true);
+            return target;
+        }
+    }
+
+    static bool MatchesSha256(string path, string expectedSha256)
+    {
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
+            var actual = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(stream));
+            return string.Equals(actual, expectedSha256, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>A new temporary file inside the asset cache to download into, ignored until moved by <see cref="AddAsset"/>.</summary>
+    public string DownloadAsset()
+    {
+        Directory.CreateDirectory(AssetsRoot);
+        return System.IO.Path.Combine(AssetsRoot, $".{Guid.NewGuid():N}.part");
+    }
 
     string Folder(string id) => Packages.PackageManifest.IsValidId(id) ? System.IO.Path.Combine(Root, id) : throw new ArgumentException($"Not an app id: {id}", nameof(id));
 
@@ -122,9 +215,33 @@ public sealed class HandheldCache(DataLayout layout)
             if (package is null || package.Id != id || !IsStoredAs(System.IO.Path.GetFileName(file), package.File)) continue;
             var info = new FileInfo(file);
             if (!info.Exists || info.Length != package.Size) continue;
+            List<CachedAsset>? resolvedAssets = null;
+            if (package.Assets is { Count: > 0 })
+            {
+                var allPresent = true;
+                resolvedAssets = new List<CachedAsset>(package.Assets.Count);
+                foreach (var asset in package.Assets)
+                {
+                    if (!Packages.PackageManifest.IsSha256Hex(asset.Sha256) || asset.Size <= 0)
+                    {
+                        allPresent = false;
+                        break;
+                    }
+                    var assetPath = AssetPath(asset.Sha256);
+                    var assetInfo = new FileInfo(assetPath);
+                    if (!assetInfo.Exists || assetInfo.Length != asset.Size)
+                    {
+                        allPresent = false;
+                        break;
+                    }
+                    resolvedAssets.Add(asset with { Path = assetPath });
+                }
+                if (!allPresent) continue;
+            }
             // The same version twice is a release published again under its name: the later download.
             var order = newest is null ? 1 : GizletVersion.Compare(package.Version, newest.Version);
-            if (order > 0 || (order == 0 && package.Downloaded > newest!.Downloaded)) newest = package with { Path = file };
+            if (order > 0 || (order == 0 && package.Downloaded > newest!.Downloaded))
+                newest = package with { Path = file, Assets = resolvedAssets };
         }
         return newest;
     }
@@ -177,7 +294,10 @@ public sealed class HandheldCache(DataLayout layout)
             System.IO.File.Move(downloaded, file, overwrite: true);
             JsonFile.Write(file + ".json", package);
             Tidy(folder, file);
-            return package with { Path = file };
+            var resolvedAssets = package.Assets is { Count: > 0 }
+                ? package.Assets.Select(a => a with { Path = AssetPath(a.Sha256) }).ToList()
+                : package.Assets;
+            return package with { Path = file, Assets = resolvedAssets };
         }
     }
 
@@ -242,6 +362,47 @@ public sealed class HandheldCache(DataLayout layout)
         {
             var id = System.IO.Path.GetFileName(folder);
             if (!kept.Contains(id)) Remove(id);
+        }
+        PruneAssets();
+    }
+
+    /// <summary>Removes cached <c>.gzla</c> blobs that no remaining cached package or active card change references.</summary>
+    public void PruneAssets()
+    {
+        lock (gate)
+        {
+            if (!Directory.Exists(AssetsRoot)) return;
+            var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (Directory.Exists(Root))
+            {
+                foreach (var folder in Directory.EnumerateDirectories(Root))
+                {
+                    var id = System.IO.Path.GetFileName(folder);
+                    if (!Packages.PackageManifest.IsValidId(id)) continue;
+                    foreach (var sidecar in Directory.EnumerateFiles(folder, "*.gzl.json"))
+                    {
+                        try
+                        {
+                            using var stream = System.IO.File.OpenRead(sidecar);
+                            var pkg = JsonSerializer.Deserialize<CachedPackage>(stream, JsonFile.Options);
+                            if (pkg?.Assets is null) continue;
+                            foreach (var asset in pkg.Assets)
+                            {
+                                if (Packages.PackageManifest.IsSha256Hex(asset.Sha256))
+                                    referenced.Add($"{asset.Sha256.ToLowerInvariant()}.gzla");
+                            }
+                        }
+                        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
+                        {
+                        }
+                    }
+                }
+            }
+            foreach (var blob in Directory.EnumerateFiles(AssetsRoot, "*.gzla"))
+            {
+                var name = System.IO.Path.GetFileName(blob);
+                if (!referenced.Contains(name) && !Used(blob)) TryDelete(blob);
+            }
         }
     }
 

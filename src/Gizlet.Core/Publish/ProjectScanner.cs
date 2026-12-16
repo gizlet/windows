@@ -9,7 +9,30 @@ namespace Gizlet.Core.Publish;
 public sealed record ScannedFile(string Path, string FullPath, long Size, string Sha256, DateTime Modified = default);
 
 /// <summary>The newest <c>.gzl</c> for one <c>[[packages]]</c> entry.</summary>
-public sealed record ScannedPackage(string Target, string Tier, string Platform, string FullPath, long Size, string Sha256, DateTime Modified);
+public sealed record ScannedPackage(string Target, string Tier, string Platform, string FullPath, long Size, string Sha256, DateTime Modified)
+{
+    /// <summary>Shared <c>[[assets]]</c> names mounted by this package target (from <c>gizlet.toml</c>).</summary>
+    public IReadOnlyList<string> Assets { get; init; } = [];
+}
+
+/// <summary>One declared <c>[[assets]]</c> entry resolved from the project folder and/or <c>latest_reusable_assets</c>.</summary>
+public sealed record ScannedAsset(
+    string Name,
+    string Mount,
+    string File,
+    bool Reused,
+    string? LocalPath,
+    long LocalSize,
+    string? LocalSha256,
+    DateTime LocalModified,
+    ReusableAssetItem? Reusable)
+{
+    public bool CanReuse => Reusable is not null;
+    public bool HasLocal => LocalPath is not null && LocalSha256 is not null;
+    public long UploadSize => Reused ? 0 : LocalSize;
+    public long DisplaySize => Reused ? (Reusable?.Size ?? 0) : LocalSize;
+    public string EffectiveSha256 => Reused ? (Reusable?.Sha256 ?? "") : (LocalSha256 ?? "");
+}
 
 /// <summary>
 /// What a project folder holds for a build: its <c>gizlet.toml</c>, the exact store files it names
@@ -33,22 +56,29 @@ public sealed record ProjectScan
     /// <summary>Store files <c>gizlet.toml</c> names that are neither local nor reusable.</summary>
     public List<string> MissingFiles { get; init; } = [];
 
+    /// <summary>Shared <c>.gzla</c> asset packs declared in <c>gizlet.toml</c> (local and/or reused).</summary>
+    public List<ScannedAsset> Assets { get; init; } = [];
+
+    /// <summary>Shared <c>[[assets]]</c> entries that are neither present locally nor reusable from the previous ready release.</summary>
+    public List<TomlAsset> MissingAssets { get; init; } = [];
+
     public List<ScannedPackage> Packages { get; init; } = [];
 
     /// <summary>The <c>[[packages]]</c> entries no <c>.gzl</c> was found for.</summary>
     public List<TomlPackage> MissingPackages { get; init; } = [];
 
-    /// <summary><c>.gzl</c> files skipped: unreadable, or another gizlet's.</summary>
+    /// <summary><c>.gzl</c> or <c>.gzla</c> files skipped: unreadable, or another gizlet's.</summary>
     public List<string> Skipped { get; init; } = [];
 
     /// <summary>Everything <c>gizlet.toml</c> asks for is present (or reusable).</summary>
-    public bool Complete => MissingFiles.Count == 0 && MissingPackages.Count == 0;
+    public bool Complete => MissingFiles.Count == 0 && MissingPackages.Count == 0 && MissingAssets.Count == 0;
 
-    public long Bytes => Files.Sum(f => f.Size) + Packages.Sum(p => p.Size);
+    public long Bytes => Files.Sum(f => f.Size) + Assets.Sum(a => a.UploadSize) + Packages.Sum(p => p.Size);
 
     /// <summary>
     /// The sha256 of what a build of this scan would hold: <c>gizlet.toml</c>, each store file by
-    /// path (or reuse marker) and each package by target and tier. Equal fingerprints upload the same build.
+    /// path (or reuse marker), each shared asset (local or reused) and each package by target and tier.
+    /// Equal fingerprints upload the same build.
     /// </summary>
     public string Fingerprint
     {
@@ -57,17 +87,44 @@ public sealed record ProjectScan
             var lines = new List<string> { "gizlet.toml " + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(GizletToml))) };
             lines.AddRange(Files.Select(f => $"file {f.Path} {f.Sha256}").Order(StringComparer.Ordinal));
             lines.AddRange(ReusedFiles.Select(p => $"reuse {p}").Order(StringComparer.Ordinal));
+            lines.AddRange(Assets.Select(a => a.Reused
+                ? $"asset-reuse {a.Name} {a.Mount} {a.Reusable?.Sha256}"
+                : $"asset {a.Name} {a.Mount} {a.LocalSha256}").Order(StringComparer.Ordinal));
             lines.AddRange(Packages.Select(p => $"package {p.Target} {p.Tier} {p.Sha256}").Order(StringComparer.Ordinal));
             return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', lines))));
         }
     }
 
-    /// <summary>The Step 1 request (<c>POST …/builds</c>): <c>gizlet.toml</c> and store art entries.</summary>
+    /// <summary>The Step 1 request (<c>POST …/builds</c>): <c>gizlet.toml</c>, store art entries, and optional shared assets.</summary>
     public OpenBuildRequest Request() => new()
     {
         GizletToml = GizletToml,
         Art = [.. Files.Select(f => BuildArt.File(f.Path, f.Size, f.Sha256)), .. ReusedFiles.Select(BuildArt.Reused)],
+        Assets = Assets.Count > 0
+            ? Assets.Select(a => a.Reused ? BuildAsset.Reused(a.Name) : BuildAsset.File(a.Name, a.LocalSize, a.LocalSha256!)).ToList()
+            : null,
     };
+
+    /// <summary>Returns a copy with asset <paramref name="name"/> toggled between reusing the previous release and uploading the local <c>.gzla</c>.</summary>
+    public ProjectScan WithAssetReuse(string name, bool reuse)
+    {
+        var updated = new List<ScannedAsset>(Assets.Count);
+        var changed = false;
+        foreach (var asset in Assets)
+        {
+            if (string.Equals(asset.Name, name, StringComparison.Ordinal))
+            {
+                var next = reuse ? asset.CanReuse : !asset.HasLocal;
+                if (next != asset.Reused) changed = true;
+                updated.Add(asset with { Reused = next });
+            }
+            else
+            {
+                updated.Add(asset);
+            }
+        }
+        return changed ? this with { Assets = updated } : this;
+    }
 
     /// <summary>A platform's packages, and the entries of it not found.</summary>
     public (IReadOnlyList<ScannedPackage> Found, IReadOnlyList<TomlPackage> Missing) Platform(string platform) =>
@@ -105,7 +162,14 @@ public sealed class ProjectScanner
     readonly Lock gate = new();
 
     public async Task<ProjectScan> ScanAsync(string folder, string gizletToml, TomlInspection toml,
-        IProgress<double>? progress = null, IReadOnlySet<string>? reusableArt = null, CancellationToken cancellationToken = default)
+        IProgress<double>? progress = null, IReadOnlySet<string>? reusableArt = null, CancellationToken cancellationToken = default) =>
+        await ScanAsync(folder, gizletToml, toml, progress, reusableArt, reusableAssets: null, assetReuseChoices: null, cancellationToken).ConfigureAwait(false);
+
+    public async Task<ProjectScan> ScanAsync(string folder, string gizletToml, TomlInspection toml,
+        IProgress<double>? progress, IReadOnlySet<string>? reusableArt,
+        IReadOnlyList<ReusableAssetItem>? reusableAssets,
+        IReadOnlyDictionary<string, bool>? assetReuseChoices = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(toml);
         folder = Path.GetFullPath(folder);
@@ -158,6 +222,65 @@ public sealed class ProjectScanner
             if (!newest.TryGetValue(slot, out var found) || info.LastWriteTimeUtc > found.LastWriteTimeUtc) newest[slot] = info;
         }
 
+        // Discover *.gzla shared asset packs when gizlet.toml declares [[assets]].
+        var newestAssets = new Dictionary<(string Name, string Mount), FileInfo>();
+        if (toml.Assets.Count > 0)
+        {
+            var assetCandidates = Directory.Exists(dist)
+                ? Directory.EnumerateFiles(dist, "*.gzla", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, MatchCasing = MatchCasing.CaseInsensitive })
+                : Directory.EnumerateFiles(folder, "*.gzla", new EnumerationOptions { IgnoreInaccessible = true, MatchCasing = MatchCasing.CaseInsensitive });
+            foreach (var path in assetCandidates)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var info = new FileInfo(path);
+                AssetPackMeta meta;
+                try
+                {
+                    meta = await Task.Run(() => PatchedZip.ReadAssetMeta(path), cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception e) when (e is InvalidDataException or GizletException or IOException or UnauthorizedAccessException)
+                {
+                    skipped.Add(path);
+                    continue;
+                }
+                if (!string.Equals(meta.Id, toml.Id, StringComparison.Ordinal))
+                {
+                    skipped.Add(path);
+                    continue;
+                }
+                var slot = (meta.Name, meta.Mount);
+                if (!newestAssets.TryGetValue(slot, out var found) || info.LastWriteTimeUtc > found.LastWriteTimeUtc) newestAssets[slot] = info;
+            }
+        }
+
+        var reusableBySlot = (reusableAssets ?? [])
+            .GroupBy(a => (a.Name, a.Mount))
+            .ToDictionary(g => g.Key, g => g.First());
+
+        var assetPlans = new List<(TomlAsset Entry, FileInfo? Local, ReusableAssetItem? Reusable, bool Reused)>();
+        var missingAssets = new List<TomlAsset>();
+        foreach (var entry in toml.Assets)
+        {
+            var local = newestAssets.GetValueOrDefault((entry.Name, entry.Mount));
+            var reusable = reusableBySlot.GetValueOrDefault((entry.Name, entry.Mount));
+            if (local is null && reusable is null)
+            {
+                missingAssets.Add(entry);
+                continue;
+            }
+            bool reused;
+            if (assetReuseChoices is not null && assetReuseChoices.TryGetValue(entry.Name, out var chosen))
+            {
+                reused = chosen ? reusable is not null : local is null;
+            }
+            else
+            {
+                // Auto-default reuse: true whenever latest_reusable_assets matches (name, mount).
+                reused = reusable is not null;
+            }
+            assetPlans.Add((entry, local, reusable, reused));
+        }
+
         var packages = new List<(TomlPackage Entry, FileInfo Info)>();
         var missingPackages = new List<TomlPackage>();
         foreach (var entry in toml.Packages)
@@ -166,7 +289,9 @@ public sealed class ProjectScanner
             else missingPackages.Add(entry);
         }
 
-        var total = files.Sum(f => f.Info.Length) + packages.Sum(p => p.Info.Length);
+        var total = files.Sum(f => f.Info.Length)
+            + assetPlans.Where(a => a.Local is not null).Sum(a => a.Local!.Length)
+            + packages.Sum(p => p.Info.Length);
         long done = 0;
         void Advance(long bytes)
         {
@@ -179,11 +304,34 @@ public sealed class ProjectScanner
             var sha = await HashAsync(info, Advance, cancellationToken).ConfigureAwait(false);
             scannedFiles.Add(new ScannedFile(path, info.FullName, info.Length, sha, info.LastWriteTimeUtc));
         }
+        var scannedAssets = new List<ScannedAsset>();
+        foreach (var (entry, local, reusable, reused) in assetPlans)
+        {
+            string? localSha = null;
+            if (local is not null)
+            {
+                localSha = await HashAsync(local, Advance, cancellationToken).ConfigureAwait(false);
+            }
+            var fileName = !string.IsNullOrEmpty(entry.File) ? entry.File : PackageManifest.AssetFileName(toml.Id, entry.Name);
+            scannedAssets.Add(new ScannedAsset(
+                entry.Name,
+                entry.Mount,
+                fileName,
+                reused,
+                local?.FullName,
+                local?.Length ?? 0,
+                localSha,
+                local?.LastWriteTimeUtc ?? default,
+                reusable));
+        }
         var scannedPackages = new List<ScannedPackage>();
         foreach (var (entry, info) in packages)
         {
             var sha = await HashAsync(info, Advance, cancellationToken).ConfigureAwait(false);
-            scannedPackages.Add(new ScannedPackage(entry.Target, entry.Tier, entry.Platform, info.FullName, info.Length, sha, info.LastWriteTimeUtc));
+            scannedPackages.Add(new ScannedPackage(entry.Target, entry.Tier, entry.Platform, info.FullName, info.Length, sha, info.LastWriteTimeUtc)
+            {
+                Assets = entry.Assets,
+            });
         }
         progress?.Report(1);
         return new ProjectScan
@@ -195,6 +343,8 @@ public sealed class ProjectScanner
             Files = scannedFiles,
             ReusedFiles = reusedFiles,
             MissingFiles = missingFiles,
+            Assets = scannedAssets,
+            MissingAssets = missingAssets,
             Packages = scannedPackages,
             MissingPackages = missingPackages,
             Skipped = skipped,

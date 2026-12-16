@@ -592,6 +592,105 @@ public sealed class CardToolTests : IDisposable
         Assert.Contains(refused.Code, new[] { CardToolException.Interrupted, CardToolException.Forbidden });
     }
 
+    static void RequireSplitAssets(string tool)
+    {
+        if (GizletVersion.Compare(ToolVersion(tool), "0.5.0") >= 0) return;
+        var pinned = GizletVersion.Compare(CardTool.Version.TrimStart('v'), "0.5.0") >= 0;
+        Assert.False(pinned && OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("GIZLET_CARD") is not { Length: > 0 }, "the pinned gizlet-card does not support split assets (0.5.0)");
+        Assert.Skip("this gizlet-card predates split assets (0.5.0)");
+    }
+
+    /// <summary>
+    /// End-to-end against real gizlet-card v0.5.0: installs a Schema 4 split app with a companion .gzla,
+    /// verifies origins.json and manifest.json assets are persisted, updates code-only with reuse: true
+    /// (without passing src), and confirms the filesystem checks clean.
+    /// </summary>
+    [Fact]
+    public async Task InstallsAndReusesSplitAssetPackageOnARealCard()
+    {
+        var tool = RequireTool();
+        RequireSplitAssets(tool);
+        var image = Image();
+        var ct = TestContext.Current.CancellationToken;
+        var dir = temp.Combine("split-card");
+
+        var assetPack = new TestAssetPack { Id = "io.gizlet.splitapp", Name = "data", Mount = "assets" };
+        assetPack.Files["level1.bin"] = RandomNumberGenerator.GetBytes(120_000);
+        var (assetPath, declaredAsset) = assetPack.WriteTo(dir);
+
+        var codeV1 = new TestPackage
+        {
+            Schema = 4,
+            Id = "io.gizlet.splitapp",
+            Version = "1.0.0",
+            Kind = "app",
+            Target = HandheldTarget.Gnu,
+            Tier = "lite",
+            Entry = "bin/main",
+            Assets = [declaredAsset],
+        };
+        codeV1.Files["bin/main"] = RandomNumberGenerator.GetBytes(30_000);
+        codeV1.UnixModes["bin/main"] = 0x81ED;
+        var v1Path = codeV1.WriteTo(dir);
+
+        var codeV2 = new TestPackage
+        {
+            Schema = 4,
+            Id = "io.gizlet.splitapp",
+            Version = "1.1.0",
+            Kind = "app",
+            Target = HandheldTarget.Gnu,
+            Tier = "lite",
+            Entry = "bin/main",
+            Assets = [declaredAsset],
+        };
+        codeV2.Files["bin/main"] = RandomNumberGenerator.GetBytes(32_000);
+        codeV2.UnixModes["bin/main"] = 0x81ED;
+        var v2Path = codeV2.WriteTo(dir);
+
+        using var client = Serve(tool, image);
+        Assert.Equal(CardOpenState.Clean, (await client.OpenAsync(ct)).State);
+
+        var installV1 = new InstallRequest(
+            "io.gizlet.splitapp",
+            v1Path,
+            null,
+            new FileInfo(v1Path).Length,
+            Sha(v1Path),
+            new InstallOrigin("github.com/gizlet/splitapp", 99, "stable"),
+            Favorite: true)
+        {
+            Assets = [new InstallAsset(declaredAsset.Name, declaredAsset.Mount, declaredAsset.Size, declaredAsset.Sha256, Source: assetPath)],
+        };
+        var installed1 = await client.InstallAsync(installV1, cancellationToken: ct);
+        Assert.Equal("1.0.0", installed1.Version);
+
+        var info = await client.InfoAsync(ct);
+        var installedPkg = info.Packages.Single(p => p.Id == "io.gizlet.splitapp");
+        Assert.Single(installedPkg.Assets);
+        Assert.True(info.CanReuseAsset("io.gizlet.splitapp", declaredAsset));
+        Assert.Single(info.OriginFor("io.gizlet.splitapp")!.Assets!);
+
+        // Code-only update to 1.1.0 reusing the on-card asset pack (no src for .gzla).
+        var installV2 = new InstallRequest(
+            "io.gizlet.splitapp",
+            v2Path,
+            null,
+            new FileInfo(v2Path).Length,
+            Sha(v2Path),
+            new InstallOrigin("github.com/gizlet/splitapp", 99, "stable"),
+            Favorite: true)
+        {
+            Assets = [new InstallAsset(declaredAsset.Name, declaredAsset.Mount, declaredAsset.Size, declaredAsset.Sha256, Source: null, Inbox: null, Reuse: true)],
+        };
+        var installed2 = await client.InstallAsync(installV2, cancellationToken: ct);
+        Assert.Equal("1.1.0", installed2.Version);
+        Assert.Equal("1.0.0", installed2.Replaced);
+
+        var closed = await client.CloseAsync(ct);
+        Assert.True(closed.Ok, string.Join("; ", closed.Problems));
+    }
+
     sealed class SyncProgress(Action<CardProgress> report) : IProgress<CardProgress>
     {
         public void Report(CardProgress value) => report(value);

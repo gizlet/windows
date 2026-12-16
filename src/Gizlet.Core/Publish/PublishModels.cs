@@ -47,6 +47,8 @@ public sealed record TomlInspection
 
     /// <summary>Every repository path the file names (icon, cover, screenshots, about pages), to upload or reuse with a build.</summary>
     public List<string> Files { get; init; } = [];
+    /// <summary>Shared <c>[[assets]]</c> packs declared in <c>gizlet.toml</c>.</summary>
+    public List<TomlAsset> Assets { get; init; } = [];
     public List<TomlPackage> Packages { get; init; } = [];
 
     [JsonIgnore]
@@ -54,6 +56,14 @@ public sealed record TomlInspection
         && !string.Equals(Kind, "service", StringComparison.OrdinalIgnoreCase)
         ? StoreGamePlatforms.Normalize(Platform) ?? StoreGamePlatforms.Native
         : null;
+}
+
+/// <summary>One <c>[[assets]]</c> entry returned by <c>POST /api/v1/hosted/inspect</c>.</summary>
+public sealed record TomlAsset
+{
+    public string Name { get; init; } = "";
+    public string Mount { get; init; } = "";
+    public string File { get; init; } = "";
 }
 
 /// <summary>One <c>[[packages]]</c> entry and the platform slot it fills.</summary>
@@ -71,6 +81,8 @@ public sealed record TomlPackage
     public string? Payload { get; init; }
     public string? Rootfs { get; init; }
     public List<string> MountNames { get; init; } = [];
+    /// <summary>Names of <c>[[assets]]</c> mounted by this package target.</summary>
+    public List<string> Assets { get; init; } = [];
 }
 
 /// <summary>The four platform slots of a build, in the order the publish console lists them.</summary>
@@ -148,6 +160,16 @@ public sealed record LatestArtItem
     public long? Size { get; init; }
 }
 
+/// <summary>A shared <c>.gzla</c> asset pack carried by the latest ready release, eligible for <c>{name, reuse: true}</c>.</summary>
+public sealed record ReusableAssetItem
+{
+    public string Name { get; init; } = "";
+    public string Mount { get; init; } = "";
+    public string File { get; init; } = "";
+    public long Size { get; init; }
+    public string Sha256 { get; init; } = "";
+}
+
 /// <summary>The whole state the publish consoles show, from <c>GET …/manage</c>; also the answer of creating a hosted gizlet.</summary>
 public sealed record HostedState
 {
@@ -185,6 +207,7 @@ public sealed record HostedState
     public string? Visibility { get; init; }
     public string? VisibilityReason { get; init; }
     public List<LatestArtItem> LatestArt { get; init; } = [];
+    public List<ReusableAssetItem> LatestReusableAssets { get; init; } = [];
 
     /// <summary>Newest first.</summary>
     public List<HostedBuild> Builds { get; init; } = [];
@@ -283,6 +306,7 @@ public sealed record HostedBuild
     public bool? IsPreviousStableFlag { get; init; }
 
     public bool? Promotable { get; init; }
+    public bool HasAssets { get; init; }
     public BuildSource? Source { get; init; }
     public List<string> Platforms { get; init; } = [];
     public JsonElement? Error { get; init; }
@@ -326,11 +350,37 @@ public sealed record BuildSource
     public string? Commit { get; init; }
 }
 
-/// <summary>Step 1 (<c>POST …/builds</c>): <c>gizlet.toml</c> and store art entries (fresh bytes or <c>reuse: true</c>).</summary>
+/// <summary>Step 1 (<c>POST …/builds</c>): <c>gizlet.toml</c>, store art entries, and optional shared <c>.gzla</c> asset entries.</summary>
 public sealed record OpenBuildRequest
 {
     public string GizletToml { get; init; } = "";
     public List<BuildArt> Art { get; init; } = [];
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<BuildAsset>? Assets { get; init; }
+}
+
+public sealed record BuildAsset
+{
+    public required string Name { get; init; }
+    public long? Size { get; init; }
+    public string? Sha256 { get; init; }
+    public bool? Reuse { get; init; }
+
+    public static BuildAsset File(string name, long size, string sha256) => new() { Name = name, Size = size, Sha256 = sha256 };
+    public static BuildAsset Reused(string name) => new() { Name = name, Reuse = true };
+}
+
+public sealed record ResolvedBuildAsset
+{
+    public string Name { get; init; } = "";
+    public string Mount { get; init; } = "";
+    public string File { get; init; } = "";
+    public long Size { get; init; }
+    public string Sha256 { get; init; } = "";
+    public bool Reused { get; init; }
+
+    public Packages.ManifestAsset ToManifestAsset() => new(Name, Mount, Size, Sha256.ToLowerInvariant());
 }
 
 public sealed record BuildArt
@@ -361,7 +411,9 @@ public sealed record OpenedBuild
     public string Status { get; init; } = "";
     public long PartSize { get; init; }
     public string UploadToken { get; init; } = "";
+    public List<ResolvedBuildAsset> ResolvedAssets { get; init; } = [];
     public List<MissingBlob> MissingArt { get; init; } = [];
+    public List<MissingBlob> MissingAssets { get; init; } = [];
     public DateTimeOffset? ExpiresAt { get; init; }
 }
 

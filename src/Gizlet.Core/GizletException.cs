@@ -50,6 +50,16 @@ public enum GizletError
     /// <summary>The image's update models do not include the card's board and display.</summary>
     CardUpdateModel,
     AppDataLink,
+    /// <summary>A Schema 4 package is missing one or more required sibling .gzla asset packs.</summary>
+    PackageMissingAsset,
+    /// <summary>A .gzla asset pack is invalid, tampered, or does not match the manifest.</summary>
+    PackageBadAsset,
+    /// <summary>An installed asset pack failed integrity checks and must be downloaded fresh.</summary>
+    AssetReuseInvalid,
+    /// <summary>The Store answered 409 launcher_upgrade_required: this Launcher version cannot install the package.</summary>
+    StoreLauncherUpgradeRequired,
+    /// <summary>The card's Gizlet OS only supports inbox schema 1 and must be updated before staging split-asset changes.</summary>
+    CardInboxUpgradeRequired,
 }
 
 public sealed class GizletException(GizletError error, string detail, Exception? inner = null)

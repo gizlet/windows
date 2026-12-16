@@ -609,9 +609,12 @@ sealed class HandheldPage : LauncherPage
         {
             var item = new MenuFlyoutItem { Text = $"{package.NameIn(S.Language)} · {package.Version}" };
             // A favorite stays a Store install on the handheld, on its channel, as it does on a card.
+            var manifestAssets = package.Assets is { Count: > 0 }
+                ? package.Assets.Select(a => new Core.Packages.ManifestAsset(a.Name, a.Mount, a.Size, a.Sha256)).ToList()
+                : null;
             var origin = new HandheldOrigin(package.Repo, package.RepositoryId, package.Version, $"v{package.Version}", package.Sha256,
-                package.Channel == "dev" ? ReleaseChannel.Dev : ReleaseChannel.Stable, package.Category);
-            item.Click += (_, _) => _ = InstallPathAsync(package.Path, package.NameIn(S.Language), (package.Id, origin));
+                package.Channel == "dev" ? ReleaseChannel.Dev : ReleaseChannel.Stable, package.Category, manifestAssets);
+            item.Click += (_, _) => _ = InstallPathAsync(package.Path, package.NameIn(S.Language), (package.Id, origin), package);
             menu.Items.Add(item);
         }
         if (cached.Count == 0) menu.Items.Add(new MenuFlyoutItem { Text = S.NoFavoritePackages, IsEnabled = false });
@@ -627,26 +630,34 @@ sealed class HandheldPage : LauncherPage
     }
 
     /// <param name="store">For a favorite's package: its app ID and Store origin, recorded once it is installed.</param>
-    async Task InstallPathAsync(string path, string name, (string Id, HandheldOrigin Origin)? store = null)
+    async Task InstallPathAsync(string path, string name, (string Id, HandheldOrigin Origin)? store = null, Core.Card.CachedPackage? cachedPackage = null)
     {
         if (Client is not { } client || info is not { } handheld) return;
         await TransferAsync(async token =>
         {
-            var size = Math.Max(new FileInfo(path).Length, 1);
-            long sent = 0;
             Say(S.InstallingOn(name, 0), InfoBarSeverity.Informational);
             try
             {
+                var companions = cachedPackage is not null
+                    ? HandheldClient.CompanionsFor(cachedPackage)
+                    : await Task.Run(() => HandheldClient.ResolveSiblingCompanions(path), token);
+                var size = Math.Max(new FileInfo(path).Length + companions.Sum(c => new FileInfo(c.LocalPath).Length), 1);
+                long sent = 0;
                 var progress = new Progress<long>(n => Say(S.InstallingOn(name, (sent += n) / (double)size), InfoBarSeverity.Informational));
+                var companionList = companions.Count > 0 ? companions : null;
                 var installed = store is { } origin
-                    ? await client.InstallStoreFileAsync(path, handheld.Uploads, LanHandhelds.DevicePlace(handheld), origin.Id, origin.Origin, progress, token)
-                    : await client.InstallFileAsync(path, handheld.Uploads, progress, token);
+                    ? await client.InstallStoreFileAsync(path, handheld.Uploads, LanHandhelds.DevicePlace(handheld), origin.Id, origin.Origin, companionList, progress, token)
+                    : await client.InstallFileAsync(path, handheld.Uploads, companionList, progress, token);
                 Say(S.InstalledOnHandheld(installed.Name, installed.Version));
             }
             catch (HandheldException e)
             {
                 // Says why, or shows the handheld as not answering.
                 Lost(e);
+            }
+            catch (GizletException e)
+            {
+                Say(S.Error(e), InfoBarSeverity.Error);
             }
             catch (IOException e)
             {

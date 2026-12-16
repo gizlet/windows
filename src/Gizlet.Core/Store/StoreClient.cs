@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Gizlet.Core.Packages;
 using Gizlet.Core.Sites;
 
@@ -49,9 +51,10 @@ public sealed class StoreClient
     /// <summary>
     /// Lists ask for the dev channel, so gizlets with only development releases are shown too; every
     /// card then carries its <see cref="StoreGizlet.Channels"/>. <c>hosted=1</c> asks for hosted
-    /// gizlets (<c>gizlet.io/…</c>) as well, which the Store lists only to clients that install them.
+    /// gizlets (<c>gizlet.io/…</c>) as well, and <c>split=1</c> advertises Schema 4 split asset
+    /// package support.
     /// </summary>
-    const string ListChannel = "channel=dev&hosted=1";
+    const string ListChannel = "channel=dev&hosted=1&split=1";
 
     /// <summary>
     /// The whole catalogue, apps, games and services alike, not only what this PC runs: the Store
@@ -192,7 +195,7 @@ public sealed class StoreClient
             try
             {
                 var install = await GetAsync<StoreInstall>(
-                    $"v1/gizlets/{RepoPath(repo)}/install?target={triple}&tier=lite&channel={channel.Name()}", cancellationToken).ConfigureAwait(false);
+                    $"v1/gizlets/{RepoPath(repo)}/install?target={triple}&tier=lite&channel={channel.Name()}&split=1", cancellationToken).ConfigureAwait(false);
                 if (install.Package is not { Url: not null, Sha256: not null, Size: not null } package) throw new GizletException(GizletError.StoreNotReady, repo);
                 if (install.Kind is not ("app" or "service" or "runtime")) throw new GizletException(GizletError.PackageBadManifest, install.Kind);
                 return install with
@@ -271,7 +274,7 @@ public sealed class StoreClient
         var triple = target.Triples.FirstOrDefault(gizlet.Targets.Contains)
             ?? throw new GizletException(GizletError.StoreNoPackage, gizlet.Repo);
         var install = await GetAsync<StoreInstall>(
-            $"v1/gizlets/{RepoPath(gizlet.Repo)}/install?target={Uri.EscapeDataString(triple)}&tier={Tier}&channel={channel.Name()}", cancellationToken).ConfigureAwait(false);
+            $"v1/gizlets/{RepoPath(gizlet.Repo)}/install?target={Uri.EscapeDataString(triple)}&tier={Tier}&channel={channel.Name()}&split=1", cancellationToken).ConfigureAwait(false);
         if (install.Package is not { Url: not null, Sha256: not null, Size: not null } package) throw new GizletException(GizletError.StoreNotReady, gizlet.Repo);
         if (install.Kind != "app") throw new GizletException(GizletError.PackageService, install.Id);
         return install with { Package = Rewrite(package) };
@@ -318,6 +321,7 @@ public sealed class StoreClient
                 {
                     target = group.Key,
                     tier,
+                    split = true,
                     installed = chunk.Select(a => new { repo = a.Repo, repository_id = a.RepositoryId, id = a.Id, version = a.Version, channel = a.Channel.Name() }),
                 };
                 using var response = await http.PostAsJsonAsync(requestUri, body, JsonFile.Options, cancellationToken).ConfigureAwait(false);
@@ -341,14 +345,81 @@ public sealed class StoreClient
     /// Downloads a package into <paramref name="directory"/>, checking its size and SHA-256 as the
     /// Store gave them. Returns the file's path; a mismatch leaves nothing behind.
     /// </summary>
-    public async Task<string> DownloadAsync(StorePackage package, string directory, IProgress<double>? progress = null, CancellationToken cancellationToken = default)
+    public Task<string> DownloadAsync(StorePackage package, string directory, IProgress<double>? progress = null, CancellationToken cancellationToken = default)
     {
-        if (package is not { Url: { } rawUrl, Sha256: { } sha256, Size: { } size }) throw new GizletException(GizletError.StoreNotReady, package.File);
-        if (size > PackageReader.MaxPackageBytes) throw new GizletException(GizletError.PackageTooLarge, $"{size} bytes");
+        if (package is not { Url: { } rawUrl, Sha256: { } sha256, Size: { } size })
+            throw new GizletException(GizletError.StoreNotReady, package.File);
+        return DownloadVerifiedAsync(rawUrl, size, sha256, PackageReader.MaxPackageBytes, ".gzl", directory,
+            progress is null ? null : received => progress.Report((double)received / Math.Max(size, 1)),
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Downloads a shared <c>.gzla</c> asset pack into <paramref name="directory"/>, verifying its
+    /// exact size and SHA-256. Returns the file's path; a mismatch leaves nothing behind.
+    /// </summary>
+    public Task<string> DownloadAssetAsync(StoreAsset asset, string directory, IProgress<double>? progress = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(asset);
+        if (asset.Url is not { } rawUrl || string.IsNullOrEmpty(asset.Sha256) || asset.Size <= 0)
+            throw new GizletException(GizletError.StoreNotReady, asset.File.Length > 0 ? asset.File : asset.Name);
+        return DownloadVerifiedAsync(rawUrl, asset.Size, asset.Sha256, PackageManifest.MaxAssetPackBytes, ".gzla", directory,
+            progress is null ? null : received => progress.Report((double)received / Math.Max(asset.Size, 1)),
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Downloads a package with byte-delta progress reporting so callers downloading a Schema 4 code
+    /// <c>.gzl</c> plus missing <c>.gzla</c> asset packs can report unified progress across all files.
+    /// </summary>
+    public Task<string> DownloadPackageBytesAsync(StorePackage package, string directory, Action<long>? onBytes, CancellationToken cancellationToken = default)
+    {
+        if (package is not { Url: { } rawUrl, Sha256: { } sha256, Size: { } size })
+            throw new GizletException(GizletError.StoreNotReady, package.File);
+        long previous = 0;
+        return DownloadVerifiedAsync(rawUrl, size, sha256, PackageReader.MaxPackageBytes, ".gzl", directory,
+            onBytes is null ? null : received =>
+            {
+                var delta = received - previous;
+                previous = received;
+                if (delta > 0) onBytes(delta);
+            },
+            cancellationToken);
+    }
+
+    /// <summary>Downloads a shared <c>.gzla</c> asset pack with byte-delta progress reporting.</summary>
+    public Task<string> DownloadAssetBytesAsync(StoreAsset asset, string directory, Action<long>? onBytes, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(asset);
+        if (asset.Url is not { } rawUrl || string.IsNullOrEmpty(asset.Sha256) || asset.Size <= 0)
+            throw new GizletException(GizletError.StoreNotReady, asset.File.Length > 0 ? asset.File : asset.Name);
+        long previous = 0;
+        return DownloadVerifiedAsync(rawUrl, asset.Size, asset.Sha256, PackageManifest.MaxAssetPackBytes, ".gzla", directory,
+            onBytes is null ? null : received =>
+            {
+                var delta = received - previous;
+                previous = received;
+                if (delta > 0) onBytes(delta);
+            },
+            cancellationToken);
+    }
+
+    async Task<string> DownloadVerifiedAsync(
+        Uri rawUrl,
+        long size,
+        string sha256,
+        long maxBytes,
+        string extension,
+        string directory,
+        Action<long>? onReceived,
+        CancellationToken cancellationToken)
+    {
+        if (size <= 0) throw new GizletException(GizletError.PackageDownloadMismatch, $"{size} bytes");
+        if (size > maxBytes) throw new GizletException(GizletError.PackageTooLarge, $"{size} bytes");
         var url = site.AssetUri(rawUrl);
         EnsureAllowed(url);
         Directory.CreateDirectory(directory);
-        var path = Path.Combine(directory, $"{Guid.NewGuid():N}.gzl");
+        var path = Path.Combine(directory, $"{Guid.NewGuid():N}{extension}");
         try
         {
             using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
@@ -367,7 +438,7 @@ public sealed class StoreClient
                     if (received > size) throw new GizletException(GizletError.PackageDownloadMismatch, $"more than {size} bytes");
                     hash.AppendData(buffer, 0, read);
                     await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-                    progress?.Report((double)received / size);
+                    onReceived?.Invoke(received);
                 }
                 if (received != size) throw new GizletException(GizletError.PackageDownloadMismatch, $"{received} of {size} bytes");
             }
@@ -393,11 +464,22 @@ public sealed class StoreClient
             .Select(pair => (pair.Key, Url: RewriteAllowed(pair.Value)))
             .Where(pair => pair.Url is not null)
             .ToDictionary(pair => pair.Key, pair => pair.Url!, StringComparer.Ordinal),
+        Packages = gizlet.Packages.Count == 0
+            ? gizlet.Packages
+            : gizlet.Packages.Select(Rewrite).ToList(),
     };
 
-    StorePackage Rewrite(StorePackage package) => package.Url is { } url
-        ? package with { Url = site.AssetUri(url) }
-        : package;
+    StorePackage Rewrite(StorePackage package) => package with
+    {
+        Url = package.Url is { } url ? site.AssetUri(url) : null,
+        Assets = package.Assets.Count == 0
+            ? package.Assets
+            : package.Assets.Select(Rewrite).ToList(),
+    };
+
+    StoreAsset Rewrite(StoreAsset asset) => asset.Url is { } url
+        ? asset with { Url = site.AssetUri(url) }
+        : asset;
 
     StoreRuntimePackage Rewrite(StoreRuntimePackage runtime) => runtime.Url is { } url
         ? runtime with { Url = site.AssetUri(url) }
@@ -447,12 +529,27 @@ public sealed class StoreClient
     {
         if (response.IsSuccessStatusCode) return;
         var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.Conflict && IsErrorCode(body, "launcher_upgrade_required"))
+            throw new GizletException(GizletError.StoreLauncherUpgradeRequired, body);
         throw response.StatusCode switch
         {
             HttpStatusCode.NotFound => new GizletException(GizletError.StoreNoPackage, body),
             HttpStatusCode.Conflict => new GizletException(GizletError.StoreNotReady, body),
             _ => new GizletException(GizletError.StoreUnavailable, $"{(int)response.StatusCode}: {body}"),
         };
+    }
+
+    static bool IsErrorCode(string body, string expected)
+    {
+        if (string.IsNullOrWhiteSpace(body)) return false;
+        try
+        {
+            return string.Equals(JsonNode.Parse(body)?["error"]?["code"]?.GetValue<string>(), expected, StringComparison.Ordinal);
+        }
+        catch (Exception e) when (e is JsonException or InvalidOperationException)
+        {
+            return false;
+        }
     }
 
     sealed record UpdatesAnswer

@@ -327,24 +327,22 @@ sealed class CardHost : IDisposable
                 }
                 case "install":
                 {
-                    // A package already in the card's inbox: nothing of this PC is read.
-                    if (Nodes.Text(body["inbox"]) is { } inbox)
+                    // Stage host src files (main .gzl and any host-backed .gzla assets) as the user into the
+                    // administrators' folder, checking size & SHA-256 as they are copied; pass inbox and
+                    // reuse-only asset entries straight through without touching host files.
+                    CardRelay.StageInstallBody(body, (slotName, src, size, sha256) =>
                     {
-                        if (!InboxNames.IsValid(inbox)) throw new CardToolException(CardToolException.Invalid, "not an inbox name");
-                        break;
-                    }
-                    // A package of this PC: copied as the user into the administrators' folder, checked as it is
-                    // copied, and gizlet-card reads only that copy.
-                    var staged = Slot("package.gzl").Path;
-                    try
-                    {
-                        user.CopyInChecked(Nodes.Text(body["src"])!, staged, Nodes.Number(body["size"])!.Value, Nodes.Text(body["sha256"])!, cancellationToken: stop);
-                    }
-                    catch (InvalidDataException e)
-                    {
-                        throw new CardToolException(CardToolException.Checksum, e.Message);
-                    }
-                    body["src"] = staged;
+                        var staged = Slot(slotName).Path;
+                        try
+                        {
+                            user.CopyInChecked(src, staged, size, sha256, cancellationToken: stop);
+                        }
+                        catch (InvalidDataException e)
+                        {
+                            throw new CardToolException(CardToolException.Checksum, e.Message);
+                        }
+                        return staged;
+                    });
                     break;
                 }
             }

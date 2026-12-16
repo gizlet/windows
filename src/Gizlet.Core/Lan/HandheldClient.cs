@@ -277,13 +277,61 @@ public sealed partial class HandheldClient : IDisposable
             () => Json(new JsonObject { ["path"] = path, ["origin"] = HandheldOrigins.Record(origin) }), cancellationToken, Long);
     }
 
+    /// <summary>A companion file (such as a Schema 4 <c>.gzla</c> asset pack) uploaded alongside a <c>.gzl</c> under <see cref="RemoteName"/>.</summary>
+    public sealed record CompanionUpload(string LocalPath, string RemoteName);
+
+    /// <summary>
+    /// Resolves canonical sibling <c>&lt;id&gt;-assets-&lt;name&gt;.gzla</c> companion uploads for a local
+    /// <c>.gzl</c> file; returns an empty list for non-split packages and throws
+    /// <see cref="GizletError.PackageMissingAsset"/> if a declared companion is missing.
+    /// </summary>
+    public static IReadOnlyList<CompanionUpload> ResolveSiblingCompanions(string packagePath)
+    {
+        if (Card.HandheldPackage.ReadSplitDeclaration(packagePath) is not { } split) return [];
+        var folder = Path.GetDirectoryName(Path.GetFullPath(packagePath)) ?? "";
+        var uploads = new List<CompanionUpload>(split.Assets.Count);
+        foreach (var asset in split.Assets)
+        {
+            var fileName = Packages.PackageManifest.AssetFileName(split.Id, asset.Name);
+            var full = Path.Combine(folder, fileName);
+            if (!File.Exists(full))
+                throw new GizletException(GizletError.PackageMissingAsset, fileName);
+            uploads.Add(new CompanionUpload(full, fileName));
+        }
+        return uploads;
+    }
+
+    /// <summary>
+    /// Builds canonical <c>&lt;id&gt;-assets-&lt;name&gt;.gzla</c> companion uploads for a cached handheld
+    /// package whose <c>.gzla</c> blobs are stored by content hash in <see cref="Card.HandheldCache"/>.
+    /// </summary>
+    public static IReadOnlyList<CompanionUpload> CompanionsFor(Card.CachedPackage package)
+    {
+        ArgumentNullException.ThrowIfNull(package);
+        if (package.Assets is not { Count: > 0 }) return [];
+        var uploads = new List<CompanionUpload>(package.Assets.Count);
+        foreach (var asset in package.Assets)
+        {
+            var remoteName = Packages.PackageManifest.AssetFileName(package.Id, asset.Name);
+            if (!File.Exists(asset.Path))
+                throw new GizletException(GizletError.PackageMissingAsset, remoteName);
+            uploads.Add(new CompanionUpload(asset.Path, remoteName));
+        }
+        return uploads;
+    }
+
     /// <summary>Copies a <c>.gzl</c> from this PC into a folder of its own under <paramref name="uploads"/> and installs it.</summary>
-    public async Task<HandheldInstalled> InstallFileAsync(string file, string uploads, IProgress<long>? progress = null, CancellationToken cancellationToken = default)
+    public Task<HandheldInstalled> InstallFileAsync(string file, string uploads, IProgress<long>? progress = null, CancellationToken cancellationToken = default) =>
+        InstallFileAsync(file, uploads, companionFiles: null, progress, cancellationToken);
+
+    /// <summary>Copies a <c>.gzl</c> and any companion <c>.gzla</c> packs into a folder of their own under <paramref name="uploads"/> and installs them.</summary>
+    public async Task<HandheldInstalled> InstallFileAsync(string file, string uploads, IReadOnlyList<CompanionUpload>? companionFiles,
+        IProgress<long>? progress = null, CancellationToken cancellationToken = default)
     {
         await EnterAsync(changing, cancellationToken).ConfigureAwait(false);
         try
         {
-            return await UploadAndInstallAsync(file, uploads, null, progress, cancellationToken).ConfigureAwait(false);
+            return await UploadAndInstallAsync(file, uploads, null, companionFiles, progress, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -300,14 +348,18 @@ public sealed partial class HandheldClient : IDisposable
     /// A record that cannot be written leaves the install as it is, <see cref="HandheldInstalled.OriginRecorded"/> false.
     /// </summary>
     /// <param name="device">The handheld's <c>device</c> place, such as <c>/data/device</c>.</param>
+    public Task<HandheldInstalled> InstallStoreFileAsync(string file, string uploads, string device, string id, HandheldOrigin origin,
+        IProgress<long>? progress = null, CancellationToken cancellationToken = default) =>
+        InstallStoreFileAsync(file, uploads, device, id, origin, companionFiles: null, progress, cancellationToken);
+
     public async Task<HandheldInstalled> InstallStoreFileAsync(string file, string uploads, string device, string id, HandheldOrigin origin,
-        IProgress<long>? progress = null, CancellationToken cancellationToken = default)
+        IReadOnlyList<CompanionUpload>? companionFiles, IProgress<long>? progress = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(origin);
         await EnterAsync(changing, cancellationToken).ConfigureAwait(false);
         try
         {
-            var installed = await UploadAndInstallAsync(file, uploads, origin, progress, cancellationToken).ConfigureAwait(false);
+            var installed = await UploadAndInstallAsync(file, uploads, origin, companionFiles, progress, cancellationToken).ConfigureAwait(false);
             if (installed.OriginRecorded || installed.Id != id) return installed;
             try
             {
@@ -325,15 +377,44 @@ public sealed partial class HandheldClient : IDisposable
         }
     }
 
-    async Task<HandheldInstalled> UploadAndInstallAsync(string file, string uploads, HandheldOrigin? origin, IProgress<long>? progress, CancellationToken cancellationToken)
+    async Task<HandheldInstalled> UploadAndInstallAsync(string file, string uploads, HandheldOrigin? origin,
+        IReadOnlyList<CompanionUpload>? companionFiles, IProgress<long>? progress, CancellationToken cancellationToken)
     {
         var name = Path.GetFileName(file);
         if (!HandheldPaths.IsName(name) || !name.EndsWith(".gzl", StringComparison.OrdinalIgnoreCase)) name = "package.gzl";
-        var remote = HandheldPaths.Join(HandheldPaths.Join(uploads, Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8))), name);
-        var at = await UploadAsync(file, remote, replace: false, progress, cancellationToken).ConfigureAwait(false);
-        return origin is null
-            ? await InstallAsync(at, cancellationToken).ConfigureAwait(false)
-            : await InstallAsync(at, origin, cancellationToken).ConfigureAwait(false);
+        var remoteDir = HandheldPaths.Join(uploads, Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8)));
+        var uploadedCompanions = new List<string>();
+        try
+        {
+            if (companionFiles is { Count: > 0 })
+            {
+                foreach (var companion in companionFiles)
+                {
+                    if (!HandheldPaths.IsName(companion.RemoteName))
+                        throw new ArgumentException($"Invalid companion file name: {companion.RemoteName}", nameof(companionFiles));
+                    var remoteCompanion = HandheldPaths.Join(remoteDir, companion.RemoteName);
+                    uploadedCompanions.Add(await UploadAsync(companion.LocalPath, remoteCompanion, replace: false, progress, cancellationToken).ConfigureAwait(false));
+                }
+            }
+            var remote = HandheldPaths.Join(remoteDir, name);
+            var at = await UploadAsync(file, remote, replace: false, progress, cancellationToken).ConfigureAwait(false);
+            return origin is null
+                ? await InstallAsync(at, cancellationToken).ConfigureAwait(false)
+                : await InstallAsync(at, origin, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (uploadedCompanions.Count > 0)
+            {
+                try
+                {
+                    await DeleteAsync(uploadedCompanions, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception e) when (e is HandheldException or IOException or OperationCanceledException)
+                {
+                }
+            }
+        }
     }
 
     /// <summary>The handheld's <c>origins.json</c>; empty when it has none yet.</summary>

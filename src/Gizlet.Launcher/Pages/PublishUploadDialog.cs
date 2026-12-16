@@ -146,13 +146,13 @@ sealed class PublishUploadDialog(Publishing publishing, RepoKey key, string name
             }
             var result = folder is null ? null : await publishing.ScanAsync(key, state, folder, cancel.Token);
             if (!Active()) return;
-            body.Children.Clear();
-            Source(folder);
-            if (result is null) return;
-            preview = result;
-            body.Children.Add(Divider());
-            ShowPreview(result);
-            dialog.IsPrimaryButtonEnabled = result.Ready;
+            if (result is null)
+            {
+                body.Children.Clear();
+                Source(folder);
+                return;
+            }
+            RenderPreview(result);
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
         catch (Exception e) when (e is PublishException or IOException or UnauthorizedAccessException or InvalidDataException or DecoderFallbackException or ArgumentException)
@@ -172,6 +172,23 @@ sealed class PublishUploadDialog(Publishing publishing, RepoKey key, string name
         {
             if (scanning == cancel) scanning = null;
         }
+    }
+
+    void RenderPreview(UploadPreview result)
+    {
+        preview = result;
+        body.Children.Clear();
+        Source(result.Scan.Folder);
+        body.Children.Add(Divider());
+        ShowPreview(result);
+        dialog.IsPrimaryButtonEnabled = result.Ready;
+    }
+
+    void ToggleAssetReuse(string assetName, bool reuse)
+    {
+        if (!Current || preview is not { } current || publishing.Busy) return;
+        publishing.SetAssetReuse(key, assetName, reuse);
+        RenderPreview(current with { Scan = current.Scan.WithAssetReuse(assetName, reuse) });
     }
 
     void ShowPreview(UploadPreview result)
@@ -196,6 +213,12 @@ sealed class PublishUploadDialog(Publishing publishing, RepoKey key, string name
             body.Children.Add(Ui.Stack(2, Ui.Secondary(S.EstimatedTag), version, Ui.Secondary(S.StableUnchanged)));
             body.Children.Add(Ui.Strong(string.Join(", ", scan.Packages.Select(p => S.Platform(p.Platform)).Distinct())));
             body.Children.Add(Ui.Text(S.UploadWhat(scan.Packages.Count, scan.Files.Count, scan.ReusedFiles.Count, S.PublishSize(scan.Bytes))));
+            if (scan.Assets.Count > 0)
+            {
+                var reusedAssets = scan.Assets.Count(a => a.Reused);
+                var localAssets = scan.Assets.Count - reusedAssets;
+                body.Children.Add(Ui.Secondary(S.UploadAssetsSummary(localAssets, reusedAssets), "BodyTextBlockStyle"));
+            }
         }
         else
         {
@@ -207,7 +230,43 @@ sealed class PublishUploadDialog(Publishing publishing, RepoKey key, string name
                 AutomationProperties.SetAutomationId(warning, "PublishMissingPackage");
                 body.Children.Add(warning);
             }
+            if (scan.MissingAssets.Count > 0)
+            {
+                var missing = string.Join(", ", scan.MissingAssets.Select(a => a.File.Length > 0 ? a.File : a.Name));
+                var warning = Notice(S.MissingAssetPack(missing));
+                AutomationProperties.SetAutomationId(warning, "PublishMissingAsset");
+                body.Children.Add(warning);
+            }
             foreach (var file in scan.MissingFiles) body.Children.Add(Notice(S.MissingStoreFile(file)));
+        }
+        if (scan.Assets.Count > 0 || scan.MissingAssets.Count > 0)
+        {
+            var assetRows = Ui.Stack(8);
+            foreach (var asset in scan.Assets)
+            {
+                var mountLabel = asset.Mount.Length > 0 ? asset.Mount : S.AssetMountRoot;
+                var row = Ui.Stack(2,
+                    Ui.Strong($"{asset.Name} · {(asset.Reused ? S.ReuseAsset : S.PublishSize(asset.LocalSize))}"),
+                    Ui.Secondary($"{asset.File} ({mountLabel})"));
+                if (asset.CanReuse && asset.HasLocal)
+                {
+                    var box = new CheckBox { IsChecked = asset.Reused, Content = S.ReuseAssetCheck };
+                    AutomationProperties.SetAutomationId(box, $"PublishAssetReuse:{asset.Name}");
+                    box.Click += (_, _) => ToggleAssetReuse(asset.Name, box.IsChecked == true);
+                    row.Children.Add(box);
+                }
+                else if (asset.HasLocal && !asset.Reused)
+                {
+                    row.Children.Add(Ui.Text(Path.GetRelativePath(scan.Folder, asset.LocalPath!)));
+                }
+                assetRows.Children.Add(row);
+            }
+            foreach (var missing in scan.MissingAssets)
+            {
+                var fileName = missing.File.Length > 0 ? missing.File : missing.Name;
+                assetRows.Children.Add(Ui.Text($"{fileName} · {S.PackageNotFound}"));
+            }
+            body.Children.Add(Ui.Stack(6, Ui.Strong(S.SharedAssetsLabel), assetRows));
         }
         var details = Ui.Stack(10);
         foreach (var p in scan.Packages)
