@@ -6,6 +6,60 @@ using System.Text.RegularExpressions;
 namespace Gizlet.Core.Card;
 
 /// <summary>
+/// One shared <c>.gzla</c> asset pack referenced by an Inbox Schema 2 <see cref="PlanChange.Install"/> entry:
+/// either staged in <c>device/inbox/</c> (<see cref="File"/>) or reused from the installed copy (<see cref="Reuse"/>).
+/// </summary>
+public sealed record InboxAsset(string Name, string Mount, long Size, string Sha256, string? File = null, bool Reuse = false)
+{
+    public bool Valid => Packages.PackageManifest.IsValidAssetName(Name)
+        && Packages.PackageManifest.IsValidAssetMount(Mount)
+        && Size is > 0 and <= Packages.PackageManifest.MaxAssetPackBytes
+        && Packages.PackageManifest.IsSha256Hex(Sha256)
+        && (File is not null || Reuse)
+        && (File is null || (PlanChange.IsPlainName(File) && File.EndsWith(".gzla", StringComparison.Ordinal)));
+
+    public JsonObject ToJson()
+    {
+        var json = new JsonObject
+        {
+            ["name"] = Name,
+            ["mount"] = Mount,
+            ["size"] = Size,
+            ["sha256"] = Sha256.ToLowerInvariant(),
+        };
+        if (File is not null) json["file"] = File;
+        if (Reuse) json["reuse"] = true;
+        return json;
+    }
+
+    public static InboxAsset? Parse(JsonObject json)
+    {
+        var name = Nodes.Text(json["name"]);
+        var mount = json["mount"] is null ? "" : Nodes.Text(json["mount"]);
+        var size = Nodes.Number(json["size"]) ?? 0;
+        var sha = Nodes.Text(json["sha256"]);
+        var file = json["file"] is null ? null : Nodes.Text(json["file"]);
+        if (json["file"] is not null && file is null) return null;
+        var reuse = false;
+        if (json["reuse"] is not null)
+        {
+            if (json["reuse"] is not JsonValue r || !r.TryGetValue<bool>(out reuse)) return null;
+        }
+        if (name is null || mount is null || sha is null) return null;
+        var asset = new InboxAsset(name, mount, size, sha.ToLowerInvariant(), file, reuse);
+        return asset.Valid ? asset : null;
+    }
+
+    public bool SameAs(InboxAsset other) =>
+        Name == other.Name
+        && Mount == other.Mount
+        && Size == other.Size
+        && string.Equals(Sha256, other.Sha256, StringComparison.OrdinalIgnoreCase)
+        && File == other.File
+        && Reuse == other.Reuse;
+}
+
+/// <summary>
 /// One change of <c>device/inbox/plan.json</c>: uninstall an app or service, install a package
 /// (a new install or an update), or install a system update. A change read from a card keeps the
 /// fields this version does not know when the plan is written again.
@@ -31,6 +85,8 @@ public sealed partial record PlanChange
     public long? RepositoryId { get; init; }
     public string? Channel { get; init; }
     public bool Favorite { get; init; }
+    /// <summary>Companion <c>.gzla</c> asset packs for Schema 4 packages (written only on Inbox Schema 2).</summary>
+    public IReadOnlyList<InboxAsset> Assets { get; init; } = [];
     /// <summary>The release tag and inbox folder, for system.</summary>
     public string? Tag { get; init; }
     public string? Dir { get; init; }
@@ -71,6 +127,7 @@ public sealed partial record PlanChange
                     json["channel"] = Channel ?? "stable";
                 }
                 if (Favorite) json["favorite"] = true;
+                if (Assets.Count > 0) json["assets"] = new JsonArray(Assets.Select(a => (JsonNode)a.ToJson()).ToArray());
                 break;
             case System:
                 json["tag"] = Tag;
@@ -81,9 +138,22 @@ public sealed partial record PlanChange
     }
 
     /// <summary>A change as a card holds it; null when it is not one this version can keep.</summary>
-    public static PlanChange? Parse(JsonObject json)
+    public static PlanChange? Parse(JsonObject json, int planSchema = InboxPlan.SplitSchema)
     {
         var op = Nodes.Text(json["op"]);
+        var assets = new List<InboxAsset>();
+        if (json["assets"] is { } assetsNode)
+        {
+            if (planSchema < InboxPlan.SplitSchema || op != Install || assetsNode is not JsonArray assetList || assetList.Count is 0 or > Packages.PackageManifest.MaxAssets)
+                return null;
+            var seenNames = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var item in assetList)
+            {
+                if (item is not JsonObject obj || InboxAsset.Parse(obj) is not { } parsed || !seenNames.Add(parsed.Name))
+                    return null;
+                assets.Add(parsed);
+            }
+        }
         var change = new PlanChange
         {
             Op = op ?? "",
@@ -97,6 +167,7 @@ public sealed partial record PlanChange
             RepositoryId = Nodes.Number(json["repository_id"]),
             Channel = Nodes.Text(json["channel"]),
             Favorite = json["favorite"] is JsonValue f && f.TryGetValue<bool>(out var favorite) && favorite,
+            Assets = assets,
             Tag = Nodes.Text(json["tag"]),
             Dir = Nodes.Text(json["dir"]),
             Raw = (JsonObject)json.DeepClone(),
@@ -107,14 +178,27 @@ public sealed partial record PlanChange
     /// <summary>Whether the change is well formed, as the handheld checks it.</summary>
     public bool Valid => Op switch
     {
-        Uninstall => Id is not null && Packages.PackageManifest.IsValidId(Id) && Kind is "app" or "service" or "runtime",
+        Uninstall => Id is not null && Packages.PackageManifest.IsValidId(Id) && Kind is "app" or "service" or "runtime" && Assets.Count == 0,
         Install => Id is not null && Packages.PackageManifest.IsValidId(Id) && Kind is "app" or "service" or "runtime"
             && File is { Length: > 0 } file && IsPlainName(file) && file.EndsWith(".gzl", StringComparison.Ordinal)
             && Version is { Length: > 0 } && Size > 0 && Sha256 is { Length: 64 } sha && sha.All(Uri.IsHexDigit)
-            && (Repo is null) == (Channel is null) && (Repo is not null || RepositoryId is null),
-        System => Tag is not null && Dir == SystemDirectory(Tag) && SystemDir().IsMatch(Dir),
+            && (Repo is null) == (Channel is null) && (Repo is not null || RepositoryId is null)
+            && AssetsValid(),
+        System => Tag is not null && Dir == SystemDirectory(Tag) && SystemDir().IsMatch(Dir) && Assets.Count == 0,
         _ => false,
     };
+
+    bool AssetsValid()
+    {
+        if (Assets.Count == 0) return true;
+        if (Kind is not ("app" or "service") || Assets.Count > Packages.PackageManifest.MaxAssets) return false;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var asset in Assets)
+        {
+            if (!asset.Valid || !seen.Add(asset.Name)) return false;
+        }
+        return true;
+    }
 
     /// <summary>A name of one inbox entry (<see cref="InboxNames.IsValid"/>).</summary>
     public static bool IsPlainName(string name) => InboxNames.IsValid(name);
@@ -123,6 +207,7 @@ public sealed partial record PlanChange
     public bool SameAs(PlanChange other) => Op == other.Op && Id == other.Id && Kind == other.Kind && File == other.File
         && Version == other.Version && Size == other.Size && string.Equals(Sha256, other.Sha256, StringComparison.OrdinalIgnoreCase)
         && Repo == other.Repo && RepositoryId == other.RepositoryId && Channel == other.Channel && Favorite == other.Favorite
+        && Assets.Count == other.Assets.Count && Assets.Zip(other.Assets).All(pair => pair.First.SameAs(pair.Second))
         && Tag == other.Tag && Dir == other.Dir;
 }
 
@@ -133,6 +218,7 @@ public sealed partial record PlanChange
 public sealed record InboxPlan
 {
     public const int Schema = 1;
+    public const int SplitSchema = 2;
 
     public required string Id { get; init; }
     public string? From { get; init; }
@@ -141,13 +227,16 @@ public sealed record InboxPlan
     /// <summary>Changes a card held that this version could not read: a plan with any is not rewritten blindly.</summary>
     public int Unreadable { get; init; }
 
+    /// <summary>Emits schema 2 whenever any change declares split <c>.gzla</c> assets, else schema 1 for backward compatibility.</summary>
+    public int EffectiveSchema => Changes.Any(c => c.Assets.Count > 0) ? SplitSchema : Schema;
+
     /// <summary><c>YYYYMMDDTHHMMSSZ-</c> and four random lowercase hex digits.</summary>
     public static string NewId(DateTimeOffset now) =>
         now.UtcDateTime.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture) + "-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(2));
 
     public JsonObject ToJson() => new()
     {
-        ["schema"] = Schema,
+        ["schema"] = EffectiveSchema,
         ["id"] = Id,
         ["from"] = From,
         ["created"] = Created,
@@ -156,14 +245,15 @@ public sealed record InboxPlan
 
     public static InboxPlan? Parse(JsonObject json)
     {
-        if (Nodes.Number(json["schema"]) != Schema || Nodes.Text(json["id"]) is not { } id) return null;
+        var schema = Nodes.Number(json["schema"]);
+        if (schema is not (Schema or SplitSchema) || Nodes.Text(json["id"]) is not { } id) return null;
         var changes = new List<PlanChange>();
         var unreadable = 0;
         if (json["changes"] is JsonArray list)
         {
             foreach (var item in list)
             {
-                if (item is JsonObject change && PlanChange.Parse(change) is { } parsed) changes.Add(parsed);
+                if (item is JsonObject change && PlanChange.Parse(change, (int)schema) is { } parsed) changes.Add(parsed);
                 else unreadable++;
             }
         }

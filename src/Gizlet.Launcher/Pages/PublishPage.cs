@@ -785,6 +785,10 @@ sealed class PublishPage : LauncherPage
     {
         var title = build.IsPreviousStable ? S.RollBackTitle(build.Tag) : S.SetStableTitle(build.Tag);
         var body = build.IsPreviousStable ? S.RollBackBody(build.Tag, state.EffectiveStableTag) : S.SetStableBody(build.Tag, state.EffectiveStableTag);
+        if ((build.HasAssets || state.LatestReusableAssets.Count > 0) && state.EffectiveStableTag is { Length: > 0 })
+        {
+            body = $"{body}\n\n{S.SetStableAssetGc}";
+        }
         var confirm = build.IsPreviousStable ? S.RollBackToStable : S.SetAsStable;
         var owner = publishing.Session;
         if (!await Ui.ConfirmAsync(XamlRoot, title, $"{state.Name}\n{state.Repo}\n\n{body}", confirm)) return;

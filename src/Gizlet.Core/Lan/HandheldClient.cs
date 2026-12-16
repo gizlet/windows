@@ -300,14 +300,18 @@ public sealed partial class HandheldClient : IDisposable
     /// A record that cannot be written leaves the install as it is, <see cref="HandheldInstalled.OriginRecorded"/> false.
     /// </summary>
     /// <param name="device">The handheld's <c>device</c> place, such as <c>/data/device</c>.</param>
+    public Task<HandheldInstalled> InstallStoreFileAsync(string file, string uploads, string device, string id, HandheldOrigin origin,
+        IProgress<long>? progress = null, CancellationToken cancellationToken = default) =>
+        InstallStoreFileAsync(file, uploads, device, id, origin, companionFiles: null, progress, cancellationToken);
+
     public async Task<HandheldInstalled> InstallStoreFileAsync(string file, string uploads, string device, string id, HandheldOrigin origin,
-        IProgress<long>? progress = null, CancellationToken cancellationToken = default)
+        IReadOnlyList<string>? companionFiles, IProgress<long>? progress = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(origin);
         await EnterAsync(changing, cancellationToken).ConfigureAwait(false);
         try
         {
-            var installed = await UploadAndInstallAsync(file, uploads, origin, progress, cancellationToken).ConfigureAwait(false);
+            var installed = await UploadAndInstallAsync(file, uploads, origin, companionFiles, progress, cancellationToken).ConfigureAwait(false);
             if (installed.OriginRecorded || installed.Id != id) return installed;
             try
             {
@@ -325,15 +329,47 @@ public sealed partial class HandheldClient : IDisposable
         }
     }
 
-    async Task<HandheldInstalled> UploadAndInstallAsync(string file, string uploads, HandheldOrigin? origin, IProgress<long>? progress, CancellationToken cancellationToken)
+    async Task<HandheldInstalled> UploadAndInstallAsync(string file, string uploads, HandheldOrigin? origin, IProgress<long>? progress, CancellationToken cancellationToken) =>
+        await UploadAndInstallAsync(file, uploads, origin, companionFiles: null, progress, cancellationToken).ConfigureAwait(false);
+
+    async Task<HandheldInstalled> UploadAndInstallAsync(string file, string uploads, HandheldOrigin? origin,
+        IReadOnlyList<string>? companionFiles, IProgress<long>? progress, CancellationToken cancellationToken)
     {
         var name = Path.GetFileName(file);
         if (!HandheldPaths.IsName(name) || !name.EndsWith(".gzl", StringComparison.OrdinalIgnoreCase)) name = "package.gzl";
-        var remote = HandheldPaths.Join(HandheldPaths.Join(uploads, Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8))), name);
-        var at = await UploadAsync(file, remote, replace: false, progress, cancellationToken).ConfigureAwait(false);
-        return origin is null
-            ? await InstallAsync(at, cancellationToken).ConfigureAwait(false)
-            : await InstallAsync(at, origin, cancellationToken).ConfigureAwait(false);
+        var remoteDir = HandheldPaths.Join(uploads, Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8)));
+        var uploadedCompanions = new List<string>();
+        try
+        {
+            if (companionFiles is { Count: > 0 })
+            {
+                foreach (var companion in companionFiles)
+                {
+                    var companionName = Path.GetFileName(companion);
+                    if (!HandheldPaths.IsName(companionName)) continue;
+                    var remoteCompanion = HandheldPaths.Join(remoteDir, companionName);
+                    uploadedCompanions.Add(await UploadAsync(companion, remoteCompanion, replace: false, progress, cancellationToken).ConfigureAwait(false));
+                }
+            }
+            var remote = HandheldPaths.Join(remoteDir, name);
+            var at = await UploadAsync(file, remote, replace: false, progress, cancellationToken).ConfigureAwait(false);
+            return origin is null
+                ? await InstallAsync(at, cancellationToken).ConfigureAwait(false)
+                : await InstallAsync(at, origin, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (uploadedCompanions.Count > 0)
+            {
+                try
+                {
+                    await DeleteAsync(uploadedCompanions, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception e) when (e is HandheldException or IOException or OperationCanceledException)
+                {
+                }
+            }
+        }
     }
 
     /// <summary>The handheld's <c>origins.json</c>; empty when it has none yet.</summary>

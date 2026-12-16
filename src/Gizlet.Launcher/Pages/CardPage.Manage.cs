@@ -256,6 +256,7 @@ sealed partial class CardPage
         void Add(InfoBarSeverity severity, string message) =>
             panel.Children.Add(new InfoBar { Severity = severity, Message = message, IsOpen = true, IsClosable = false });
         if (Editor is { Blocked: true }) Add(InfoBarSeverity.Warning, S.PlanUnreadable);
+        if (Editor is { NeedsInboxUpgrade: true }) Add(InfoBarSeverity.Warning, S.CardInboxUpgradeRequired);
         if (openState?.State == CardOpenState.Interrupted) Add(InfoBarSeverity.Warning, S.Interrupted);
         else if (openState?.State == CardOpenState.Errors) Add(InfoBarSeverity.Error, S.FsErrors);
         else if (openState is { Writable: false }) Add(InfoBarSeverity.Warning, S.WriteProtected);
@@ -615,7 +616,7 @@ sealed partial class CardPage
                 var breakdown = BreakdownFor(cached);
                 var sizeText = breakdown.HasMissingRuntimes
                     ? S.WriteBreakdown(breakdown.AppBytes, breakdown.RuntimeBytes, breakdown.RuntimeCount, breakdown.UnknownRuntimeCount)
-                    : S.Size(cached.Size);
+                    : S.Size(breakdown.AppBytes);
                 detail = string.Join(" · ", cached.Version, Kind(cached.Kind, cached.Category), sizeText);
                 if (pending == Pending.Install) actions.Add(UndoAction(favorite.Id));
                 else if (fetching.Contains(favorite.Id)) actions.Add(new ProgressRing { IsActive = true, Width = 20, Height = 20 });
@@ -647,7 +648,7 @@ sealed partial class CardPage
             // One already on the card says so under its row.
             var source = install.InInbox || install.Change.IsStore ? null : S.FromFile;
             var (installTag, installOnCard) = PendingTags(install.Id, Editor!.PendingFor(install.Id));
-            var detail = string.Join(" · ", new[] { install.Change.Version, install.Change.Kind == "service" ? S.Service : install.Change.Kind == "runtime" ? S.RuntimeKind : S.App, S.Size(install.Change.Size), source }.OfType<string>());
+            var detail = string.Join(" · ", new[] { install.Change.Version, install.Change.Kind == "service" ? S.Service : install.Change.Kind == "runtime" ? S.RuntimeKind : S.App, S.Size(install.AddedInboxBytes > 0 ? install.AddedInboxBytes : install.Change.Size), source }.OfType<string>());
             list.Children.Add(Ui.Card(Item(Ui.AppIcon(null, null, name, 40), name, detail,
                 installTag, [UndoAction(install.Id)], onCard: installOnCard), 12));
         }
@@ -708,7 +709,9 @@ sealed partial class CardPage
                 ?? (await Task.Run(() => HandheldPackage.Read(cached.Path, Target))).RuntimeDependencies.ToList();
             var runtimes = await ResolveCardRuntimesAsync(specs, cached.Runtimes, open, edit);
             if (card != open || Editor != edit) return;
-            edit.Install(cached.Source(favorite: true, S.Language), runtimes);
+            var installSource = cached.Source(favorite: true, S.Language);
+            if (info is not null) installSource = installSource.WithCardReuse(info);
+            edit.Install(installSource, runtimes);
         }
         catch (Exception e)
         {
@@ -783,7 +786,7 @@ sealed partial class CardPage
         try
         {
             var target = Target;
-            var package = await Task.Run(() => HandheldPackage.Read(path, target));
+            var package = await Task.Run(() => HandheldPackage.ReadWithAssets(path, assets: null, target, resolveSiblingAssets: true));
             if (card != open || Editor != edit) return;
             var name = package.NameIn(S.Language);
             if (package.Kind == "service")
@@ -813,6 +816,13 @@ sealed partial class CardPage
                 }
             }
             if (card != open || Editor != edit) return;
+            var folder = Path.GetDirectoryName(Path.GetFullPath(path)) ?? "";
+            var inboxAssets = package.Assets.Select(a =>
+                new InboxAsset(a.Name, a.Mount, a.Size, a.Sha256, File: Core.Packages.PackageManifest.AssetFileName(package.Id, a.Name), Reuse: false)).ToList();
+            var installAssets = package.Assets.Select(a =>
+                new InstallAsset(a.Name, a.Mount, a.Size, a.Sha256,
+                    Source: Path.Combine(folder, Core.Packages.PackageManifest.AssetFileName(package.Id, a.Name)),
+                    UnpackedBytes: package.AssetUnpackedBytes.GetValueOrDefault(a.Name, a.Size))).ToList();
             var change = new PlanChange
             {
                 Op = PlanChange.Install,
@@ -822,8 +832,14 @@ sealed partial class CardPage
                 Kind = package.Kind,
                 Size = package.Size,
                 Sha256 = package.Sha256,
+                Assets = inboxAssets,
             };
-            edit.Install(new InstallSource(change, path, Math.Max(package.UnpackedBytes, package.Size), name), runtimes);
+            var installSource = new InstallSource(change, path, Math.Max(package.UnpackedBytes, package.Size), name)
+            {
+                Assets = installAssets,
+            };
+            if (info is not null) installSource = installSource.WithCardReuse(info);
+            edit.Install(installSource, runtimes);
             Build();
         }
         catch (Exception e)
@@ -846,6 +862,7 @@ sealed partial class CardPage
         var wasService = package.Kind == "service";
         var target = Target;
         string? file = null;
+        var downloadedAssetFiles = new List<string>();
         var kept = false;
         try
         {
@@ -863,14 +880,69 @@ sealed partial class CardPage
                 var runtimeOffers = offer.Update?.Runtimes is { Count: > 0 } updateRuntimes ? updateRuntimes : cached.Runtimes;
                 var runtimes = await ResolveCardRuntimesAsync(specs, runtimeOffers, open, edit);
                 if (card != open || Editor != edit) return;
-                var change = cached.Change(favorite: false) with { Channel = channel, Repo = origin.Repo, RepositoryId = cached.RepositoryId ?? offer.Update?.RepositoryId ?? origin.RepositoryId };
-                edit.Install(new InstallSource(change, cached.Path, Math.Max(cached.UnpackedBytes, cached.Size), name), runtimes);
+                var baseSource = cached.Source(favorite: false, S.Language);
+                var change = baseSource.Change with { Channel = channel, Repo = origin.Repo, RepositoryId = cached.RepositoryId ?? offer.Update?.RepositoryId ?? origin.RepositoryId };
+                var updatedSource = (baseSource with { Change = change, Name = name, StoreAssets = offer.Update?.Package?.Assets ?? [] }).WithCardReuse(edit.Card);
+                edit.Install(updatedSource, runtimes);
                 return;
             }
             if (offer.Update is not { Package: { } storePackage } update) return;
             var folder = Path.Combine(Launcher.Layout.Downloads, "card");
             file = await Launcher.Store.DownloadAsync(storePackage, folder);
-            var checkedPackage = await Task.Run(() => HandheldPackage.Read(file, target));
+
+            HandheldPackageInfo checkedPackage;
+            var inboxAssets = new List<InboxAsset>();
+            var installAssets = new List<InstallAsset>();
+            if (!storePackage.IsSplit)
+            {
+                checkedPackage = await Task.Run(() => HandheldPackage.Read(file, target));
+            }
+            else
+            {
+                var assetInputs = new List<Core.Packages.AssetInput>(storePackage.Assets.Count);
+                var assetPaths = new Dictionary<string, string>(StringComparer.Ordinal);
+                var reusedNames = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var storeAsset in storePackage.Assets)
+                {
+                    if (info is { } cardInfo && cardInfo.CanReuseAsset(package.Id, storeAsset.ToManifestAsset()))
+                    {
+                        reusedNames.Add(storeAsset.Name);
+                        assetInputs.Add(new Core.Packages.AssetInput(storeAsset.Name, storeAsset.Mount, storeAsset.Size, storeAsset.Sha256, FilePath: null, Reuse: true));
+                    }
+                    else if (Launcher.Handhelds.Cache.FindAsset(storeAsset.Sha256, storeAsset.Size) is { } cachedAssetPath)
+                    {
+                        assetPaths[storeAsset.Name] = cachedAssetPath;
+                        assetInputs.Add(new Core.Packages.AssetInput(storeAsset.Name, storeAsset.Mount, storeAsset.Size, storeAsset.Sha256, FilePath: cachedAssetPath));
+                    }
+                    else
+                    {
+                        var downloadedAsset = await Launcher.Store.DownloadAssetAsync(storeAsset, folder);
+                        downloadedAssetFiles.Add(downloadedAsset);
+                        assetPaths[storeAsset.Name] = downloadedAsset;
+                        assetInputs.Add(new Core.Packages.AssetInput(storeAsset.Name, storeAsset.Mount, storeAsset.Size, storeAsset.Sha256, FilePath: downloadedAsset));
+                    }
+                }
+                checkedPackage = await Task.Run(() => HandheldPackage.ReadWithAssets(file, assetInputs, target));
+                foreach (var storeAsset in storePackage.Assets)
+                {
+                    if (reusedNames.Contains(storeAsset.Name))
+                    {
+                        inboxAssets.Add(new InboxAsset(storeAsset.Name, storeAsset.Mount, storeAsset.Size, storeAsset.Sha256, File: null, Reuse: true));
+                        installAssets.Add(new InstallAsset(storeAsset.Name, storeAsset.Mount, storeAsset.Size, storeAsset.Sha256, Source: null, Inbox: null, Reuse: true));
+                    }
+                    else
+                    {
+                        var assetFileName = !string.IsNullOrEmpty(storeAsset.File)
+                            ? storeAsset.File
+                            : Core.Packages.PackageManifest.AssetFileName(checkedPackage.Id, storeAsset.Name);
+                        var localPath = assetPaths[storeAsset.Name];
+                        inboxAssets.Add(new InboxAsset(storeAsset.Name, storeAsset.Mount, storeAsset.Size, storeAsset.Sha256, File: assetFileName, Reuse: false));
+                        installAssets.Add(new InstallAsset(storeAsset.Name, storeAsset.Mount, storeAsset.Size, storeAsset.Sha256,
+                            Source: localPath,
+                            UnpackedBytes: checkedPackage.AssetUnpackedBytes.GetValueOrDefault(storeAsset.Name, storeAsset.Size)));
+                    }
+                }
+            }
             if (checkedPackage.Id != package.Id) throw new GizletException(GizletError.HandheldBadId, checkedPackage.Id);
             if (card != open || Editor is not { } editNow) return;
             if (checkedPackage.Kind == "service" && !wasService)
@@ -892,10 +964,16 @@ sealed partial class CardPage
                 Repo = origin.Repo,
                 RepositoryId = update.RepositoryId ?? origin.RepositoryId,
                 Channel = channel,
+                Assets = inboxAssets,
             };
-            editNow.Install(new InstallSource(planChange, file, Math.Max(checkedPackage.UnpackedBytes, checkedPackage.Size), package.NameIn(S.Language)), resolvedRuntimes);
+            editNow.Install(new InstallSource(planChange, file, Math.Max(checkedPackage.UnpackedBytes, checkedPackage.Size), package.NameIn(S.Language))
+            {
+                Assets = installAssets,
+                StoreAssets = storePackage.Assets,
+            }, resolvedRuntimes);
             // Removed once no pending change names it (undone, written, or the card closed).
             Launcher.Flash.CardDownloads.Add(Path.GetFullPath(file));
+            foreach (var assetFile in downloadedAssetFiles) Launcher.Flash.CardDownloads.Add(Path.GetFullPath(assetFile));
             kept = true;
         }
         catch (Exception e)
@@ -905,15 +983,15 @@ sealed partial class CardPage
         finally
         {
             // Not used: refused, declined, or its card gone.
-            if (file is not null && !kept)
+            if (!kept)
             {
-                try
+                if (file is not null)
                 {
-                    File.Delete(file);
+                    try { File.Delete(file); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { App.Log(e); }
                 }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                foreach (var assetFile in downloadedAssetFiles)
                 {
-                    App.Log(e);
+                    try { File.Delete(assetFile); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { App.Log(e); }
                 }
             }
             fetching.Remove(package.Id);
@@ -941,13 +1019,15 @@ sealed partial class CardPage
             // Changes made here apart from those already on the card; with none made, how many wait on it.
             summary = S.ChangesBar(Editor.Summary, Editor.Changed);
             var check = Editor.Space();
-            space = !check.Fits ? S.SpaceShort(check.Missing) : check.Adding > 0 ? S.SpaceNeeded(check.Adding, check.Free) : S.SpaceFree(check.Free);
+            space = Editor.NeedsInboxUpgrade ? S.CardInboxUpgradeRequired
+                : !check.Fits ? S.SpaceShort(check.Missing)
+                : check.Adding > 0 ? S.SpaceNeeded(check.Adding, check.Free) : S.SpaceFree(check.Free);
             var stagedBreakdown = RuntimeResolver.ComputeStagedBreakdown(Editor);
-            if (stagedBreakdown.RuntimeCount > 0 && stagedBreakdown.AppBytes > 0)
+            if (!Editor.NeedsInboxUpgrade && stagedBreakdown.RuntimeCount > 0 && stagedBreakdown.AppBytes > 0)
             {
                 space = $"{S.StagedWriteBreakdown(stagedBreakdown.AppBytes, stagedBreakdown.RuntimeBytes, stagedBreakdown.RuntimeCount)} · {space}";
             }
-            write.IsEnabled = running is null && card?.Session.Busy != true && !Editor.Blocked && Editor.Changed && check.Fits;
+            write.IsEnabled = running is null && card?.Session.Busy != true && !Editor.Blocked && !Editor.NeedsInboxUpgrade && Editor.Changed && check.Fits;
         }
         var summaryText = Ui.Strong(summary);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(summaryText, "CardChangesSummary");

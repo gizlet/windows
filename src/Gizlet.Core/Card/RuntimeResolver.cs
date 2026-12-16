@@ -99,7 +99,7 @@ public static class RuntimeResolver
 
         foreach (var pkg in list)
         {
-            appBytes += pkg.Size;
+            appBytes += pkg.Size + (pkg.Assets?.Sum(a => a.Size) ?? 0);
             var specs = pkg.RuntimeDeps ?? [];
             var offers = pkg.Runtimes ?? [];
             if (specs.Count == 0 && offers.Count == 0) continue;
@@ -159,7 +159,7 @@ public static class RuntimeResolver
             }
             else
             {
-                appBytes += install.Change.Size;
+                appBytes += install.AddedInboxBytes;
             }
         }
         return new WriteSizeBreakdown(appBytes, runtimeBytes, runtimeCount, 0);

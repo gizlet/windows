@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using Gizlet.Core.Packages;
 
 namespace Gizlet.Core.Store;
 
@@ -25,6 +26,19 @@ public static class StoreGamePlatforms
         value?.Trim() is { Length: > 0 } trimmed ? trimmed.ToLowerInvariant() : null;
 }
 
+/// <summary>One shared <c>.gzla</c> asset pack attached to a Schema 4 <see cref="StorePackage"/>.</summary>
+public sealed record StoreAsset
+{
+    public string Name { get; init; } = "";
+    public string File { get; init; } = "";
+    public string Mount { get; init; } = "";
+    public long Size { get; init; }
+    public string Sha256 { get; init; } = "";
+    public Uri? Url { get; init; }
+
+    public ManifestAsset ToManifestAsset() => new(Name, Mount, Size, Sha256.ToLowerInvariant());
+}
+
 public sealed record StorePackage
 {
     public string File { get; init; } = "";
@@ -40,6 +54,13 @@ public sealed record StorePackage
     public List<string> Args { get; init; } = [];
     public string? Payload { get; init; }
     public List<string> MountNames { get; init; } = [];
+    public List<StoreAsset> Assets { get; init; } = [];
+
+    [JsonIgnore]
+    public bool IsSplit => Assets.Count > 0;
+
+    [JsonIgnore]
+    public long TotalSize => (Size ?? 0) + Assets.Sum(a => a.Size);
 }
 
 public sealed record StoreControl
@@ -237,4 +258,7 @@ public sealed record StoreUpdate
     public bool Downgrade { get; init; }
 
     public bool HasUpdate => Status == "update" && Package?.Url is not null;
+
+    /// <summary>The Store requires a newer Launcher to install this gizlet's split-asset release.</summary>
+    public bool IsUpgradeRequired => Status == "launcher_upgrade_required";
 }

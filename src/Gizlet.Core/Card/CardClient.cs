@@ -363,21 +363,63 @@ public sealed record CardUninstallResult(bool Removed, IReadOnlyList<string> GcR
 }
 
 /// <summary>
+/// One shared <c>.gzla</c> asset pack for an <see cref="InstallRequest"/>: from a host file
+/// (<see cref="Source"/>), from <c>device/inbox/</c> (<see cref="Inbox"/>), or zero-copy reused from the
+/// card's installed copy (<see cref="Reuse"/>).
+/// </summary>
+public sealed record InstallAsset(
+    string Name,
+    string Mount,
+    long Size,
+    string Sha256,
+    string? Source = null,
+    string? Inbox = null,
+    bool Reuse = false,
+    long UnpackedBytes = 0)
+{
+    public Packages.ManifestAsset ToManifestAsset() => new(Name, Mount, Size, Sha256.ToLowerInvariant());
+
+    public JsonObject ToJson()
+    {
+        var json = new JsonObject
+        {
+            ["name"] = Name,
+            ["mount"] = Mount,
+            ["size"] = Size,
+            ["sha256"] = Sha256.ToLowerInvariant(),
+        };
+        if (Source is not null) json["src"] = Source;
+        if (Inbox is not null) json["inbox"] = Inbox;
+        if (Reuse) json["reuse"] = true;
+        return json;
+    }
+}
+
+/// <summary>
 /// What <c>install</c> takes: a package of this PC (<see cref="Source"/>) or one already in the card's
 /// inbox (<see cref="Inbox"/>), its size and SHA-256, the app's ID, its origin (null for a file of this PC),
-/// and whether it is starred in the profile the handheld starts next.
+/// whether it is starred in the profile the handheld starts next, and optional Schema 4 <see cref="Assets"/>.
 /// </summary>
 public sealed record InstallRequest(string Id, string? Source, string? Inbox, long Size, string Sha256, InstallOrigin? Origin, bool Favorite)
 {
     /// <summary>The field naming the app in <c>install</c> and <c>uninstall</c> requests (contract §6, correction 9): a request's own <c>id</c> is its number. Results name it <c>id</c>.</summary>
     public const string AppKey = "app";
 
+    /// <summary>Companion <c>.gzla</c> asset packs for Schema 4 packages; empty for non-split packages.</summary>
+    public IReadOnlyList<InstallAsset> Assets { get; init; } = [];
+
     /// <summary>The request for an install change: its package of this PC, or the inbox's when it has none.</summary>
     public static InstallRequest For(InstallSource install)
     {
         var change = install.Change;
         var origin = change.Repo is { } repo ? new InstallOrigin(repo, change.RepositoryId, change.Channel ?? "stable") : null;
-        return new InstallRequest(install.Id, install.Path, install.Path is null ? change.File : null, change.Size, change.Sha256!, origin, change.Favorite);
+        IReadOnlyList<InstallAsset> assets = install.Assets.Count > 0
+            ? install.Assets
+            : change.Assets.Select(a => new InstallAsset(a.Name, a.Mount, a.Size, a.Sha256, Source: null, Inbox: a.File, Reuse: a.Reuse)).ToList();
+        return new InstallRequest(install.Id, install.Path, install.Path is null ? change.File : null, change.Size, change.Sha256!, origin, change.Favorite)
+        {
+            Assets = assets,
+        };
     }
 
     public JsonObject ToJson()
@@ -389,6 +431,7 @@ public sealed record InstallRequest(string Id, string? Source, string? Inbox, lo
         json["sha256"] = Sha256;
         json["origin"] = Origin is null ? null : new JsonObject { ["repo"] = Origin.Repo, ["repository_id"] = Origin.RepositoryId, ["channel"] = Origin.Channel };
         json["favorite"] = Favorite;
+        if (Assets.Count > 0) json["assets"] = new JsonArray(Assets.Select(a => (JsonNode)a.ToJson()).ToArray());
         return json;
     }
 }

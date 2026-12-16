@@ -74,11 +74,43 @@ public sealed class PatchedZip
     }
 
     /// <summary>
-    /// Opens <paramref name="path"/>, stamps <paramref name="targetVersion"/> into
-    /// <c>manifest.json</c> and <c>CHECKSUMS</c> if needed, and computes the final SHA-256 by
-    /// streaming the virtual segment list without copying the archive.
+    /// Reads and validates root <c>asset.json</c> (Schema 1) from a <c>.gzla</c> archive directly via
+    /// its EOCD and Central Directory without unpacking payload entries.
     /// </summary>
-    public static PatchedZip Open(string path, string targetVersion)
+    public static Packages.AssetPackMeta ReadAssetMeta(string path)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        var fileName = Path.GetFileName(path);
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
+        var (entries, dirOffset, _) = ParseDirectory(file, fileName);
+        RawEntry? metaEntry = null;
+        foreach (var e in entries)
+        {
+            if (string.Equals(e.Name, "asset.json", StringComparison.Ordinal))
+            {
+                if (metaEntry is not null) throw new InvalidDataException($"{fileName}: has duplicate asset.json");
+                metaEntry = e;
+            }
+        }
+        if (metaEntry is null) throw new InvalidDataException($"{fileName}: has no asset.json");
+        var metaBytes = ReadEntryBytes(file, metaEntry, dirOffset, fileName);
+        try
+        {
+            return Packages.AssetPackMeta.Parse(metaBytes);
+        }
+        catch (GizletException e)
+        {
+            throw new InvalidDataException($"{fileName}: {e.Detail}", e);
+        }
+    }
+
+    /// <summary>
+    /// Opens <paramref name="path"/>, stamps <paramref name="targetVersion"/> (and, when
+    /// <paramref name="resolvedAssets"/> is non-empty, <c>schema = 4</c>, default <c>kind = "app"</c>,
+    /// and <c>assets</c>) into <c>manifest.json</c> and <c>CHECKSUMS</c> if needed, and computes the
+    /// final SHA-256 by streaming the virtual segment list without copying the archive.
+    /// </summary>
+    public static PatchedZip Open(string path, string targetVersion, IReadOnlyList<Packages.ManifestAsset>? resolvedAssets = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         ArgumentException.ThrowIfNullOrEmpty(targetVersion);
@@ -86,88 +118,7 @@ public sealed class PatchedZip
 
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
         var fileSize = file.Length;
-        if (fileSize < 22) throw new InvalidDataException($"{fileName}: not a ZIP archive");
-
-        var tailLen = (int)Math.Min(fileSize, 65_557);
-        var tailSlice = new byte[tailLen];
-        file.Position = fileSize - tailLen;
-        file.ReadExactly(tailSlice);
-
-        var eocdPos = -1;
-        for (var i = tailLen - 22; i >= 0; i--)
-        {
-            if (BinaryPrimitives.ReadUInt32LittleEndian(tailSlice.AsSpan(i, 4)) == EocdSig
-                && i + 22 + BinaryPrimitives.ReadUInt16LittleEndian(tailSlice.AsSpan(i + 20, 2)) == tailLen)
-            {
-                eocdPos = i;
-                break;
-            }
-        }
-        if (eocdPos < 0) throw new InvalidDataException($"{fileName}: not a ZIP archive");
-
-        var eocd = tailSlice.AsSpan(eocdPos);
-        var disk = BinaryPrimitives.ReadUInt16LittleEndian(eocd.Slice(4, 2));
-        var cdDisk = BinaryPrimitives.ReadUInt16LittleEndian(eocd.Slice(6, 2));
-        var countDisk = BinaryPrimitives.ReadUInt16LittleEndian(eocd.Slice(8, 2));
-        var count = BinaryPrimitives.ReadUInt16LittleEndian(eocd.Slice(10, 2));
-        var dirSize = BinaryPrimitives.ReadUInt32LittleEndian(eocd.Slice(12, 4));
-        var dirOffset = BinaryPrimitives.ReadUInt32LittleEndian(eocd.Slice(16, 4));
-
-        if (disk != 0 || cdDisk != 0 || countDisk != count)
-        {
-            throw new InvalidDataException($"{fileName}: spans several disks");
-        }
-        if (count == 0xFFFF || dirSize == 0xFFFF_FFFFU || dirOffset == 0xFFFF_FFFFU)
-        {
-            throw new InvalidDataException($"{fileName}: uses ZIP64, which is not supported");
-        }
-        var eocdAbs = fileSize - tailLen + eocdPos;
-        if (count > MaxEntries) throw new InvalidDataException($"{fileName}: has more than {MaxEntries} files");
-        if (dirSize > MaxCdBytes || (long)dirOffset + dirSize > eocdAbs)
-        {
-            throw new InvalidDataException($"{fileName}: has a damaged central directory");
-        }
-
-        var cd = new byte[dirSize];
-        file.Position = dirOffset;
-        file.ReadExactly(cd);
-
-        var entries = new List<RawEntry>(count);
-        var pos = 0;
-        for (var i = 0; i < count; i++)
-        {
-            if (pos + 46 > cd.Length || BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(pos, 4)) != CentralSig)
-            {
-                throw new InvalidDataException($"{fileName}: has a damaged central directory");
-            }
-            var nameLen = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 28, 2));
-            var extraLen = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 30, 2));
-            var commentLen = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 32, 2));
-            var recLen = 46 + nameLen + extraLen + commentLen;
-            if (pos + recLen > cd.Length) throw new InvalidDataException($"{fileName}: has a damaged central directory");
-
-            var name = Encoding.UTF8.GetString(cd, pos + 46, nameLen);
-            var rec = new byte[recLen];
-            Buffer.BlockCopy(cd, pos, rec, 0, recLen);
-            entries.Add(new RawEntry
-            {
-                OriginalIndex = i,
-                Name = name,
-                Record = rec,
-                MadeBy = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 4, 2)),
-                Flags = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 8, 2)),
-                Method = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 10, 2)),
-                Time = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 12, 2)),
-                Date = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 14, 2)),
-                Crc = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(pos + 16, 4)),
-                Compressed = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(pos + 20, 4)),
-                Uncompressed = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(pos + 24, 4)),
-                External = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(pos + 38, 4)),
-                Offset = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(pos + 42, 4)),
-            });
-            pos += recLen;
-        }
-        if (pos != cd.Length) throw new InvalidDataException($"{fileName}: has trailing bytes in central directory");
+        var (entries, dirOffset, cdLength) = ParseDirectory(file, fileName);
 
         RawEntry? manifestEntry = null;
         RawEntry? checksumsEntry = null;
@@ -199,10 +150,21 @@ public sealed class PatchedZip
             throw new InvalidDataException($"{fileName}: manifest.json is invalid JSON: {e.Message}", e);
         }
 
+        var hasResolvedAssets = resolvedAssets is { Count: > 0 };
+        if (hasResolvedAssets)
+        {
+            var existingKind = manifestObj["kind"]?.GetValueKind() == JsonValueKind.String
+                ? manifestObj["kind"]!.GetValue<string>()
+                : null;
+            if (string.Equals(existingKind, "runtime", StringComparison.Ordinal))
+                throw new InvalidDataException($"{fileName}: runtime packages cannot declare schema 4 assets");
+        }
+
         var currentVersion = manifestObj["version"]?.GetValueKind() == JsonValueKind.String
             ? manifestObj["version"]!.GetValue<string>()
             : null;
-        if (string.Equals(currentVersion, targetVersion, StringComparison.Ordinal))
+        var assetsUpToDate = !hasResolvedAssets || AssetsAlreadyMatch(manifestObj, resolvedAssets!);
+        if (string.Equals(currentVersion, targetVersion, StringComparison.Ordinal) && assetsUpToDate)
         {
             var noopSegments = new[] { new Segment(true, 0, fileSize) };
             var noopSha = ComputeSha256(file, noopSegments, []);
@@ -210,6 +172,21 @@ public sealed class PatchedZip
         }
 
         manifestObj["version"] = targetVersion;
+        if (hasResolvedAssets)
+        {
+            manifestObj["schema"] = 4;
+            var existingKind = manifestObj["kind"]?.GetValueKind() == JsonValueKind.String
+                ? manifestObj["kind"]!.GetValue<string>()
+                : null;
+            if (string.IsNullOrEmpty(existingKind)) manifestObj["kind"] = "app";
+            manifestObj["assets"] = new JsonArray(resolvedAssets!.Select(a => (JsonNode)new JsonObject
+            {
+                ["name"] = a.Name,
+                ["mount"] = a.Mount,
+                ["sha256"] = a.Sha256.ToLowerInvariant(),
+                ["size"] = a.Size,
+            }).ToArray());
+        }
         var newManifestBytes = Encoding.UTF8.GetBytes(manifestObj.ToJsonString(ManifestJsonOptions) + "\n");
         var newManifestSha = Convert.ToHexStringLower(SHA256.HashData(newManifestBytes));
 
@@ -251,7 +228,7 @@ public sealed class PatchedZip
             cursor += spanLen;
         }
 
-        using var tailStream = new MemoryStream(newManifestBytes.Length + newChecksumsBytes.Length + cd.Length + 256);
+        using var tailStream = new MemoryStream(newManifestBytes.Length + newChecksumsBytes.Length + cdLength + 256);
 
         if (cursor > uint.MaxValue) throw new InvalidDataException($"{fileName}: patched archive exceeds 4 GiB ZIP32 limit");
         var manifestNewOffset = (uint)cursor;
@@ -424,6 +401,113 @@ public sealed class PatchedZip
         {
             if (file is not null) await file.DisposeAsync().ConfigureAwait(false);
         }
+    }
+
+    static (List<RawEntry> Entries, uint DirOffset, int CdLength) ParseDirectory(FileStream file, string fileName)
+    {
+        var fileSize = file.Length;
+        if (fileSize < 22) throw new InvalidDataException($"{fileName}: not a ZIP archive");
+
+        var tailLen = (int)Math.Min(fileSize, 65_557);
+        var tailSlice = new byte[tailLen];
+        file.Position = fileSize - tailLen;
+        file.ReadExactly(tailSlice);
+
+        var eocdPos = -1;
+        for (var i = tailLen - 22; i >= 0; i--)
+        {
+            if (BinaryPrimitives.ReadUInt32LittleEndian(tailSlice.AsSpan(i, 4)) == EocdSig
+                && i + 22 + BinaryPrimitives.ReadUInt16LittleEndian(tailSlice.AsSpan(i + 20, 2)) == tailLen)
+            {
+                eocdPos = i;
+                break;
+            }
+        }
+        if (eocdPos < 0) throw new InvalidDataException($"{fileName}: not a ZIP archive");
+
+        var eocd = tailSlice.AsSpan(eocdPos);
+        var disk = BinaryPrimitives.ReadUInt16LittleEndian(eocd.Slice(4, 2));
+        var cdDisk = BinaryPrimitives.ReadUInt16LittleEndian(eocd.Slice(6, 2));
+        var countDisk = BinaryPrimitives.ReadUInt16LittleEndian(eocd.Slice(8, 2));
+        var count = BinaryPrimitives.ReadUInt16LittleEndian(eocd.Slice(10, 2));
+        var dirSize = BinaryPrimitives.ReadUInt32LittleEndian(eocd.Slice(12, 4));
+        var dirOffset = BinaryPrimitives.ReadUInt32LittleEndian(eocd.Slice(16, 4));
+
+        if (disk != 0 || cdDisk != 0 || countDisk != count)
+            throw new InvalidDataException($"{fileName}: spans several disks");
+        if (count == 0xFFFF || dirSize == 0xFFFF_FFFFU || dirOffset == 0xFFFF_FFFFU)
+            throw new InvalidDataException($"{fileName}: uses ZIP64, which is not supported");
+        var eocdAbs = fileSize - tailLen + eocdPos;
+        if (count > MaxEntries) throw new InvalidDataException($"{fileName}: has more than {MaxEntries} files");
+        if (dirSize > MaxCdBytes || (long)dirOffset + dirSize > eocdAbs)
+            throw new InvalidDataException($"{fileName}: has a damaged central directory");
+
+        var cd = new byte[dirSize];
+        file.Position = dirOffset;
+        file.ReadExactly(cd);
+
+        var entries = new List<RawEntry>(count);
+        var pos = 0;
+        for (var i = 0; i < count; i++)
+        {
+            if (pos + 46 > cd.Length || BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(pos, 4)) != CentralSig)
+                throw new InvalidDataException($"{fileName}: has a damaged central directory");
+            var nameLen = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 28, 2));
+            var extraLen = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 30, 2));
+            var commentLen = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 32, 2));
+            var recLen = 46 + nameLen + extraLen + commentLen;
+            if (pos + recLen > cd.Length) throw new InvalidDataException($"{fileName}: has a damaged central directory");
+
+            var name = Encoding.UTF8.GetString(cd, pos + 46, nameLen);
+            var rec = new byte[recLen];
+            Buffer.BlockCopy(cd, pos, rec, 0, recLen);
+            entries.Add(new RawEntry
+            {
+                OriginalIndex = i,
+                Name = name,
+                Record = rec,
+                MadeBy = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 4, 2)),
+                Flags = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 8, 2)),
+                Method = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 10, 2)),
+                Time = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 12, 2)),
+                Date = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 14, 2)),
+                Crc = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(pos + 16, 4)),
+                Compressed = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(pos + 20, 4)),
+                Uncompressed = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(pos + 24, 4)),
+                External = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(pos + 38, 4)),
+                Offset = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(pos + 42, 4)),
+            });
+            pos += recLen;
+        }
+        if (pos != cd.Length) throw new InvalidDataException($"{fileName}: has trailing bytes in central directory");
+        return (entries, dirOffset, cd.Length);
+    }
+
+    static bool AssetsAlreadyMatch(JsonObject manifestObj, IReadOnlyList<Packages.ManifestAsset> expected)
+    {
+        if (manifestObj["schema"] is not JsonValue sv || !sv.TryGetValue<int>(out var schema) || schema != 4)
+            return false;
+        if (manifestObj["kind"]?.GetValueKind() != JsonValueKind.String || string.IsNullOrEmpty(manifestObj["kind"]!.GetValue<string>()))
+            return false;
+        if (manifestObj["assets"] is not JsonArray arr || arr.Count != expected.Count)
+            return false;
+        for (var i = 0; i < expected.Count; i++)
+        {
+            if (arr[i] is not JsonObject obj) return false;
+            var exp = expected[i];
+            var name = obj["name"]?.GetValueKind() == JsonValueKind.String ? obj["name"]!.GetValue<string>() : null;
+            var mount = obj["mount"]?.GetValueKind() == JsonValueKind.String ? obj["mount"]!.GetValue<string>() : null;
+            var sha = obj["sha256"]?.GetValueKind() == JsonValueKind.String ? obj["sha256"]!.GetValue<string>() : null;
+            if (obj["size"] is not JsonValue szVal || !szVal.TryGetValue<long>(out var size)) return false;
+            if (!string.Equals(name, exp.Name, StringComparison.Ordinal)
+                || !string.Equals(mount, exp.Mount, StringComparison.Ordinal)
+                || !string.Equals(sha, exp.Sha256.ToLowerInvariant(), StringComparison.Ordinal)
+                || size != exp.Size)
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     static byte[] ReadEntryBytes(FileStream file, RawEntry entry, long dirOffset, string fileName)

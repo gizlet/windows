@@ -76,6 +76,7 @@ sealed class Handhelds(Launcher launcher)
         Changed?.Invoke(this, EventArgs.Empty);
         var token = download.Cancellation.Token;
         string? file = null;
+        var tempAssetFiles = new List<string>();
         try
         {
             var store = launcher.Store;
@@ -93,7 +94,8 @@ sealed class Handhelds(Launcher launcher)
             }
             if (install.Id != id) throw new GizletException(GizletError.HandheldBadId, install.Id);
             var package = install.Package!;
-            if (Cache.Find(id) is { } cached && string.Equals(cached.Sha256, package.Sha256, StringComparison.OrdinalIgnoreCase) && cached.RuntimeDeps is not null)
+            if (Cache.Find(id) is { } cached && string.Equals(cached.Sha256, package.Sha256, StringComparison.OrdinalIgnoreCase) && cached.RuntimeDeps is not null
+                && AssetsMatch(cached.Assets, package.Assets))
             {
                 // Older files kept for a change that has been written or undone since go now.
                 Cache.Tidy(id);
@@ -101,12 +103,75 @@ sealed class Handhelds(Launcher launcher)
                 await PrefetchRuntimesAsync(cached.RuntimeDeps, install.Runtimes, token);
                 return;
             }
-            file = await store.DownloadAsync(package, launcher.Layout.Downloads, new Progress<double>(p => launcher.DownloadProgress(download, p)), token);
-            var checkedPackage = await Task.Run(() => HandheldPackage.Read(file, HandheldTarget.R36, token), token);
+
+            HandheldPackageInfo checkedPackage;
+            List<CachedAsset>? cachedAssets = null;
+            if (!package.IsSplit)
+            {
+                file = await store.DownloadAsync(package, launcher.Layout.Downloads, new Progress<double>(p => launcher.DownloadProgress(download, p)), token);
+                checkedPackage = await Task.Run(() => HandheldPackage.Read(file, HandheldTarget.R36, token), token);
+            }
+            else
+            {
+                var uncachedAssets = package.Assets.Where(a => Cache.FindAsset(a.Sha256, a.Size) is null).ToList();
+                var totalBytes = Math.Max((package.Size ?? 0) + uncachedAssets.Sum(a => a.Size), 1L);
+                IProgress<double> progress = new Progress<double>(p => launcher.DownloadProgress(download, p));
+                long receivedBytes = 0;
+                void OnBytes(long delta)
+                {
+                    var now = Interlocked.Add(ref receivedBytes, delta);
+                    progress.Report(Math.Clamp((double)now / totalBytes, 0, 1));
+                }
+
+                file = await store.DownloadPackageBytesAsync(package, launcher.Layout.Downloads, OnBytes, token);
+                var assetInputs = new List<Core.Packages.AssetInput>(package.Assets.Count);
+                var assetFilesByName = new Dictionary<string, (string Path, bool FromCache)>(StringComparer.Ordinal);
+                foreach (var asset in package.Assets)
+                {
+                    if (Cache.FindAsset(asset.Sha256, asset.Size) is { } existingAsset)
+                    {
+                        assetFilesByName[asset.Name] = (existingAsset, true);
+                        assetInputs.Add(new Core.Packages.AssetInput(asset.Name, asset.Mount, asset.Size, asset.Sha256, FilePath: existingAsset));
+                    }
+                    else
+                    {
+                        var assetFile = await store.DownloadAssetBytesAsync(asset, launcher.Layout.Downloads, OnBytes, token);
+                        tempAssetFiles.Add(assetFile);
+                        assetFilesByName[asset.Name] = (assetFile, false);
+                        assetInputs.Add(new Core.Packages.AssetInput(asset.Name, asset.Mount, asset.Size, asset.Sha256, FilePath: assetFile));
+                    }
+                }
+
+                checkedPackage = await Task.Run(() => HandheldPackage.ReadWithAssets(file, assetInputs, HandheldTarget.R36, cancellationToken: token), token);
+                if (checkedPackage.Id != id) throw new GizletException(GizletError.HandheldBadId, checkedPackage.Id);
+                // Unstarred while it downloaded: nothing to keep.
+                if (!launcher.CardFavorites().ContainsKey(id)) return;
+
+                cachedAssets = new List<CachedAsset>(package.Assets.Count);
+                foreach (var asset in package.Assets)
+                {
+                    var (assetPath, fromCache) = assetFilesByName[asset.Name];
+                    if (!fromCache)
+                    {
+                        Cache.AddAsset(assetPath, asset.Sha256, asset.Size);
+                        tempAssetFiles.Remove(assetPath);
+                    }
+                    var fileName = !string.IsNullOrEmpty(asset.File) ? asset.File : Core.Packages.PackageManifest.AssetFileName(checkedPackage.Id, asset.Name);
+                    cachedAssets.Add(new CachedAsset
+                    {
+                        Name = asset.Name,
+                        Mount = asset.Mount,
+                        File = fileName,
+                        Size = asset.Size,
+                        Sha256 = asset.Sha256.ToLowerInvariant(),
+                        UnpackedBytes = checkedPackage.AssetUnpackedBytes.GetValueOrDefault(asset.Name, asset.Size),
+                    });
+                }
+            }
             if (checkedPackage.Id != id) throw new GizletException(GizletError.HandheldBadId, checkedPackage.Id);
             // Unstarred while it downloaded: nothing to keep.
             if (!launcher.CardFavorites().ContainsKey(id)) return;
-            var cachedEntry = Cache.Add(file, MakeCachedPackage(install, checkedPackage, channel));
+            var cachedEntry = Cache.Add(file, MakeCachedPackage(install, checkedPackage, channel, cachedAssets));
             file = null;
             states.Remove(id);
             App.Log($"Handheld package: {id} {checkedPackage.Version} ({checkedPackage.Target}) cached.");
@@ -137,6 +202,16 @@ sealed class Handhelds(Launcher launcher)
                 try
                 {
                     File.Delete(file);
+                }
+                catch (IOException)
+                {
+                }
+            }
+            foreach (var temp in tempAssetFiles)
+            {
+                try
+                {
+                    File.Delete(temp);
                 }
                 catch (IOException)
                 {
@@ -242,7 +317,26 @@ sealed class Handhelds(Launcher launcher)
         }
     }
 
-    static CachedPackage MakeCachedPackage(StoreInstall install, HandheldPackageInfo checkedPackage, ReleaseChannel channel) => new()
+    static bool AssetsMatch(List<CachedAsset>? cached, List<StoreAsset> offered)
+    {
+        var cachedCount = cached?.Count ?? 0;
+        if (cachedCount != offered.Count) return false;
+        for (var i = 0; i < offered.Count; i++)
+        {
+            var a = cached![i];
+            var b = offered[i];
+            if (!string.Equals(a.Name, b.Name, StringComparison.Ordinal)
+                || !string.Equals(a.Mount, b.Mount, StringComparison.Ordinal)
+                || a.Size != b.Size
+                || !string.Equals(a.Sha256, b.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static CachedPackage MakeCachedPackage(StoreInstall install, HandheldPackageInfo checkedPackage, ReleaseChannel channel, List<CachedAsset>? assets = null) => new()
     {
         Id = checkedPackage.Id,
         Version = checkedPackage.Version,
@@ -263,6 +357,7 @@ sealed class Handhelds(Launcher launcher)
         Capabilities = checkedPackage.Capabilities.ToList(),
         RuntimeDeps = checkedPackage.RuntimeDependencies.ToList(),
         Runtimes = install.Runtimes.Count > 0 ? install.Runtimes.ToList() : null,
+        Assets = assets is { Count: > 0 } ? assets : null,
         Downloaded = DateTimeOffset.UtcNow,
     };
 }

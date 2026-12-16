@@ -344,7 +344,9 @@ sealed partial class CardPage : LauncherPage
     {
         // The open card's changes, also while the page before this one is still writing them.
         var changes = Editor ?? Launcher.Flash.Card?.Session.Editor;
-        inUse = new HashSet<string>((changes?.Installs.Select(i => i.Path) ?? []).Concat(erasing).OfType<string>().Select(Path.GetFullPath), StringComparer.OrdinalIgnoreCase);
+        inUse = new HashSet<string>(
+            (changes?.Installs.SelectMany(i => new[] { i.Path }.Concat(i.Assets.Select(a => a.Source)).Concat(i.LocalAssetFallbacks.Select(a => a.Source))) ?? [])
+            .Concat(erasing).OfType<string>().Select(Path.GetFullPath), StringComparer.OrdinalIgnoreCase);
         SweepDownloads();
         imageText = null;
         imageBar = null;

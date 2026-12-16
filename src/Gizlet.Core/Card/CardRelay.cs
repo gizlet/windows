@@ -156,6 +156,60 @@ public static class CardRelay
                     JsonValue flag when flag.TryGetValue<bool>(out var favorite) => favorite,
                     _ => throw new FormatException("favorite must be true or false"),
                 };
+                if (input["assets"] is not null)
+                {
+                    if (input["assets"] is not JsonArray assetList || assetList.Count > Packages.PackageManifest.MaxAssets)
+                        throw new FormatException("bad assets");
+                    var assets = new JsonArray();
+                    var seenAssetNames = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var rawAsset in assetList)
+                    {
+                        if (rawAsset is not JsonObject item) throw new FormatException("asset must be an object");
+                        var assetName = Nodes.Text(item["name"]);
+                        if (assetName is null || !Packages.PackageManifest.IsValidAssetName(assetName))
+                            throw new FormatException("bad asset name");
+                        if (!seenAssetNames.Add(assetName))
+                            throw new FormatException("duplicate asset name");
+                        var mount = item["mount"] is null ? "" : Nodes.Text(item["mount"]) ?? throw new FormatException("bad asset mount");
+                        if (!Packages.PackageManifest.IsValidAssetMount(mount))
+                            throw new FormatException("bad asset mount");
+                        var assetSize = Nodes.Number(item["size"]) is { } sz && sz is > 0 and <= Packages.PackageManifest.MaxAssetPackBytes
+                            ? sz : throw new FormatException("bad asset size");
+                        var assetSha = Nodes.Text(item["sha256"]);
+                        if (assetSha is null || !Packages.PackageManifest.IsSha256Hex(assetSha))
+                            throw new FormatException("bad asset sha256");
+                        string? assetSrc = item["src"] is null ? null : Host(item["src"]);
+                        string? assetInbox = null;
+                        if (item["inbox"] is not null)
+                        {
+                            assetInbox = InboxName(item["inbox"]);
+                            if (!assetInbox.EndsWith(".gzla", StringComparison.Ordinal))
+                                throw new FormatException("bad asset inbox name");
+                        }
+                        var assetReuse = item["reuse"] switch
+                        {
+                            null => false,
+                            JsonValue rf when rf.TryGetValue<bool>(out var b) => b,
+                            _ => throw new FormatException("asset reuse must be true or false"),
+                        };
+                        if (assetSrc is not null && assetInbox is not null)
+                            throw new FormatException("asset cannot specify both src and inbox");
+                        if (assetSrc is null && assetInbox is null && !assetReuse)
+                            throw new FormatException("asset must specify src, inbox, or reuse");
+                        var entry = new JsonObject
+                        {
+                            ["name"] = assetName,
+                            ["mount"] = mount,
+                            ["size"] = assetSize,
+                            ["sha256"] = assetSha.ToLowerInvariant(),
+                        };
+                        if (assetSrc is not null) entry["src"] = assetSrc;
+                        if (assetInbox is not null) entry["inbox"] = assetInbox;
+                        if (assetReuse) entry["reuse"] = true;
+                        assets.Add((JsonNode)entry);
+                    }
+                    if (assets.Count > 0) body["assets"] = assets;
+                }
                 break;
             case "uninstall":
                 body[InstallRequest.AppKey] = AppId(input[InstallRequest.AppKey]);
@@ -219,6 +273,50 @@ public static class CardRelay
     public static bool IsHostPath(string? path) =>
         path is { Length: > 3 and <= 32_000 } && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] == '\\'
         && path[3..].Split('\\').All(InboxNames.IsWindowsName);
+
+    /// <summary>
+    /// Stages every host <c>src</c> path in an <c>install</c> request body (both the main <c>.gzl</c> and
+    /// any host-backed <c>assets[]</c> <c>.gzla</c> entries) via <paramref name="stageHostFile"/>, rewriting
+    /// each <c>src</c> to its staged path while leaving <c>inbox</c> and <c>reuse: true</c> entries untouched
+    /// without reading any host file.
+    /// </summary>
+    public static void StageInstallBody(JsonObject body, Func<string, string, long, string, string> stageHostFile)
+    {
+        ArgumentNullException.ThrowIfNull(body);
+        ArgumentNullException.ThrowIfNull(stageHostFile);
+        if (Nodes.Text(body["inbox"]) is { } inbox)
+        {
+            if (!InboxNames.IsValid(inbox)) throw new CardToolException(CardToolException.Invalid, "not an inbox name");
+        }
+        else
+        {
+            var src = Nodes.Text(body["src"]) ?? throw new CardToolException(CardToolException.Invalid, "missing src");
+            var size = Nodes.Number(body["size"]) ?? throw new CardToolException(CardToolException.Invalid, "missing size");
+            var sha = Nodes.Text(body["sha256"]) ?? throw new CardToolException(CardToolException.Invalid, "missing sha256");
+            body["src"] = stageHostFile("package.gzl", src, size, sha);
+        }
+        if (body["assets"] is not JsonArray assets) return;
+        for (var i = 0; i < assets.Count; i++)
+        {
+            if (assets[i] is not JsonObject asset)
+                throw new CardToolException(CardToolException.Invalid, "asset must be an object");
+            if (Nodes.Text(asset["src"]) is { } assetSrc)
+            {
+                var assetSize = Nodes.Number(asset["size"]) ?? throw new CardToolException(CardToolException.Invalid, "missing asset size");
+                var assetSha = Nodes.Text(asset["sha256"]) ?? throw new CardToolException(CardToolException.Invalid, "missing asset sha256");
+                asset["src"] = stageHostFile($"asset-{i}.gzla", assetSrc, assetSize, assetSha);
+            }
+            else if (Nodes.Text(asset["inbox"]) is { } assetInbox)
+            {
+                if (!InboxNames.IsValid(assetInbox) || !assetInbox.EndsWith(".gzla", StringComparison.Ordinal))
+                    throw new CardToolException(CardToolException.Invalid, "not an inbox asset name");
+            }
+            else if (!Nodes.Bool(asset["reuse"]))
+            {
+                throw new CardToolException(CardToolException.Invalid, "asset must specify src, inbox, or reuse");
+            }
+        }
+    }
 
     /// <summary>An answer line: <c>{"id":…,"ok":true,"result":…}</c>.</summary>
     public static string Ok(long id, JsonNode? result) => new JsonObject { ["id"] = id, ["ok"] = true, ["result"] = result }.ToJsonString();

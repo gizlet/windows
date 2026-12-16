@@ -34,6 +34,10 @@ public sealed record PublishProject
     /// <summary>Failed builds and releases put away with Got it, by tag.</summary>
     public List<string> Dismissed { get; init; } = [];
 
+    /// <summary>Per-asset reuse toggles persisted for this project (<c>true</c> = reuse previous release's <c>.gzla</c>, <c>false</c> = upload local).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, bool>? AssetReuse { get; init; }
+
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? Unknown { get; init; }
 }

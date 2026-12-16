@@ -3,9 +3,81 @@ using System.Text.RegularExpressions;
 
 namespace Gizlet.Core.Packages;
 
+/// <summary>One shared <c>.gzla</c> asset pack referenced by a Schema 4 <c>manifest.json</c> (or persisted in <c>origins.json</c>).</summary>
+public sealed record ManifestAsset(string Name, string Mount, long Size, string Sha256)
+{
+    public bool SameContent(ManifestAsset other) =>
+        string.Equals(Name, other.Name, StringComparison.Ordinal)
+        && string.Equals(Mount, other.Mount, StringComparison.Ordinal)
+        && Size == other.Size
+        && string.Equals(Sha256, other.Sha256, StringComparison.OrdinalIgnoreCase);
+}
+
+/// <summary>Validated root <c>asset.json</c> (Schema 1) inside a <c>.gzla</c> shared asset archive.</summary>
+public sealed record AssetPackMeta(int Schema, string Id, string Name, string Mount)
+{
+    static readonly string[] ForbiddenFields = ["version", "target", "tier"];
+
+    public static AssetPackMeta Parse(ReadOnlySpan<byte> json)
+    {
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(json.ToArray(), new JsonDocumentOptions { MaxDepth = 8 });
+        }
+        catch (JsonException e)
+        {
+            throw new GizletException(GizletError.PackageBadAsset, $"asset.json is not JSON: {e.Message}", e);
+        }
+        using (document)
+        {
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                throw new GizletException(GizletError.PackageBadAsset, "asset.json must be a JSON object");
+
+            foreach (var prop in root.EnumerateObject())
+            {
+                if (ForbiddenFields.Contains(prop.Name, StringComparer.Ordinal))
+                    throw new GizletException(GizletError.PackageBadAsset, $"asset.json must not contain `{prop.Name}`");
+                if (prop.Name is not ("schema" or "id" or "name" or "mount"))
+                    throw new GizletException(GizletError.PackageBadAsset, $"asset.json has unexpected field `{prop.Name}`");
+            }
+
+            if (!root.TryGetProperty("schema", out var schemaEl) || schemaEl.ValueKind != JsonValueKind.Number
+                || !schemaEl.TryGetInt32(out var schema) || schema != 1)
+            {
+                throw new GizletException(GizletError.PackageBadAsset, "asset.json must have schema 1");
+            }
+            if (!root.TryGetProperty("id", out var idEl) || idEl.ValueKind != JsonValueKind.String
+                || idEl.GetString() is not { } id || !PackageManifest.IsValidId(id))
+            {
+                throw new GizletException(GizletError.PackageBadAsset, "asset.json has missing or invalid id");
+            }
+            if (!root.TryGetProperty("name", out var nameEl) || nameEl.ValueKind != JsonValueKind.String
+                || nameEl.GetString() is not { } name || !PackageManifest.IsValidAssetName(name))
+            {
+                throw new GizletException(GizletError.PackageBadAsset, "asset.json has missing or invalid name");
+            }
+            var mount = "";
+            if (root.TryGetProperty("mount", out var mountEl) && mountEl.ValueKind != JsonValueKind.Null)
+            {
+                if (mountEl.ValueKind != JsonValueKind.String || mountEl.GetString() is not { } m || !PackageManifest.IsValidAssetMount(m))
+                    throw new GizletException(GizletError.PackageBadAsset, "asset.json has invalid mount");
+                mount = m;
+            }
+            return new AssetPackMeta(schema, id, name, mount);
+        }
+    }
+}
+
 /// <summary>A package's <c>manifest.json</c>, as gizlet/gizlet's docs/gizlet-toml.md specifies it.</summary>
 public sealed partial record PackageManifest
 {
+    public const int MaxAssets = 8;
+    public const long MaxAssetPackBytes = 1L << 30;
+    public const long MaxSplitUnpackedBytes = 4L << 30;
+    public const int MaxSplitEntries = 20_000;
+
     public required int Schema { get; init; }
     public required string Kind { get; init; }
     public required string Id { get; init; }
@@ -28,10 +100,13 @@ public sealed partial record PackageManifest
     public IReadOnlyList<string> MountNames { get; init; } = [];
     public string? Platform { get; init; }
     public IReadOnlyList<string> Capabilities { get; init; } = [];
+    public IReadOnlyList<ManifestAsset> Assets { get; init; } = [];
 
     static readonly string[] SupportedCapabilities = ["CAP_NET_ADMIN", "CAP_NET_BIND_SERVICE", "CAP_NET_RAW"];
 
-    public bool HasRunner => Schema == 3 && Kind == "app" && Runner is { Length: > 0 };
+    public bool HasRunner => Schema >= 3 && Kind == "app" && Runner is { Length: > 0 };
+
+    public bool IsSplit => Schema == 4 && Assets.Count > 0;
 
     public string? NonEmptyEntry => string.IsNullOrWhiteSpace(Entry) ? null : Entry;
 
@@ -39,6 +114,9 @@ public sealed partial record PackageManifest
 
     [GeneratedRegex(@"^[a-z0-9_-]+(\.[a-z0-9_-]+)+$")]
     private static partial Regex IdPattern();
+
+    [GeneratedRegex(@"^[a-z0-9][a-z0-9._-]{0,31}$")]
+    private static partial Regex AssetNamePattern();
 
     [GeneratedRegex(@"^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$")]
     private static partial Regex VersionPattern();
@@ -53,6 +131,44 @@ public sealed partial record PackageManifest
     private static partial Regex LanguagePattern();
 
     public static bool IsValidId(string id) => id.Length <= 200 && IdPattern().IsMatch(id);
+
+    /// <summary>Whether <paramref name="name"/> is a valid <c>[[assets]].name</c>.</summary>
+    public static bool IsValidAssetName(string? name) => name is { Length: > 0 and <= 32 } && AssetNamePattern().IsMatch(name);
+
+    /// <summary>Whether <paramref name="mount"/> is empty (app root) or a canonical relative POSIX path outside <c>.gizlet/</c>.</summary>
+    public static bool IsValidAssetMount(string? mount)
+    {
+        if (mount is null) return false;
+        if (mount.Length == 0) return true;
+        if (!PackagePath.IsCanonicalRelative(mount)) return false;
+        if (mount.Any(char.IsControl)) return false;
+        return !IsGizletPath(mount);
+    }
+
+    /// <summary>Whether <paramref name="path"/> targets the reserved <c>.gizlet/</c> metadata tree.</summary>
+    public static bool IsGizletPath(string path)
+    {
+        var slash = path.IndexOf('/', StringComparison.Ordinal);
+        var first = slash >= 0 ? path[..slash] : path;
+        return first.Equals(".gizlet", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Whether <paramref name="path"/>'s basename is <c>manifest.json</c> (case-insensitive).</summary>
+    public static bool HasManifestBasename(string path)
+    {
+        var slash = path.LastIndexOf('/');
+        var name = slash >= 0 ? path[(slash + 1)..] : path;
+        return name.Equals("manifest.json", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Canonical filename for a shared asset pack: <c>&lt;id&gt;-assets-&lt;name&gt;.gzla</c>.</summary>
+    public static string AssetFileName(string id, string name) => $"{id}-assets-{name}.gzla";
+
+    /// <summary>Joins an asset <paramref name="mount"/> (empty or relative POSIX path) with an archive entry <paramref name="relative"/>.</summary>
+    public static string JoinMount(string mount, string relative) => mount.Length == 0 ? relative : $"{mount}/{relative}";
+
+    /// <summary>Whether <paramref name="value"/> is 64 hexadecimal characters.</summary>
+    public static bool IsSha256Hex(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
 
     /// <summary>Whether <paramref name="value"/> is a valid <c>runner</c> or <c>runtimes</c> reference.</summary>
     public static bool IsValidDep(string value)
@@ -114,6 +230,8 @@ public sealed partial record PackageManifest
                     break;
                 case 3 when kind is "app" or "service" or "runtime":
                     break;
+                case 4 when kind is "app" or "service":
+                    break;
                 default:
                     throw Bad($"schema {schema} with kind {kind ?? "(none)"} is not supported");
             }
@@ -126,6 +244,7 @@ public sealed partial record PackageManifest
             var runtimes = StringList(root, "runtimes");
             var args = StringList(root, "args");
             var mountNames = StringList(root, "mount_names");
+            var assets = ParseAssets(root, schema);
             var manifest = new PackageManifest
             {
                 Schema = schema,
@@ -150,6 +269,7 @@ public sealed partial record PackageManifest
                 MountNames = mountNames,
                 Platform = platform,
                 Capabilities = capabilities,
+                Assets = assets,
             };
             if (!IsValidId(manifest.Id)) throw Bad($"id {manifest.Id} is not reverse-DNS");
             if (manifest.Name.Length is 0 or > 80) throw Bad("name must have 1 to 80 characters");
@@ -207,6 +327,40 @@ public sealed partial record PackageManifest
             if (manifest.Runtime < 1) throw Bad("runtime must be at least 1");
             return manifest;
         }
+    }
+
+    static List<ManifestAsset> ParseAssets(JsonElement root, int schema)
+    {
+        var result = new List<ManifestAsset>();
+        if (root.TryGetProperty("assets", out var value) && value.ValueKind != JsonValueKind.Null)
+        {
+            if (value.ValueKind != JsonValueKind.Array) throw Bad("assets is not an array");
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var item in value.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) throw Bad("each asset entry must be an object");
+                var name = RequiredString(item, "name");
+                if (!IsValidAssetName(name)) throw Bad($"asset name `{name}` is invalid");
+                if (!seen.Add(name)) throw Bad($"duplicate asset `{name}`");
+                var mount = OptionalString(item, "mount") ?? "";
+                if (!IsValidAssetMount(mount)) throw Bad($"asset `{name}` mount `{mount}` is invalid");
+                if (!item.TryGetProperty("size", out var sizeEl) || sizeEl.ValueKind != JsonValueKind.Number
+                    || !sizeEl.TryGetInt64(out var size) || size is < 1 or > MaxAssetPackBytes)
+                {
+                    throw Bad($"asset `{name}` has an invalid size");
+                }
+                var sha = RequiredString(item, "sha256");
+                if (!IsSha256Hex(sha)) throw Bad($"asset `{name}` has an invalid sha256");
+                result.Add(new ManifestAsset(name, mount, size, sha.ToLowerInvariant()));
+            }
+        }
+        if (schema < 4 && result.Count > 0) throw Bad("manifest assets require schema 4");
+        if (schema == 4)
+        {
+            if (result.Count == 0) throw Bad("manifest schema 4 requires non-empty assets");
+            if (result.Count > MaxAssets) throw Bad($"manifest schema 4 allows at most {MaxAssets} assets");
+        }
+        return result;
     }
 
     static GizletException Bad(string detail) => new(GizletError.PackageBadManifest, detail);

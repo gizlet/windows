@@ -344,9 +344,24 @@ sealed class Publishing
         var text = await Task.Run(() => GizletToml.Read(folder), cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         var toml = await client.InspectAsync(text, cancellationToken);
-        var scan = await Task.Run(() => scanner.ScanAsync(folder, text, toml, reusableArt: state.ReusableArtPaths,
-            cancellationToken: cancellationToken), cancellationToken);
+        var assetReuse = settings.Project(key)?.AssetReuse;
+        var scan = await Task.Run(() => scanner.ScanAsync(folder, text, toml, progress: null,
+            reusableArt: state.ReusableArtPaths, reusableAssets: state.LatestReusableAssets,
+            assetReuseChoices: assetReuse, cancellationToken: cancellationToken), cancellationToken);
         return new UploadPreview(session, state, scan, settings.Project(key)?.Uploaded);
+    }
+
+    /// <summary>Persists a per-asset reuse toggle for <paramref name="key"/> in <c>publish.json</c>.</summary>
+    public void SetAssetReuse(RepoKey key, string assetName, bool reuse)
+    {
+        settings = settingsStore.UpdateProject(key, p =>
+        {
+            var next = p.AssetReuse is not null
+                ? new Dictionary<string, bool>(p.AssetReuse, StringComparer.Ordinal)
+                : new Dictionary<string, bool>(StringComparer.Ordinal);
+            next[assetName] = reuse;
+            return p with { AssetReuse = next };
+        });
     }
 
     /// <summary>Reads a folder's gizlet.toml as the server reads it, for a new gizlet.</summary>

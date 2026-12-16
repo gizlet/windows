@@ -133,8 +133,9 @@ public sealed class BuildUploader(Func<PublishClient> clientFactory, RepoKey key
             throw new PublishException(201, PublishErrors.Server, "no upload_token in open-build answer");
         }
 
-        // Step 2: Zero-copy patch each .gzl package to opened.Version and register packages.
+        // Step 2: Zero-copy patch each .gzl package to opened.Version (and schema 4 resolved_assets subset) and register packages.
         report.Report(Snapshot(UploadStage.Patching, opened));
+        var resolvedAssetsByName = opened.ResolvedAssets.ToDictionary(a => a.Name, StringComparer.Ordinal);
         var patchedPackages = new List<(ScannedPackage Package, PatchedZip Patched)>(scan.Packages.Count);
         foreach (var pkg in scan.Packages)
         {
@@ -143,10 +144,23 @@ public sealed class BuildUploader(Func<PublishClient> clientFactory, RepoKey key
             {
                 throw new PublishException(0, PublishErrors.SourceChanged, $"{pkg.FullPath} changed");
             }
+            List<Packages.ManifestAsset>? pkgResolvedAssets = null;
+            if (pkg.Assets.Count > 0)
+            {
+                pkgResolvedAssets = new List<Packages.ManifestAsset>(pkg.Assets.Count);
+                foreach (var assetName in pkg.Assets)
+                {
+                    if (!resolvedAssetsByName.TryGetValue(assetName, out var resolved))
+                    {
+                        throw new PublishException(201, PublishErrors.Server, $"resolved_assets missing `{assetName}`");
+                    }
+                    pkgResolvedAssets.Add(resolved.ToManifestAsset());
+                }
+            }
             PatchedZip patched;
             try
             {
-                patched = await Task.Run(() => PatchedZip.Open(pkg.FullPath, opened.Version), cancellationToken).ConfigureAwait(false);
+                patched = await Task.Run(() => PatchedZip.Open(pkg.FullPath, opened.Version, pkgResolvedAssets), cancellationToken).ConfigureAwait(false);
             }
             catch (Exception e) when (e is InvalidDataException or IOException or UnauthorizedAccessException)
             {
@@ -183,6 +197,13 @@ public sealed class BuildUploader(Func<PublishClient> clientFactory, RepoKey key
         foreach (var file in scan.Files)
         {
             sources.TryAdd(file.Sha256, new BlobSource(file.FullPath, file.Size, file.Modified, file.Size, null, []));
+        }
+        foreach (var asset in scan.Assets)
+        {
+            if (asset.HasLocal)
+            {
+                sources.TryAdd(asset.LocalSha256!, new BlobSource(asset.LocalPath!, asset.LocalSize, asset.LocalModified, asset.LocalSize, null, []));
+            }
         }
 
         lock (progressGate)

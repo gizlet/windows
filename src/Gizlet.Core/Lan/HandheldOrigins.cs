@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Gizlet.Core.Packages;
 using Gizlet.Core.Store;
 
 namespace Gizlet.Core.Lan;
@@ -8,7 +9,7 @@ namespace Gizlet.Core.Lan;
 /// <summary>Where a Store install on a handheld came from, as its <c>device/store/origins.json</c> keeps it.</summary>
 /// <param name="Tag">The release's tag, such as <c>v1.2.0</c>.</param>
 /// <param name="Sha256">The installed package's SHA-256.</param>
-public sealed record HandheldOrigin(string Repo, long? RepositoryId, string Version, string Tag, string Sha256, ReleaseChannel Channel, string? Category = null);
+public sealed record HandheldOrigin(string Repo, long? RepositoryId, string Version, string Tag, string Sha256, ReleaseChannel Channel, string? Category = null, IReadOnlyList<ManifestAsset>? Assets = null);
 
 /// <summary>
 /// A handheld's <c>device/store/origins.json</c>: for each Store install, its repository, release and the
@@ -42,7 +43,7 @@ public static class HandheldOrigins
     public static JsonObject Record(HandheldOrigin origin)
     {
         ArgumentNullException.ThrowIfNull(origin);
-        return new JsonObject
+        var record = new JsonObject
         {
             ["repo"] = origin.Repo,
             ["category"] = origin.Category,
@@ -52,6 +53,17 @@ public static class HandheldOrigins
             ["sha256"] = origin.Sha256,
             ["channel"] = origin.Channel == ReleaseChannel.Dev ? "dev" : "stable",
         };
+        if (origin.Assets is { Count: > 0 } assets)
+        {
+            record["assets"] = new JsonArray(assets.Select(a => (JsonNode)new JsonObject
+            {
+                ["name"] = a.Name,
+                ["mount"] = a.Mount,
+                ["size"] = a.Size,
+                ["sha256"] = a.Sha256.ToLowerInvariant(),
+            }).ToArray());
+        }
+        return record;
     }
 
     /// <summary>Whether the file holds <paramref name="id"/>'s record as <paramref name="origin"/> says it.</summary>

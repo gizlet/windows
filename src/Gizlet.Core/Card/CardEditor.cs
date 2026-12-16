@@ -3,11 +3,70 @@ namespace Gizlet.Core.Card;
 /// <summary>A package to install on a card: in the inbox already (<see cref="Path"/> null), cached, or a local file.</summary>
 public sealed record InstallSource(PlanChange Change, string? Path, long UnpackedBytes, string Name)
 {
+    /// <summary>Companion <c>.gzla</c> asset packs for Schema 4 installs; empty for non-split packages.</summary>
+    public IReadOnlyList<InstallAsset> Assets { get; init; } = [];
+
+    /// <summary>Original Store <c>.gzla</c> metadata kept so <c>reuse_invalid</c> can download a missing pack on demand.</summary>
+    public IReadOnlyList<Store.StoreAsset> StoreAssets { get; init; } = [];
+
+    /// <summary>Original local <c>.gzla</c> paths kept when <see cref="WithCardReuse"/> switches assets to <c>reuse: true</c>.</summary>
+    public IReadOnlyList<InstallAsset> LocalAssetFallbacks { get; init; } = [];
+
     public string Id => Change.Id!;
     public bool InInbox => Path is null;
     /// <summary>A service goes through the card's inbox, for the handheld to install; an app or runtime is installed on the card by this PC.</summary>
     public bool IsService => Change.Kind == "service";
     public bool IsRuntime => Change.Kind == "runtime";
+    public bool IsSplit => Change.Assets.Count > 0 || Assets.Count > 0;
+
+    /// <summary>Bytes added to <c>device/inbox/</c> when this change is staged from the host (0 when already in inbox).</summary>
+    public long AddedInboxBytes => InInbox
+        ? 0
+        : Change.Size + Assets.Where(a => !a.Reuse && a.Source is not null).Sum(a => a.Size);
+
+    /// <summary>Bytes in <c>device/inbox/</c> that the handheld frees after applying this install (code + staged <c>.gzla</c>s).</summary>
+    public long InboxPackageBytes => Change.Size + Change.Assets.Where(a => a.File is not null).Sum(a => a.Size);
+
+    /// <summary>
+    /// Marks any asset pack whose exact content is already installed on <paramref name="card"/> as
+    /// <c>reuse: true</c> (without sending a host <c>src</c>), keeping original local paths in
+    /// <see cref="LocalAssetFallbacks"/> for instant fallback if <c>gizlet-card</c> returns <c>reuse_invalid</c>.
+    /// </summary>
+    public InstallSource WithCardReuse(CardInfo card)
+    {
+        ArgumentNullException.ThrowIfNull(card);
+        if (Assets.Count == 0 || InInbox) return this;
+        var anyReused = false;
+        long savedUnpacked = 0;
+        var nextAssets = new List<InstallAsset>(Assets.Count);
+        var nextInboxAssets = new List<InboxAsset>(Assets.Count);
+        for (var i = 0; i < Assets.Count; i++)
+        {
+            var asset = Assets[i];
+            if (!asset.Reuse && card.CanReuseAsset(Id, asset.ToManifestAsset()))
+            {
+                anyReused = true;
+                savedUnpacked += asset.UnpackedBytes > 0 ? asset.UnpackedBytes : asset.Size;
+                nextAssets.Add(asset with { Source = null, Inbox = null, Reuse = true });
+                nextInboxAssets.Add(new InboxAsset(asset.Name, asset.Mount, asset.Size, asset.Sha256, File: null, Reuse: true));
+            }
+            else
+            {
+                nextAssets.Add(asset);
+                var existingInbox = i < Change.Assets.Count ? Change.Assets[i] : null;
+                var file = existingInbox?.File ?? (asset.Reuse ? null : Packages.PackageManifest.AssetFileName(Id, asset.Name));
+                nextInboxAssets.Add(new InboxAsset(asset.Name, asset.Mount, asset.Size, asset.Sha256, File: asset.Reuse ? null : file, Reuse: asset.Reuse));
+            }
+        }
+        if (!anyReused) return this;
+        return this with
+        {
+            Change = Change with { Assets = nextInboxAssets, Raw = null },
+            Assets = nextAssets,
+            LocalAssetFallbacks = LocalAssetFallbacks.Count > 0 ? LocalAssetFallbacks : Assets,
+            UnpackedBytes = Math.Max(UnpackedBytes - savedUnpacked, Change.Size),
+        };
+    }
 
     /// <summary>Whether this install is a runtime matching <paramref name="spec"/> (ID or repo) with at least <paramref name="minVersion"/>.</summary>
     public bool MatchesRuntime(string spec, string? minVersion = null) =>
@@ -82,7 +141,20 @@ public sealed class CardEditor
                     var name = card.Packages.FirstOrDefault(p => p.Id == change.Id)?.Name ?? change.Id!;
                     // Its unpacked size as gizlet-card reads it from the package in the inbox; else its own size stands in.
                     var file = card.Inbox.FirstOrDefault(e => e.Name == change.File);
-                    installs.Add(new InstallSource(change, null, Math.Max(file?.UnpackedBytes ?? 0, change.Size), name));
+                    var unpacked = Math.Max(file?.UnpackedBytes ?? 0, change.Size);
+                    var inboxAssets = new List<InstallAsset>(change.Assets.Count);
+                    foreach (var asset in change.Assets)
+                    {
+                        long assetUnpacked = 0;
+                        if (asset.File is not null)
+                        {
+                            var assetEntry = card.Inbox.FirstOrDefault(e => e.Name == asset.File);
+                            assetUnpacked = Math.Max(assetEntry?.UnpackedBytes ?? 0, asset.Size);
+                            if (!asset.Reuse) unpacked += assetUnpacked;
+                        }
+                        inboxAssets.Add(new InstallAsset(asset.Name, asset.Mount, asset.Size, asset.Sha256, Source: null, Inbox: asset.File, Reuse: asset.Reuse, UnpackedBytes: assetUnpacked));
+                    }
+                    installs.Add(new InstallSource(change, null, unpacked, name) { Assets = inboxAssets });
                     break;
                 case PlanChange.System when System is null:
                     var staged = card.Inbox.FirstOrDefault(e => e.Name == change.Dir);
@@ -174,6 +246,12 @@ public sealed class CardEditor
 
     /// <summary>The card's plan cannot be read whole (<see cref="CardInfo.PlanUnreadable"/>): nothing may be written over it.</summary>
     public bool Blocked => Card.PlanUnreadable;
+
+    /// <summary>
+    /// Whether any change going through <c>device/inbox/plan.json</c> requires Inbox Schema 2 (split <c>.gzla</c> assets)
+    /// while the card's Gizlet OS only supports <c>inbox &lt; 2</c>.
+    /// </summary>
+    public bool NeedsInboxUpgrade => !Card.SupportsSplitInbox && WritingChanges.Any(c => c.Op == PlanChange.Install && c.Assets.Count > 0);
 
     public bool IsInstalled(string id) => Card.Packages.Any(p => p.Id == id);
 
@@ -434,12 +512,23 @@ public sealed class CardEditor
     /// </summary>
     public StageRequest Stage(InboxPlan? plan)
     {
+        if (plan is not null && plan.EffectiveSchema >= InboxPlan.SplitSchema && !Card.SupportsSplitInbox)
+            throw new GizletException(GizletError.CardInboxUpgradeRequired, Card.Device?.Launcher ?? "");
         var changes = plan?.Changes ?? [];
         var files = new List<StageFile>();
+        var seenFiles = new HashSet<string>(StringComparer.Ordinal);
         foreach (var change in changes.Where(c => c.Op == PlanChange.Install))
         {
             var install = InstallOf(change.Id!) ?? throw new ArgumentException($"The plan installs {change.Id}, which is not pending", nameof(plan));
-            files.Add(new StageFile(install.Change.File!, install.Path, install.Change.Size, install.Change.Sha256!));
+            if (seenFiles.Add(install.Change.File!))
+                files.Add(new StageFile(install.Change.File!, install.Path, install.Change.Size, install.Change.Sha256!));
+            foreach (var asset in install.Change.Assets)
+            {
+                if (asset.File is null || !seenFiles.Add(asset.File)) continue;
+                var sourceAsset = install.Assets.FirstOrDefault(a => string.Equals(a.Name, asset.Name, StringComparison.Ordinal));
+                var hostSource = install.InInbox ? null : sourceAsset?.Source;
+                files.Add(new StageFile(asset.File, hostSource, asset.Size, asset.Sha256));
+            }
         }
         var dirs = System is { } system && changes.Any(c => c.Op == PlanChange.System)
             ? new List<StageDirectory> { new(system.Change.Dir!, system.Directory, system.Bytes) }
@@ -463,11 +552,29 @@ public sealed class CardEditor
     }
 
     /// <summary>The inbox entries a plan of <paramref name="changes"/> names: what <c>stage</c> with it keeps.</summary>
-    static HashSet<string> Named(IEnumerable<PlanChange> changes) =>
-        changes.Select(c => c.Op == PlanChange.Install ? c.File : c.Op == PlanChange.System ? c.Dir : null).OfType<string>().ToHashSet(StringComparer.Ordinal);
+    static HashSet<string> Named(IEnumerable<PlanChange> changes)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var c in changes)
+        {
+            if (c.Op == PlanChange.Install)
+            {
+                if (c.File is not null) set.Add(c.File);
+                foreach (var asset in c.Assets)
+                {
+                    if (asset.File is not null) set.Add(asset.File);
+                }
+            }
+            else if (c.Op == PlanChange.System && c.Dir is not null)
+            {
+                set.Add(c.Dir);
+            }
+        }
+        return set;
+    }
 
-    /// <summary>The bytes the new service packages and system update add to the inbox.</summary>
-    public long InboxAdding => installs.Where(i => ThroughInbox(i) && !i.InInbox).Sum(i => i.Change.Size) + (System is { Directory: not null } s ? s.Bytes : 0);
+    /// <summary>The bytes the new service packages (including staged <c>.gzla</c> packs) and system update add to the inbox.</summary>
+    public long InboxAdding => installs.Where(i => ThroughInbox(i) && !i.InInbox).Sum(i => i.AddedInboxBytes) + (System is { Directory: not null } s ? s.Bytes : 0);
 
     /// <summary>The bytes writing adds: the inbox's new files and every app installed, unpacked.</summary>
     public long Adding => InboxAdding + installs.Where(i => !ThroughInbox(i)).Sum(i => i.UnpackedBytes);
@@ -508,12 +615,12 @@ public sealed class CardEditor
         foreach (var install in installs.Where(i => ThroughInbox(i) && IsRuntime(i)))
         {
             lowest = Math.Min(lowest, free - install.UnpackedBytes);
-            free += install.Change.Size + Card.InstalledBytes(install.Id) - install.UnpackedBytes;
+            free += install.InboxPackageBytes + Card.InstalledBytes(install.Id) - install.UnpackedBytes;
         }
         foreach (var install in installs.Where(i => ThroughInbox(i) && !IsRuntime(i)))
         {
             lowest = Math.Min(lowest, free - install.UnpackedBytes);
-            free += install.Change.Size + Card.InstalledBytes(install.Id) - install.UnpackedBytes;
+            free += install.InboxPackageBytes + Card.InstalledBytes(install.Id) - install.UnpackedBytes;
         }
         if (System is { } system)
         {

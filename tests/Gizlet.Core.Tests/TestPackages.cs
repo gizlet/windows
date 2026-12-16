@@ -23,6 +23,7 @@ sealed class TestPackage
     public IReadOnlyList<string>? Args { get; set; }
     public IReadOnlyList<string>? MountNames { get; set; }
     public string? Platform { get; set; }
+    public IReadOnlyList<ManifestAsset>? Assets { get; set; }
     public ushort Machine { get; set; } = WindowsTarget.MachineAmd64;
     public Dictionary<string, byte[]> Files { get; } = [];
     public List<string> Unlisted { get; } = [];
@@ -65,6 +66,16 @@ sealed class TestPackage
         if (Args is not null) obj["args"] = new System.Text.Json.Nodes.JsonArray(Args.Select(a => (System.Text.Json.Nodes.JsonNode)a).ToArray());
         if (MountNames is not null) obj["mount_names"] = new System.Text.Json.Nodes.JsonArray(MountNames.Select(m => (System.Text.Json.Nodes.JsonNode)m).ToArray());
         if (Platform is not null) obj["platform"] = Platform;
+        if (Assets is not null)
+        {
+            obj["assets"] = new System.Text.Json.Nodes.JsonArray(Assets.Select(a => (System.Text.Json.Nodes.JsonNode)new System.Text.Json.Nodes.JsonObject
+            {
+                ["name"] = a.Name,
+                ["mount"] = a.Mount,
+                ["size"] = a.Size,
+                ["sha256"] = a.Sha256,
+            }).ToArray());
+        }
         return obj.ToJsonString();
     }
 
@@ -106,6 +117,78 @@ sealed class TestPackage
         var path = Path.Combine(directory, $"{Id}-{Version}-{Guid.NewGuid():N}.gzl");
         File.WriteAllBytes(path, Build());
         return path;
+    }
+}
+
+/// <summary>Builds Schema 1 <c>.gzla</c> shared asset packs for tests.</summary>
+sealed class TestAssetPack
+{
+    public int Schema { get; set; } = 1;
+    public string Id { get; set; } = "io.gizlet.test";
+    public string Name { get; set; } = "data";
+    public string? Mount { get; set; } = "assets";
+    public bool OmitMount { get; set; }
+    public Dictionary<string, string>? ExtraMeta { get; set; }
+    public Dictionary<string, byte[]> Files { get; } = [];
+    public bool OmitChecksums { get; set; }
+    public bool OmitAssetJson { get; set; }
+    public List<string> Unlisted { get; } = [];
+    public Dictionary<string, string> WrongChecksums { get; } = [];
+    public Dictionary<string, int> UnixModes { get; } = [];
+
+    public byte[] Build()
+    {
+        var files = new Dictionary<string, byte[]>(Files);
+        if (!OmitAssetJson)
+        {
+            var meta = new System.Text.Json.Nodes.JsonObject
+            {
+                ["schema"] = Schema,
+                ["id"] = Id,
+                ["name"] = Name,
+            };
+            if (!OmitMount && Mount is not null) meta["mount"] = Mount;
+            if (ExtraMeta is not null)
+            {
+                foreach (var (k, v) in ExtraMeta) meta[k] = v;
+            }
+            files.TryAdd("asset.json", Encoding.UTF8.GetBytes(meta.ToJsonString()));
+        }
+        var checksums = new StringBuilder();
+        foreach (var (path, data) in files)
+        {
+            if (Unlisted.Contains(path)) continue;
+            var hash = WrongChecksums.TryGetValue(path, out var wrong) ? wrong : Convert.ToHexStringLower(SHA256.HashData(data));
+            checksums.Append(hash).Append("  ").Append(path).Append('\n');
+        }
+        using var output = new MemoryStream();
+        using (var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var (path, data) in files)
+            {
+                var entry = zip.CreateEntry(path);
+                if (UnixModes.TryGetValue(path, out var mode)) entry.ExternalAttributes = mode << 16;
+                using var stream = entry.Open();
+                stream.Write(data);
+            }
+            if (!OmitChecksums)
+            {
+                var sumsEntry = zip.CreateEntry("CHECKSUMS");
+                using var stream = sumsEntry.Open();
+                stream.Write(Encoding.UTF8.GetBytes(checksums.ToString()));
+            }
+        }
+        return output.ToArray();
+    }
+
+    public (string Path, ManifestAsset Declared) WriteTo(string directory, string? fileName = null)
+    {
+        Directory.CreateDirectory(directory);
+        var bytes = Build();
+        var sha = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        var path = System.IO.Path.Combine(directory, fileName ?? PackageManifest.AssetFileName(Id, Name));
+        File.WriteAllBytes(path, bytes);
+        return (path, new ManifestAsset(Name, OmitMount ? "" : (Mount ?? ""), bytes.Length, sha));
     }
 }
 

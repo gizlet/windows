@@ -489,22 +489,48 @@ sealed class LanHandhelds : IDisposable
         {
             throw new ReleaseMovedException(tag);
         }
-        var file = await store.DownloadAsync(install.Package!, launcher.Layout.Downloads,
-            progress is null ? null : new Progress<double>(p => progress.Report(p * 0.5)), cancellationToken);
+        var stagingDir = Path.Combine(launcher.Layout.Downloads, $"{Guid.NewGuid():N}");
+        Directory.CreateDirectory(stagingDir);
         try
         {
-            var package = await Task.Run(() => HandheldPackage.Read(file, HandheldTarget.R36, cancellationToken), cancellationToken);
+            var pkgOffer = install.Package!;
+            var totalDownload = Math.Max(pkgOffer.TotalSize, 1L);
+            long downloadedBytes = 0;
+            Action<long>? onDownloadBytes = progress is null ? null : delta =>
+            {
+                var now = Interlocked.Add(ref downloadedBytes, delta);
+                progress.Report(Math.Clamp((double)now / totalDownload, 0, 1) * 0.5);
+            };
+            var file = await store.DownloadPackageBytesAsync(pkgOffer, stagingDir, onDownloadBytes, cancellationToken);
+            var companionFiles = new List<string>();
+            var assetInputs = new List<Core.Packages.AssetInput>();
+            foreach (var asset in pkgOffer.Assets)
+            {
+                var assetFile = await store.DownloadAssetBytesAsync(asset, stagingDir, onDownloadBytes, cancellationToken);
+                var canonicalName = Core.Packages.PackageManifest.AssetFileName(install.Id, asset.Name);
+                var canonicalPath = Path.Combine(stagingDir, canonicalName);
+                if (!string.Equals(assetFile, canonicalPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    File.Move(assetFile, canonicalPath, overwrite: true);
+                }
+                companionFiles.Add(canonicalPath);
+                assetInputs.Add(new Core.Packages.AssetInput(asset.Name, asset.Mount, asset.Size, asset.Sha256, FilePath: canonicalPath));
+            }
+
+            var package = await Task.Run(() => pkgOffer.IsSplit
+                ? HandheldPackage.ReadWithAssets(file, assetInputs, HandheldTarget.R36, cancellationToken: cancellationToken)
+                : HandheldPackage.Read(file, HandheldTarget.R36, cancellationToken), cancellationToken);
             if (package.Id != install.Id) throw new GizletException(GizletError.HandheldBadId, package.Id);
-            var named = Path.Combine(Path.GetDirectoryName(file)!, $"{Guid.NewGuid():N}", package.File);
-            Directory.CreateDirectory(Path.GetDirectoryName(named)!);
-            File.Move(file, named);
+            var named = Path.Combine(stagingDir, package.File);
+            File.Move(file, named, overwrite: true);
             file = named;
             var info = await client.InfoAsync(cancellationToken);
-            var size = new FileInfo(file).Length;
+            var size = new FileInfo(file).Length + companionFiles.Sum(f => new FileInfo(f).Length);
             long sent = 0;
             // Kept as a Store install, so it is offered updates on its channel.
             var installed = await client.InstallStoreFileAsync(file, info.Uploads, DevicePlace(info), package.Id,
-                new HandheldOrigin(install.Repo, install.RepositoryId, package.Version, install.Tag, package.Sha256, channel, package.Category),
+                new HandheldOrigin(install.Repo, install.RepositoryId, package.Version, install.Tag, package.Sha256, channel, package.Category, package.IsSplit ? package.Assets : null),
+                companionFiles.Count > 0 ? companionFiles : null,
                 progress is null ? null : new Progress<long>(n => progress.Report(0.5 + 0.5 * (sent += n) / Math.Max(size, 1))), cancellationToken);
             App.Log($"Installed {installed.Id} {installed.Version} on a handheld from the Store ({channel.Name()}){(installed.OriginRecorded ? "" : ", its Store origin not recorded")}.");
             return installed;
@@ -513,13 +539,7 @@ sealed class LanHandhelds : IDisposable
         {
             try
             {
-                File.Delete(file);
-                var folder = Path.GetDirectoryName(file)!;
-                if (!string.Equals(folder.TrimEnd(Path.DirectorySeparatorChar), launcher.Layout.Downloads.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)
-                    && !Directory.EnumerateFileSystemEntries(folder).Any())
-                {
-                    Directory.Delete(folder);
-                }
+                if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, recursive: true);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {

@@ -262,9 +262,13 @@ sealed class Launcher : IDisposable
     }
 
     /// <summary>Installs a package file from the Store or from disk, then tells the pages.</summary>
-    public async Task<InstalledApp> InstallAsync(string packagePath, AppOrigin? origin, CancellationToken cancellationToken = default)
+    public Task<InstalledApp> InstallAsync(string packagePath, AppOrigin? origin, CancellationToken cancellationToken = default) =>
+        InstallAsync(packagePath, origin, assets: null, cancellationToken);
+
+    /// <summary>Installs a package file with explicit Schema 4 companion assets, then tells the pages.</summary>
+    public async Task<InstalledApp> InstallAsync(string packagePath, AppOrigin? origin, IReadOnlyList<AssetInput>? assets, CancellationToken cancellationToken = default)
     {
-        var app = await Task.Run(() => Library.Install(packagePath, origin, Runner.IsRunning, cancellationToken), cancellationToken);
+        var app = await Task.Run(() => Library.Install(packagePath, origin, assets, Runner.IsRunning, cancellationToken), cancellationToken);
         AppUpdates.Forget(app.Id);
         RaiseAppsChanged();
         return app;
@@ -400,7 +404,7 @@ sealed class Launcher : IDisposable
         {
             var install = await store.InstallAsync(gizlet, channel, token);
             var update = Library.Find(install.Id)?.Origin is { } existing && existing.SameSource(install.Repo, install.RepositoryId);
-            return (install.Package!, new AppOrigin(install.Repo, install.RepositoryId, install.Tag) { Channel = update ? null : channel.Name() });
+            return (install.Id, install.Package!, new AppOrigin(install.Repo, install.RepositoryId, install.Tag) { Channel = update ? null : channel.Name() });
         });
         CheckAgainIfChannelMoved(app, channel);
         return app;
@@ -412,7 +416,8 @@ sealed class Launcher : IDisposable
     /// </summary>
     public async Task<InstalledApp> InstallFromStoreAsync(StorePackage package, AppOrigin origin, string name, ReleaseChannel channel)
     {
-        var app = await StoreDownloadAsync(origin.Repo, name, (_, _) => Task.FromResult((package, origin with { Channel = null })));
+        var existingId = Library.List().FirstOrDefault(a => a.Origin?.SameSource(origin.Repo, origin.RepositoryId) == true)?.Id;
+        var app = await StoreDownloadAsync(origin.Repo, name, (_, _) => Task.FromResult((existingId, package, origin with { Channel = null })));
         CheckAgainIfChannelMoved(app, channel);
         return app;
     }
@@ -436,7 +441,7 @@ sealed class Launcher : IDisposable
     }
 
     async Task<InstalledApp> StoreDownloadAsync(string repo, string name,
-        Func<StoreClient, CancellationToken, Task<(StorePackage Package, AppOrigin Origin)>> request)
+        Func<StoreClient, CancellationToken, Task<(string? AppId, StorePackage Package, AppOrigin Origin)>> request)
     {
         if (downloads.ContainsKey(repo)) throw new OperationCanceledException();
         var store = Store;
@@ -444,28 +449,114 @@ sealed class Launcher : IDisposable
         downloads.Add(repo, task);
         StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
         var token = task.Cancellation.Token;
+        var downloadedFiles = new List<string>();
         try
         {
-            var (package, origin) = await request(store, token);
-            var progress = new Progress<double>(value =>
+            var (appId, package, origin) = await request(store, token);
+            void ReportFraction(double value)
             {
                 if (task.Installing || task.Cancelling || !downloads.TryGetValue(repo, out var current) || current != task) return;
-                var fraction = Math.Floor(value * 100) / 100;
+                var fraction = Math.Floor(Math.Clamp(value, 0, 1) * 100) / 100;
                 if (task.Fraction == fraction) return;
                 task.Fraction = fraction;
                 StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
-            });
-            var file = await store.DownloadAsync(package, Layout.Downloads, progress, token);
-            try
+            }
+
+            if (!package.IsSplit)
             {
+                var file = await store.DownloadAsync(package, Layout.Downloads, new Progress<double>(ReportFraction), token);
+                downloadedFiles.Add(file);
                 token.ThrowIfCancellationRequested();
                 task.Installing = true;
                 StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
                 return await InstallAsync(file, origin);
             }
-            finally
+
+            // Schema 4 split package: check reusable assets (0 B download), download code .gzl + missing .gzla with unified progress.
+            var reusable = new HashSet<string>(StringComparer.Ordinal);
+            if (!string.IsNullOrEmpty(appId))
             {
-                File.Delete(file);
+                await Task.Run(() =>
+                {
+                    foreach (var asset in package.Assets)
+                    {
+                        if (Library.CanReuseAsset(appId, asset.ToManifestAsset(), token))
+                            reusable.Add(asset.Name);
+                    }
+                }, token);
+            }
+
+            var codeSize = package.Size ?? 0;
+            var totalBytes = Math.Max(codeSize + package.Assets.Where(a => !reusable.Contains(a.Name)).Sum(a => a.Size), 1L);
+            long receivedBytes = 0;
+            void OnBytes(long delta)
+            {
+                var now = Interlocked.Add(ref receivedBytes, delta);
+                OnUiThread(() => ReportFraction((double)now / totalBytes));
+            }
+
+            var codeFile = await store.DownloadPackageBytesAsync(package, Layout.Downloads, OnBytes, token);
+            downloadedFiles.Add(codeFile);
+
+            // If appId wasn't known beforehand (e.g. cross-repo same-ID or build preview), inspect code .gzl now.
+            if (string.IsNullOrEmpty(appId))
+            {
+                var manifestId = await Task.Run(() => PackageReader.ReadManifest(codeFile).Id, token);
+                await Task.Run(() =>
+                {
+                    foreach (var asset in package.Assets)
+                    {
+                        if (Library.CanReuseAsset(manifestId, asset.ToManifestAsset(), token))
+                            reusable.Add(asset.Name);
+                    }
+                }, token);
+                totalBytes = Math.Max(codeSize + package.Assets.Where(a => !reusable.Contains(a.Name)).Sum(a => a.Size), 1L);
+                OnUiThread(() => ReportFraction((double)Volatile.Read(ref receivedBytes) / totalBytes));
+            }
+
+            var downloadedAssets = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var asset in package.Assets)
+            {
+                if (reusable.Contains(asset.Name)) continue;
+                var assetFile = await store.DownloadAssetBytesAsync(asset, Layout.Downloads, OnBytes, token);
+                downloadedFiles.Add(assetFile);
+                downloadedAssets[asset.Name] = assetFile;
+            }
+
+            List<AssetInput> BuildAssetInputs() => package.Assets.Select(a =>
+                downloadedAssets.TryGetValue(a.Name, out var path)
+                    ? new AssetInput(a.Name, a.Mount, a.Size, a.Sha256, FilePath: path, Reuse: false)
+                    : new AssetInput(a.Name, a.Mount, a.Size, a.Sha256, FilePath: null, Reuse: true)).ToList();
+
+            token.ThrowIfCancellationRequested();
+            task.Installing = true;
+            StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
+            try
+            {
+                return await InstallAsync(codeFile, origin, BuildAssetInputs());
+            }
+            catch (GizletException e) when (e.Error == GizletError.AssetReuseInvalid && reusable.Count > 0)
+            {
+                // Seamless fallback: if an installed asset changed or failed verification, download the missing .gzla(s) and retry once.
+                task.Installing = false;
+                var fallbackAssets = package.Assets.Where(a => !downloadedAssets.ContainsKey(a.Name)).ToList();
+                var fallbackTotal = Math.Max(fallbackAssets.Sum(a => a.Size), 1L);
+                long fallbackReceived = 0;
+                ReportFraction(0);
+                foreach (var asset in fallbackAssets)
+                {
+                    var assetFile = await store.DownloadAssetBytesAsync(asset, Layout.Downloads, delta =>
+                    {
+                        var now = Interlocked.Add(ref fallbackReceived, delta);
+                        OnUiThread(() => ReportFraction((double)now / fallbackTotal));
+                    }, token);
+                    downloadedFiles.Add(assetFile);
+                    downloadedAssets[asset.Name] = assetFile;
+                }
+                token.ThrowIfCancellationRequested();
+                task.Installing = true;
+                StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
+                return await InstallAsync(codeFile, origin, BuildAssetInputs());
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -474,6 +565,10 @@ sealed class Launcher : IDisposable
         }
         finally
         {
+            foreach (var f in downloadedFiles)
+            {
+                try { File.Delete(f); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
             downloads.Remove(repo);
             task.Cancellation.Dispose();
             StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);

@@ -167,7 +167,7 @@ function Publish-Routes {
     $listJson = '{"gizlets":[{"repo":"' + $repo + '","owner":"idy","slug":"recettear-rust","id":"io.gizlet.recettear","name":"Recettear","kind":"app","category":"game","platform":"native","version":"0.1.2","next_build":8,"updated_at":"2026-12-09T07:52:00Z","hosted":true,"can_manage":true,"gizlet_id":"k3x9"},' +
         '{"repo":"github.com/demo/paper-plane","name":"Paper Plane","id":"io.gizlet.plane","updated_at":"2026-12-06T10:00:00Z","hosted":false,"can_manage":true}]}'
     $manageJson = '{"kind":"hosted","can_manage":true,"repo":"' + $repo + '","owner":"idy","slug":"recettear-rust","id":"io.gizlet.recettear","name":"Recettear","gizlet_kind":"app","category":"game","platform":"native","repository_id":1000000000042,' +
-        '"version":"0.1.2","next_build":8,"stable_tag":"v0.1.1","previous_stable_tag":"v0.1.0","stable":"v0.1.1","dev":"v0.1.2-dev.6","github":null,"short_link":"k3x9","gizlet_id":"k3x9","share_url":"https://gizlet.io/idy/recettear-rust","visibility":"listed","latest_art":[],"builds":[' + $builds + ']}'
+        '"version":"0.1.2","next_build":8,"stable_tag":"v0.1.1","previous_stable_tag":"v0.1.0","stable":"v0.1.1","dev":"v0.1.2-dev.6","github":null,"short_link":"k3x9","gizlet_id":"k3x9","share_url":"https://gizlet.io/idy/recettear-rust","visibility":"listed","latest_art":[],"latest_reusable_assets":[],"builds":[' + $builds + ']}'
     @{
         'GET /api/v1/featured' = '{"hero":[' + $installed + '],"sections":[]}'
         'GET /api/v1/gizlets' = '{"gizlets":[' + $installed + '],"next_cursor":null}'
@@ -175,8 +175,8 @@ function Publish-Routes {
         'GET /api/v1/me' = '{"user":{"name":"Yan","handle":"idy","link_min_length":6}}'
         'GET /api/v1/me/gizlets' = $listJson
         'GET /api/v1/hosted' = $listJson
-        'GET /api/v1/gizlets/github.com/demo/paper-plane/manage' = '{"kind":"github","repo":"github.com/demo/paper-plane","name":"Paper Plane","id":"io.gizlet.plane","can_manage":true,"builds":[]}'
-        'POST /api/v1/hosted/inspect' = '{"id":"io.gizlet.recettear","name":"Recettear","version":"0.1.2","files":[],"packages":[{"platform":"gizlet-os","target":"aarch64-unknown-linux-gnu","tier":"lite"}]}'
+        'GET /api/v1/gizlets/github.com/demo/paper-plane/manage' = '{"kind":"github","repo":"github.com/demo/paper-plane","name":"Paper Plane","id":"io.gizlet.plane","can_manage":true,"latest_reusable_assets":[],"builds":[]}'
+        'POST /api/v1/hosted/inspect' = '{"id":"io.gizlet.recettear","name":"Recettear","version":"0.1.2","files":[],"assets":[],"packages":[{"platform":"gizlet-os","target":"aarch64-unknown-linux-gnu","tier":"lite","assets":[]}]}'
         "GET /api/v1/gizlets/$repo/manage" = $manageJson
         "GET /api/v1/gizlets/$repo/builds" = $manageJson
     }

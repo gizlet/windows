@@ -1020,6 +1020,40 @@ static class S
     public static string TargetsAndFiles => T("Build targets and files", "编译目标和文件", "ビルド対象とファイル", "編譯目標與檔案");
     public static string PlatformProgress => T("Progress by platform", "各平台进度", "プラットフォーム別の進行状況", "各平台進度");
     public static string ReuseFile => T("Reuse from Store", "复用商店文件", "ストアのファイルを再利用", "重用商店檔案");
+    public static string SharedAssetsLabel => T("Shared asset packs (.gzla)", "共享资源包（.gzla）", "共有アセットパック（.gzla）", "共享資源包（.gzla）");
+    public static string ReuseAsset => T("Reuse previous (0 B)", "复用上一版（0 B）", "前回を再利用（0 B）", "重用上一版（0 B）");
+    public static string ReuseAssetCheck => T("Reuse previous release's asset pack (skip uploading .gzla)",
+        "复用上一版本的资源包（跳过上传 .gzla）",
+        "前回リリースのアセットパックを再利用（.gzla のアップロードを省略）",
+        "重用上一版本的資源包（略過上傳 .gzla）");
+    public static string AssetMountRoot => T("app root", "应用根目录", "アプリのルート", "應用程式根目錄");
+    public static string UploadAssetsSummary(int local, int reused) => (local, reused) switch
+    {
+        (> 0, > 0) => T($"Shared assets: {local} to upload, {reused} reused (0 B)",
+            $"共享资源包：{local} 个需上传，{reused} 个复用（0 B）",
+            $"共有アセット：{local} 個をアップロード、{reused} 個を再利用（0 B）",
+            $"共享資源包：{local} 個需上傳，{reused} 個重用（0 B）"),
+        (> 0, 0) => T($"Shared assets: {local} to upload",
+            $"共享资源包：{local} 个需上传",
+            $"共有アセット：{local} 個をアップロード",
+            $"共享資源包：{local} 個需上傳"),
+        _ => T($"Shared assets: {reused} reused from previous release (0 B)",
+            $"共享资源包：{reused} 个全部复用上一版本（0 B）",
+            $"共有アセット：{reused} 個すべて前回リリースから再利用（0 B）",
+            $"共享資源包：{reused} 個全部重用上一版本（0 B）"),
+    };
+    public static string MissingAssetPack(string assets) => T($"Missing shared asset packs: {assets}. Build the .gzla files in dist, then choose Scan again.",
+        $"缺少共享资源包：{assets}。请先打包生成 .gzla 文件并放入 dist 目录，再点「重新扫描」。",
+        $"共有アセットパックが見つかりません：{assets}。.gzla ファイルを作成して dist に入れ、「再スキャン」を選んでください。",
+        $"缺少共享資源包：{assets}。請先打包產生 .gzla 檔案並放入 dist 目錄，再點「重新掃描」。");
+    public static string SetStableAssetGc => T("Shared asset packs only referenced by superseded releases will be garbage-collected automatically.",
+        "不再被当前稳定版或最新开发版引用的旧共享资源包会自动回收。",
+        "置き換えられたリリースからのみ参照される共有アセットパックは自動的に回収されます。",
+        "不再被目前穩定版或最新開發版參照的舊共享資源包會自動回收。");
+    public static string CardInboxUpgradeRequired => T("This change uses shared asset packages (.gzla) that require a newer Gizlet OS on this card. Update the card's system first.",
+        "本次变更包含共享资源包（.gzla），需要这张卡上的质子 OS 更新到支持 Inbox v2 的版本。请先更新卡片系统。",
+        "この変更には共有アセットパック（.gzla）が含まれており、カード上の Gizlet OS の更新が必要です。先にカードのシステムを更新してください。",
+        "本次變更包含共享資源包（.gzla），需要這張卡上的質子 OS 更新至支援 Inbox v2 的版本。請先更新卡片系統。");
     public static string WrongProject => T("Can't manage this project. Refresh the list and check the account.", "无法管理此项目。请刷新列表并核对账号。",
         "このプロジェクトを管理できません。一覧を更新してアカウントを確認してください。", "無法管理這個專案。請重新整理清單並確認帳號。");
     public static string RepoMismatch(string source, string target) => T($"This folder belongs to {source}. Choose the project folder for {target}.",
@@ -1403,7 +1437,7 @@ static class S
             "这个文件夹的 gizlet.toml 里 hosted 写的是另一个托管 gizlet。改掉这一行，或者换成这个 gizlet 的文件夹。",
             "このフォルダーの gizlet.toml の hosted は別のホスト型 gizlet を指しています。その行を直すか、この gizlet のフォルダーを選んでください。",
             "這個資料夾的 gizlet.toml 裡 hosted 寫的是另一個託管 gizlet。改掉這一行，或者換成這個 gizlet 的資料夾。"),
-        "missing_package" or "extra_package" or "missing_file" or "extra_file" or "bad_file" or "source_changed" =>
+        "missing_package" or "extra_package" or "missing_asset" or "extra_asset" or "missing_file" or "extra_file" or "bad_file" or "source_changed" =>
             T("The files no longer match what gizlet.toml asks for. Choose Scan again, then upload.", "文件和 gizlet.toml 要的对不上了。点「重新扫描」后再上传。",
                 "ファイルが gizlet.toml の内容と合わなくなりました。「再スキャン」を選んでからアップロードしてください。", "檔案和 gizlet.toml 要的對不上了。點「重新掃描」後再上傳。"),
         "too_many_builds" => T("This gizlet has had 50 builds today. Upload again tomorrow.", "这个 gizlet 今天已经上传了 50 个 build，明天再来。",
@@ -1495,6 +1529,10 @@ static class S
             Core.Card.CardToolException.NotFound => T("it is not on the card any more", "卡上已经没有它了", "カードにはもうありません", "卡上已經沒有它了"),
             Core.Card.CardToolException.Forbidden => T("that place on the card is not open to the desktop app", "桌面版不能改动卡上的这个位置", "カードのその場所はデスクトップ版から変更できません", "桌面版不能改動卡上的這個位置"),
             Core.Card.CardToolException.Checksum => T("a file changed while it was copied", "拷贝时文件发生了变化", "コピー中にファイルが変更されました", "拷貝時檔案發生了變化"),
+            Core.Card.CardToolException.ReuseInvalid => T("the installed asset pack on the card could not be verified for reuse; download the full package and try again",
+                "卡上已安装的资源包未通过复用校验，请下载完整资源包后重试",
+                "カード上のインストール済みアセットパックを再利用検証できませんでした。完全なパックをダウンロードしてやり直してください",
+                "卡上已安裝的資源包未通過重用驗證，請下載完整資源包後重試"),
             Core.Card.CardToolException.Target or Core.Card.CardToolException.Tier or Core.Card.CardToolException.Origin => ResultCode(c.Code),
             Core.Card.CardToolException.Invalid when c.Message.Length > 0 => T($"the card tool refused it ({c.Message})", $"读写工具拒绝了它（{c.Message}）", $"ツールが受け付けませんでした（{c.Message}）", $"讀寫工具拒絕了它（{c.Message}）"),
             Core.Card.CardToolException.NotEjected => T("Windows could not eject the card; close any window that shows it and choose Eject again",
@@ -1798,6 +1836,9 @@ static class S
             T("the package contains files that cannot be installed safely", "安装包里有无法安全安装的文件", "安全にインストールできないファイルがパッケージに含まれています", "安裝包里有無法安全安裝的檔案"),
         GizletError.PackageNoManifest or GizletError.PackageBadManifest => T("the package's manifest.json is missing or invalid", "安装包的 manifest.json 缺失或无效", "パッケージのmanifest.jsonが見つからないか、無効です", "安裝包的 manifest.json 缺失或無效"),
         GizletError.PackageChecksums => T("the package's files do not match its CHECKSUMS", "安装包内的文件与 CHECKSUMS 不一致", "パッケージのファイルがCHECKSUMSと一致しません", "安裝包內的檔案與 CHECKSUMS 不一致"),
+        GizletError.PackageMissingAsset => T("a companion .gzla asset pack required by this package is missing", "缺少此安装包所需的配套 .gzla 资源包", "このパッケージに必要な .gzla アセットパックが見つかりません", "缺少此安裝包所需的配套 .gzla 資源包"),
+        GizletError.PackageBadAsset => T("a companion .gzla asset pack is damaged or does not match the package", "配套的 .gzla 资源包已损坏或与安装包不匹配", "付属の .gzla アセットパックが破損しているか、パッケージと一致しません", "配套的 .gzla 資源包已損壞或與安裝包不相符"),
+        GizletError.AssetReuseInvalid => T("the installed asset pack failed verification and must be downloaded again", "已安装的资源包校验未通过，需要重新下载", "インストール済みのアセットパックの検証に失敗したため、再ダウンロードが必要です", "已安裝的資源包驗證未通過，需要重新下載"),
         GizletError.PackageService => T("background services do not run on Windows", "后台服务不能在 Windows 上运行", "バックグラウンドサービスはWindowsでは動作しません", "後台服務不能在 Windows 上運行"),
         GizletError.PackageWrongPlatform => T("the package is not for Windows on this PC's processor", "这个安装包不适用于这台电脑的 Windows 和处理器", "このパッケージはこのPCのWindowsまたはプロセッサーに対応していません", "這個安裝包不適用於這台電腦的 Windows 和處理器"),
         GizletError.PackageNoEntry or GizletError.PackageEntryNotExecutable => T("the package's program is not a Windows program for this PC", "安装包里的程序不是适用于这台电脑的 Windows 程序", "パッケージのプログラムはこのPCのWindowsで実行できません", "安裝包里的程式不是適用於這台電腦的 Windows 程式"),
@@ -1812,6 +1853,8 @@ static class S
         GizletError.StoreUnavailable => T("the Store cannot be reached", "无法连接商店", "ストアに接続できません", "無法連接商店"),
         GizletError.StoreNoPackage => T("there is no package for this PC", "没有适合这台电脑的安装包", "このPC用のパッケージがありません", "沒有適合這台電腦的安裝包"),
         GizletError.StoreNotReady => T("the release is still being checked; try again in a minute", "这个版本还在检查中，请一分钟后再试", "リリースを確認中です。1分ほどしてからお試しください", "這個版本還在檢查中，請一分鐘後再試"),
+        GizletError.StoreLauncherUpgradeRequired => T("this release requires a newer version of Gizlet Launcher", "此版本需要更新 Gizlet 启动器后才能安装", "このリリースをインストールするには新しいバージョンの Gizlet ランチャーが必要です", "此版本需要更新 Gizlet 啟動器後才能安裝"),
+        GizletError.CardInboxUpgradeRequired => CardInboxUpgradeRequired,
         GizletError.SignatureInvalid => T("the signature is not valid", "签名无效", "署名が無効です", "簽名無效"),
         GizletError.UpdateBadManifest => T("the update information is invalid", "更新信息无效", "更新情報が無効です", "更新資訊無效"),
         GizletError.UpdateDownloadMismatch => T("the downloaded installer does not match", "下载的安装程序校验不一致", "ダウンロードしたインストーラーが一致しません", "下載的安裝程式驗證不一致"),

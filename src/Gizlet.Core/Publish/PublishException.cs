@@ -30,6 +30,8 @@ public static class PublishErrors
     public const string HostedMismatch = "hosted_mismatch";
     public const string MissingPackage = "missing_package";
     public const string ExtraPackage = "extra_package";
+    public const string MissingAsset = "missing_asset";
+    public const string ExtraAsset = "extra_asset";
     public const string MissingFile = "missing_file";
     public const string ExtraFile = "extra_file";
     public const string BadFile = "bad_file";

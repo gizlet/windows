@@ -322,7 +322,7 @@ sealed partial class CardPage
                 var rowBreakdown = RuntimeResolver.ComputeBreakdown([package], Launcher.Handhelds.Cache, HandheldTarget.R36, language: S.Language);
                 sizeLabel = rowBreakdown.HasMissingRuntimes
                     ? S.WriteBreakdown(rowBreakdown.AppBytes, rowBreakdown.RuntimeBytes, rowBreakdown.RuntimeCount, rowBreakdown.UnknownRuntimeCount)
-                    : S.Size(package.Size);
+                    : S.Size(rowBreakdown.AppBytes);
             }
             var detail = why ?? string.Join(" · ", new[] { package!.IsService ? S.Service : null, package.Version, sizeLabel, package.IsService ? S.ConfirmWhenChecked : null }.OfType<string>());
             var tag = why is null ? Ui.Badge(S.SystemDownloaded) : why == S.NeedsFull || why == S.NotForThisHandheld ? Ui.Badge(S.CannotInstallHere) : null;
@@ -387,7 +387,7 @@ sealed partial class CardPage
         {
             var chosen = shipFavorites ? ShipChoices().Where(c => c.Package is not null && shipped.Contains(c.Id)).Select(c => c.Package!).ToList() : [];
             // Kept in the handheld cache while this write reads them.
-            erasing = chosen.Select(p => p.Path).ToList();
+            erasing = chosen.SelectMany(p => new[] { p.Path }.Concat(p.Assets?.Select(a => a.Path) ?? [])).ToList();
             status.IsOpen = false;
             timer.Stop();
             Build();
@@ -439,7 +439,8 @@ sealed partial class CardPage
                 {
                     if (stagedRuntimes.TryAdd(rt.Id, rt)) resolvedRuntimes.Add(rt);
                 }
-                erasing = chosen.Select(p => p.Path).Concat(resolvedRuntimes.Select(r => r.Path).OfType<string>()).ToList();
+                erasing = chosen.SelectMany(p => new[] { p.Path }.Concat(p.Assets?.Select(a => a.Path) ?? []))
+                    .Concat(resolvedRuntimes.Select(r => r.Path).OfType<string>()).ToList();
             }
             // Apps go in the inbox only for a system that reads it: checked before anything is erased.
             var imageFeatures = await Task.Run(() =>
@@ -468,8 +469,12 @@ sealed partial class CardPage
 
             Launcher.Flash.CardWriting = true;
             var sources = resolvedRuntimes
-                .Concat(chosen.Select(p => new InstallSource(p.Change(favorite: true) with { Kind = kinds.GetValueOrDefault(p.Id, p.Kind) }, p.Path,
-                    Math.Max(p.UnpackedBytes, p.Size), p.NameIn(S.Language))))
+                .Concat(chosen.Select(p =>
+                {
+                    var src = p.Source(favorite: true, S.Language);
+                    var kind = kinds.GetValueOrDefault(p.Id, p.Kind);
+                    return src.Change.Kind == kind ? src : src with { Change = src.Change with { Kind = kind } };
+                }))
                 .ToList();
             // An image whose system takes the stars of apps installed before its first start gets its apps
             // installed now; an older one (v0.5.0, v0.5.1) gets them in its inbox, starred at its first start.

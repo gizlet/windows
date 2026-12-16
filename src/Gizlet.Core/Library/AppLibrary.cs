@@ -18,6 +18,10 @@ public sealed record AppOrigin(string Repo, long? RepositoryId, string Tag)
     /// </summary>
     public string? Channel { get; init; }
 
+    /// <summary>Shared asset packs mounted into this install for Schema 4 packages; omitted for non-split packages.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ManifestAsset>? Assets { get; init; }
+
     /// <summary>Fields this version does not know, written back as they were read.</summary>
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? Unknown { get; init; }
@@ -81,19 +85,62 @@ public sealed class AppLibrary(DataLayout layout, WindowsTarget target)
     }
 
     /// <summary>
+    /// Returns whether the installed app with <paramref name="id"/> currently holds an intact, verified
+    /// copy of <paramref name="asset"/> that can be zero-copy reused without re-downloading. Matches by
+    /// <paramref name="id"/> alone so cross-repo same-ID replacements can reuse identical asset packs too.
+    /// </summary>
+    public bool CanReuseAsset(string id, ManifestAsset asset, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(asset);
+        if (!PackageManifest.IsValidId(id)) return false;
+        var installed = Find(id);
+        if (installed is null) return false;
+        if (installed.Origin?.Assets is { } originAssets && !originAssets.Any(a => a.SameContent(asset)))
+            return false;
+        return PackageReader.CanReuseAsset(installed.Directory, asset, cancellationToken);
+    }
+
+    /// <summary>
     /// Installs a package, replacing an installed app with the same ID wherever it came from: the same
     /// repository, another one or a file. Profiles' saves stay. A Store install (<paramref name="origin"/>
     /// set) records it over the earlier record; over one from the same repository it keeps the channel
     /// (unless <paramref name="origin"/> names one) and the fields this version does not know. A file
     /// install forgets where the app came from.
     /// </summary>
-    public InstalledApp Install(string packagePath, AppOrigin? origin, Func<string, bool> isRunning, CancellationToken cancellationToken = default)
+    public InstalledApp Install(string packagePath, AppOrigin? origin, Func<string, bool> isRunning, CancellationToken cancellationToken = default) =>
+        Install(packagePath, origin, assets: null, isRunning, cancellationToken);
+
+    /// <summary>
+    /// Installs a package with explicit Schema 4 companion <paramref name="assets"/> (downloaded files
+    /// and/or zero-copy reuse directives). When <paramref name="assets"/> is null and the package is
+    /// Schema 4, sibling <c>&lt;id&gt;-assets-&lt;name&gt;.gzla</c> files beside <paramref name="packagePath"/>
+    /// are verified and unpacked automatically.
+    /// </summary>
+    public InstalledApp Install(
+        string packagePath,
+        AppOrigin? origin,
+        IReadOnlyList<AssetInput>? assets,
+        Func<string, bool> isRunning,
+        CancellationToken cancellationToken = default)
     {
         var staging = Path.Combine(layout.Apps, ".staging", Guid.NewGuid().ToString("N"));
         try
         {
-            var unpacked = PackageReader.Unpack(packagePath, staging, target, cancellationToken);
+            var unpacked = PackageReader.Unpack(
+                packagePath,
+                staging,
+                target,
+                assets,
+                reuseSourceDirectory: null,
+                reuseDirectoryForId: id =>
+                {
+                    var dir = layout.App(id);
+                    return Directory.Exists(dir) ? dir : null;
+                },
+                resolveSiblingAssets: assets is null,
+                cancellationToken: cancellationToken);
             var id = unpacked.Manifest.Id;
+            var installedAssets = unpacked.Manifest.IsSplit ? unpacked.Manifest.Assets : null;
             lock (gate)
             {
                 var origins = ReadOrigins();
@@ -123,9 +170,13 @@ public sealed class AppLibrary(DataLayout layout, WindowsTarget target)
                     throw;
                 }
                 if (origin is null) origins.Remove(id);
-                else origins[id] = origins.TryGetValue(id, out var before) && before.SameSource(origin.Repo, origin.RepositoryId)
-                    ? origin with { Channel = origin.Channel ?? before.Channel, Unknown = Merge(before.Unknown, origin.Unknown) }
-                    : origin;
+                else
+                {
+                    var stamped = origin with { Assets = installedAssets };
+                    origins[id] = origins.TryGetValue(id, out var before) && before.SameSource(stamped.Repo, stamped.RepositoryId)
+                        ? stamped with { Channel = stamped.Channel ?? before.Channel, Unknown = Merge(before.Unknown, stamped.Unknown) }
+                        : stamped;
+                }
                 WriteOrigins(origins);
                 if (old is not null) TryDelete(old);
                 return Load(final, origins) ?? throw new GizletException(GizletError.PackageBadManifest, id);

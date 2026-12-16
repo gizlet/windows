@@ -25,6 +25,8 @@ public sealed class CardToolException(string code, string message, Exception? in
     public const string Tier = "tier";
     /// <summary><c>install</c> before gizlet-card 0.3.1: the app installed under that ID came from another repository, or from a file. Newer ones replace it.</summary>
     public const string Origin = "origin";
+    /// <summary><c>install</c> (gizlet-card 0.5.0+): an asset pack marked <c>reuse: true</c> could not be verified on the card; download the <c>.gzla</c> and retry with <c>src</c>.</summary>
+    public const string ReuseInvalid = "reuse_invalid";
     /// <summary>The helper's own: the card was taken out, put back or swapped while open.</summary>
     public const string DiskChanged = "disk_changed";
     /// <summary>The helper's own: it stopped, or the connection to it ended.</summary>
@@ -65,6 +67,7 @@ public static class Nodes
     public static string? Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
 
     public static long? Number(JsonNode? node) => node is JsonValue value && value.TryGetValue<long>(out var number) ? number
+        : node is JsonValue i && i.TryGetValue<int>(out var intValue) ? intValue
         : node is JsonValue d && d.TryGetValue<double>(out var real) && real >= 0 && real <= long.MaxValue && real == Math.Floor(real) ? (long)real : null;
 
     public static bool Bool(JsonNode? node) => node is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
@@ -116,9 +119,12 @@ public sealed record CardPackage
     public IReadOnlyList<string> Dependents { get; init; } = [];
     public string? Runner { get; init; }
     public IReadOnlyList<string> Runtimes { get; init; } = [];
+    /// <summary>Shared asset packs declared in this package's Schema 4 <c>manifest.json</c>; empty for non-split packages.</summary>
+    public IReadOnlyList<Packages.ManifestAsset> Assets { get; init; } = [];
 
     public bool IsService => Kind == "service";
     public bool IsRuntime => Kind == "runtime";
+    public bool IsSplit => Assets.Count > 0;
     public IReadOnlyList<string> RuntimeDependencies => Gizlet.Core.Packages.PackageManifest.CollectRuntimeDeps(Runner, Runtimes);
     public string NameIn(string language) => Names.TryGetValue(language, out var name) ? name : Name;
 }
@@ -223,6 +229,22 @@ public sealed record CardInfo
     public AppOrigin? OriginFor(string id) =>
         Origins.TryGetValue(id, out var origin) ? origin : Packages.FirstOrDefault(p => p.Id == id)?.Origin;
 
+    /// <summary>
+    /// Whether the card currently holds an installed copy of <paramref name="id"/> declaring the exact same
+    /// content (<see cref="Packages.ManifestAsset.SameContent"/>) as <paramref name="asset"/>, eligible for
+    /// zero-copy <c>reuse: true</c> on update (matched by ID alone, supporting cross-repo replacement).
+    /// </summary>
+    public bool CanReuseAsset(string id, Packages.ManifestAsset asset)
+    {
+        ArgumentNullException.ThrowIfNull(asset);
+        if (Packages.FirstOrDefault(p => p.Id == id) is not { } installed) return false;
+        if (installed.Assets.Any(a => a.SameContent(asset))) return true;
+        return OriginFor(id)?.Assets?.Any(a => a.SameContent(asset)) == true;
+    }
+
+    /// <summary>Whether the handheld OS on this card supports Inbox Schema 2 (<c>device/info.json</c> <c>inbox &gt;= 2</c>).</summary>
+    public bool SupportsSplitInbox => (Device?.Inbox ?? 0) >= InboxPlan.SplitSchema;
+
     /// <summary>An installed runtime matching dependency spec <paramref name="spec"/> (ID or origin repo) with at least <paramref name="minVersion"/>.</summary>
     public CardPackage? FindRuntime(string spec, string? minVersion = null) =>
         Packages.FirstOrDefault(p => p.IsRuntime
@@ -320,6 +342,7 @@ public sealed record CardInfo
         }
         var dependents = item["dependents"] is JsonArray deps ? deps.Select(Nodes.Text).OfType<string>().ToList() : [];
         var runtimes = manifest?["runtimes"] is JsonArray rtList ? rtList.Select(Nodes.Text).OfType<string>().ToList() : [];
+        var assets = ParseAssets(manifest?["assets"]);
         return new CardPackage
         {
             Kind = kind is "service" or "runtime" ? kind : "app",
@@ -336,7 +359,31 @@ public sealed record CardInfo
             Dependents = dependents,
             Runner = Nodes.Text(manifest?["runner"]),
             Runtimes = runtimes,
+            Assets = assets,
         };
+    }
+
+    static List<Gizlet.Core.Packages.ManifestAsset> ParseAssets(JsonNode? node)
+    {
+        if (node is not JsonArray list || list.Count == 0) return [];
+        var assets = new List<Gizlet.Core.Packages.ManifestAsset>(list.Count);
+        foreach (var item in list.OfType<JsonObject>())
+        {
+            var name = Nodes.Text(item["name"]);
+            var mount = item["mount"] is null ? "" : Nodes.Text(item["mount"]);
+            var size = Nodes.Number(item["size"]) ?? 0;
+            var sha = Nodes.Text(item["sha256"]);
+            if (name is null || mount is null || sha is null
+                || !Gizlet.Core.Packages.PackageManifest.IsValidAssetName(name)
+                || !Gizlet.Core.Packages.PackageManifest.IsValidAssetMount(mount)
+                || size <= 0
+                || !Gizlet.Core.Packages.PackageManifest.IsSha256Hex(sha))
+            {
+                continue;
+            }
+            assets.Add(new Gizlet.Core.Packages.ManifestAsset(name, mount, size, sha.ToLowerInvariant()));
+        }
+        return assets;
     }
 
     static DeviceInfo? ParseDevice(JsonObject? info)

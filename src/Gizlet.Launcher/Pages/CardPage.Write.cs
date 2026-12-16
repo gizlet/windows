@@ -231,6 +231,11 @@ sealed partial class CardPage
             Show(InfoBarSeverity.Warning, S.PlanUnreadable);
             return;
         }
+        if (edit.NeedsInboxUpgrade)
+        {
+            Show(InfoBarSeverity.Warning, S.CardInboxUpgradeRequired);
+            return;
+        }
         if (edit.Space() is { Fits: false } space)
         {
             Show(InfoBarSeverity.Warning, S.SpaceShort(space.Missing));
@@ -263,6 +268,12 @@ sealed partial class CardPage
         }
         if (card != open || Editor != edit || running is not null || open.Session.Busy || !edit.Changed || !edit.Space().Fits)
         {
+            Build();
+            return;
+        }
+        if (edit.NeedsInboxUpgrade)
+        {
+            Show(InfoBarSeverity.Warning, S.CardInboxUpgradeRequired);
             Build();
             return;
         }
@@ -313,7 +324,8 @@ sealed partial class CardPage
             // leave the plan only once they are made.
             var handheld = edit.InboxChanges;
             var first = at;
-            var made = await CardWrite.RunAsync(open.Client, edit, From, (step, i) => StepTo(first + WriteStepAt(edit, step, i)), StepProgress(), state, token);
+            var made = await CardWrite.RunAsync(open.Client, edit, From, (step, i) => StepTo(first + WriteStepAt(edit, step, i)),
+                StepProgress(), state, (installSource, _, ct) => RecoverCardReuseAsync(installSource, ct), token);
             foreach (var gc in made.Where(d => d.GcRuntimes is { Count: > 0 }))
             {
                 App.Log($"Card: removed unused runtimes after uninstalling {gc.Change.Id}: {string.Join(", ", gc.GcRuntimes!)}");
@@ -366,6 +378,58 @@ sealed partial class CardPage
             if (card is null && view == View.Manage) view = View.Pick;
             Build();
         }
+    }
+
+    /// <summary>
+    /// Fallback when <c>gizlet-card</c> rejects an asset marked <c>reuse: true</c> with <c>reuse_invalid</c>:
+    /// resolves any local fallback or cached <c>.gzla</c>, or downloads missing <c>.gzla</c> pack(s) from the
+    /// Store into the content-addressed handheld cache, and returns an updated <see cref="InstallSource"/> with
+    /// concrete <c>src</c> paths for a single retry.
+    /// </summary>
+    async Task<InstallSource?> RecoverCardReuseAsync(InstallSource install, CancellationToken token)
+    {
+        var storeAssetsByName = install.StoreAssets.ToDictionary(a => a.Name, StringComparer.Ordinal);
+        var nextAssets = new List<InstallAsset>(install.Assets.Count);
+        foreach (var asset in install.Assets)
+        {
+            if (!asset.Reuse)
+            {
+                nextAssets.Add(asset);
+                continue;
+            }
+            var localFallback = install.LocalAssetFallbacks.FirstOrDefault(f =>
+                string.Equals(f.Name, asset.Name, StringComparison.Ordinal)
+                && f.Source is { Length: > 0 } src
+                && File.Exists(src));
+            if (localFallback is not null)
+            {
+                nextAssets.Add(asset with { Source = localFallback.Source, Inbox = null, Reuse = false });
+                continue;
+            }
+            if (Launcher.Handhelds.Cache.FindAsset(asset.Sha256, asset.Size) is { } cachedPath)
+            {
+                nextAssets.Add(asset with { Source = cachedPath, Inbox = null, Reuse = false });
+                continue;
+            }
+            if (!storeAssetsByName.TryGetValue(asset.Name, out var storeAsset) && install.Change.Repo is { Length: > 0 } repo)
+            {
+                var fresh = await Launcher.Store.HandheldInstallAsync(repo, Core.Store.ReleaseChannels.Parse(install.Change.Channel), token);
+                foreach (var offered in fresh.Package?.Assets ?? []) storeAssetsByName[offered.Name] = offered;
+                storeAssetsByName.TryGetValue(asset.Name, out storeAsset);
+            }
+            if (storeAsset is null || storeAsset.Url is null
+                || storeAsset.Size != asset.Size
+                || !string.Equals(storeAsset.Sha256, asset.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+            App.Log($"Card: reuse_invalid for {install.Id} asset `{asset.Name}`; downloading .gzla for fresh install.");
+            var folder = Path.Combine(Launcher.Layout.Downloads, "card");
+            var downloaded = await Launcher.Store.DownloadAssetAsync(storeAsset, folder, cancellationToken: token);
+            var storedPath = Launcher.Handhelds.Cache.AddAsset(downloaded, asset.Sha256, asset.Size);
+            nextAssets.Add(asset with { Source = storedPath, Inbox = null, Reuse = false });
+        }
+        return install with { Assets = nextAssets };
     }
 
     /// <summary>

@@ -39,11 +39,18 @@ public static class AppChanges
     /// <param name="starting">Called before each change, with its index, on the caller's context.</param>
     public static Task<IReadOnlyList<AppDone>> MakeAsync(CardClient client, IReadOnlyList<AppChange> changes, Action<int, AppChange>? starting = null,
         IProgress<CardProgress>? progress = null, CancellationToken cancellationToken = default) =>
-        MakeAsync(client, changes, starting, progress, made: null, cancellationToken);
+        MakeAsync(client, changes, starting, progress, made: null, recoverReuse: null, cancellationToken);
 
     /// <param name="made">Told of each change as soon as it is made, whatever happens after.</param>
+    /// <param name="recoverReuse">
+    /// Optional fallback invoked when <c>gizlet-card</c> rejects a <c>reuse: true</c> asset with
+    /// <see cref="CardToolException.ReuseInvalid"/>: returns an updated <see cref="InstallSource"/> with
+    /// concrete <c>src</c> paths for the missing <c>.gzla</c> pack(s) to retry once.
+    /// </param>
     internal static async Task<IReadOnlyList<AppDone>> MakeAsync(CardClient client, IReadOnlyList<AppChange> changes, Action<int, AppChange>? starting,
-        IProgress<CardProgress>? progress, Action<AppDone>? made, CancellationToken cancellationToken)
+        IProgress<CardProgress>? progress, Action<AppDone>? made,
+        Func<InstallSource, CardToolException, CancellationToken, Task<InstallSource?>>? recoverReuse,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(changes);
@@ -57,7 +64,17 @@ public static class AppChanges
                 starting?.Invoke(i, change);
                 if (change.Install is { } install)
                 {
-                    var installed = await client.InstallAsync(InstallRequest.For(install), progress, cancellationToken).ConfigureAwait(true);
+                    CardInstall installed;
+                    try
+                    {
+                        installed = await client.InstallAsync(InstallRequest.For(install), progress, cancellationToken).ConfigureAwait(true);
+                    }
+                    catch (CardToolException e) when (e.Code == CardToolException.ReuseInvalid && recoverReuse is not null && install.Assets.Any(a => a.Reuse))
+                    {
+                        var recovered = await recoverReuse(install, e, cancellationToken).ConfigureAwait(true);
+                        if (recovered is null) throw;
+                        installed = await client.InstallAsync(InstallRequest.For(recovered), progress, cancellationToken).ConfigureAwait(true);
+                    }
                     done.Add(new AppDone(change, installed.Version, installed.Replaced));
                     made?.Invoke(done[^1]);
                 }
@@ -123,8 +140,14 @@ public static class CardWrite
     /// <param name="state">Kept up to date as the write goes, so a caller that catches a failure knows what was made.</param>
     /// <exception cref="AppsStoppedException">An app change failed or the write was stopped: what was made stays, and while
     /// the card still answers, its plan is written again keeping only the older desktop's app changes not made.</exception>
-    public static async Task<IReadOnlyList<AppDone>> RunAsync(CardClient client, CardEditor edit, string from, Action<CardWriteStep, int>? starting = null,
-        IProgress<CardProgress>? progress = null, CardWriteState? state = null, CancellationToken cancellationToken = default)
+    public static Task<IReadOnlyList<AppDone>> RunAsync(CardClient client, CardEditor edit, string from, Action<CardWriteStep, int>? starting = null,
+        IProgress<CardProgress>? progress = null, CardWriteState? state = null, CancellationToken cancellationToken = default) =>
+        RunAsync(client, edit, from, starting, progress, state, recoverReuse: null, cancellationToken);
+
+    public static async Task<IReadOnlyList<AppDone>> RunAsync(CardClient client, CardEditor edit, string from, Action<CardWriteStep, int>? starting,
+        IProgress<CardProgress>? progress, CardWriteState? state,
+        Func<InstallSource, CardToolException, CancellationToken, Task<InstallSource?>>? recoverReuse,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(edit);
@@ -138,7 +161,7 @@ public static class CardWrite
         IReadOnlyList<AppDone> made;
         try
         {
-            made = await AppChanges.MakeAsync(client, edit.Apps, (i, _) => starting?.Invoke(CardWriteStep.App, i), progress, state.Add, cancellationToken).ConfigureAwait(true);
+            made = await AppChanges.MakeAsync(client, edit.Apps, (i, _) => starting?.Invoke(CardWriteStep.App, i), progress, state.Add, recoverReuse, cancellationToken).ConfigureAwait(true);
         }
         catch (AppsStoppedException stopped) when (stopped.Done.Any(d => edit.Waiting(d.Change.Id)) && !client.IsClosed)
         {
