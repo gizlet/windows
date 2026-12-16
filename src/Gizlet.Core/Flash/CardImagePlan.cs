@@ -92,7 +92,10 @@ public sealed record CardImagePlan(CardImageAction Action, string? Tag)
         ArgumentNullException.ThrowIfNull(cached);
         ArgumentNullException.ThrowIfNull(released);
         if (picked is not null && (cached.Contains(picked, StringComparer.Ordinal) || released.Contains(picked, StringComparer.Ordinal))) return picked;
-        return OsImages.SortBoards(released).FirstOrDefault() ?? OsImages.SortBoards(cached).FirstOrDefault();
+        var sortedReleased = OsImages.SortBoards(released);
+        if (sortedReleased.Count > 0) return sortedReleased[0];
+        var sortedCached = OsImages.SortBoards(cached);
+        return sortedCached.Count > 0 ? sortedCached[0] : null;
     }
 }
 
