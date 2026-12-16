@@ -886,14 +886,14 @@ static class S
     public static string DeleteCannotUndo => T("This cannot be undone.", "删除后无法恢复。", "この操作は取り消せません。", "刪除後無法恢復。");
     public static string FilesReadOnly => T("Files can be viewed but not changed on this card.", "这张卡上的文件只能查看，不能修改。", "このカードのファイルは表示のみで、変更できません。", "這張卡上的檔案只能查看，不能修改。");
 
-    // Boot logs
-    public static string BootLogsEllipsis => T("Boot Logs…", "启动日志…", "起動ログ…", "啟動日誌…");
-    public static string BootLogsTitle => T("Boot Logs", "启动日志", "起動ログ", "啟動日誌");
+    // Diagnostic logs
+    public static string BootLogsEllipsis => T("Diagnostic Logs…", "诊断日志…", "診断ログ…", "診斷日誌…");
+    public static string BootLogsTitle => T("Diagnostic Logs", "诊断日志", "診断ログ", "診斷日誌");
     public static string ShowInExplorer => T("Show in Explorer", "打开文件目录", "フォルダーを開く", "開啟檔案目錄");
     public static string LocateFile => T("Locate", "定位", "場所を表示", "定位");
     public static string CopySummary => T("Copy Summary", "复制摘要", "要約をコピー", "複製摘要");
     public static string CopiedToClipboard => T("Copied to clipboard", "已复制到剪贴板", "クリップボードにコピーしました", "已複製到剪貼簿");
-    public static string ExportBundleEllipsis => T("Export Bundle (.zip)…", "导出日志包 (.zip)…", "ログを書き出す (.zip)…", "匯出日誌包 (.zip)…");
+    public static string ExportBundleEllipsis => T("Export Diagnostic Bundle (.zip)…", "导出诊断日志 (.zip)…", "診断ログを書き出す (.zip)…", "匯出診斷日誌 (.zip)…");
     public static string ExportBundleDone(string fileName) => T($"Exported {fileName}.", $"已导出 {fileName}。", $"{fileName} を書き出しました。", $"已匯出 {fileName}。");
     public static string ExportBundleFailed(string why) => T($"Could not export the log bundle: {why}", $"导出日志包失败：{why}", $"ログを書き出せませんでした：{why}", $"無法匯出日誌包：{why}");
     public static string ZipArchiveFilter => T("ZIP archive", "ZIP 压缩包", "ZIP アーカイブ", "ZIP 壓縮檔");
@@ -903,9 +903,9 @@ static class S
         string.Create(CultureInfo.CurrentCulture, $"卡上的日志与硬件文件（{count} 项 · {totalSize}）"),
         string.Create(CultureInfo.CurrentCulture, $"カード上のログとハードウェアファイル（{count} 件 · {totalSize}）"),
         string.Create(CultureInfo.CurrentCulture, $"卡上的日誌與硬體檔案（{count} 項 · {totalSize}）"));
-    public static string BootLogsNoFiles => T("No boot logs found on this card yet. You can still open the volume folder to inspect it.",
+    public static string BootLogsNoFiles => T("No diagnostic logs found on this card yet. You can still open the volume folder to inspect it.",
         "未找到日志文件（仍可点击右上角打开卷根目录检查）。",
-        "起動ログはまだ見つかりません（右上のボタンからフォルダーを開いて直接確認できます）。",
+        "診断ログはまだ見つかりません（右上のボタンからフォルダーを開いて直接確認できます）。",
         "未找到日誌檔案（仍可點擊右上角開啟磁碟區根目錄檢查）。");
     public static string BootLogsSummaryHeader => T("Summary preview (redacted, ready to paste)", "日志摘要预览（已脱敏，可直接复制发送）", "要約プレビュー（個人情報除去済み・そのまま貼り付け可能）", "日誌摘要預覽（已去敏，可直接複製傳送）");
     public static string BootLogsCharCount(int count, int max) => T(
@@ -951,17 +951,17 @@ static class S
         $"dtbs/selection.txt を更新できませんでした：{why}",
         $"無法更新 dtbs/selection.txt：{why}");
     public static string BootLogsClearOldLogs => T("Clear old logs", "清空旧日志", "古いログを消去", "清空舊日誌");
-    public static string BootLogsCleared => T("Cleared old logs and diagnostics/ snapshots from GIZLETBOOT. Put the card in the handheld for 15 seconds, then reopen Boot Logs.",
-        "已清空 GIZLETBOOT 旧日志与 diagnostics/ 诊断快照。请将卡插回掌机通电 15 秒后再插回电脑重新打开「启动日志…」。",
-        "GIZLETBOOT の古いログと diagnostics/ スナップショットを消去しました。カードを携帯機に入れて 15 秒ほど電源を入れた後、再度「起動ログ…」を開いてください。",
-        "已清空 GIZLETBOOT 舊日誌與 diagnostics/ 診斷快照。請將卡插回掌機通電 15 秒後再插回電腦重新開啟「啟動日誌…」。");
+    public static string BootLogsCleared => T("Cleared old logs and diagnostics/ snapshots from GIZLETBOOT. Put the card in the handheld for 15 seconds, then reopen Diagnostic Logs.",
+        "已清空 GIZLETBOOT 旧日志与 diagnostics/ 诊断快照。请将卡插回掌机通电 15 秒后再插回电脑重新打开「诊断日志…」。",
+        "GIZLETBOOT の古いログと diagnostics/ スナップショットを消去しました。カードを携帯機に入れて 15 秒ほど電源を入れた後、再度「診断ログ…」を開いてください。",
+        "已清空 GIZLETBOOT 舊日誌與 diagnostics/ 診斷快照。請將卡插回掌機通電 15 秒後再插回電腦重新開啟「診斷日誌…」。");
     public static string BootLogsMirroredNotice => T("This volume has no drive letter, so read-only copies were placed in a temporary folder for File Explorer.",
         "该卷未分配盘符，已自动将只读副本镜像到临时文件夹并用资源管理器打开。",
         "このボリュームにはドライブ文字がないため、一時フォルダーに読み取り専用コピーを作成して開きました。",
         "該磁碟區未分配磁碟機代號，已自動將唯讀副本鏡像到暫存資料夾並以檔案總管開啟。");
     public static string BootLogsOpenFailed(string why) => T($"Could not open the file: {why}", $"无法打开文件：{why}", $"ファイルを開けませんでした：{why}", $"無法開啟檔案：{why}");
     public static string BootLogsWriteFailed(string why) => T($"Could not update GIZLETBOOT: {why}", $"无法更新 GIZLETBOOT：{why}", $"GIZLETBOOT を更新できませんでした：{why}", $"無法更新 GIZLETBOOT：{why}");
-    public static string BootLogsInspectFailed(string why) => T($"Could not read boot logs from this card: {why}", $"无法读取这张卡的启动日志：{why}", $"このカードの起動ログを読み取れませんでした：{why}", $"無法讀取這張卡的啟動日誌：{why}");
+    public static string BootLogsInspectFailed(string why) => T($"Could not read diagnostic logs from this card: {why}", $"无法读取这张卡的诊断日志：{why}", $"このカードの診断ログを読み取れませんでした：{why}", $"無法讀取這張卡的診斷日誌：{why}");
     public static string BootLogStageHint(Core.Card.BootLogStage stage) => stage switch
     {
         Core.Card.BootLogStage.NoBootLog => T(
@@ -980,10 +980,10 @@ static class S
             "U-Boot は uboot.log を書き込みましたが、gizlet.log がありません（Linux 起動初期で停止）。フォルダーや要約を共有するか、diag-safe を有効にして再起動してください。",
             "U-Boot 已寫入完整硬體指紋，但尚未產生 gizlet.log（停在 Linux 早期）。可直接開啟目錄傳檔案、複製摘要，或開啟 diag-safe 複測。"),
         Core.Card.BootLogStage.LinuxBooted => T(
-            "Complete U-Boot and Linux boot logs were found. Open files locally, show the folder in Explorer, copy the redacted summary, or export a .zip bundle.",
-            "已读到完整 U-Boot 与 Linux 启动日志。可本地打开查看、打开目录拖文件、一键复制摘要或导出日志包。",
-            "U-Boot と Linux の起動ログが揃っています。ファイルを直接開く、フォルダーを表示、要約をコピー、または .zip で書き出せます。",
-            "已讀到完整 U-Boot 與 Linux 啟動日誌。可本機開啟檢視、開啟目錄拖曳檔案、一鍵複製摘要或匯出日誌包。"),
+            "Boot and diagnostic logs were found. Open files locally, show the folder in Explorer, copy the redacted summary, or export a .zip bundle.",
+            "已读到这张卡的启动与运行诊断日志。可本地打开查看、打开目录拖文件、一键复制摘要或导出自动脱敏的 .zip 日志包。",
+            "起動ログと診断ログが揃っています。ファイルを直接開く、フォルダーを表示、要約をコピー、または .zip で書き出せます。",
+            "已讀到這張卡的啟動與運行診斷日誌。可本機開啟檢視、開啟目錄拖曳檔案、一鍵複製摘要或匯出自動去敏的 .zip 日誌包。"),
         _ => T(
             "Stock system card (strictly read-only — nothing is written to the card). Open the folder to inspect DTBs or copy the parsed summary below.",
             "原厂系统卡（绝对只读，不写入任何字节）。可直接打开目录查看原厂 DTB，或直接复制下方解析摘要。",
@@ -995,6 +995,7 @@ static class S
         Core.Card.BootLogFileKind.UBootLog => T("U-Boot hardware fingerprint", "U-Boot 硬件指纹", "U-Boot ハードウェア情報", "U-Boot 硬體指紋"),
         Core.Card.BootLogFileKind.LinuxLog => T("Linux boot log", "Linux 启动日志", "Linux 起動ログ", "Linux 啟動日誌"),
         Core.Card.BootLogFileKind.LinuxLateLog => T("15s post-boot log", "开机 15s 外设/服务日志", "起動 15 秒後のデバイス・サービスログ", "開機 15s 周邊／服務日誌"),
+        Core.Card.BootLogFileKind.LinuxShutdownLog => T("Shutdown runtime & network log", "关机运行与网络日志", "シャットダウン時の動作・ネットワークログ", "關機運行與網路日誌"),
         Core.Card.BootLogFileKind.EmmcDtb => T("Onboard eMMC stock DTB", "板载 eMMC 原厂 DTB", "内蔵 eMMC 純正 DTB", "板載 eMMC 原廠 DTB"),
         Core.Card.BootLogFileKind.EmmcBootConfig => T("Onboard eMMC boot config", "板载 eMMC 引导配置", "内蔵 eMMC 起動設定", "板載 eMMC 開機設定"),
         Core.Card.BootLogFileKind.OtherLog => T("Additional diagnostic log", "扩展诊断日志", "追加の診断ログ", "擴充診斷日誌"),

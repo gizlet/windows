@@ -242,7 +242,8 @@ public class CardBootLogsTests
     public void RedactsSecretsNetworkIdentifiersAndUserPathsWhileKeepingHardwareSignals()
     {
         var raw = """
-            inet 192.168.1.42/24 brd 192.168.1.255
+            inet 192.168.1.42/24 brd 192.168.1.255 gw 10.0.0.1 corp 172.16.0.5 ll 169.254.1.2 dns 127.0.0.53 lan 100.64.0.1 bind 0.0.0.0:22
+            public 203.0.113.5/32 dns2 8.8.8.8 out 172.32.0.1 cgnat_out 100.128.0.1
             inet6 fe80::1a2b:3c4d:5e6f:7890/64 scope link
             inet6 2001:0db8:0000:0000:0000:ff00:0042:8329/128
             inet6 ::1/128
@@ -250,14 +251,30 @@ public class CardBootLogsTests
             wpa --passphrase MyWifiPassword123
             gizlet ssh-password TopSecretRoot
             psk="AnotherSecret" ssid="MyHomeSSID_5G"
+                        Connected network     My Home Mesh 5G
+            Connected network: OfficeCorp
             path=C:\Users\alice\Documents\log.txt alt=C:/Users/bob/Downloads/a.zip mac=/Users/charlie/Desktop/x
             keep: [    1.842] 13:14:02 v0.5.12 0xff630004 cid=15:AJTD4R:07 usb=0bda:8179 GPIO3_PD3(LOW)
             """;
 
         var redacted = CardBootLogs.Redact(raw);
 
-        Assert.DoesNotContain("192.168.1.42", redacted, StringComparison.Ordinal);
-        Assert.DoesNotContain("192.168.1.255", redacted, StringComparison.Ordinal);
+        // Private / local IPv4 addresses are preserved for LAN/Mesh debugging.
+        Assert.Contains("192.168.1.42/24", redacted, StringComparison.Ordinal);
+        Assert.Contains("192.168.1.255", redacted, StringComparison.Ordinal);
+        Assert.Contains("10.0.0.1", redacted, StringComparison.Ordinal);
+        Assert.Contains("172.16.0.5", redacted, StringComparison.Ordinal);
+        Assert.Contains("169.254.1.2", redacted, StringComparison.Ordinal);
+        Assert.Contains("127.0.0.53", redacted, StringComparison.Ordinal);
+        Assert.Contains("100.64.0.1", redacted, StringComparison.Ordinal);
+        Assert.Contains("0.0.0.0:22", redacted, StringComparison.Ordinal);
+
+        // Public IPv4, IPv6, MACs, secrets, SSIDs, and user paths are redacted.
+        Assert.DoesNotContain("203.0.113.5", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("8.8.8.8", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("172.32.0.1", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("100.128.0.1", redacted, StringComparison.Ordinal);
+        Assert.Contains("[IPv4]", redacted, StringComparison.Ordinal);
         Assert.DoesNotContain("fe80::1a2b", redacted, StringComparison.Ordinal);
         Assert.DoesNotContain("2001:0db8", redacted, StringComparison.Ordinal);
         Assert.DoesNotContain("::1/128", redacted, StringComparison.Ordinal);
@@ -267,6 +284,10 @@ public class CardBootLogsTests
         Assert.DoesNotContain("TopSecretRoot", redacted, StringComparison.Ordinal);
         Assert.DoesNotContain("AnotherSecret", redacted, StringComparison.Ordinal);
         Assert.DoesNotContain("MyHomeSSID_5G", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("My Home Mesh 5G", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("OfficeCorp", redacted, StringComparison.Ordinal);
+        Assert.Contains("Connected network     [REDACTED]", redacted, StringComparison.Ordinal);
+        Assert.Contains("Connected network: [REDACTED]", redacted, StringComparison.Ordinal);
         Assert.DoesNotContain("alice", redacted, StringComparison.Ordinal);
         Assert.DoesNotContain("bob", redacted, StringComparison.Ordinal);
         Assert.DoesNotContain("charlie", redacted, StringComparison.Ordinal);
@@ -365,7 +386,7 @@ public class CardBootLogsTests
         using var revealTemp = new TempDirectory();
         File.WriteAllText(cardTemp.Combine("uboot.log"), SampleUBootV2);
         File.WriteAllBytes(cardTemp.Combine("emmc-0.dtb"), FdtBuilder.BuildSampleR36Dtb());
-        File.WriteAllText(cardTemp.Combine("gizlet.log"), "== dmesg\n[    1.0] Machine model: Game Console G80C\npsk=TopSecret999 inet 10.20.30.40\n");
+        File.WriteAllText(cardTemp.Combine("gizlet.log"), "== dmesg\n[    1.0] Machine model: Game Console G80C\npsk=TopSecret999 inet 10.20.30.40 wan 203.0.113.40\n");
 
         // 1. Volume with normal drive MountPoint -> direct path, no temporary mirror.
         var mountedVol = new BootLogVolume(cardTemp.Path, cardTemp.Path, CardBootLogs.GizletBootLabel);
@@ -390,7 +411,8 @@ public class CardBootLogsTests
         Assert.True(mirrored.MirroredFiles.TryGetValue("gizlet.log", out var mirroredLinux));
         var mirroredText = File.ReadAllText(mirroredLinux);
         Assert.DoesNotContain("TopSecret999", mirroredText, StringComparison.Ordinal);
-        Assert.DoesNotContain("10.20.30.40", mirroredText, StringComparison.Ordinal);
+        Assert.Contains("10.20.30.40", mirroredText, StringComparison.Ordinal);
+        Assert.DoesNotContain("203.0.113.40", mirroredText, StringComparison.Ordinal);
         Assert.Contains("[REDACTED]", mirroredText, StringComparison.Ordinal);
     }
 
@@ -402,7 +424,7 @@ public class CardBootLogsTests
         File.WriteAllText(cardTemp.Combine("uboot.log"), SampleUBootV2);
         var dtbBytes = FdtBuilder.BuildSampleR36Dtb();
         File.WriteAllBytes(cardTemp.Combine("emmc-0.dtb"), dtbBytes);
-        File.WriteAllText(cardTemp.Combine("gizlet.log"), "== dmesg\n[    1.0] Machine model: Game Console G80C\n--passphrase SecretZipPass 192.168.50.9\n");
+        File.WriteAllText(cardTemp.Combine("gizlet.log"), "== dmesg\n[    1.0] Machine model: Game Console G80C\n--passphrase SecretZipPass\nlan 192.168.50.9 wan 198.51.100.9\n");
 
         var vol = new BootLogVolume(cardTemp.Path, cardTemp.Path, CardBootLogs.GizletBootLabel);
         var report = CardBootLogs.Inspect([vol], ClientApp);
@@ -422,7 +444,8 @@ public class CardBootLogsTests
         {
             var text = reader.ReadToEnd();
             Assert.DoesNotContain("SecretZipPass", text, StringComparison.Ordinal);
-            Assert.DoesNotContain("192.168.50.9", text, StringComparison.Ordinal);
+            Assert.Contains("192.168.50.9", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("198.51.100.9", text, StringComparison.Ordinal);
         }
 
         using (var dtbStream = archive.GetEntry("emmc-0.dtb")!.Open())
@@ -443,7 +466,7 @@ public class CardBootLogsTests
 
             ethaddr=aa:bb:cc:dd:ee:ff
             ipaddr=192.168.1.50
-            serverip=10.20.30.40
+            serverip=203.0.113.40
             token=SuperSecretBootToken
             password=BootEnvPassword
             """;
@@ -459,12 +482,11 @@ public class CardBootLogsTests
         {
             var text = reader.ReadToEnd();
             Assert.DoesNotContain("aa:bb:cc:dd:ee:ff", text, StringComparison.Ordinal);
-            Assert.DoesNotContain("192.168.1.50", text, StringComparison.Ordinal);
-            Assert.DoesNotContain("10.20.30.40", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("203.0.113.40", text, StringComparison.Ordinal);
             Assert.DoesNotContain("SuperSecretBootToken", text, StringComparison.Ordinal);
             Assert.DoesNotContain("BootEnvPassword", text, StringComparison.Ordinal);
             Assert.Contains("ethaddr=[MAC]", text, StringComparison.Ordinal);
-            Assert.Contains("ipaddr=[IPv4]", text, StringComparison.Ordinal);
+            Assert.Contains("ipaddr=192.168.1.50", text, StringComparison.Ordinal);
             Assert.Contains("serverip=[IPv4]", text, StringComparison.Ordinal);
             Assert.Contains("token=[REDACTED]", text, StringComparison.Ordinal);
             Assert.Contains("password=[REDACTED]", text, StringComparison.Ordinal);
@@ -594,7 +616,7 @@ public class CardBootLogsTests
         File.WriteAllText(cardTemp.Combine("emmc-boot.txt"), "setenv bootargs console=ttyS2 token=EmmcSecret\n");
         File.WriteAllBytes(cardTemp.Combine("emmc-0.dtb"), FdtBuilder.BuildSampleR36Dtb());
         File.WriteAllBytes(cardTemp.Combine("emmc-4.dtb"), FdtBuilder.BuildSampleR36Dtb());
-        File.WriteAllText(cardTemp.Combine("gizlet-diag.log"), "diag psk=DiagSecret99 inet 10.9.8.7\n");
+        File.WriteAllText(cardTemp.Combine("gizlet-diag.log"), "diag psk=DiagSecret99 inet 10.9.8.7 wan 198.51.100.7\n");
         File.WriteAllText(cardTemp.Combine("extra-notes.txt"), "notes ssid=MyRootSSID\n");
         File.WriteAllText(Path.Combine(diagDir, "wifi.log"), "wifi --passphrase SnapWifiPass mac=11:22:33:44:55:66\n");
         File.WriteAllText(Path.Combine(diagDir, "audio.json"), """{"passphrase": "Json\"WifiPass", "password": "prefix\"LeakedSecret99", "ssid": "Json\"HomeNet", "ip": "192.168.5.6", "channel": 6}""");
@@ -667,7 +689,8 @@ public class CardBootLogsTests
             Assert.DoesNotContain("EmmcSecret", ReadEntry("emmc-boot.txt"), StringComparison.Ordinal);
             var diagText = ReadEntry("gizlet-diag.log");
             Assert.DoesNotContain("DiagSecret99", diagText, StringComparison.Ordinal);
-            Assert.DoesNotContain("10.9.8.7", diagText, StringComparison.Ordinal);
+            Assert.Contains("10.9.8.7", diagText, StringComparison.Ordinal);
+            Assert.DoesNotContain("198.51.100.7", diagText, StringComparison.Ordinal);
 
             var wifiText = ReadEntry("diagnostics/wifi.log");
             Assert.DoesNotContain("SnapWifiPass", wifiText, StringComparison.Ordinal);
@@ -678,7 +701,7 @@ public class CardBootLogsTests
             Assert.DoesNotContain("WifiPass", jsonText, StringComparison.Ordinal);
             Assert.DoesNotContain("LeakedSecret99", jsonText, StringComparison.Ordinal);
             Assert.DoesNotContain("HomeNet", jsonText, StringComparison.Ordinal);
-            Assert.DoesNotContain("192.168.5.6", jsonText, StringComparison.Ordinal);
+            Assert.Contains("192.168.5.6", jsonText, StringComparison.Ordinal);
             Assert.Contains("\"channel\": 6", jsonText, StringComparison.Ordinal);
             Assert.Equal(jsonText, CardBootLogs.Redact(jsonText));
 
@@ -943,7 +966,7 @@ public class CardBootLogsTests
         var diagDir = temp.Combine("diagnostics");
         Directory.CreateDirectory(diagDir);
 
-        foreach (var name in new[] { "uboot.log", "gizlet.log", "gizlet-late.log", "gizlet-diag.log", "emmc-0.dtb", "emmc-5.dtb", "emmc-boot.txt" })
+        foreach (var name in new[] { "uboot.log", "gizlet.log", "gizlet-late.log", "gizlet-shutdown.log", "gizlet-diag.log", "emmc-0.dtb", "emmc-5.dtb", "emmc-boot.txt" })
         {
             File.WriteAllText(temp.Combine(name), "old");
         }
@@ -972,7 +995,7 @@ public class CardBootLogsTests
         var vol = new BootLogVolume(temp.Path, temp.Path, CardBootLogs.GizletBootLabel);
         CardBootLogs.ClearOldLogs(vol);
 
-        foreach (var deleted in new[] { "uboot.log", "gizlet.log", "gizlet-late.log", "gizlet-diag.log", "emmc-0.dtb", "emmc-5.dtb", "emmc-boot.txt" })
+        foreach (var deleted in new[] { "uboot.log", "gizlet.log", "gizlet-late.log", "gizlet-shutdown.log", "gizlet-diag.log", "emmc-0.dtb", "emmc-5.dtb", "emmc-boot.txt" })
         {
             Assert.False(File.Exists(temp.Combine(deleted)), $"{deleted} should have been deleted");
         }
@@ -991,5 +1014,65 @@ public class CardBootLogsTests
             CardBootLogs.ClearOldLogs(vol);
         }
         Assert.False(Directory.Exists(diagDir));
+    }
+
+    [Fact]
+    public void DiscoversMergesAndExportsShutdownDiagnosticLog()
+    {
+        using var cardTemp = new TempDirectory();
+        using var outTemp = new TempDirectory();
+        File.WriteAllText(cardTemp.Combine("uboot.log"), SampleUBootV2);
+        File.WriteAllText(cardTemp.Combine("gizlet.log"), """
+            == Gizlet OS diag summary
+            os_version=Gizlet OS v0.6.4
+            machine_model=Game Console R36S V30
+            failed_units=none
+            == dmesg
+            [    0.000000] Machine model: Game Console R36S V30
+            """);
+        File.WriteAllText(cardTemp.Combine("gizlet-late.log"), "== usb devices\n3-1: 0bda:0179 speed=480 Realtek 802.11n NIC\n");
+        File.WriteAllText(cardTemp.Combine("gizlet-shutdown.log"), """
+            == Gizlet OS shutdown diagnostic log
+            == network
+            2: wlan0: <BROADCAST,MULTICAST,UP,LOWER_UP>
+                link/ether aa:bb:cc:dd:ee:ff brd ff:ff:ff:ff:ff:ff
+                inet 192.168.10.25/24 brd 192.168.10.255 scope global wlan0
+            -- routes
+            default via 192.168.10.1 dev wlan0 src 192.168.10.25
+            -- listening sockets
+            LISTEN 0 128 0.0.0.0:22 0.0.0.0:*
+            -- iwctl station wlan0
+                        Connected network     My Mesh WiFi
+                        ConnectedBss          11:22:33:44:55:66
+            == failed units
+            ssh.service loaded failed failed OpenBSD Secure Shell server
+            == unit logs
+            [  412.100000] gizlet iwd[412]: Roaming failed timeout on 203.0.113.88
+            """);
+
+        var vol = new BootLogVolume(cardTemp.Path, cardTemp.Path, CardBootLogs.GizletBootLabel);
+        var report = CardBootLogs.Inspect([vol], ClientApp);
+
+        Assert.Equal<string>(
+            ["uboot.log", "gizlet.log", "gizlet-late.log", "gizlet-shutdown.log"],
+            report.Files.Select(f => f.Name));
+        Assert.Equal(BootLogFileKind.LinuxShutdownLog, report.Files[3].Kind);
+        Assert.Contains("failed_units=ssh.service", report.Summary, StringComparison.Ordinal);
+        Assert.Contains("iwd_err=", report.Summary, StringComparison.Ordinal);
+        Assert.Contains("Roaming failed timeout", report.Summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("203.0.113.88", report.Summary, StringComparison.Ordinal);
+
+        var zipPath = outTemp.Combine("gizlet-diagnostics.zip");
+        CardBootLogs.ExportZipBundle(report, zipPath);
+        using var archive = ZipFile.OpenRead(zipPath);
+        using var reader = new StreamReader(archive.GetEntry("gizlet-shutdown.log")!.Open(), Encoding.UTF8);
+        var shutText = reader.ReadToEnd();
+        Assert.Contains("192.168.10.25/24", shutText, StringComparison.Ordinal);
+        Assert.Contains("0.0.0.0:22", shutText, StringComparison.Ordinal);
+        Assert.Contains("Connected network     [REDACTED]", shutText, StringComparison.Ordinal);
+        Assert.Contains("[IPv4]", shutText, StringComparison.Ordinal);
+        Assert.DoesNotContain("My Mesh WiFi", shutText, StringComparison.Ordinal);
+        Assert.DoesNotContain("11:22:33:44:55:66", shutText, StringComparison.Ordinal);
+        Assert.DoesNotContain("203.0.113.88", shutText, StringComparison.Ordinal);
     }
 }

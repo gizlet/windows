@@ -174,10 +174,11 @@ sealed partial class CardPage
         {
             try
             {
+                var prefix = currentReport.IsGizletCard ? "gizlet-diagnostics" : "stock-card-dtb";
                 var picker = new FileSavePicker(Window.AppWindow.Id)
                 {
                     SuggestedStartLocation = PickerLocationId.Downloads,
-                    SuggestedFileName = string.Create(CultureInfo.InvariantCulture, $"gizlet-boot-logs-{DateTimeOffset.Now:yyyyMMdd-HHmmss}"),
+                    SuggestedFileName = string.Create(CultureInfo.InvariantCulture, $"{prefix}-{DateTimeOffset.Now:yyyyMMdd-HHmmss}"),
                 };
                 picker.FileTypeChoices.Add(S.ZipArchiveFilter, new List<string> { ".zip" });
                 var picked = await picker.PickSaveFileAsync();
