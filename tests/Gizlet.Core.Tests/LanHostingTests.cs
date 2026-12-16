@@ -23,6 +23,12 @@ sealed class FakeDaemon : ILanDaemon
     /// <summary>Called with each start before it is answered.</summary>
     public Action<LanHostStart>? Starting { get; set; }
 
+    /// <summary>Waited for with each start before the daemon takes it: slow to answer, and to list the host.</summary>
+    public Func<LanHostStart, Task>? Hold { get; set; }
+
+    /// <summary>Whether a start taken is left out of the hosts streamed until something else changes.</summary>
+    public bool Unlisted { get; set; }
+
     /// <summary>Whether a stopped host leaves at once, else it stays stopping until the test removes it.</summary>
     public bool RemoveOnStop { get; set; } = true;
 
@@ -95,15 +101,20 @@ sealed class FakeDaemon : ILanDaemon
 
         public bool IsOpen => !disposed && !daemon.gone.Task.IsCompleted;
 
-        public Task<LanHost> HostStartAsync(LanHostStart request, CancellationToken cancellationToken = default)
+        public async Task<LanHost> HostStartAsync(LanHostStart request, CancellationToken cancellationToken = default)
         {
             if (!IsOpen) throw new IOException("the connection to gizlet-lan is closed");
             daemon.Starting?.Invoke(request);
-            if (daemon.Refuse?.Invoke(request) is { } refusal) return Task.FromException<LanHost>(refusal);
-            lock (daemon.gate) daemon.Started.Add(request);
+            if (daemon.Hold is { } hold) await hold(request);
+            if (daemon.Refuse?.Invoke(request) is { } refusal) throw refusal;
             var entry = Entry(request.GatewayId, request.Net, LanHost.Starting);
-            daemon.Set(entry);
-            return Task.FromResult(entry);
+            lock (daemon.gate)
+            {
+                daemon.Started.Add(request);
+                daemon.hosts[request.GatewayId] = entry;
+            }
+            if (!daemon.Unlisted) daemon.Notify();
+            return entry;
         }
 
         public Task<bool> HostStopAsync(string gatewayId, CancellationToken cancellationToken = default)
@@ -226,8 +237,8 @@ public sealed class LanHostingTests
         using var hosting = new LanHosting(daemon, store, () => machine, NoStatus);
         await hosting.ConnectAsync(Ct);
         Assert.True(hosting.Connected);
-        Assert.True(await hosting.StartAsync("gw_home", "tok", "https://gizlet.io", "Desk", takeover: false, Ct));
-        Assert.True(await hosting.StartAsync("gw_new", "tok", "https://gizlet.io", "Desk", takeover: false, Ct));
+        Assert.True(await hosting.StartAsync("gw_home", "tok", "https://gizlet.io", "Desk", takeover: false, cancellationToken: Ct));
+        Assert.True(await hosting.StartAsync("gw_new", "tok", "https://gizlet.io", "Desk", takeover: false, cancellationToken: Ct));
         Assert.Equal([1, 5], daemon.Started.Select(start => start.Net));
         Assert.All(daemon.Started, start => Assert.Equal(("tok", "https://gizlet.io", (string?)"Desk"), (start.Token, start.ApiBase, start.Hostname)));
         Assert.Equal(5, store.NetFor("gw_new"));
@@ -247,13 +258,13 @@ public sealed class LanHostingTests
             lock (conflicts) conflicts.Add(id);
         };
         await hosting.ConnectAsync(Ct);
-        await hosting.StartAsync("gw_a", "tok", "https://gizlet.io", "Desk", takeover: false, Ct);
+        await hosting.StartAsync("gw_a", "tok", "https://gizlet.io", "Desk", takeover: false, cancellationToken: Ct);
         daemon.Set(FakeDaemon.Entry("gw_a", 1, LanHost.Failed, "host_conflict", "another computer is hosting this Gateway"));
         await WaitUntil(() => conflicts.Count == 1);
         var row = LanView.Row(Lan("gw_a", online: true), hosting.Hosts["gw_a"], hosting.IsRequesting("gw_a"), null, 1, null);
         Assert.Equal((LanRowKind.Failed, LanFailureKind.Conflict, false), (row.Kind, row.Failure, row.SwitchOn));
         // Taking over asks nothing more, whatever happens next.
-        await hosting.StartAsync("gw_a", "tok", "https://gizlet.io", "Desk", takeover: true, Ct);
+        await hosting.StartAsync("gw_a", "tok", "https://gizlet.io", "Desk", takeover: true, cancellationToken: Ct);
         Assert.True(daemon.Started[1].Takeover);
         daemon.Set(FakeDaemon.Entry("gw_a", 1, LanHost.Failed, "host_conflict"));
         daemon.Set(FakeDaemon.Entry("gw_b", 2, LanHost.Running));
@@ -267,18 +278,18 @@ public sealed class LanHostingTests
         var daemon = new FakeDaemon { Refuse = _ => new LanDaemonException(LanDaemonException.Busy, "the previous host of this Gateway is still stopping") };
         using var hosting = new LanHosting(daemon, new LanSettingsStore(null), () => new LocalNetworkUse(), NoStatus);
         await hosting.ConnectAsync(Ct);
-        Assert.False(await hosting.StartAsync("gw_a", "tok", "https://gizlet.io", "Desk", takeover: false, Ct));
+        Assert.False(await hosting.StartAsync("gw_a", "tok", "https://gizlet.io", "Desk", takeover: false, cancellationToken: Ct));
         var failure = hosting.Failures["gw_a"];
         Assert.Equal(LanDaemonException.Busy, failure.Code);
         var row = LanView.Row(Lan("gw_a"), null, hosting.IsRequesting("gw_a"), failure, 1, null);
         Assert.Equal((LanRowKind.Failed, LanFailureKind.Generic, (string?)"the previous host of this Gateway is still stopping"), (row.Kind, row.Failure, row.Message));
         daemon.Refuse = null;
-        Assert.True(await hosting.StartAsync("gw_a", "tok", "https://gizlet.io", "Desk", takeover: false, Ct));
+        Assert.True(await hosting.StartAsync("gw_a", "tok", "https://gizlet.io", "Desk", takeover: false, cancellationToken: Ct));
         Assert.False(hosting.Failures.ContainsKey("gw_a"));
         // Every number taken: said on the row, and nothing reaches the daemon.
         using var full = new LanHosting(daemon, new LanSettingsStore(null), () => new LocalNetworkUse { TcpPorts = Enumerable.Range(7780, 255).ToHashSet() }, NoStatus);
         await full.ConnectAsync(Ct);
-        Assert.False(await full.StartAsync("gw_b", "tok", "https://gizlet.io", "Desk", takeover: false, Ct));
+        Assert.False(await full.StartAsync("gw_b", "tok", "https://gizlet.io", "Desk", takeover: false, cancellationToken: Ct));
         Assert.Equal(LanFailureKind.NoNet, LanView.FailureOf(full.Failures["gw_b"].Code));
         Assert.DoesNotContain(daemon.Started, start => start.GatewayId == "gw_b");
         // A daemon that could not be started is said on the row too.
@@ -294,7 +305,7 @@ public sealed class LanHostingTests
         var changes = 0;
         hosting.Changed += (_, _) => Interlocked.Increment(ref changes);
         await hosting.ConnectAsync(Ct);
-        await hosting.StartAsync("gw_a", "tok", "https://gizlet.io", "Desk", takeover: false, Ct);
+        await hosting.StartAsync("gw_a", "tok", "https://gizlet.io", "Desk", takeover: false, cancellationToken: Ct);
         daemon.Set(FakeDaemon.Entry("gw_a", 1, LanHost.Running));
         await WaitUntil(() => hosting.Hosts.TryGetValue("gw_a", out var host) && host.State == LanHost.Running);
         daemon.Exit();
@@ -304,7 +315,7 @@ public sealed class LanHostingTests
         Assert.Empty(hosting.Hosts);
         Assert.Equal("gizlet-lan stopped", hosting.Error);
         Assert.True(changes > 0);
-        Assert.False(await hosting.StartAsync("gw_a", "tok", "https://gizlet.io", "Desk", takeover: false, Ct));
+        Assert.False(await hosting.StartAsync("gw_a", "tok", "https://gizlet.io", "Desk", takeover: false, cancellationToken: Ct));
         Assert.Equal(LanHostFailure.Daemon, hosting.Failures["gw_a"].Code);
     }
 
@@ -333,6 +344,87 @@ public sealed class LanHostingTests
         await WaitUntil(() => hosting.Hosts.ContainsKey("gw_d"));
         await hosting.StopAllAsync(TimeSpan.Zero, Ct);
         Assert.Contains("gw_d", daemon.Stopped);
+    }
+
+    [Fact]
+    public async Task LanHostingSendsNoStartWhoseSetupOutlivesTheSignIn()
+    {
+        var daemon = new FakeDaemon();
+        using var choosing = new ManualResetEventSlim();
+        using var chosen = new ManualResetEventSlim();
+        // Choosing a subnet number takes a while (none is kept yet): the account signs out meanwhile.
+        LocalNetworkUse Machine()
+        {
+            choosing.Set();
+            chosen.Wait(Ct);
+            return new LocalNetworkUse();
+        }
+        using var hosting = new LanHosting(daemon, new LanSettingsStore(null), Machine, NoStatus);
+        await hosting.ConnectAsync(Ct);
+        var start = hosting.StartAsync("gw_a", "tok", "https://gizlet.io", "Desk", takeover: false, cancellationToken: Ct);
+        Assert.True(choosing.Wait(TimeSpan.FromSeconds(10), Ct));
+        Assert.True(hosting.IsRequesting("gw_a"));
+        await hosting.StopAllAsync(TimeSpan.Zero, Ct);
+        chosen.Set();
+        Assert.False(await start);
+        Assert.Empty(daemon.Started);
+        Assert.Empty(daemon.Stopped);
+        Assert.False(hosting.IsRequesting("gw_a"));
+        Assert.Empty(hosting.Failures);
+        // Asked for before a sign-out and made after it, as when the background service's UAC prompt outlives the
+        // sign-in: nothing reaches the daemon either.
+        var asked = hosting.Generation;
+        await hosting.StopAllAsync(TimeSpan.Zero, Ct);
+        Assert.False(await hosting.StartAsync("gw_b", "tok", "https://gizlet.io", "Desk", takeover: false, asked, Ct));
+        Assert.Empty(daemon.Started);
+        Assert.False(hosting.IsRequesting("gw_b"));
+        // The next sign-in's start goes ahead.
+        Assert.True(await hosting.StartAsync("gw_b", "tok2", "https://gizlet.io", "Desk", takeover: false, hosting.Generation, Ct));
+        Assert.Equal(("gw_b", "tok2"), (Assert.Single(daemon.Started).GatewayId, daemon.Started[0].Token));
+    }
+
+    [Fact]
+    public async Task LanHostingStopsAtOnceAHostTheDaemonAnswersForAfterTheSignOut()
+    {
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // The daemon is slow to start it: the account signs out before it answers, or lists the host.
+        var daemon = new FakeDaemon
+        {
+            Hold = _ =>
+            {
+                asked.TrySetResult();
+                return answer.Task;
+            },
+        };
+        using var hosting = new LanHosting(daemon, new LanSettingsStore(null), () => new LocalNetworkUse(), NoStatus);
+        await hosting.ConnectAsync(Ct);
+        var start = hosting.StartAsync("gw_a", "tok", "https://gizlet.io", "Desk", takeover: false, cancellationToken: Ct);
+        await asked.Task.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        await hosting.StopAllAsync(TimeSpan.Zero, Ct);
+        Assert.Empty(daemon.Stopped);
+        answer.SetResult();
+        Assert.False(await start);
+        // Stopped the moment the daemon answered, once, and not kept as starting or failed.
+        Assert.Equal("gw_a", Assert.Single(daemon.Started).GatewayId);
+        Assert.Equal(["gw_a"], daemon.Stopped);
+        Assert.False(hosting.IsRequesting("gw_a"));
+        Assert.Empty(hosting.Failures);
+        await WaitUntil(() => !hosting.Hosts.ContainsKey("gw_a"));
+    }
+
+    [Fact]
+    public async Task LanHostingStopsAHostTheDaemonTookButHasNotListedYet()
+    {
+        var daemon = new FakeDaemon { Unlisted = true };
+        using var hosting = new LanHosting(daemon, new LanSettingsStore(null), () => new LocalNetworkUse(), NoStatus);
+        await hosting.ConnectAsync(Ct);
+        Assert.True(await hosting.StartAsync("gw_a", "tok", "https://gizlet.io", "Desk", takeover: false, cancellationToken: Ct));
+        Assert.False(hosting.Hosts.ContainsKey("gw_a"));
+        Assert.True(hosting.IsRequesting("gw_a"));
+        await hosting.StopAllAsync(TimeSpan.Zero, Ct);
+        Assert.Equal(["gw_a"], daemon.Stopped);
+        Assert.False(hosting.IsRequesting("gw_a"));
     }
 
     [Fact]

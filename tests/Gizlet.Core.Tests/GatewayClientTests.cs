@@ -193,10 +193,10 @@ public class GatewayClientTests
         {
             lock (conflicts) conflicts.Add(id);
         };
-        Assert.True(await hosting.StartAsync(DemoLan.HostedElsewhere, "demo", "https://gizlet.io", "Desk", takeover: false, Ct));
+        Assert.True(await hosting.StartAsync(DemoLan.HostedElsewhere, "demo", "https://gizlet.io", "Desk", takeover: false, cancellationToken: Ct));
         Assert.Equal(3, kept.NetFor(DemoLan.HostedElsewhere));
         await WaitUntil(() => conflicts.Count == 1);
-        Assert.True(await hosting.StartAsync(DemoLan.HostedElsewhere, "demo", "https://gizlet.io", "Desk", takeover: true, Ct));
+        Assert.True(await hosting.StartAsync(DemoLan.HostedElsewhere, "demo", "https://gizlet.io", "Desk", takeover: true, cancellationToken: Ct));
         await WaitUntil(() => hosting.Hosts.TryGetValue(DemoLan.HostedElsewhere, out var host) && host.State == LanHost.Running);
         Assert.True((await client.GatewaysAsync(Ct)).Gateways.Single(gateway => gateway.Id == DemoLan.HostedElsewhere).Online);
         await hosting.StopAsync(DemoLan.HostedElsewhere, Ct);
@@ -206,7 +206,7 @@ public class GatewayClientTests
         // A subnet number another host has is refused, and said on the row.
         using var unkept = new LanHosting(demo.Daemon, new LanSettingsStore(null), () => new LocalNetworkUse(), demo.StatusAsync);
         await unkept.ConnectAsync(Ct);
-        Assert.False(await unkept.StartAsync(DemoLan.HostedBefore, "demo", "https://gizlet.io", "Desk", takeover: false, Ct));
+        Assert.False(await unkept.StartAsync(DemoLan.HostedBefore, "demo", "https://gizlet.io", "Desk", takeover: false, cancellationToken: Ct));
         Assert.Equal(LanDaemonException.NetInUse, unkept.Failures[DemoLan.HostedBefore].Code);
     }
 

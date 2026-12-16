@@ -35,6 +35,7 @@ public sealed class LanHosting : IDisposable
     readonly HashSet<string> withoutTakeover = new(StringComparer.Ordinal);
     ILanDaemonSession? session;
     CancellationTokenSource? watching;
+    long currentGeneration;
     bool disposed;
 
     // Each replaced whole, never changed once published, so readers need no lock.
@@ -73,6 +74,19 @@ public sealed class LanHosting : IDisposable
 
     /// <summary>Why the daemon could not be reached or stopped streaming, the last time.</summary>
     public string? Error { get; private set; }
+
+    /// <summary>
+    /// Moves on each time every host is stopped (<see cref="StopAllAsync"/>: signing out, quitting). A start asked
+    /// for under an earlier one belongs to the account that left: it is dropped before <c>host_start</c>, or its
+    /// host stopped as soon as the daemon answers.
+    /// </summary>
+    public long Generation
+    {
+        get
+        {
+            lock (gate) return currentGeneration;
+        }
+    }
 
     /// <summary>The daemon's hosts, by gateway id: running, on their way, or why they failed or ended.</summary>
     public IReadOnlyDictionary<string, LanHost> Hosts => Volatile.Read(ref hosts);
@@ -164,14 +178,25 @@ public sealed class LanHosting : IDisposable
     /// Starts hosting <paramref name="gatewayId"/> on its subnet number: the one kept for it, else one chosen and
     /// kept now. How it goes shows in <see cref="Hosts"/>; a start refused at once keeps why in <see cref="Failures"/>.
     /// Without <paramref name="takeover"/>, finding another computer hosting it raises <see cref="Conflict"/>.
+    /// Every host stopped meanwhile (<see cref="StopAllAsync"/>: the account signed out) drops the start: after the
+    /// subnet number is chosen nothing reaches the daemon, and a host the daemon started all the same is stopped as
+    /// soon as it answers, and not kept.
     /// </summary>
-    /// <returns>Whether the daemon took the start.</returns>
-    public async Task<bool> StartAsync(string gatewayId, string token, string apiBase, string hostname, bool takeover, CancellationToken cancellationToken = default)
+    /// <param name="generation">
+    /// The <see cref="Generation"/> the start was asked for in, when the caller waited for something before calling
+    /// (such as the daemon starting); a start asked for before every host was stopped does nothing.
+    /// </param>
+    /// <returns>Whether the daemon took the start, for the account that asked for it.</returns>
+    public async Task<bool> StartAsync(string gatewayId, string token, string apiBase, string hostname, bool takeover, long? generation = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(gatewayId);
         ILanDaemonSession? current;
+        long mine;
         lock (gate)
         {
+            mine = currentGeneration;
+            if (generation is { } asked && asked != mine) return false;
             current = session is { IsOpen: true } open ? open : null;
             if (current is not null && !requesting.Add(gatewayId)) return false;
             started.Remove(gatewayId);
@@ -183,15 +208,17 @@ public sealed class LanHosting : IDisposable
         Raise();
         if (current is null) return false;
         LanHostFailure? failure = null;
+        var answered = false;
         try
         {
             if (await Task.Run(() => nets.Reserve(gatewayId, machine), cancellationToken).ConfigureAwait(false) is not { } n)
             {
                 failure = new LanHostFailure(LanHostFailure.NoNet, "every subnet from 10.199.1.0/24 to 10.199.255.0/24 is in use on this computer");
             }
-            else
+            else if (IsCurrent(mine))
             {
                 await current.HostStartAsync(new LanHostStart(gatewayId, n, token, apiBase, hostname, takeover), cancellationToken).ConfigureAwait(false);
+                answered = true;
             }
         }
         catch (LanDaemonException e)
@@ -207,24 +234,57 @@ public sealed class LanHosting : IDisposable
             failure = new LanHostFailure(LanHostFailure.Daemon, e.Message);
         }
         (CancellationTokenSource?, ILanDaemonSession?) left = (null, null);
+        bool stale;
         lock (gate)
         {
-            requesting.Remove(gatewayId);
-            if (failure is null)
+            // Decided under the lock StopAllAsync moves the generation on in: either it finds this start in started
+            // and stops its host, or this start finds the account gone and stops it below.
+            stale = currentGeneration != mine;
+            if (stale)
             {
-                // The daemon lists it on the other connection; until then the row keeps saying it is starting.
-                if (!hosts.TryGetValue(gatewayId, out var listed) || !listed.IsLive) started[gatewayId] = clock();
+                withoutTakeover.Remove(gatewayId);
+                // A host to stop first: until then no other start of this LAN begins.
+                if (!answered) requesting.Remove(gatewayId);
             }
             else
             {
-                failures = With(failures, gatewayId, failure);
-                withoutTakeover.Remove(gatewayId);
+                requesting.Remove(gatewayId);
+                if (failure is null)
+                {
+                    // The daemon lists it on the other connection; until then the row keeps saying it is starting.
+                    if (!hosts.TryGetValue(gatewayId, out var listed) || !listed.IsLive) started[gatewayId] = clock();
+                }
+                else
+                {
+                    failures = With(failures, gatewayId, failure);
+                    withoutTakeover.Remove(gatewayId);
+                }
             }
             if (ReferenceEquals(session, current) && !current.IsOpen) left = DetachLocked();
         }
         Release(left);
-        Raise();
-        return failure is null;
+        if (!stale || !answered)
+        {
+            Raise();
+            return !stale && failure is null;
+        }
+        // Started on the token of an account that has signed out since: stopped at once.
+        try
+        {
+            await current.HostStopAsync(gatewayId, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is LanDaemonException or IOException or TimeoutException or ObjectDisposedException or OperationCanceledException)
+        {
+            // A session that broke is closed, and the daemon stops every host started over it.
+        }
+        lock (gate) requesting.Remove(gatewayId);
+        DropIfBroken(current);
+        return false;
+    }
+
+    bool IsCurrent(long mine)
+    {
+        lock (gate) return currentGeneration == mine;
     }
 
     /// <summary>Keeps why a LAN could not start before anything reached the daemon, such as the daemon not starting.</summary>
@@ -267,7 +327,9 @@ public sealed class LanHosting : IDisposable
 
     /// <summary>
     /// Stops every host, then waits up to <paramref name="wait"/> for them to leave gizlet.io and exit, so their
-    /// LANs show offline at once; signing out or quitting.
+    /// LANs show offline at once; signing out or quitting. The hosts the daemon lists, and those it took a start for
+    /// and has not listed yet, are stopped here; starts still on their way are dropped (<see cref="Generation"/>
+    /// moves on), or stop their host themselves when the daemon answers.
     /// </summary>
     public async Task StopAllAsync(TimeSpan wait, CancellationToken cancellationToken = default)
     {
@@ -275,8 +337,9 @@ public sealed class LanHosting : IDisposable
         List<string> ids;
         lock (gate)
         {
+            currentGeneration++;
             current = session;
-            ids = [.. hosts.Keys];
+            ids = [.. hosts.Keys.Union(started.Keys, StringComparer.Ordinal)];
             started.Clear();
             withoutTakeover.Clear();
             failures = new Dictionary<string, LanHostFailure>(StringComparer.Ordinal);
@@ -285,12 +348,22 @@ public sealed class LanHosting : IDisposable
         if (current is not { IsOpen: true } || ids.Count == 0) return;
         try
         {
-            foreach (var id in ids) await current.HostStopAsync(id, cancellationToken).ConfigureAwait(false);
+            foreach (var id in ids)
+            {
+                try
+                {
+                    await current.HostStopAsync(id, cancellationToken).ConfigureAwait(false);
+                }
+                catch (LanDaemonException)
+                {
+                    // That one was refused; the others are still stopped.
+                }
+            }
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             deadline.CancelAfter(wait);
             while (Hosts.Values.Any(host => host.IsLive)) await Task.Delay(100, deadline.Token).ConfigureAwait(false);
         }
-        catch (Exception e) when (e is LanDaemonException or IOException or TimeoutException or ObjectDisposedException or OperationCanceledException)
+        catch (Exception e) when (e is IOException or TimeoutException or ObjectDisposedException or OperationCanceledException)
         {
         }
         DropIfBroken(current);

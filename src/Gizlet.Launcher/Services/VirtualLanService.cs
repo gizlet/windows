@@ -250,7 +250,8 @@ sealed class VirtualLanService : IDisposable
 
     /// <summary>
     /// Turns hosting of one of the account's LANs on, starting the background service first (one UAC prompt) when it
-    /// is not running, or off. <paramref name="takeover"/> moves the hosting from the computer that has it now.
+    /// is not running, or off. <paramref name="takeover"/> moves the hosting from the computer that has it now. A
+    /// start outlived by its sign-in (signed out while the service started, or while the daemon answered) hosts nothing.
     /// </summary>
     public async Task SetHostingAsync(GatewaySummary gateway, bool on, bool takeover = false)
     {
@@ -261,15 +262,20 @@ sealed class VirtualLanService : IDisposable
             await hosting.StopAsync(gateway.Id);
             return;
         }
-        if (launcher.Publishing.SessionToken is not { } token) return;
+        // Only a LAN of the account signed in now, read since it signed in.
+        if (launcher.Publishing.SessionToken is not { } token || List?.Gateways.Any(lan => lan.IsAdmin && lan.Id == gateway.Id) != true) return;
+        var session = launcher.Publishing.Session;
+        var generation = hosting.Generation;
         if (!hosting.Connected) await EnableDaemonAsync();
+        // Signed out (and maybe in again) during the UAC prompt: the token above is not this sign-in's.
+        if (disposed || launcher.Publishing.Session != session) return;
         if (!hosting.Connected)
         {
             hosting.Refuse(gateway.Id, new LanHostFailure(LanHostFailure.Daemon, DaemonError ?? S.VirtualLanNotRunning));
             return;
         }
         staleOnline.Remove(gateway.Id);
-        await hosting.StartAsync(gateway.Id, token, launcher.Site.OriginText, ComputerName.Current(), takeover);
+        await hosting.StartAsync(gateway.Id, token, launcher.Site.OriginText, ComputerName.Current(), takeover, generation);
     }
 
     /// <summary>Starts the background service through UAC (once per Launcher run) and connects to it.</summary>
