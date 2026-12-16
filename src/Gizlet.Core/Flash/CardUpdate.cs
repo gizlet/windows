@@ -75,7 +75,12 @@ public static class CardUpdate
         {
             if (Fat16Boot.ReadFile(card, bootStart, bootLength, "dtbs/selection.txt", limit: 4096) is { } existingSel)
             {
-                effectiveSelection = BoardSelection.ParseOrAuto(existingSel);
+                var slice = existingSel.Length > 512 ? existingSel.AsSpan(0, 512) : existingSel.AsSpan();
+                if (BoardSelection.TryParse(System.Text.Encoding.UTF8.GetString(slice), out var parsed)
+                    && !string.Equals(parsed, BoardSelection.Auto, StringComparison.Ordinal))
+                {
+                    effectiveSelection = parsed;
+                }
             }
             else
             {

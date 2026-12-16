@@ -820,12 +820,38 @@ public class CardTests
         Assert.Equal("sun50i-h700-anbernic-rg40xx-h.dtb", manual.ResolveSelection("sun50i-h700-anbernic-rg40xx-h.dtb"));
         Assert.Equal("sun50i-h700-anbernic-rg35xx-plus.dtb", manual.ResolveSelection("r36s-v30.dtb"));
 
-        // CardBootLogs.ReadBoardConfig defaults missing/empty selection.txt to catalog.DefaultSelection.
+        // Update System override resolution returns null unless an explicit valid override is set.
+        Assert.Null(legacy.ResolveUpdateSelection(null));
+        Assert.Null(legacy.ResolveUpdateSelection(""));
+        Assert.Equal(BoardSelection.Auto, legacy.ResolveUpdateSelection(BoardSelection.Auto));
+        Assert.Equal("r36s-v30.dtb", legacy.ResolveUpdateSelection("R36S-V30.DTB"));
+        Assert.Null(legacy.ResolveUpdateSelection("sun50i-h700-anbernic-rg40xx-h.dtb"));
+        Assert.Null(manual.ResolveUpdateSelection(null));
+        Assert.Null(manual.ResolveUpdateSelection(BoardSelection.Auto));
+        Assert.Equal("sun50i-h700-anbernic-rg40xx-h.dtb", manual.ResolveUpdateSelection("sun50i-h700-anbernic-rg40xx-h.dtb"));
+        Assert.Null(manual.ResolveUpdateSelection("r36s-v30.dtb"));
+
+        // Malformed boards.json with null boards is safely rejected without throwing.
+        Assert.Null(BoardCatalog.TryParse("""{"supports_auto":false,"boards":null}"""u8));
+        var normalized = BoardCatalog.TryParse("""{"supports_auto":false,"default_dtb":null,"boards":[null,{"id":null,"dtb":"sun50i-h700-anbernic-rg40xx-h.dtb","name":null,"hint":null,"root":null}]}"""u8);
+        Assert.NotNull(normalized);
+        Assert.False(normalized.SupportsAuto);
+        Assert.Single(normalized.Boards);
+        Assert.Equal("sun50i-h700-anbernic-rg40xx-h.dtb", normalized.DefaultSelection);
+
+        // CardBootLogs.ReadBoardConfig defaults missing/empty selection.txt to catalog.DefaultSelection
+        // and does not throw when a card carries a malformed boards.json.
         using var temp = new TempDirectory();
         var dtbs = Directory.CreateDirectory(temp.Combine("dtbs"));
+        File.WriteAllText(Path.Combine(dtbs.FullName, "boards.json"), """{"supports_auto":false,"boards":null}""");
+        File.WriteAllBytes(Path.Combine(dtbs.FullName, "sun50i-h700-anbernic-rg35xx-plus.dtb"), [0xd0, 0x0d, 0xfe, 0xed]);
+        var malformedCfg = CardBootLogs.ReadBoardConfig(new BootLogVolume(temp.Path, null, CardBootLogs.GizletBootLabel));
+        Assert.NotNull(malformedCfg);
+        Assert.Null(malformedCfg.Catalog);
+        Assert.Equal(BoardSelection.Auto, malformedCfg.Selection);
+
         File.WriteAllText(Path.Combine(dtbs.FullName, "boards.json"),
             """{"schema_version":1,"default_dtb":"sun50i-h700-anbernic-rg35xx-plus.dtb","supports_auto":false,"boards":[{"id":"rg35xx-plus","dtb":"sun50i-h700-anbernic-rg35xx-plus.dtb","name":"Anbernic RG35XX Plus"}]}""");
-        File.WriteAllBytes(Path.Combine(dtbs.FullName, "sun50i-h700-anbernic-rg35xx-plus.dtb"), [0xd0, 0x0d, 0xfe, 0xed]);
         var cfg = CardBootLogs.ReadBoardConfig(new BootLogVolume(temp.Path, null, CardBootLogs.GizletBootLabel));
         Assert.NotNull(cfg);
         Assert.Equal("sun50i-h700-anbernic-rg35xx-plus.dtb", cfg.Selection);

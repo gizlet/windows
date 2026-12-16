@@ -978,6 +978,22 @@ static class S
     public static string OsImageLabel => T("OS image", "系统镜像", "OSイメージ", "系統映像檔");
     public static string StartBoardLabel => T("Start board", "启动主板", "起動ボード", "啟動主機板");
     public static string StartBoardAuto => T("Auto-detect (recommended)", "自动识别（推荐）", "自動判定（推奨）", "自動偵測（推薦）");
+    public static string StartBoardAutoShort => T("Auto-detect", "自动识别", "自動判定", "自動偵測");
+    public static string StartBoardKeepCard(string defaultName) => T(
+        $"Keep card setting (default: {defaultName})",
+        $"保留卡片当前设置（默认：{defaultName}）",
+        $"カードの現在の設定を保持（既定：{defaultName}）",
+        $"保留卡片目前設定（預設：{defaultName}）");
+    public static string StartBoardUpdateKeepHint => T(
+        "Keeps this card's current Start board when updating the same SoC; uses the image's default when switching SoCs.",
+        "同芯片更新时保留这张卡当前的启动主板设置；跨芯片更新时使用目标镜像默认设置。",
+        "同じ SoC の更新ではカードの現在の起動ボード設定を保持し、異なる SoC への切り替え時はイメージの既定値を使います。",
+        "同晶片更新時保留這張卡目前的啟動主機板設定；跨晶片更新時使用目標映像檔預設設定。");
+    public static string StartBoardUpdateAutoHint => T(
+        "Sets GIZLETBOOT/dtbs/selection.txt to auto-detect when writing.",
+        "写入镜像时会把 GIZLETBOOT/dtbs/selection.txt 设为自动识别。",
+        "書き込み時に GIZLETBOOT/dtbs/selection.txt を自動判定に設定します。",
+        "寫入映像檔時會把 GIZLETBOOT/dtbs/selection.txt 設為自動偵測。");
     public static string StartBoardCustom(string dtb) => T($"{dtb} (custom DTB)", $"{dtb}（自定义 DTB）", $"{dtb}（カスタム DTB）", $"{dtb}（自訂 DTB）");
     public static string StartBoardMissing(string dtb) => T($"{dtb} (not found in dtbs/)", $"{dtb}（dtbs/ 中未找到）", $"{dtb}（dtbs/ に見つかりません）", $"{dtb}（dtbs/ 中找不到）");
     public static string StartBoardEraseAutoHint => T(

@@ -71,8 +71,11 @@ sealed class FlashSession : ICardImageSource
     /// <summary>The OS image board chosen on the TF card page (e.g. <c>rockchip/rk3326</c>, <c>allwinner/h700</c>, <c>allwinner/a133</c>), kept when the page is built again.</summary>
     public string? SelectedBoard { get; set; }
 
-    /// <summary>The Start board (DTB or <c>"auto"</c>) chosen on the TF card page for the active image, kept when the page is built again.</summary>
+    /// <summary>The Start board (DTB or <c>"auto"</c>) chosen for Erase and Write, kept when the page is built again.</summary>
     public string? SelectedDtb { get; set; }
+
+    /// <summary>Optional explicit Start board override for Update System (<see langword="null"/> preserves the card's existing setting on same-SoC updates).</summary>
+    public string? UpdateSelectedDtb { get; set; }
 
     /// <summary>The OS image staged by a pending system update on the open card, kept when the page is built again.</summary>
     public (string Board, CardImage Image)? StagedSystemImage { get; set; }

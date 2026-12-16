@@ -48,6 +48,12 @@ sealed partial class CardPage : LauncherPage
         set => Launcher.Flash.SelectedDtb = value;
     }
 
+    string? UpdateSelectedDtb
+    {
+        get => Launcher.Flash.UpdateSelectedDtb;
+        set => Launcher.Flash.UpdateSelectedDtb = value;
+    }
+
     /// <summary>The OS image board currently selected on the TF card page (RK3326 by default).</summary>
     string? ImageBoard() => Launcher.Flash.ActiveBoard();
 
@@ -355,6 +361,7 @@ sealed partial class CardPage : LauncherPage
                 if (loaded is not null)
                 {
                     SelectedDtb = loaded.ResolveSelection(SelectedDtb);
+                    UpdateSelectedDtb = loaded.ResolveUpdateSelection(UpdateSelectedDtb);
                 }
                 if (running is null && (view is View.Pick or View.New || (view == View.Manage && (!filesTab || files is null)))) Build();
             });
@@ -370,12 +377,18 @@ sealed partial class CardPage : LauncherPage
         return await Task.Run(() => Fat16Boot.ReadBoardCatalogFromFile(path), token);
     }
 
+    static string DefaultBoardDisplayName(BoardCatalog catalog)
+    {
+        var def = catalog.DefaultSelection;
+        if (string.Equals(def, BoardSelection.Auto, StringComparison.OrdinalIgnoreCase)) return S.StartBoardAutoShort;
+        return catalog.Boards.FirstOrDefault(b => string.Equals(b.Dtb, def, StringComparison.OrdinalIgnoreCase))?.Name ?? def;
+    }
+
     static string? BoardDisplayName(BoardCatalog? catalog, string? selection)
     {
         if (catalog is null || string.IsNullOrEmpty(selection)) return null;
-        var resolved = catalog.ResolveSelection(selection);
-        if (string.Equals(resolved, BoardSelection.Auto, StringComparison.OrdinalIgnoreCase)) return S.StartBoardAuto;
-        return catalog.Boards.FirstOrDefault(b => string.Equals(b.Dtb, resolved, StringComparison.OrdinalIgnoreCase))?.Name ?? resolved;
+        if (string.Equals(selection, BoardSelection.Auto, StringComparison.OrdinalIgnoreCase)) return S.StartBoardAutoShort;
+        return catalog.Boards.FirstOrDefault(b => string.Equals(b.Dtb, selection, StringComparison.OrdinalIgnoreCase))?.Name ?? selection;
     }
 
     static string DescribeTargetImage(string board, string tag, BoardCatalog? catalog, string? selection)
@@ -421,11 +434,14 @@ sealed partial class CardPage : LauncherPage
         return row;
     }
 
-    StackPanel? BuildImageStartBoardPanel(bool enabled, string automationId)
+    StackPanel? BuildImageStartBoardPanel(bool enabled, string automationId, bool forUpdate = false)
     {
         if (activeCatalog is not { Boards.Count: > 0 } catalog) return null;
-        var resolved = catalog.ResolveSelection(SelectedDtb);
         var items = new List<BoardSelectionItem>();
+        if (forUpdate)
+        {
+            items.Add(new BoardSelectionItem("", S.StartBoardKeepCard(DefaultBoardDisplayName(catalog))));
+        }
         if (catalog.SupportsAuto)
         {
             items.Add(new BoardSelectionItem(BoardSelection.Auto, S.StartBoardAuto));
@@ -437,26 +453,34 @@ sealed partial class CardPage : LauncherPage
             items.Add(new BoardSelectionItem(dtb, hint.Length > 0 ? $"{board.Name} — {hint}" : board.Name));
         }
         if (items.Count == 0) return null;
+        var current = forUpdate ? (catalog.ResolveUpdateSelection(UpdateSelectedDtb) ?? "") : catalog.ResolveSelection(SelectedDtb);
         var combo = new ComboBox
         {
             ItemsSource = items,
             DisplayMemberPath = "Label",
-            SelectedItem = items.FirstOrDefault(i => string.Equals(i.Value, resolved, StringComparison.OrdinalIgnoreCase)) ?? items[0],
+            SelectedItem = items.FirstOrDefault(i => string.Equals(i.Value, current, StringComparison.OrdinalIgnoreCase)) ?? items[0],
             HorizontalAlignment = HorizontalAlignment.Stretch,
             IsEnabled = enabled,
         };
         Ui.AutomationName(combo, S.StartBoardLabel);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(combo, automationId);
-        var hintText = Ui.Secondary(string.Equals(resolved, BoardSelection.Auto, StringComparison.OrdinalIgnoreCase)
-            ? S.StartBoardEraseAutoHint
-            : S.StartBoardEraseManualHint(resolved));
+        static string HintFor(string value, bool update) =>
+            value.Length == 0 ? S.StartBoardUpdateKeepHint
+            : string.Equals(value, BoardSelection.Auto, StringComparison.OrdinalIgnoreCase) ? (update ? S.StartBoardUpdateAutoHint : S.StartBoardEraseAutoHint)
+            : S.StartBoardEraseManualHint(value);
+        var hintText = Ui.Secondary(HintFor(current, forUpdate));
         combo.SelectionChanged += (_, _) =>
         {
             if (combo.SelectedItem is not BoardSelectionItem chosen) return;
-            SelectedDtb = chosen.Value;
-            hintText.Text = string.Equals(chosen.Value, BoardSelection.Auto, StringComparison.OrdinalIgnoreCase)
-                ? S.StartBoardEraseAutoHint
-                : S.StartBoardEraseManualHint(chosen.Value);
+            if (forUpdate)
+            {
+                UpdateSelectedDtb = chosen.Value.Length == 0 ? null : chosen.Value;
+            }
+            else
+            {
+                SelectedDtb = chosen.Value;
+            }
+            hintText.Text = HintFor(chosen.Value, forUpdate);
         };
         var row = new Grid { ColumnSpacing = 12 };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -536,8 +560,13 @@ sealed partial class CardPage : LauncherPage
             var found = await source.ListAsync();
             var same = found.Count == disks.Count && found.Zip(disks).All(p => p.First.SameCard(p.Second) && p.First.Disk.VolumeNames == p.Second.Disk.VolumeNames);
             if (same && !force) return;
+            var previousSelected = selected;
             disks = found;
             selected = (selected is null ? null : disks.FirstOrDefault(d => d.SameCard(selected)) ?? disks.FirstOrDefault(d => d.SameMedia(selected))) ?? (disks.Count > 0 ? disks[0] : null);
+            if (previousSelected is not null && (selected is null || !selected.SameMedia(previousSelected)))
+            {
+                UpdateSelectedDtb = null;
+            }
             // Refresh the active OS image once a Gizlet OS card appears.
             if (selected is { IsGizlet: true } shown && !imageRefreshedOnSelect)
             {
@@ -588,6 +617,7 @@ sealed partial class CardPage : LauncherPage
             {
                 if (selected is not null && selected.SameCard(disk)) return;
                 selected = disk;
+                UpdateSelectedDtb = null;
                 if (view == View.Pick && disk.IsGizlet && !imageRefreshedOnSelect)
                 {
                     imageRefreshedOnSelect = true;
@@ -654,7 +684,7 @@ sealed partial class CardPage : LauncherPage
         var osContent = new StackPanel { Spacing = 8 };
         if (BuildOsImagePicker(osControlsEnabled, "CardPickBoard") is { } osPicker) osContent.Children.Add(osPicker);
         if (ImageStatusView(ImageBoard()) is { } imageStatus) osContent.Children.Add(imageStatus);
-        if (BuildImageStartBoardPanel(osControlsEnabled, "CardPickImageStartBoard") is { } startBoardPicker) osContent.Children.Add(startBoardPicker);
+        if (BuildImageStartBoardPanel(osControlsEnabled, "CardPickImageStartBoard", forUpdate: true) is { } startBoardPicker) osContent.Children.Add(startBoardPicker);
         if (osContent.Children.Count == 0) osContent.Children.Add(Ui.Secondary(S.NoImageYet));
         panel.Children.Add(Ui.Stack(8, Ui.Subtitle(S.BoardName("")), Ui.Card(osContent)));
 

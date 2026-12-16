@@ -491,7 +491,7 @@ sealed partial class CardPage
         }
         var catalog = await ResolveCatalogForImageAsync(found.Image.Path, CancellationToken.None);
         if (card != open) return;
-        var selection = catalog?.ResolveSelection(SelectedDtb);
+        var selection = catalog?.ResolveUpdateSelection(UpdateSelectedDtb);
         var confirmBody = S.UpdateCardBodyWithTarget(DescribeTargetImage(targetBoard, found.Image.Tag!, catalog, selection));
         if (!await Ui.ConfirmAsync(XamlRoot, S.UpdateCard, confirmBody, S.Update)) return;
         // Asked again: the card may have gone, a write started or a newer image come while the dialog was up.
@@ -614,7 +614,7 @@ sealed partial class CardPage
             var dir = Launcher.Flash.Images.CachedSystem(found.Board, found.Image.Tag!)!;
             var catalog = await ResolveCatalogForImageAsync(found.Image.Path, CancellationToken.None);
             if (Editor != edit || card != open) return;
-            var selection = catalog?.ResolveSelection(SelectedDtb);
+            var selection = catalog?.ResolveUpdateSelection(UpdateSelectedDtb);
             var confirmBody = S.UpdateCardBodyWithTarget(DescribeTargetImage(targetBoard, found.Image.Tag!, catalog, selection));
             if (!await Ui.ConfirmAsync(XamlRoot, S.UpdateCard, confirmBody, S.Update) || Editor != edit || card != open) return;
             // Right before writing: a newer image may have come, or started coming, while the dialog was up.
