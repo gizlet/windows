@@ -11,7 +11,9 @@ namespace Gizlet.Core.Lan;
 /// A hosted LAN's subnet number n on this computer (1–255): the LAN is <c>10.199.n.0/24</c>, this computer
 /// <c>10.199.n.1</c>, its UDP port <c>51820 + n</c> and its status page <c>127.0.0.1:(7779 + n)</c>. The first
 /// time this computer hosts a LAN it takes the smallest n that no other LAN here has, that no other network
-/// interface has an address in, and whose two ports are free; it is kept per LAN and used every time after.
+/// interface has an address in, and whose two ports are free. That n is kept per LAN and used again while it is
+/// still free; once something else uses it (a program bound one of its ports, an interface has an address in its
+/// subnet), the LAN moves to the smallest free n, which is kept instead.
 /// </summary>
 public static class LanNets
 {
@@ -49,15 +51,15 @@ public static class LanNets
         System.Buffers.SearchValues.Create("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
 
     /// <summary>
-    /// The subnet number for <paramref name="gatewayId"/>: the one kept for it, else the smallest that no other
-    /// LAN keeps and <paramref name="machine"/> does not use; null when every one is taken.
+    /// The subnet number for <paramref name="gatewayId"/>: the one kept for it while no other LAN keeps it and
+    /// <paramref name="machine"/> does not use it, else the smallest such number; null when every one is taken.
     /// </summary>
     public static int? Choose(string gatewayId, IReadOnlyDictionary<string, int> kept, LocalNetworkUse machine)
     {
         ArgumentNullException.ThrowIfNull(kept);
         ArgumentNullException.ThrowIfNull(machine);
-        if (kept.TryGetValue(gatewayId, out var mine) && IsValid(mine)) return mine;
         var others = kept.Where(pair => pair.Key != gatewayId).Select(pair => pair.Value).ToHashSet();
+        if (kept.TryGetValue(gatewayId, out var mine) && IsValid(mine) && !others.Contains(mine) && !machine.Uses(mine)) return mine;
         for (var n = First; n <= Last; n++)
         {
             if (!others.Contains(n) && !machine.Uses(n)) return n;
@@ -147,8 +149,9 @@ public sealed class LanSettingsStore(string? path)
     }
 
     /// <summary>
-    /// The subnet number to host <paramref name="gatewayId"/> on: the one kept for it, else one chosen against
-    /// <paramref name="machine"/> and kept before it is used. Null when every number is taken.
+    /// The subnet number to host <paramref name="gatewayId"/> on (<see cref="LanNets.Choose"/> against
+    /// <paramref name="machine"/> now): the one kept for it while it is still free, else another, kept in its place
+    /// before it is used. Null when every number is taken.
     /// </summary>
     public int? Reserve(string gatewayId, Func<LocalNetworkUse> machine)
     {
@@ -157,9 +160,11 @@ public sealed class LanSettingsStore(string? path)
         lock (gate)
         {
             var current = ReadLocked();
-            if (current.Nets.TryGetValue(gatewayId, out var kept)) return kept;
             if (LanNets.Choose(gatewayId, current.Nets, machine()) is not { } chosen) return null;
-            WriteLocked(current with { Nets = new Dictionary<string, int>(current.Nets, StringComparer.Ordinal) { [gatewayId] = chosen } });
+            if (!current.Nets.TryGetValue(gatewayId, out var kept) || kept != chosen)
+            {
+                WriteLocked(current with { Nets = new Dictionary<string, int>(current.Nets, StringComparer.Ordinal) { [gatewayId] = chosen } });
+            }
             return chosen;
         }
     }

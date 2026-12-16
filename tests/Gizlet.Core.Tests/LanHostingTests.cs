@@ -171,8 +171,8 @@ public sealed class LanHostingTests
             TcpPorts = new HashSet<int> { 7783 },
         };
         Assert.Equal(5, LanNets.Choose("gw_x", new Dictionary<string, int>(), busy));
-        // A kept number is used again whatever the computer has now.
-        Assert.Equal(2, LanNets.Choose("gw_x", new Dictionary<string, int> { ["gw_x"] = 2 }, busy));
+        // A kept number the computer now uses is not used again.
+        Assert.Equal(5, LanNets.Choose("gw_x", new Dictionary<string, int> { ["gw_x"] = 2 }, busy));
         Assert.Equal(2, LanNets.Choose("gw_x", new Dictionary<string, int>(), new LocalNetworkUse { Addresses = [IPAddress.Parse("::ffff:10.199.1.9")] }));
         Assert.Null(LanNets.Choose("gw_x", new Dictionary<string, int>(), new LocalNetworkUse { UdpPorts = Enumerable.Range(51821, 255).ToHashSet() }));
         Assert.Equal(("10.199.7.0/24", "10.199.7.1", 51827, 7786), (LanNets.Subnet(7), LanNets.Address(7), LanNets.UdpPort(7), LanNets.StatusPort(7)));
@@ -202,7 +202,7 @@ public sealed class LanHostingTests
         Assert.Equal(("gw_a", (int?)1), (Assert.Single(store.Nets()).Key, store.NetFor("gw_a")));
         Assert.Null(store.NetFor("gw_b"));
         Assert.Equal(2, store.Reserve("gw_b", () => new LocalNetworkUse()));
-        Assert.Equal(2, store.Reserve("gw_b", () => throw new InvalidOperationException("a kept number is not chosen again")));
+        Assert.Equal(2, store.Reserve("gw_b", () => new LocalNetworkUse()));
         store.Forget("gw_a");
         var json = JsonNode.Parse(File.ReadAllText(path))!;
         Assert.Equal(2, (int?)json["nets"]!["gw_b"]);
@@ -217,12 +217,43 @@ public sealed class LanHostingTests
     }
 
     [Fact]
-    public async Task LanHostingStartsOnTheKeptNumberOrOneChosenAndKeptBeforeHostStart()
+    public void LanSettingsStore_UsesAKeptNumberWhileItIsFreeElseMovesToTheSmallestFreeOne()
     {
         using var temp = new TempDirectory();
         var path = temp.Combine("lan.json");
         var store = new LanSettingsStore(path);
         store.Keep("gw_home", 1);
+        store.Keep("gw_x", 3);
+        // Still free: used again.
+        Assert.Equal(3, LanNets.Choose("gw_x", store.Nets(), new LocalNetworkUse()));
+        Assert.Equal(3, store.Reserve("gw_x", () => new LocalNetworkUse()));
+        // Another program bound its UDP port (51823): the smallest free number instead (1 is another LAN's),
+        // kept in its place before it is used.
+        var udpTaken = new LocalNetworkUse { UdpPorts = new HashSet<int> { LanNets.UdpPort(3) } };
+        Assert.Equal(2, LanNets.Choose("gw_x", store.Nets(), udpTaken));
+        Assert.Equal(2, store.Reserve("gw_x", () => udpTaken));
+        Assert.Equal(new Dictionary<string, int> { ["gw_home"] = 1, ["gw_x"] = 2 }, new LanSettingsStore(path).Nets().OrderBy(pair => pair.Key).ToDictionary());
+        // The new number stays once the old one is free again.
+        Assert.Equal(2, store.Reserve("gw_x", () => new LocalNetworkUse()));
+        // So it does for its status page's TCP port, an address in its subnet, or a number another LAN also claims.
+        var kept = new Dictionary<string, int> { ["gw_home"] = 1, ["gw_x"] = 3 };
+        Assert.Equal(2, LanNets.Choose("gw_x", kept, new LocalNetworkUse { TcpPorts = new HashSet<int> { LanNets.StatusPort(3) } }));
+        Assert.Equal(2, LanNets.Choose("gw_x", kept, new LocalNetworkUse { Addresses = [IPAddress.Parse("10.199.3.20")] }));
+        Assert.Equal(2, LanNets.Choose("gw_x", new Dictionary<string, int> { ["gw_home"] = 1, ["gw_y"] = 3, ["gw_x"] = 3 }, new LocalNetworkUse()));
+        // Nothing free at all: none, and the kept number is left as it was.
+        Assert.Null(store.Reserve("gw_x", () => new LocalNetworkUse { UdpPorts = Enumerable.Range(51821, 255).ToHashSet() }));
+        Assert.Equal(2, store.NetFor("gw_x"));
+    }
+
+    [Fact]
+    public async Task LanHostingStartsOnTheKeptNumberWhileItIsFreeElseOneChosenAndKeptBeforeHostStart()
+    {
+        using var temp = new TempDirectory();
+        var path = temp.Combine("lan.json");
+        var store = new LanSettingsStore(path);
+        store.Keep("gw_home", 1);
+        // Kept on 3, whose UDP port another program has bound since.
+        store.Keep("gw_moved", 3);
         var machine = new LocalNetworkUse
         {
             Addresses = [IPAddress.Parse("10.199.2.7")],
@@ -239,12 +270,13 @@ public sealed class LanHostingTests
         Assert.True(hosting.Connected);
         Assert.True(await hosting.StartAsync("gw_home", "tok", "https://gizlet.io", "Desk", takeover: false, cancellationToken: Ct));
         Assert.True(await hosting.StartAsync("gw_new", "tok", "https://gizlet.io", "Desk", takeover: false, cancellationToken: Ct));
-        Assert.Equal([1, 5], daemon.Started.Select(start => start.Net));
+        Assert.True(await hosting.StartAsync("gw_moved", "tok", "https://gizlet.io", "Desk", takeover: false, cancellationToken: Ct));
+        Assert.Equal([1, 5, 6], daemon.Started.Select(start => start.Net));
         Assert.All(daemon.Started, start => Assert.Equal(("tok", "https://gizlet.io", (string?)"Desk"), (start.Token, start.ApiBase, start.Hostname)));
         Assert.Equal(5, store.NetFor("gw_new"));
-        await WaitUntil(() => hosting.Hosts.Count == 2);
+        await WaitUntil(() => hosting.Hosts.Count == 3);
         Assert.False(hosting.IsRequesting("gw_new"));
-        Assert.Equal(new Dictionary<string, int> { ["gw_home"] = 1, ["gw_new"] = 5 }, hosting.KeptNets().OrderBy(pair => pair.Key).ToDictionary());
+        Assert.Equal(new Dictionary<string, int> { ["gw_home"] = 1, ["gw_moved"] = 6, ["gw_new"] = 5 }, hosting.KeptNets().OrderBy(pair => pair.Key).ToDictionary());
     }
 
     [Fact]

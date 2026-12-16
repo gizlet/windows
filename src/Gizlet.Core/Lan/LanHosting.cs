@@ -175,8 +175,9 @@ public sealed class LanHosting : IDisposable
     }
 
     /// <summary>
-    /// Starts hosting <paramref name="gatewayId"/> on its subnet number: the one kept for it, else one chosen and
-    /// kept now. How it goes shows in <see cref="Hosts"/>; a start refused at once keeps why in <see cref="Failures"/>.
+    /// Starts hosting <paramref name="gatewayId"/> on its subnet number: the one kept for it while it is still free,
+    /// else one chosen and kept now (<see cref="LanSettingsStore.Reserve"/>). How it goes shows in <see cref="Hosts"/>;
+    /// a start refused at once keeps why in <see cref="Failures"/>.
     /// Without <paramref name="takeover"/>, finding another computer hosting it raises <see cref="Conflict"/>.
     /// Every host stopped meanwhile (<see cref="StopAllAsync"/>: the account signed out) drops the start: after the
     /// subnet number is chosen nothing reaches the daemon, and a host the daemon started all the same is stopped as
