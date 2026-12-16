@@ -9,7 +9,25 @@ public static class CardUpdate
     const int BootEntry = 446;
     const int RootEntry = 462;
     const int DataEntry = 478;
+    /// <summary>MBR disk signature at offset 440 of a Rockchip RK3326 Gizlet OS image.</summary>
+    public const uint Rk3326DiskSignature = 0x36335030;
+    /// <summary>MBR disk signature at offset 440 of an Allwinner H700 Gizlet OS image.</summary>
+    public const uint H700DiskSignature = 0x48373030;
+    /// <summary>MBR disk signature at offset 440 of an Allwinner A133 Gizlet OS image.</summary>
+    public const uint A133DiskSignature = 0x41313333;
     static ReadOnlySpan<byte> ProfilesUuid => [0xce, 0xf5, 0x8f, 0x4f, 0xa7, 0xa3, 0x40, 0xac, 0x9c, 0xb3, 0xbd, 0x8d, 0x89, 0xaa, 0xb6, 0x5f];
+
+    /// <summary>The canonical Gizlet OS board for a known MBR disk signature, or <see langword="null"/> if unrecognized.</summary>
+    public static string? BoardForDiskSignature(uint signature) => signature switch
+    {
+        Rk3326DiskSignature => OsImages.Rk3326,
+        H700DiskSignature => OsImages.H700,
+        A133DiskSignature => OsImages.A133,
+        _ => null,
+    };
+
+    /// <summary>Whether <paramref name="signature"/> is a known Gizlet OS MBR disk signature.</summary>
+    public static bool IsKnownDiskSignature(uint signature) => BoardForDiskSignature(signature) is not null;
 
     /// <param name="machineModel">The model the card's kernel last reported (<c>gizlet.log</c>), checked against the image's update models.</param>
     public static CardPlan Prepare(Stream image, IBlockDevice card, string? machineModel = null, string? boardSelection = null)
@@ -23,7 +41,8 @@ public static class CardUpdate
 
         var imageStart = CheckLayout(imageMbr, image.Length);
         var cardStart = CheckLayout(cardMbr, card.Length);
-        if (imageStart != cardStart || Sectors(cardMbr, DataEntry) < Sectors(imageMbr, DataEntry)
+        if (U32(imageMbr, 440) != U32(cardMbr, 440)
+            || imageStart != cardStart || Sectors(cardMbr, DataEntry) < Sectors(imageMbr, DataEntry)
             || !SamePartition(imageMbr, cardMbr, BootEntry) || !SamePartition(imageMbr, cardMbr, RootEntry))
         {
             throw Incompatible("the image and card partitions differ");
@@ -78,7 +97,7 @@ public static class CardUpdate
 
     static long CheckLayout(ReadOnlySpan<byte> mbr, long length)
     {
-        if (mbr[510] != 0x55 || mbr[511] != 0xaa || U32(mbr, 440) != 0x36335030
+        if (mbr.Length < SectorSize || mbr[510] != 0x55 || mbr[511] != 0xaa || !IsKnownDiskSignature(U32(mbr, 440))
             || mbr[BootEntry + 4] != 0x0e || mbr[RootEntry + 4] != 0x83 || mbr[DataEntry + 4] != 0x83
             || mbr.Slice(494, 16).ContainsAnyExcept((byte)0))
         {

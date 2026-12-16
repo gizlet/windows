@@ -153,6 +153,38 @@ public class CardImageTests
         Assert.Equal(R36, CardImagePlan.EraseBoard([R36S], [R36], "gameconsole/gone"));
         Assert.Equal(R36S, CardImagePlan.EraseBoard([R36S], [], null));
         Assert.Null(CardImagePlan.EraseBoard([], [], null));
+        // Multi-SoC releases default to RK3326 instead of alphabetical A133.
+        Assert.Equal(OsImages.Rk3326, CardImagePlan.EraseBoard([], [OsImages.A133, OsImages.H700, OsImages.Rk3326], null));
+        Assert.Equal(OsImages.A133, CardImagePlan.EraseBoard([], [OsImages.A133, OsImages.H700, OsImages.Rk3326], OsImages.A133));
+        Assert.Equal(OsImages.H700, CardImagePlan.EraseBoard([], [OsImages.A133, OsImages.H700, OsImages.Rk3326], OsImages.H700));
+    }
+
+    [Fact]
+    public void MatchesDetectedSoCBoardAndSortsRk3326First()
+    {
+        Assert.Equal(OsImages.Rk3326, OsImages.CanonicalBoard(R36));
+        Assert.Equal(OsImages.Rk3326, OsImages.CanonicalBoard(R36S));
+        Assert.Equal(OsImages.A133, OsImages.CanonicalBoard(OsImages.A133));
+        Assert.Equal([OsImages.Rk3326, R36, R36S], OsImages.CompatibleBoards(OsImages.Rk3326));
+        Assert.Equal([OsImages.A133], OsImages.CompatibleBoards(OsImages.A133));
+        Assert.Equal([OsImages.Rk3326, OsImages.A133, OsImages.H700], OsImages.SortBoards([OsImages.A133, OsImages.H700, OsImages.Rk3326]));
+
+        var none = new Dictionary<string, IReadOnlyList<string>?>();
+        string[] multi = [OsImages.A133, OsImages.H700, OsImages.Rk3326];
+
+        // Boot-partition SoC detection resolves each SoC directly, even before first boot (null machineModel).
+        Assert.Equal(OsImages.Rk3326, CardImagePlan.CardBoard(none, multi, null, null, OsImages.Rk3326));
+        Assert.Equal(OsImages.H700, CardImagePlan.CardBoard(none, multi, null, null, OsImages.H700));
+        Assert.Equal(OsImages.A133, CardImagePlan.CardBoard(none, multi, null, null, OsImages.A133));
+
+        // Older release naming RK3326 as gameconsole/r36: RK3326 resolves to it, A133 never crosses SoCs.
+        Assert.Equal(R36, CardImagePlan.CardBoard(none, [R36], null, null, OsImages.Rk3326));
+        Assert.Null(CardImagePlan.CardBoard(none, [R36], null, null, OsImages.A133));
+
+        // Offline with a legacy RK3326 cache: RK3326 uses legacy cache; A133 keeps its own board id.
+        var legacyCache = new Dictionary<string, IReadOnlyList<string>?> { [R36] = [Model] };
+        Assert.Equal(R36, CardImagePlan.CardBoard(legacyCache, [], null, null, OsImages.Rk3326));
+        Assert.Equal(OsImages.A133, CardImagePlan.CardBoard(legacyCache, [], null, null, OsImages.A133));
     }
 
     [Fact]

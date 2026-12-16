@@ -41,11 +41,25 @@ public sealed record CardImagePlan(CardImageAction Action, string? Tag)
     /// </summary>
     /// <param name="cached">Each image on this PC by board, with its update models (null when it has no list).</param>
     /// <param name="released">The boards of the newest release; empty when it is not known.</param>
-    public static string? CardBoard(IReadOnlyDictionary<string, IReadOnlyList<string>?> cached, IReadOnlyCollection<string> released, string? machineModel, string? chosen)
+    /// <param name="detectedBoard">The canonical SoC board detected from the card's boot partition, if known.</param>
+    public static string? CardBoard(IReadOnlyDictionary<string, IReadOnlyList<string>?> cached, IReadOnlyCollection<string> released, string? machineModel, string? chosen, string? detectedBoard = null)
     {
         ArgumentNullException.ThrowIfNull(cached);
         ArgumentNullException.ThrowIfNull(released);
         if (chosen is not null && (cached.ContainsKey(chosen) || released.Contains(chosen, StringComparer.Ordinal))) return chosen;
+        if (detectedBoard is not null)
+        {
+            var compatible = OsImages.CompatibleBoards(detectedBoard);
+            foreach (var candidate in compatible)
+            {
+                if (released.Contains(candidate, StringComparer.Ordinal)) return candidate;
+            }
+            foreach (var candidate in compatible)
+            {
+                if (cached.ContainsKey(candidate)) return candidate;
+            }
+            return released.Count == 0 ? detectedBoard : null;
+        }
         if (machineModel is null) return null;
         var listing = cached.Where(pair => pair.Value?.Contains(machineModel, StringComparer.Ordinal) == true).Select(pair => pair.Key).Order(StringComparer.Ordinal).ToList();
         var stillReleased = listing.Where(board => released.Contains(board, StringComparer.Ordinal)).ToList();
@@ -78,7 +92,10 @@ public sealed record CardImagePlan(CardImageAction Action, string? Tag)
         ArgumentNullException.ThrowIfNull(cached);
         ArgumentNullException.ThrowIfNull(released);
         if (picked is not null && (cached.Contains(picked, StringComparer.Ordinal) || released.Contains(picked, StringComparer.Ordinal))) return picked;
-        return released.Order(StringComparer.Ordinal).FirstOrDefault() ?? cached.Order(StringComparer.Ordinal).FirstOrDefault();
+        var sortedReleased = OsImages.SortBoards(released);
+        if (sortedReleased.Count > 0) return sortedReleased[0];
+        var sortedCached = OsImages.SortBoards(cached);
+        return sortedCached.Count > 0 ? sortedCached[0] : null;
     }
 }
 

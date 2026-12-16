@@ -46,14 +46,15 @@ sealed partial class CardPage : LauncherPage
 
     /// <summary>
     /// The downloaded image that may update <paramref name="disk"/>: the one listing the model its kernel
-    /// reported, or else the board chosen for this card. Never another board's image.
+    /// reported, or a compatible downloaded image for its boot-partition SoC, or else the board chosen for
+    /// this card. Never another SoC's image.
     /// </summary>
-    (string Board, CardImage Image)? ImageFor(CardDisk disk) => Launcher.Flash.ImageFor(disk.Boot.MachineModel, ChosenFor(disk));
+    (string Board, CardImage Image)? ImageFor(CardDisk disk) => Launcher.Flash.ImageFor(disk.Boot.MachineModel, ChosenFor(disk), disk.Boot.Board);
 
     string? ChosenFor(CardDisk disk) => ChosenBoard is { } chosen && chosen.Card.SameMedia(disk) ? chosen.Board : null;
 
     /// <summary>The board whose newest image <paramref name="disk"/> gets: only the card's own (<see cref="CardImagePlan.CardBoard"/>).</summary>
-    string? BoardFor(CardDisk disk) => Launcher.Flash.TargetBoard(disk.Boot.MachineModel, ChosenFor(disk));
+    string? BoardFor(CardDisk disk) => Launcher.Flash.TargetBoard(disk.Boot.MachineModel, ChosenFor(disk), disk.Boot.Board);
 
     /// <summary>The board whose image the page brings now: Erase and write's, the open card's, or the selected Gizlet OS card's.</summary>
     string? ImageBoard() => view switch
@@ -221,8 +222,9 @@ sealed partial class CardPage : LauncherPage
     void OnImageProgress(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(() =>
     {
         if (imageText is null || imageBar is null) return;
-        if (Launcher.Flash.CardImages.Status(ImageBoard()) is not { State: CardImageState.Downloading, Transfer: { } transfer }) return;
-        imageText.Text = DownloadText(transfer);
+        var board = ImageBoard();
+        if (Launcher.Flash.CardImages.Status(board) is not { State: CardImageState.Downloading, Transfer: { } transfer }) return;
+        imageText.Text = DownloadText(transfer, board);
         imageBar.IsIndeterminate = transfer.Fraction is null;
         imageBar.Value = (transfer.Fraction ?? 0) * 100;
     });
@@ -246,8 +248,8 @@ sealed partial class CardPage : LauncherPage
         }
     }
 
-    static string DownloadText(CardImageTransfer transfer) =>
-        transfer.System ? S.ImageDownloadingSystem(transfer.Tag, transfer.Fraction) : S.ImageDownloading(transfer.Tag, transfer.Fraction, transfer.Unpacking);
+    static string DownloadText(CardImageTransfer transfer, string? board) =>
+        transfer.System ? S.ImageDownloadingSystem(transfer.Tag, transfer.Fraction) : S.ImageDownloading(transfer.Tag, transfer.Fraction, transfer.Unpacking, board);
 
     /// <summary>
     /// What the page says about the image of <paramref name="board"/>: the newest being looked for or
@@ -266,18 +268,19 @@ sealed partial class CardPage : LauncherPage
                 break;
             case CardImageState.Downloading:
                 var transfer = status.Transfer!;
-                imageText = Ui.Secondary(DownloadText(transfer));
+                imageText = Ui.Secondary(DownloadText(transfer, board));
                 imageBar = new ProgressBar { Maximum = 100, IsIndeterminate = transfer.Fraction is null, Value = (transfer.Fraction ?? 0) * 100 };
                 view = Ui.Stack(4, imageText, imageBar);
                 break;
             case CardImageState.Current:
-                view = Ui.Row(8, Ui.Glyph("\uE73E", 14), Ui.Secondary(S.ImageCurrent(status.Cached!)));
+                view = Ui.Row(8, Ui.Glyph("\uE73E", 14), Ui.Secondary(S.ImageCurrent(status.Cached!, board)));
                 break;
             default:
                 // The newest image here, its Runtime and Launcher not: those are what failed.
-                var message = status.State == CardImageState.Offline ? S.ImageOffline(status.Cached)
+                var fallbackCached = status.Cached ?? (board is not null ? Launcher.Flash.CachedImageFor(board)?.Tag : null);
+                var message = status.State == CardImageState.Offline ? S.ImageOffline(fallbackCached, board)
                     : status is { Cached: { } has, Tag: { } newest } && GizletVersion.Compare(has, newest) >= 0 ? S.ImageSystemFailed(has)
-                    : S.ImageFailed(status.Tag, status.Cached);
+                    : S.ImageFailed(status.Tag, fallbackCached, board);
                 var retry = Ui.Button(S.TryAgain, () => _ = RefreshImageAsync("Try again"), "\uE72C");
                 retry.IsEnabled = running is null;
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(retry, "CardImageRetry");
@@ -308,7 +311,7 @@ sealed partial class CardPage : LauncherPage
         return SystemUpdateCheck.Check(
             busy: running is not null || Launcher.Flash.Busy,
             work: Launcher.Flash.CardImages.Work(BoardFor(disk)),
-            chooseBoard: image is null && ChosenFor(disk) is null && Launcher.Flash.BoardChoices(disk.Boot.MachineModel).Count > 0,
+            chooseBoard: image is null && ChosenFor(disk) is null && Launcher.Flash.BoardChoices(disk.Boot.MachineModel, disk.Boot.Board).Count > 0,
             hasImage: image is not null,
             readOnly: opened && !Writable,
             newer: image is { } found && (current is null || GizletVersion.Compare(found.Image.Tag!, current) > 0),
@@ -453,7 +456,11 @@ sealed partial class CardPage : LauncherPage
             {
                 if (selected is not null && selected.SameCard(disk)) return;
                 selected = disk;
-                if (disk.IsGizlet && (imageCheckedFor is null || !imageCheckedFor.SameMedia(disk)))
+                if (view == View.New && !boardPicked)
+                {
+                    _ = RefreshImageAsync($"disk {disk.Disk.Number} selected for Erase and write");
+                }
+                else if (disk.IsGizlet && (imageCheckedFor is null || !imageCheckedFor.SameMedia(disk)))
                 {
                     imageCheckedFor = disk;
                     _ = RefreshImageAsync($"disk {disk.Disk.Number} selected");
@@ -500,7 +507,7 @@ sealed partial class CardPage : LauncherPage
             return panel;
         }
         var facts = new StackPanel { Spacing = 8 };
-        facts.Children.Add(Fact(S.ModelLabel, current.Boot.Model ?? S.NotKnown));
+        facts.Children.Add(Fact(S.ModelLabel, current.Boot.Model ?? (current.Boot.Board is { } detected ? detected.Split('/')[^1].ToUpperInvariant() : S.NotKnown)));
         facts.Children.Add(Fact(S.LastBoot, current.Boot.LastBoot is { } when ? S.DayTime(when) : S.NotKnown));
         if (current.Boot.BoardConfig is { SupportsSelection: true } boardConfig)
         {

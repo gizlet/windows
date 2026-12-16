@@ -1,3 +1,4 @@
+using Gizlet.Core.Flash;
 using Gizlet.Launcher.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -55,10 +56,15 @@ sealed class UpdatesPage : LauncherPage
     {
         var flash = Launcher.Flash;
         imageRows.Children.Clear();
-        foreach (var board in flash.Releases.Keys.Union(flash.Cached.Keys).Order().DefaultIfEmpty(""))
+        var releaseCanonical = flash.Releases.Keys.Select(OsImages.CanonicalBoard).ToHashSet(StringComparer.Ordinal);
+        var boards = OsImages.SortBoards(
+            flash.Releases.Keys.Concat(flash.Cached.Keys.Where(b => !releaseCanonical.Contains(OsImages.CanonicalBoard(b))))
+                .Distinct(StringComparer.Ordinal))
+            .DefaultIfEmpty("");
+        foreach (var board in boards)
         {
             var name = S.BoardName(board);
-            var local = flash.Cached.GetValueOrDefault(board)?.Tag;
+            var local = board.Length > 0 ? flash.CachedImageFor(board)?.Tag : null;
             var available = flash.HasDownload(board) && !flash.ReleaseCheckFailed;
             var downloading = flash.Downloading.Contains(board);
             var title = available ? S.AvailableImage(name, flash.Releases[board].Tag) : $"{name} {local}".TrimEnd();

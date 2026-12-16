@@ -572,9 +572,9 @@ sealed partial class CardPage
             Refuse(SystemUpdateRefusal.ImageComing, disk);
             return;
         }
-        // A card that says its handheld and has no image for it: nothing to open it for. Without a model it
+        // A card that says its handheld or SoC and has no image for it: nothing to open it for. Without either it
         // opens, and its model is chosen under System.
-        if (disk.Boot.MachineModel is not null && ImageFor(disk) is null)
+        if ((disk.Boot.MachineModel is not null || disk.Boot.Board is not null) && ImageFor(disk) is null)
         {
             Refuse(SystemUpdateRefusal.NoImage, disk);
             return;
