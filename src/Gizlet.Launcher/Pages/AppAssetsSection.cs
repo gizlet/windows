@@ -24,10 +24,12 @@ static class AppAssetsSection
         WindowId windowId,
         XamlRoot xamlRoot,
         Action<InfoBarSeverity, string> notify,
-        Action onChanged)
+        Action onChanged,
+        bool inlineConfirm = false)
     {
         var list = new StackPanel { Spacing = 8 };
         var busySlots = new HashSet<string>(StringComparer.Ordinal);
+        var pendingRemoveSlots = new HashSet<string>(StringComparer.Ordinal);
         var container = Ui.Stack(8, Ui.Subtitle(S.AssetsAndExpansions), list);
 
         void Render()
@@ -69,9 +71,38 @@ static class AppAssetsSection
                 detailText.TextWrapping = TextWrapping.Wrap;
 
                 var actions = Ui.Row(8);
+                var confirmingRemove = inlineConfirm
+                    && !slotBusy
+                    && !running
+                    && slot.Download
+                    && item.Status == AssetSlotStatus.Hosted
+                    && !slot.Required
+                    && pendingRemoveSlots.Contains(slot.Name);
+                if (!confirmingRemove) pendingRemoveSlots.Remove(slot.Name);
+
                 if (slotBusy)
                 {
                     actions.Children.Add(new ProgressRing { IsActive = true, Width = 18, Height = 18 });
+                }
+                else if (confirmingRemove)
+                {
+                    var confirmBtn = Ui.Button(S.UninstallDlc, () =>
+                    {
+                        pendingRemoveSlots.Remove(slot.Name);
+                        _ = RunSlotAsync(slot.Name, async () =>
+                        {
+                            await launcher.LocalAssets.RemoveDlcAsync(currentApp, slot.Name);
+                        });
+                    }, "\uE74D", accent: true);
+                    AutomationProperties.SetAutomationId(confirmBtn, $"AssetConfirmRemoveDlc:{currentApp.Id}:{slot.Name}");
+                    var cancelBtn = Ui.Button(S.Cancel, () =>
+                    {
+                        pendingRemoveSlots.Remove(slot.Name);
+                        Render();
+                    });
+                    AutomationProperties.SetAutomationId(cancelBtn, $"AssetCancelRemoveDlc:{currentApp.Id}:{slot.Name}");
+                    actions.Children.Add(confirmBtn);
+                    actions.Children.Add(cancelBtn);
                 }
                 else
                 {
@@ -89,7 +120,18 @@ static class AppAssetsSection
 
                     if (slot.Download && item.Status == AssetSlotStatus.Hosted && !slot.Required)
                     {
-                        var uninstallDlc = Ui.Button(S.UninstallDlc, () => _ = RemoveDlcAsync(currentApp, slot, title), "\uE74D");
+                        var uninstallDlc = Ui.Button(S.UninstallDlc, () =>
+                        {
+                            if (inlineConfirm)
+                            {
+                                pendingRemoveSlots.Add(slot.Name);
+                                Render();
+                            }
+                            else
+                            {
+                                _ = RemoveDlcAsync(currentApp, slot, title);
+                            }
+                        }, "\uE74D");
                         uninstallDlc.IsEnabled = !running;
                         AutomationProperties.SetAutomationId(uninstallDlc, $"AssetRemoveDlc:{currentApp.Id}:{slot.Name}");
                         actions.Children.Add(uninstallDlc);
@@ -127,7 +169,10 @@ static class AppAssetsSection
                     }
                 }
 
-                list.Children.Add(Ui.Card(Ui.Stack(8, headerRow, detailText, actions), 12));
+                var cardBody = confirmingRemove
+                    ? Ui.Stack(8, headerRow, detailText, Notice(S.ConfirmRemoveDlcBody, Tone.Caution, "\uE7BA"), actions)
+                    : Ui.Stack(8, headerRow, detailText, actions);
+                list.Children.Add(Ui.Card(cardBody, 12));
             }
         }
 
@@ -232,7 +277,7 @@ static class AppAssetsSection
             statusBar.Severity = severity;
             statusBar.Message = message;
             statusBar.IsOpen = true;
-        }, onChanged: () => { });
+        }, onChanged: () => { }, inlineConfirm: true);
 
         var dialog = new ContentDialog
         {

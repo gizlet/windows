@@ -539,9 +539,14 @@ public sealed partial record PackageManifest
                 {
                     kind = OptionalString(item, "kind") ?? AssetKind.Dir;
                     if (!AssetKind.IsValid(kind)) throw Bad($"asset `{name}` kind `{kind}` is invalid");
-                    if (kind == AssetKind.File && mount.Length == 0)
-                        throw Bad($"asset `{name}` with kind=\"file\" requires a non-empty mount");
                     download = OptionalBool(item, "download", defaultValue: true);
+                    if (kind == AssetKind.File)
+                    {
+                        if (download)
+                            throw Bad($"asset `{name}` with kind=\"file\" requires download=false");
+                        if (mount.Length == 0)
+                            throw Bad($"asset `{name}` with kind=\"file\" requires a non-empty mount");
+                    }
                     required = OptionalBool(item, "required", defaultValue: true);
                     title = OptionalString(item, "title");
                     if (title is { Length: > 80 }) throw Bad($"asset `{name}` title exceeds 80 characters");

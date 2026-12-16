@@ -1287,6 +1287,46 @@ public sealed class Schema5AssetSlotsTests : IDisposable
         Assert.Equal(Path.GetFullPath(modsDir), afterRebind.EffectivePath);
     }
 
+    [Fact]
+    public void Schema5ManifestAndHandheldRejectHostedFileAssetSlot()
+    {
+        var hostedFileJson = $$"""
+        {
+          "schema": 5,
+          "kind": "app",
+          "id": "io.gizlet.bad-file-dlc",
+          "name": "Bad File DLC",
+          "version": "1.0.0",
+          "target": "x86_64-pc-windows-msvc",
+          "tier": "full",
+          "entry": "app.exe",
+          "assets": [
+            {
+              "name": "rom",
+              "kind": "file",
+              "mount": "rom/game.gba",
+              "download": true,
+              "size": 128,
+              "sha256": "{{new string('a', 64)}}"
+            }
+          ]
+        }
+        """;
+        var err = Assert.Throws<GizletException>(() => PackageManifest.Parse(Encoding.UTF8.GetBytes(hostedFileJson)));
+        Assert.Equal(GizletError.PackageBadManifest, err.Error);
+
+        // HandheldPackage.Read also rejects kind="file" with download=true.
+        var badSlot = new ManifestAsset("rom", "rom/game.gba", 128, new string('a', 64))
+        {
+            Kind = AssetKind.File,
+            Download = true,
+            Required = true,
+        };
+        var hhGzl = WriteSchema5Package(temp.Combine("bad-file-hh"), "io.gizlet.bad-file-dlc", "1.0.0", HandheldTarget.Gnu, [badSlot], entry: "app.sh");
+        var hhErr = Assert.Throws<GizletException>(() => HandheldPackage.Read(hhGzl, HandheldTarget.R36, TestContext.Current.CancellationToken));
+        Assert.Equal(GizletError.PackageBadManifest, hhErr.Error);
+    }
+
     static void CreateDirLinkOrJunction(string linkPath, string targetPath)
     {
         try
