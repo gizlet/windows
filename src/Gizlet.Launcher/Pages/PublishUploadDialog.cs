@@ -213,10 +213,11 @@ sealed class PublishUploadDialog(Publishing publishing, RepoKey key, string name
             body.Children.Add(Ui.Stack(2, Ui.Secondary(S.EstimatedTag), version, Ui.Secondary(S.StableUnchanged)));
             body.Children.Add(Ui.Strong(string.Join(", ", scan.Packages.Select(p => S.Platform(p.Platform)).Distinct())));
             body.Children.Add(Ui.Text(S.UploadWhat(scan.Packages.Count, scan.Files.Count, scan.ReusedFiles.Count, S.PublishSize(scan.Bytes))));
-            if (scan.Assets.Count > 0)
+            var hostedAssets = scan.Assets.Where(a => a.Download).ToList();
+            if (hostedAssets.Count > 0)
             {
-                var reusedAssets = scan.Assets.Count(a => a.Reused);
-                var localAssets = scan.Assets.Count - reusedAssets;
+                var reusedAssets = hostedAssets.Count(a => a.Reused);
+                var localAssets = hostedAssets.Count - reusedAssets;
                 body.Children.Add(Ui.Secondary(S.UploadAssetsSummary(localAssets, reusedAssets), "BodyTextBlockStyle"));
             }
         }
@@ -245,6 +246,15 @@ sealed class PublishUploadDialog(Publishing publishing, RepoKey key, string name
             foreach (var asset in scan.Assets)
             {
                 var mountLabel = asset.Mount.Length > 0 ? asset.Mount : S.AssetMountRoot;
+                if (!asset.Download)
+                {
+                    var localRow = Ui.Stack(2,
+                        Ui.Strong($"{asset.Name} · {S.AssetLocalNotUploaded}"),
+                        Ui.Secondary(mountLabel));
+                    AutomationProperties.SetAutomationId(localRow, $"PublishAssetLocal:{asset.Name}");
+                    assetRows.Children.Add(localRow);
+                    continue;
+                }
                 var row = Ui.Stack(2,
                     Ui.Strong($"{asset.Name} · {(asset.Reused ? S.ReuseAsset : S.PublishSize(asset.LocalSize))}"),
                     Ui.Secondary($"{asset.File} ({mountLabel})"));

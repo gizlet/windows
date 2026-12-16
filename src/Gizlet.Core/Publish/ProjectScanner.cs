@@ -27,11 +27,17 @@ public sealed record ScannedAsset(
     DateTime LocalModified,
     ReusableAssetItem? Reusable)
 {
-    public bool CanReuse => Reusable is not null;
-    public bool HasLocal => LocalPath is not null && LocalSha256 is not null;
-    public long UploadSize => Reused ? 0 : LocalSize;
-    public long DisplaySize => Reused ? (Reusable?.Size ?? 0) : LocalSize;
-    public string EffectiveSha256 => Reused ? (Reusable?.Sha256 ?? "") : (LocalSha256 ?? "");
+    public string Kind { get; init; } = AssetKind.Dir;
+    public bool Download { get; init; } = true;
+    public bool Required { get; init; } = true;
+    public string? Title { get; init; }
+    public IReadOnlyDictionary<string, string>? Titles { get; init; }
+
+    public bool CanReuse => Download && Reusable is not null;
+    public bool HasLocal => Download && LocalPath is not null && LocalSha256 is not null;
+    public long UploadSize => (!Download || Reused) ? 0 : LocalSize;
+    public long DisplaySize => !Download ? 0 : (Reused ? (Reusable?.Size ?? 0) : LocalSize);
+    public string EffectiveSha256 => !Download ? "" : (Reused ? (Reusable?.Sha256 ?? "") : (LocalSha256 ?? ""));
 }
 
 /// <summary>
@@ -87,23 +93,29 @@ public sealed record ProjectScan
             var lines = new List<string> { "gizlet.toml " + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(GizletToml))) };
             lines.AddRange(Files.Select(f => $"file {f.Path} {f.Sha256}").Order(StringComparer.Ordinal));
             lines.AddRange(ReusedFiles.Select(p => $"reuse {p}").Order(StringComparer.Ordinal));
-            lines.AddRange(Assets.Select(a => a.Reused
-                ? $"asset-reuse {a.Name} {a.Mount} {a.Reusable?.Sha256}"
-                : $"asset {a.Name} {a.Mount} {a.LocalSha256}").Order(StringComparer.Ordinal));
+            lines.AddRange(Assets.Select(a => !a.Download
+                ? $"asset-local {a.Name} {a.Kind} {a.Mount} {a.Required}"
+                : a.Reused
+                    ? $"asset-reuse {a.Name} {a.Kind} {a.Mount} {a.Required} {a.Reusable?.Sha256}"
+                    : $"asset {a.Name} {a.Kind} {a.Mount} {a.Required} {a.LocalSha256}").Order(StringComparer.Ordinal));
             lines.AddRange(Packages.Select(p => $"package {p.Target} {p.Tier} {p.Sha256}").Order(StringComparer.Ordinal));
             return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', lines))));
         }
     }
 
-    /// <summary>The Step 1 request (<c>POST …/builds</c>): <c>gizlet.toml</c>, store art entries, and optional shared assets.</summary>
-    public OpenBuildRequest Request() => new()
+    /// <summary>The Step 1 request (<c>POST …/builds</c>): <c>gizlet.toml</c>, store art entries, and hosted (<c>download = true</c>) shared assets.</summary>
+    public OpenBuildRequest Request()
     {
-        GizletToml = GizletToml,
-        Art = [.. Files.Select(f => BuildArt.File(f.Path, f.Size, f.Sha256)), .. ReusedFiles.Select(BuildArt.Reused)],
-        Assets = Assets.Count > 0
-            ? Assets.Select(a => a.Reused ? BuildAsset.Reused(a.Name) : BuildAsset.File(a.Name, a.LocalSize, a.LocalSha256!)).ToList()
-            : null,
-    };
+        var hosted = Assets.Where(a => a.Download).ToList();
+        return new()
+        {
+            GizletToml = GizletToml,
+            Art = [.. Files.Select(f => BuildArt.File(f.Path, f.Size, f.Sha256)), .. ReusedFiles.Select(BuildArt.Reused)],
+            Assets = hosted.Count > 0
+                ? hosted.Select(a => a.Reused ? BuildAsset.Reused(a.Name) : BuildAsset.File(a.Name, a.LocalSize, a.LocalSha256!)).ToList()
+                : null,
+        };
+    }
 
     /// <summary>Returns a copy with asset <paramref name="name"/> toggled between reusing the previous release and uploading the local <c>.gzla</c>.</summary>
     public ProjectScan WithAssetReuse(string name, bool reuse)
@@ -222,9 +234,9 @@ public sealed class ProjectScanner
             if (!newest.TryGetValue(slot, out var found) || info.LastWriteTimeUtc > found.LastWriteTimeUtc) newest[slot] = info;
         }
 
-        // Discover *.gzla shared asset packs when gizlet.toml declares [[assets]].
+        // Discover *.gzla shared asset packs when gizlet.toml declares hosted (download = true) [[assets]].
         var newestAssets = new Dictionary<(string Name, string Mount), FileInfo>();
-        if (toml.Assets.Count > 0)
+        if (toml.Assets.Any(a => a.Download))
         {
             var assetCandidates = Directory.Exists(dist)
                 ? Directory.EnumerateFiles(dist, "*.gzla", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, MatchCasing = MatchCasing.CaseInsensitive })
@@ -261,6 +273,12 @@ public sealed class ProjectScanner
         var missingAssets = new List<TomlAsset>();
         foreach (var entry in toml.Assets)
         {
+            if (!entry.Download)
+            {
+                // Unhosted (download = false) slots are never uploaded as .gzla; resolved locally on device.
+                assetPlans.Add((entry, null, null, false));
+                continue;
+            }
             var local = newestAssets.GetValueOrDefault((entry.Name, entry.Mount));
             var reusable = reusableBySlot.GetValueOrDefault((entry.Name, entry.Mount));
             if (local is null && reusable is null)
@@ -312,7 +330,7 @@ public sealed class ProjectScanner
             {
                 localSha = await HashAsync(local, Advance, cancellationToken).ConfigureAwait(false);
             }
-            var fileName = !string.IsNullOrEmpty(entry.File) ? entry.File : PackageManifest.AssetFileName(toml.Id, entry.Name);
+            var fileName = !entry.Download ? "" : (!string.IsNullOrEmpty(entry.File) ? entry.File : PackageManifest.AssetFileName(toml.Id, entry.Name));
             scannedAssets.Add(new ScannedAsset(
                 entry.Name,
                 entry.Mount,
@@ -322,7 +340,14 @@ public sealed class ProjectScanner
                 local?.Length ?? 0,
                 localSha,
                 local?.LastWriteTimeUtc ?? default,
-                reusable));
+                reusable)
+            {
+                Kind = entry.Kind,
+                Download = entry.Download,
+                Required = entry.Required,
+                Title = entry.Title,
+                Titles = entry.Titles,
+            });
         }
         var scannedPackages = new List<ScannedPackage>();
         foreach (var (entry, info) in packages)

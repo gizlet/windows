@@ -29,17 +29,48 @@ public static class StoreGamePlatforms
         value?.Trim() is { Length: > 0 } trimmed ? trimmed.ToLowerInvariant() : null;
 }
 
-/// <summary>One shared <c>.gzla</c> asset pack attached to a Schema 4 <see cref="StorePackage"/>.</summary>
+/// <summary>One asset slot attached to a Schema 4 or Schema 5 <see cref="StorePackage"/>.</summary>
 public sealed record StoreAsset
 {
     public string Name { get; init; } = "";
     public string File { get; init; } = "";
     public string Mount { get; init; } = "";
+    public string Kind { get; init; } = AssetKind.Dir;
+    public bool Download { get; init; } = true;
+    public bool Required { get; init; } = true;
+    public string? Title { get; init; }
+    public Dictionary<string, string> Titles { get; init; } = [];
+    public List<AssetDetectRule> Detect { get; init; } = [];
     public long Size { get; init; }
     public string Sha256 { get; init; } = "";
     public Uri? Url { get; init; }
 
-    public ManifestAsset ToManifestAsset() => new(Name, Mount, Size, Sha256.ToLowerInvariant());
+    [JsonIgnore]
+    public bool IsFile => string.Equals(Kind, AssetKind.File, StringComparison.Ordinal);
+
+    [JsonIgnore]
+    public bool IsHosted => Download;
+
+    [JsonIgnore]
+    public bool IsRequiredHosted => Download && Required;
+
+    [JsonIgnore]
+    public bool IsOptionalHosted => Download && !Required;
+
+    public string TitleIn(string language) =>
+        Titles.TryGetValue(language, out var localized) && localized.Length > 0 ? localized
+        : !string.IsNullOrEmpty(Title) ? Title
+        : Name;
+
+    public ManifestAsset ToManifestAsset() => new(Name, Mount, Download ? Size : 0, Download ? Sha256.ToLowerInvariant() : "")
+    {
+        Kind = AssetKind.IsValid(Kind) ? Kind : AssetKind.Dir,
+        Download = Download,
+        Required = Required,
+        Title = Title,
+        Titles = Titles,
+        Detect = Detect,
+    };
 }
 
 public sealed record StorePackage
@@ -63,7 +94,22 @@ public sealed record StorePackage
     public bool IsSplit => Assets.Count > 0;
 
     [JsonIgnore]
-    public long TotalSize => (Size ?? 0) + Assets.Sum(a => a.Size);
+    public IReadOnlyList<StoreAsset> HostedAssets => Assets.Where(a => a.Download).ToList();
+
+    [JsonIgnore]
+    public IReadOnlyList<StoreAsset> RequiredHostedAssets => Assets.Where(a => a.IsRequiredHosted).ToList();
+
+    [JsonIgnore]
+    public IReadOnlyList<StoreAsset> OptionalHostedAssets => Assets.Where(a => a.IsOptionalHosted).ToList();
+
+    [JsonIgnore]
+    public IReadOnlyList<StoreAsset> LocalAssets => Assets.Where(a => !a.Download).ToList();
+
+    [JsonIgnore]
+    public bool HasRequiredLocalAssets => Assets.Any(a => !a.Download && a.Required);
+
+    [JsonIgnore]
+    public long TotalSize => (Size ?? 0) + Assets.Where(a => a.IsRequiredHosted).Sum(a => a.Size);
 }
 
 public sealed record StoreControl
@@ -265,3 +311,31 @@ public sealed record StoreUpdate
     /// <summary>The Store requires a newer Launcher to install this gizlet's split-asset release.</summary>
     public bool IsUpgradeRequired => Status == "launcher_upgrade_required";
 }
+
+/// <summary>One aggregated local-asset detection rule entry from <c>GET /api/v1/asset-rules.json</c>.</summary>
+public sealed record AssetRuleEntry
+{
+    public string Repo { get; init; } = "";
+    public string Id { get; init; } = "";
+    public string Name { get; init; } = "";
+    public Dictionary<string, string> Names { get; init; } = [];
+    public string Asset { get; init; } = "";
+    public string Kind { get; init; } = AssetKind.Dir;
+    public string Mount { get; init; } = "";
+    public bool Required { get; init; } = true;
+    public bool Download { get; init; }
+    public List<AssetDetectRule> Detect { get; init; } = [];
+
+    public string NameIn(string language) => Names.TryGetValue(language, out var localized) ? localized : Name;
+}
+
+/// <summary>Catalog returned by <c>GET /api/v1/asset-rules.json</c>.</summary>
+public sealed record AssetRulesCatalog
+{
+    public int Schema { get; init; } = 1;
+    public string? GeneratedAt { get; init; }
+    public List<AssetRuleEntry> Entries { get; init; } = [];
+}
+
+/// <summary>Conditional fetch result for <c>GET /api/v1/asset-rules.json</c> with HTTP <c>ETag</c> / <c>304 Not Modified</c>.</summary>
+public sealed record AssetRulesFetchResult(bool NotModified, AssetRulesCatalog? Catalog, string? ETag);

@@ -50,7 +50,7 @@ public static class CardRelay
     public const int MaxLine = 1 << 20;
 
     /// <summary>gizlet-card's operations the Launcher may ask for (never <c>grow</c>, which writes the partition table).</summary>
-    public static IReadOnlySet<string> ToolOps { get; } = new HashSet<string>(StringComparer.Ordinal) { "open", "info", "check", "stage", "install", "uninstall", "ls", "get", "put", "rm", "close" };
+    public static IReadOnlySet<string> ToolOps { get; } = new HashSet<string>(StringComparer.Ordinal) { "open", "info", "check", "stage", "install", "uninstall", "asset_add", "asset_remove", "ls", "get", "put", "rm", "close" };
 
     /// <summary>The helper's own: <c>system</c> and <c>write</c> write an image, <c>eject</c> ejects the card, <c>abort</c> stops what runs.</summary>
     public static IReadOnlySet<string> HelperOps { get; } = new HashSet<string>(StringComparer.Ordinal) { "system", "write", "eject", "abort" };
@@ -218,6 +218,49 @@ public static class CardRelay
                     body["kind"] = Nodes.Text(kindNode) is "app" or "service" or "runtime" ? Nodes.Text(kindNode) : throw new FormatException("bad kind");
                 }
                 break;
+            case "asset_add":
+                body[InstallRequest.AppKey] = AppId(input[InstallRequest.AppKey]);
+                if (input["asset"] is not JsonObject addAsset) throw new FormatException("asset must be an object");
+                var addName = Nodes.Text(addAsset["name"]);
+                if (addName is null || !Packages.PackageManifest.IsValidAssetName(addName))
+                    throw new FormatException("bad asset name");
+                var addMount = addAsset["mount"] is null ? "" : Nodes.Text(addAsset["mount"]) ?? throw new FormatException("bad asset mount");
+                if (!Packages.PackageManifest.IsValidAssetMount(addMount))
+                    throw new FormatException("bad asset mount");
+                var addSize = Nodes.Number(addAsset["size"]) is { } aSz && aSz is > 0 and <= Packages.PackageManifest.MaxAssetPackBytes
+                    ? aSz : throw new FormatException("bad asset size");
+                var addSha = Nodes.Text(addAsset["sha256"]);
+                if (addSha is null || !Packages.PackageManifest.IsSha256Hex(addSha))
+                    throw new FormatException("bad asset sha256");
+                if (addAsset["src"] is not null == addAsset["inbox"] is not null)
+                    throw new FormatException("asset_add requires exactly one of src or inbox");
+                var cleanAsset = new JsonObject
+                {
+                    ["name"] = addName,
+                    ["mount"] = addMount,
+                    ["size"] = addSize,
+                    ["sha256"] = addSha.ToLowerInvariant(),
+                };
+                if (addAsset["src"] is not null)
+                {
+                    cleanAsset["src"] = Host(addAsset["src"]);
+                }
+                else
+                {
+                    var addInbox = InboxName(addAsset["inbox"]);
+                    if (!addInbox.EndsWith(".gzla", StringComparison.Ordinal))
+                        throw new FormatException("bad asset inbox name");
+                    cleanAsset["inbox"] = addInbox;
+                }
+                body["asset"] = cleanAsset;
+                break;
+            case "asset_remove":
+                body[InstallRequest.AppKey] = AppId(input[InstallRequest.AppKey]);
+                var removeName = Nodes.Text(input["name"]);
+                if (removeName is null || !Packages.PackageManifest.IsValidAssetName(removeName))
+                    throw new FormatException("bad asset name");
+                body["name"] = removeName;
+                break;
             case "system" or "write":
                 body["image_path"] = Host(input["image_path"]);
                 body["image_size"] = Nodes.Number(input["image_size"]) is { } bytes && bytes > 0 ? bytes : throw new FormatException("bad image size");
@@ -315,6 +358,33 @@ public static class CardRelay
             {
                 throw new CardToolException(CardToolException.Invalid, "asset must specify src, inbox, or reuse");
             }
+        }
+    }
+
+    /// <summary>
+    /// Stages a host <c>asset.src</c> file in an <c>asset_add</c> request body via <paramref name="stageHostFile"/>,
+    /// leaving <c>asset.inbox</c> entries untouched.
+    /// </summary>
+    public static void StageAssetAddBody(JsonObject body, Func<string, string, long, string, string> stageHostFile)
+    {
+        ArgumentNullException.ThrowIfNull(body);
+        ArgumentNullException.ThrowIfNull(stageHostFile);
+        if (body["asset"] is not JsonObject asset)
+            throw new CardToolException(CardToolException.Invalid, "asset must be an object");
+        if (Nodes.Text(asset["src"]) is { } assetSrc)
+        {
+            var size = Nodes.Number(asset["size"]) ?? throw new CardToolException(CardToolException.Invalid, "missing asset size");
+            var sha = Nodes.Text(asset["sha256"]) ?? throw new CardToolException(CardToolException.Invalid, "missing asset sha256");
+            asset["src"] = stageHostFile("asset.gzla", assetSrc, size, sha);
+        }
+        else if (Nodes.Text(asset["inbox"]) is { } assetInbox)
+        {
+            if (!InboxNames.IsValid(assetInbox) || !assetInbox.EndsWith(".gzla", StringComparison.Ordinal))
+                throw new CardToolException(CardToolException.Invalid, "not an inbox asset name");
+        }
+        else
+        {
+            throw new CardToolException(CardToolException.Invalid, "asset_add requires src or inbox");
         }
     }
 

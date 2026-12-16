@@ -52,6 +52,8 @@ public sealed class MemoryCard
     public int EjectFailures { get; set; }
     /// <summary>What each installed package's folder takes, by ID: <c>info</c>'s <c>bytes</c>, and taken from the free space.</summary>
     public Dictionary<string, long> PackageBytes { get; } = new(StringComparer.Ordinal);
+    /// <summary>Hosted asset slot names currently installed on the card per app ID (gizlet-card 0.6.0+ <c>installed_assets</c>).</summary>
+    public Dictionary<string, SortedSet<string>> InstalledAssets { get; } = new(StringComparer.Ordinal);
     /// <summary>The manifest of a package waiting in the inbox, for <c>install</c> from it; without one, it is made from the file's name.</summary>
     public Dictionary<string, JsonObject> InboxManifests { get; } = new(StringComparer.Ordinal);
     /// <summary>The profile the handheld starts next (<c>device/boot-profile</c>); the first profile when null.</summary>
@@ -74,11 +76,13 @@ public sealed class MemoryCard
     string? BootProfileId => BootProfile ?? Profiles.FirstOrDefault()?.Id;
 
     public void AddPackage(string kind, string id, string name, string version, string? category = null, string? repo = null, long? repositoryId = 0, string channel = "stable", long bytes = 0,
-        string? runner = null, IReadOnlyList<string>? runtimes = null, string? rootfs = null, IReadOnlyList<Packages.ManifestAsset>? assets = null)
+        string? runner = null, IReadOnlyList<string>? runtimes = null, string? rootfs = null, IReadOnlyList<Packages.ManifestAsset>? assets = null,
+        IReadOnlyCollection<string>? installedAssets = null)
     {
+        var schema5 = assets is { Count: > 0 } && assets.Any(a => a.NeedsSchema5);
         var manifest = new JsonObject
         {
-            ["schema"] = assets is { Count: > 0 } ? 4 : (kind == "runtime" || runner is not null || (runtimes?.Count ?? 0) > 0) ? 3 : 2,
+            ["schema"] = schema5 ? 5 : assets is { Count: > 0 } ? 4 : (kind == "runtime" || runner is not null || (runtimes?.Count ?? 0) > 0) ? 3 : 2,
             ["kind"] = kind,
             ["id"] = id,
             ["name"] = name,
@@ -88,25 +92,34 @@ public sealed class MemoryCard
         if (kind == "runtime") manifest["rootfs"] = rootfs ?? "rootfs.squashfs";
         if (runner is not null) manifest["runner"] = runner;
         if (runtimes is { Count: > 0 }) manifest["runtimes"] = new JsonArray(runtimes.Select(r => (JsonNode)r).ToArray());
-        if (assets is { Count: > 0 }) manifest["assets"] = AssetsToJson(assets);
+        if (assets is { Count: > 0 }) manifest["assets"] = AssetsToJson(assets, schema5);
         Packages.Add((kind, manifest));
+        var installedHosted = new SortedSet<string>(StringComparer.Ordinal);
+        if (assets is { Count: > 0 })
+        {
+            if (installedAssets is not null)
+            {
+                foreach (var n in installedAssets) installedHosted.Add(n);
+            }
+            else
+            {
+                foreach (var a in assets.Where(a => a.Download && a.Required)) installedHosted.Add(a.Name);
+            }
+            InstalledAssets[id] = installedHosted;
+        }
         if (repo is not null)
         {
             var origin = new JsonObject { ["repo"] = repo, ["repository_id"] = repositoryId, ["tag"] = "v" + version, ["channel"] = channel };
-            if (assets is { Count: > 0 }) origin["assets"] = AssetsToJson(assets);
+            var originAssets = assets?.Where(a => a.Download && installedHosted.Contains(a.Name)).ToList();
+            if (originAssets is { Count: > 0 }) origin["assets"] = AssetsToJson(originAssets, schema5: false);
             if (kind == "runtime") RuntimeOrigins[id] = origin;
             else Origins[id] = origin;
         }
         PackageBytes[id] = bytes;
     }
 
-    static JsonArray AssetsToJson(IEnumerable<Packages.ManifestAsset> assets) => new(assets.Select(a => (JsonNode)new JsonObject
-    {
-        ["name"] = a.Name,
-        ["mount"] = a.Mount,
-        ["size"] = a.Size,
-        ["sha256"] = a.Sha256.ToLowerInvariant(),
-    }).ToArray());
+    static JsonArray AssetsToJson(IEnumerable<Packages.ManifestAsset> assets, bool schema5 = false) =>
+        new(assets.Select(a => (JsonNode)a.ToJsonObject(schema5)).ToArray());
 
     public void AddProfile(string id, string name)
     {
@@ -174,7 +187,7 @@ public sealed class MemoryCard
 
     async Task<JsonNode?> AnswerAsync(CardRelay.Request request, Func<long, long, string, Task> progress)
     {
-        bool Writes() => request.Op is "stage" or "install" or "uninstall" or "put" or "rm";
+        bool Writes() => request.Op is "stage" or "install" or "uninstall" or "asset_add" or "asset_remove" or "put" or "rm";
         if (Writes() && !Writable) throw new CardToolException(CardToolException.Forbidden, "read-only");
         switch (request.Op)
         {
@@ -199,6 +212,10 @@ public sealed class MemoryCard
                         {
                             if (RuntimeOrigins.TryGetValue(pkgId, out var rtOrigin)) obj["origin"] = rtOrigin.DeepClone();
                             obj["dependents"] = new JsonArray(dependents.GetValueOrDefault(pkgId, []).Select(d => (JsonNode)d).ToArray());
+                        }
+                        if (InstalledAssets.TryGetValue(pkgId, out var instAssets))
+                        {
+                            obj["installed_assets"] = new JsonArray(instAssets.Select(a => (JsonNode)a).ToArray());
                         }
                         return (JsonNode)obj;
                     }).ToArray()),
@@ -238,12 +255,17 @@ public sealed class MemoryCard
                 }
                 Packages.RemoveAt(removing);
                 PackageBytes.Remove(app);
+                InstalledAssets.Remove(app);
                 if (removingKind == "runtime") RuntimeOrigins.Remove(app);
                 else Origins.Remove(app);
                 var gcRuntimes = removingKind == "runtime" ? [] : CollectUnusedRuntimes();
                 var uninstallResult = new JsonObject { ["removed"] = true };
                 if (gcRuntimes.Count > 0) uninstallResult["gc_runtimes"] = new JsonArray(gcRuntimes.Select(r => (JsonNode)r).ToArray());
                 return uninstallResult;
+            case "asset_add":
+                return await AssetAddAsync(request.Body, progress).ConfigureAwait(false);
+            case "asset_remove":
+                return AssetRemove(request.Body);
             case "ls":
                 var folder = Find(request.Text("path")!);
                 if (!folder.IsDirectory) throw new CardToolException(CardToolException.Invalid, "not a folder");
@@ -281,6 +303,7 @@ public sealed class MemoryCard
                 // A new card: no apps, no inbox, no profiles until the handheld first starts.
                 Packages.Clear();
                 PackageBytes.Clear();
+                InstalledAssets.Clear();
                 Origins.Clear();
                 RuntimeOrigins.Clear();
                 Inbox.Clear();
@@ -314,7 +337,7 @@ public sealed class MemoryCard
         var dirs = body["dirs"]!.AsArray().OfType<JsonObject>().ToList();
         var plan = body["plan"] as JsonObject;
         var planSchema = plan is null ? InboxPlan.Schema : Nodes.Number(plan["schema"]) ?? 0;
-        if (plan is not null && planSchema is not (InboxPlan.Schema or InboxPlan.SplitSchema))
+        if (plan is not null && planSchema is not (InboxPlan.Schema or InboxPlan.SplitSchema or InboxPlan.AssetOpsSchema))
             throw new CardToolException(CardToolException.Invalid, $"unsupported plan schema {planSchema}");
         foreach (var change in (plan?["changes"] as JsonArray ?? []).OfType<JsonObject>())
         {
@@ -335,6 +358,18 @@ public sealed class MemoryCard
                             throw new CardToolException(CardToolException.Invalid, $"the plan's {assetFile} is not one of files");
                         }
                     }
+                }
+            }
+            if (op is PlanChange.AssetAdd or PlanChange.AssetRemove)
+            {
+                if (planSchema < InboxPlan.AssetOpsSchema)
+                    throw new CardToolException(CardToolException.Invalid, $"{op} requires plan schema 3");
+                if (op == PlanChange.AssetAdd)
+                {
+                    var assetObj = change["asset"] as JsonObject ?? change;
+                    var aFile = Nodes.Text(assetObj["file"]);
+                    if (aFile is null || !files.Any(f => Nodes.Text(f["name"]) == aFile && Nodes.Number(f["size"]) == Nodes.Number(assetObj["size"]) && Nodes.Text(f["sha256"]) == Nodes.Text(assetObj["sha256"])))
+                        throw new CardToolException(CardToolException.Invalid, $"the plan's {aFile} is not one of files");
                 }
             }
             if (op == PlanChange.System && !dirs.Any(d => Nodes.Text(d["name"]) == Nodes.Text(change["dir"])))
@@ -444,7 +479,7 @@ public sealed class MemoryCard
                 if (package.Id != id) throw new CardToolException(CardToolException.Invalid, $"the package is {package.Id}");
                 manifest = new JsonObject
                 {
-                    ["schema"] = package.IsSplit ? 4 : package.IsRuntime || package.Runner is not null || package.Runtimes.Count > 0 ? 3 : 2,
+                    ["schema"] = package.Schema,
                     ["kind"] = package.Kind, ["id"] = package.Id, ["name"] = package.Name,
                     ["names"] = new JsonObject(package.Names.Select(n => KeyValuePair.Create(n.Key, (JsonNode?)n.Value))),
                     ["version"] = package.Version, ["category"] = package.Category, ["color"] = package.Color, ["target"] = package.Target, ["tier"] = package.Tier,
@@ -452,7 +487,7 @@ public sealed class MemoryCard
                 if (package.Rootfs is not null) manifest["rootfs"] = package.Rootfs;
                 if (package.Runner is not null) manifest["runner"] = package.Runner;
                 if (package.Runtimes.Count > 0) manifest["runtimes"] = new JsonArray(package.Runtimes.Select(r => (JsonNode)r).ToArray());
-                if (package.IsSplit) manifest["assets"] = AssetsToJson(package.Assets);
+                if (package.IsSplit) manifest["assets"] = AssetsToJson(package.Assets, package.Schema >= Gizlet.Core.Packages.PackageManifest.Schema5);
                 unpacked = package.UnpackedBytes;
             }
             else
@@ -463,6 +498,8 @@ public sealed class MemoryCard
         }
         var requestAssets = (body["assets"] as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
         var installed = Packages.FindIndex(p => Nodes.Text(p.Manifest["id"]) == id);
+        var installedAssetNames = new SortedSet<string>(StringComparer.Ordinal);
+        var recordedOriginAssets = new List<Packages.ManifestAsset>();
         if (requestAssets.Count > 0)
         {
             var recordedAssets = new List<Packages.ManifestAsset>(requestAssets.Count);
@@ -483,12 +520,14 @@ public sealed class MemoryCard
                     }
                     else
                     {
+                        var curInstalled = InstalledAssets.GetValueOrDefault(id);
                         var curAssets = (Packages[installed].Manifest["assets"] as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
-                        reused = curAssets.Any(a =>
-                            Nodes.Text(a["name"]) == declaredAsset.Name
-                            && (Nodes.Text(a["mount"]) ?? "") == declaredAsset.Mount
-                            && Nodes.Number(a["size"]) == declaredAsset.Size
-                            && string.Equals(Nodes.Text(a["sha256"]), declaredAsset.Sha256, StringComparison.OrdinalIgnoreCase));
+                        reused = (curInstalled is null || curInstalled.Contains(assetName))
+                            && curAssets.Any(a =>
+                                Nodes.Text(a["name"]) == declaredAsset.Name
+                                && (Nodes.Text(a["mount"]) ?? "") == declaredAsset.Mount
+                                && Nodes.Number(a["size"]) == declaredAsset.Size
+                                && string.Equals(Nodes.Text(a["sha256"]), declaredAsset.Sha256, StringComparison.OrdinalIgnoreCase));
                         if (!reused && asset["src"] is null && asset["inbox"] is null)
                             throw new CardToolException(CardToolException.ReuseInvalid, $"cannot reuse {assetName} for {id}");
                     }
@@ -513,9 +552,14 @@ public sealed class MemoryCard
                     }
                 }
                 recordedAssets.Add(declaredAsset);
+                recordedOriginAssets.Add(declaredAsset);
+                installedAssetNames.Add(assetName);
             }
-            manifest["schema"] = 4;
-            manifest["assets"] = AssetsToJson(recordedAssets);
+            if ((Nodes.Number(manifest["schema"]) ?? 2) < Gizlet.Core.Packages.PackageManifest.Schema5)
+            {
+                manifest["schema"] = 4;
+                manifest["assets"] = AssetsToJson(recordedAssets, schema5: false);
+            }
         }
         var kind = Nodes.Text(manifest["kind"]) ?? "app";
         if (kind == "service") throw new CardToolException(CardToolException.Unsupported, "a service is installed by the handheld");
@@ -534,6 +578,10 @@ public sealed class MemoryCard
         if (installed >= 0) Packages[installed] = (kind, manifest);
         else Packages.Add((kind, manifest));
         PackageBytes[id] = unpacked;
+        if (manifest["assets"] is JsonArray && manifest["assets"]!.AsArray().Count > 0)
+            InstalledAssets[id] = installedAssetNames;
+        else
+            InstalledAssets.Remove(id);
         if (origin is not null)
         {
             var originRecord = new JsonObject
@@ -546,8 +594,8 @@ public sealed class MemoryCard
                 ["channel"] = Nodes.Text(origin["channel"]),
                 ["category"] = Nodes.Text(manifest["category"]),
             };
-            if (manifest["assets"] is JsonArray manifestAssets && manifestAssets.Count > 0)
-                originRecord["assets"] = manifestAssets.DeepClone();
+            if (recordedOriginAssets.Count > 0)
+                originRecord["assets"] = AssetsToJson(recordedOriginAssets, schema5: false);
             if (kind == "runtime") RuntimeOrigins[id] = originRecord;
             else Origins[id] = originRecord;
         }
@@ -564,6 +612,111 @@ public sealed class MemoryCard
             if (!stars.Contains(id)) stars.Add(id);
         }
         return new JsonObject { ["id"] = id, ["version"] = version, ["files"] = 3, ["bytes"] = unpacked, ["replaced"] = replaced, ["starred"] = starred };
+    }
+
+    async Task<JsonNode> AssetAddAsync(JsonObject body, Func<long, long, string, Task> progress)
+    {
+        var appId = Nodes.Text(body[InstallRequest.AppKey])!;
+        var idx = Packages.FindIndex(p => Nodes.Text(p.Manifest["id"]) == appId);
+        if (idx < 0) throw new CardToolException(CardToolException.NotFound, appId);
+        var asset = body["asset"] as JsonObject ?? throw new CardToolException(CardToolException.Invalid, "missing asset");
+        var assetName = Nodes.Text(asset["name"])!;
+        var assetMount = Nodes.Text(asset["mount"]) ?? "";
+        var assetSize = Nodes.Number(asset["size"]) ?? 0;
+        var assetSha = Nodes.Text(asset["sha256"])!;
+
+        var manifestAssets = (Packages[idx].Manifest["assets"] as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
+        var declared = manifestAssets.FirstOrDefault(a => Nodes.Text(a["name"]) == assetName);
+        if (declared is null) throw new CardToolException(CardToolException.Invalid, $"unknown asset slot {assetName}");
+        var download = declared["download"] is null || Nodes.Bool(declared["download"]);
+        if (!download) throw new CardToolException(CardToolException.Invalid, $"asset {assetName} is download=false");
+
+        if (Nodes.Text(asset["inbox"]) is { } assetInbox)
+        {
+            if (!Inbox.TryGetValue(assetInbox, out var bytes)) throw new CardToolException(CardToolException.NotFound, assetInbox);
+            if (bytes != assetSize || InboxSha.GetValueOrDefault(assetInbox) is { } known && known != assetSha)
+                throw new CardToolException(CardToolException.Checksum, assetInbox);
+        }
+        else if (Nodes.Text(asset["src"]) is { } assetSrc && VerifyHostFiles)
+        {
+            if (!File.Exists(assetSrc) || new FileInfo(assetSrc).Length != assetSize)
+                throw new CardToolException(CardToolException.Checksum, assetSrc);
+            await using var stream = File.OpenRead(assetSrc);
+            if (Convert.ToHexStringLower(await SHA256.HashDataAsync(stream).ConfigureAwait(false)) != assetSha)
+                throw new CardToolException(CardToolException.Checksum, assetSrc);
+        }
+
+        if (assetSize > FreeBytes) throw new CardToolException(CardToolException.NoSpace, "no space") { Needed = assetSize, Free = FreeBytes };
+        await progress(0, assetSize, assetName).ConfigureAwait(false);
+        await progress(assetSize, assetSize, assetName).ConfigureAwait(false);
+
+        if (!InstalledAssets.TryGetValue(appId, out var installedSet))
+        {
+            installedSet = new SortedSet<string>(StringComparer.Ordinal);
+            InstalledAssets[appId] = installedSet;
+        }
+        var replaced = !installedSet.Add(assetName);
+        PackageBytes[appId] = PackageBytes.GetValueOrDefault(appId) + (replaced ? 0 : assetSize);
+        SyncOriginAssets(appId, manifestAssets, installedSet);
+        return new JsonObject
+        {
+            ["id"] = appId,
+            ["name"] = assetName,
+            ["mount"] = assetMount,
+            ["files"] = 1,
+            ["bytes"] = assetSize,
+            ["replaced"] = replaced,
+        };
+    }
+
+    JsonObject AssetRemove(JsonObject body)
+    {
+        var appId = Nodes.Text(body[InstallRequest.AppKey])!;
+        var assetName = Nodes.Text(body["name"])!;
+        var idx = Packages.FindIndex(p => Nodes.Text(p.Manifest["id"]) == appId);
+        if (idx < 0) throw new CardToolException(CardToolException.NotFound, appId);
+
+        var manifestAssets = (Packages[idx].Manifest["assets"] as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
+        var declared = manifestAssets.FirstOrDefault(a => Nodes.Text(a["name"]) == assetName);
+        if (declared is not null)
+        {
+            var download = declared["download"] is null || Nodes.Bool(declared["download"]);
+            if (!download) throw new CardToolException(CardToolException.Invalid, $"asset {assetName} is download=false");
+            var required = declared["required"] is null || Nodes.Bool(declared["required"]);
+            if (required) throw new CardToolException(CardToolException.AssetRequired, $"asset {assetName} is required");
+        }
+
+        var installedSet = InstalledAssets.GetValueOrDefault(appId);
+        var removed = installedSet is not null && installedSet.Remove(assetName);
+        if (removed && installedSet is not null) SyncOriginAssets(appId, manifestAssets, installedSet);
+        return new JsonObject
+        {
+            ["id"] = appId,
+            ["name"] = assetName,
+            ["removed"] = removed,
+            ["files"] = removed ? 1 : 0,
+            ["bytes"] = removed ? (Nodes.Number(declared?["size"]) ?? 0) : 0,
+        };
+    }
+
+    void SyncOriginAssets(string appId, List<JsonObject> manifestAssets, SortedSet<string> installedSet)
+    {
+        if (Origins[appId] is not JsonObject originRecord) return;
+        var next = new JsonArray();
+        foreach (var a in manifestAssets)
+        {
+            var n = Nodes.Text(a["name"]);
+            if (n is null || !installedSet.Contains(n)) continue;
+            next.Add((JsonNode)new JsonObject
+            {
+                ["name"] = n,
+                ["mount"] = Nodes.Text(a["mount"]) ?? "",
+                ["size"] = Nodes.Number(a["size"]) ?? 0,
+                ["sha256"] = (Nodes.Text(a["sha256"]) ?? "").ToLowerInvariant(),
+            });
+        }
+        if (next.Count > 0) originRecord["assets"] = next;
+        else originRecord.Remove("assets");
     }
 
     Dictionary<string, List<string>> ComputeRuntimeDependents()

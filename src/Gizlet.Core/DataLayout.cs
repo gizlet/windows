@@ -33,10 +33,34 @@ public sealed class DataLayout(string root)
 
     /// <summary>The publish console's settings on this PC: each hosted gizlet's project folder.</summary>
     public string PublishSettings => Path.Combine(Settings, "publish.json");
+    /// <summary>Manual local-asset scan settings (custom roots), stored outside every app directory.</summary>
+    public string AssetScanSettings => Path.Combine(Settings, "asset-scan.json");
     public string Origins => Path.Combine(Store, "origins.json");
+    /// <summary>Cached <c>GET /api/v1/asset-rules.json</c> snapshot, stored outside every app directory.</summary>
+    public string AssetRulesCache => Path.Combine(Store, "asset-rules.json");
+    /// <summary>HTTP ETag metadata for <see cref="AssetRulesCache"/>.</summary>
+    public string AssetRulesMeta => Path.Combine(Store, "asset-rules.meta.json");
+    /// <summary>Volume-keyed local asset index (<c>device/store/asset-index.json</c>), preserved across updates.</summary>
+    public string AssetIndex => Path.Combine(Store, "asset-index.json");
+    /// <summary>Persistent local asset slot bindings (<c>device/store/asset-bindings.json</c>), preserved across updates.</summary>
+    public string AssetBindings => Path.Combine(Store, "asset-bindings.json");
+    /// <summary>User-imported unpacked assets (<c>device/user-assets/&lt;id&gt;/&lt;name&gt;/</c>), outside app directories.</summary>
+    public string UserAssets => Path.Combine(Device, "user-assets");
     public string Profiles => Path.Combine(Root, "profiles");
 
     public string App(string id) => Path.Combine(Apps, CheckId(id));
+
+    /// <summary>Directory for a user-imported unpacked asset archive (<c>device/user-assets/&lt;id&gt;/&lt;name&gt;</c>).</summary>
+    public string UserAsset(string appId, string assetName)
+    {
+        CheckId(appId);
+        if (!PackageManifest.IsValidAssetName(assetName)) throw new ArgumentException($"Not an asset name: {assetName}", nameof(assetName));
+        var safeName = PackageReader.AssetMetaBaseName(assetName);
+        return Path.Combine(UserAssets, appId, safeName);
+    }
+
+    /// <summary>Read-only cache directory for extracted <c>.zip</c> single-file ROMs (<c>device/cache/apps/&lt;id&gt;/rom-cache</c>).</summary>
+    public string RomCache(string appId) => Path.Combine(Cache, "apps", CheckId(appId), "rom-cache");
 
     /// <summary>An app's writable content shared by every profile (<c>GIZLET_SHARED_DIR</c>).</summary>
     public string PrepareSharedDirectory(string appId)

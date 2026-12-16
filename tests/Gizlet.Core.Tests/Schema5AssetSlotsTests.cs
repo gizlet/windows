@@ -1,0 +1,950 @@
+using System.IO.Compression;
+using System.IO.Pipelines;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Nodes;
+using Gizlet.Core.Assets;
+using Gizlet.Core.Card;
+using Gizlet.Core.Lan;
+using Gizlet.Core.Library;
+using Gizlet.Core.Packages;
+using Gizlet.Core.Publish;
+using Gizlet.Core.Sites;
+using Gizlet.Core.Store;
+
+namespace Gizlet.Core.Tests;
+
+public sealed class Schema5AssetSlotsTests : IDisposable
+{
+    readonly TempDirectory temp = new();
+    static readonly WindowsTarget X64 = new(System.Runtime.InteropServices.Architecture.X64);
+
+    public void Dispose() => temp.Dispose();
+
+    static string Sha(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+
+    static byte[] CreateZip(params (string Name, byte[] Data, uint ExternalAttrs)[] entries)
+    {
+        using var ms = new MemoryStream();
+        using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true, Encoding.UTF8))
+        {
+            foreach (var (name, data, extAttrs) in entries)
+            {
+                var entry = zip.CreateEntry(name, CompressionLevel.Optimal);
+                if (extAttrs != 0) entry.ExternalAttributes = unchecked((int)extAttrs);
+                using var s = entry.Open();
+                s.Write(data);
+            }
+        }
+        return ms.ToArray();
+    }
+
+    static string WriteSchema5Package(
+        string folder,
+        string id,
+        string version,
+        string target,
+        IReadOnlyList<ManifestAsset> assets,
+        string? runner = null,
+        string? entry = "app.exe",
+        bool includeEntryInZip = true)
+    {
+        Directory.CreateDirectory(folder);
+        var manifest = new JsonObject
+        {
+            ["schema"] = 5,
+            ["kind"] = "app",
+            ["id"] = id,
+            ["name"] = "Schema5 App",
+            ["version"] = version,
+            ["target"] = target,
+            ["tier"] = target.StartsWith("aarch64-", StringComparison.Ordinal) ? "lite" : "full",
+            ["entry"] = entry,
+            ["assets"] = new JsonArray(assets.Select(a => (JsonNode)a.ToJsonObject(schema5: true)).ToArray()),
+        };
+        if (runner is not null) manifest["runner"] = runner;
+        var manifestBytes = Encoding.UTF8.GetBytes(manifest.ToJsonString() + "\n");
+
+        var files = new Dictionary<string, byte[]>(StringComparer.Ordinal)
+        {
+            ["manifest.json"] = manifestBytes,
+        };
+        if (includeEntryInZip && entry is not null)
+        {
+            files[entry] = target.StartsWith("x86_64-", StringComparison.Ordinal)
+                ? TestPackage.Pe(WindowsTarget.MachineAmd64)
+                : Encoding.UTF8.GetBytes("#!/bin/sh\necho ok\n");
+        }
+        var checksums = string.Join('\n',
+            files.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => $"{Sha(kv.Value)}  {kv.Key}")) + "\n";
+        files["CHECKSUMS"] = Encoding.UTF8.GetBytes(checksums);
+
+        var path = Path.Combine(folder, $"{id}-{version}-{target}-full.gzl");
+        File.WriteAllBytes(path, CreateZip(files.Select(kv => (kv.Key, kv.Value, 0u)).ToArray()));
+        return path;
+    }
+
+    static (string Path, long Size, string Sha256) WriteGzla(string folder, string id, string name, string mount, params (string RelPath, byte[] Data)[] payload)
+    {
+        Directory.CreateDirectory(folder);
+        var meta = new JsonObject
+        {
+            ["schema"] = 1,
+            ["id"] = id,
+            ["name"] = name,
+            ["mount"] = mount,
+        };
+        var files = new Dictionary<string, byte[]>(StringComparer.Ordinal)
+        {
+            ["asset.json"] = Encoding.UTF8.GetBytes(meta.ToJsonString() + "\n"),
+        };
+        foreach (var (rel, data) in payload) files[rel] = data;
+        var checksums = string.Join('\n',
+            files.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => $"{Sha(kv.Value)}  {kv.Key}")) + "\n";
+        files["CHECKSUMS"] = Encoding.UTF8.GetBytes(checksums);
+
+        var bytes = CreateZip(files.Select(kv => (kv.Key, kv.Value, 0u)).ToArray());
+        var path = Path.Combine(folder, PackageManifest.AssetFileName(id, name));
+        File.WriteAllBytes(path, bytes);
+        return (path, bytes.Length, Sha(bytes));
+    }
+
+    // --- 1. Schema 5 Manifest & Runner+Entry Local Mount ----------------------------------------
+
+    [Fact]
+    public void Schema5ManifestParsesSlotsDetectRulesAndValidatesConstraints()
+    {
+        var json = """
+        {
+          "schema": 5,
+          "kind": "app",
+          "id": "io.gizlet.pm-gta-sa",
+          "name": "GTA: San Andreas",
+          "version": "0.1.0",
+          "target": "aarch64-unknown-linux-gnu",
+          "tier": "lite",
+          "runner": "github.com/gizlet/runtime-pm",
+          "entry": "port.sh",
+          "assets": [
+            {
+              "name": "gamedata",
+              "kind": "dir",
+              "mount": "",
+              "download": false,
+              "required": true,
+              "title": "Game Data",
+              "titles": { "zh-CN": "游戏数据" },
+              "detect": [
+                {
+                  "steam_app_id": 12120,
+                  "dirs": ["gtasa", "gtasa_zh"],
+                  "files": ["libGTASA.so", "CINFO.BIN"],
+                  "checks": [{ "file": "CINFO.BIN", "offset": 0, "equals": ["CINFO", "CINF2"] }]
+                }
+              ]
+            },
+            {
+              "name": "zh-patch",
+              "kind": "dir",
+              "mount": "patches/zh",
+              "download": true,
+              "required": false,
+              "title": "Chinese UI",
+              "titles": { "zh-CN": "简体中文包" },
+              "size": 12345,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ]
+        }
+        """;
+
+        var manifest = PackageManifest.Parse(Encoding.UTF8.GetBytes(json));
+        Assert.Equal(5, manifest.Schema);
+        Assert.True(manifest.IsSplit);
+        Assert.Equal(2, manifest.Assets.Count);
+        Assert.Single(manifest.LocalAssets);
+        Assert.Single(manifest.OptionalHostedAssets);
+        Assert.Empty(manifest.RequiredHostedAssets);
+
+        var local = manifest.Assets[0];
+        Assert.Equal("游戏数据", local.TitleIn("zh-CN"));
+        Assert.Equal("Game Data", local.TitleIn("en"));
+        Assert.False(local.Download);
+        Assert.True(local.Required);
+        Assert.Equal(12120, local.Detect[0].SteamAppId);
+        Assert.Equal(["CINFO", "CINF2"], local.Detect[0].Checks![0].EqualsValues);
+
+        // download=false MUST NOT declare size/sha256.
+        var badUnhosted = """
+        {
+          "schema": 5, "kind": "app", "id": "io.gizlet.bad", "name": "Bad", "version": "1.0.0",
+          "target": "x86_64-pc-windows-msvc", "tier": "full", "entry": "app.exe",
+          "assets": [{ "name": "data", "mount": "data", "download": false, "size": 100, "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }]
+        }
+        """;
+        Assert.Equal(GizletError.PackageBadManifest, Assert.Throws<GizletException>(() => PackageManifest.Parse(Encoding.UTF8.GetBytes(badUnhosted))).Error);
+
+        // Overlapping local-mountable mounts are rejected.
+        var overlapping = """
+        {
+          "schema": 5, "kind": "app", "id": "io.gizlet.overlap", "name": "Overlap", "version": "1.0.0",
+          "target": "x86_64-pc-windows-msvc", "tier": "full", "entry": "app.exe",
+          "assets": [
+            { "name": "a", "mount": "data", "download": false },
+            { "name": "b", "mount": "data/sub", "download": false }
+          ]
+        }
+        """;
+        Assert.Equal(GizletError.PackageBadManifest, Assert.Throws<GizletException>(() => PackageManifest.Parse(Encoding.UTF8.GetBytes(overlapping))).Error);
+
+        // kind="file" requires non-empty mount and download=false.
+        var badFile = """
+        {
+          "schema": 5, "kind": "app", "id": "io.gizlet.badfile", "name": "BadFile", "version": "1.0.0",
+          "target": "aarch64-unknown-linux-gnu", "tier": "lite", "runner": "runtime-rag", "entry": "game.gba",
+          "assets": [{ "name": "rom", "kind": "file", "mount": "", "download": false }]
+        }
+        """;
+        Assert.Equal(GizletError.PackageBadManifest, Assert.Throws<GizletException>(() => PackageManifest.Parse(Encoding.UTF8.GetBytes(badFile))).Error);
+    }
+
+    [Fact]
+    public void HandheldPackageAllowsRunnerEntryInUnhostedLocalSlotWithoutEntryInCodeZip()
+    {
+        var romSlot = new ManifestAsset("rom", "rom/game.gba")
+        {
+            Kind = AssetKind.File,
+            Download = false,
+            Required = true,
+        };
+        var pkgPath = WriteSchema5Package(
+            temp.Combine("rom-shell"),
+            "io.gizlet.s.aria",
+            "1.0.0",
+            HandheldTarget.Gnu,
+            [romSlot],
+            runner: "github.com/gizlet/runtime-rag",
+            entry: "rom/game.gba",
+            includeEntryInZip: false);
+
+        var info = HandheldPackage.ReadWithAssets(pkgPath, assets: [], HandheldTarget.R36);
+        Assert.Equal(5, info.Schema);
+        Assert.Equal("io.gizlet.s.aria", info.Id);
+        Assert.Single(info.Assets);
+        Assert.False(info.Assets[0].Download);
+
+        // Sibling companion resolution skips download=false slots without throwing PackageMissingAsset.
+        Assert.Empty(HandheldClient.ResolveSiblingCompanions(pkgPath));
+    }
+
+    // --- 2. Single-DLC Install/Remove & Hot Update Preservation ---------------------------------
+
+    [Fact]
+    public void AppLibraryInstallsRemovesOptionalDlcPreservesOnHotUpdateAndRefusesRequiredRemove()
+    {
+        var layout = new DataLayout(temp.Combine("data"));
+        var library = new AppLibrary(layout, X64);
+        var staging = temp.Combine("pkg");
+        var id = "io.gizlet.dlc-game";
+
+        var reqPack = WriteGzla(staging, id, "base", "base", ("core.dat", "base-v1"u8.ToArray()));
+        var optPack = WriteGzla(staging, id, "hd-pack", "packs/hd", ("tex/hi.png", "hd-v1"u8.ToArray()));
+        var opt2Pack = WriteGzla(staging, id, "ost", "packs/ost", ("music/theme.ogg", "ost-v1"u8.ToArray()));
+
+        var reqSlot = new ManifestAsset("base", "base", reqPack.Size, reqPack.Sha256) { Download = true, Required = true };
+        var optSlot = new ManifestAsset("hd-pack", "packs/hd", optPack.Size, optPack.Sha256) { Download = true, Required = false, Title = "HD Pack" };
+        var opt2Slot = new ManifestAsset("ost", "packs/ost", opt2Pack.Size, opt2Pack.Sha256) { Download = true, Required = false, Title = "OST" };
+        var localSlot = new ManifestAsset("mods", "mods") { Download = false, Required = false, Title = "Local Mods" };
+
+        var gzlV1 = WriteSchema5Package(staging, id, "1.0.0", "x86_64-pc-windows-msvc", [reqSlot, optSlot, opt2Slot, localSlot]);
+        var origin = new AppOrigin("github.com/gizlet/dlc-game", 42, "v1.0.0");
+
+        // Initial install passes only required hosted pack (optional DLCs omitted, download=false skipped).
+        var installed = library.Install(gzlV1, origin, [new AssetInput("base", "base", reqPack.Size, reqPack.Sha256, FilePath: reqPack.Path)], _ => false);
+        Assert.Equal(["base"], installed.InstalledHostedAssets().Order().ToList());
+        Assert.True(File.Exists(Path.Combine(installed.Directory, "base", "core.dat")));
+        Assert.False(File.Exists(Path.Combine(installed.Directory, "packs", "hd", "tex", "hi.png")));
+        Assert.Single(installed.Origin!.Assets!);
+
+        // Install optional DLC on demand.
+        library.InstallAsset(id, "hd-pack", optPack.Path, _ => false);
+        var afterAdd = library.Find(id)!;
+        Assert.Equal(["base", "hd-pack"], afterAdd.InstalledHostedAssets().Order().ToList());
+        Assert.True(File.Exists(Path.Combine(afterAdd.Directory, "packs", "hd", "tex", "hi.png")));
+        Assert.Equal(2, afterAdd.Origin!.Assets!.Count);
+
+        // External bindings & user-assets outside <pkg_dir> survive hot updates.
+        var bindingsStore = new AssetBindingsStore(layout.AssetBindings);
+        bindingsStore.SetBinding(id, "mods", new AssetBinding { Mode = AssetBindingMode.Manual, Kind = AssetKind.Dir, Path = temp.Combine("my-mods") });
+
+        // Hot update to v1.1.0 reusing base + hd-pack while NOT installing unchecked ost!
+        var gzlV2 = WriteSchema5Package(staging, id, "1.1.0", "x86_64-pc-windows-msvc", [reqSlot, optSlot, opt2Slot, localSlot]);
+        var updated = library.Install(gzlV2, origin with { Tag = "v1.1.0" }, [
+            new AssetInput("base", "base", reqPack.Size, reqPack.Sha256, Reuse: true),
+            new AssetInput("hd-pack", "packs/hd", optPack.Size, optPack.Sha256, Reuse: true),
+        ], _ => false);
+        Assert.Equal("1.1.0", updated.Manifest.Version);
+        Assert.Equal(["base", "hd-pack"], updated.InstalledHostedAssets().Order().ToList());
+        Assert.False(File.Exists(Path.Combine(updated.Directory, "packs", "ost", "music", "theme.ogg")));
+        Assert.True(bindingsStore.ForApp(id).ContainsKey("mods"));
+
+        // Removing required asset is refused with GizletError.AssetRequired.
+        var reqErr = Assert.Throws<GizletException>(() => library.RemoveAsset(id, "base", _ => false));
+        Assert.Equal(GizletError.AssetRequired, reqErr.Error);
+
+        // Removing optional DLC deletes its files & empty parent dirs via .CHECKSUMS while keeping base app.
+        library.RemoveAsset(id, "hd-pack", _ => false);
+        var afterRemove = library.Find(id)!;
+        Assert.Equal(["base"], afterRemove.InstalledHostedAssets().Order().ToList());
+        Assert.False(File.Exists(Path.Combine(afterRemove.Directory, "packs", "hd", "tex", "hi.png")));
+        Assert.False(Directory.Exists(Path.Combine(afterRemove.Directory, "packs")));
+        Assert.True(File.Exists(Path.Combine(afterRemove.Directory, "base", "core.dat")));
+        Assert.Single(afterRemove.Origin!.Assets!);
+    }
+
+    // --- 3. CompiledRuleTree: Offset Tables, SHA-256, Aho-Corasick, Anchors & .zip ROMs --------
+
+    [Fact]
+    public void CompiledRuleTreeMatchesOffsetTablesSha256AhoCorasickZipRomsAndRejectsMaliciousZips()
+    {
+        // Build rules matching real Schema 5 patterns: GBA offset 0xAC, NES exact size + sha256, PSP 64K contains.
+        var nesBytes = new byte[4096];
+        "NES\x1aSUPER-MARIO"u8.CopyTo(nesBytes);
+        var nesSha = Sha(nesBytes);
+
+        var gbaBytes = new byte[512];
+        "A2CJ"u8.CopyTo(gbaBytes.AsSpan(0xAC));
+
+        var pspBytes = new byte[60_000];
+        "ULJM-05066"u8.CopyTo(pspBytes.AsSpan(0xC800));
+
+        var tree = CompiledRuleTree.Compile([
+            new RuleSource("io.gizlet.gba-aria", "rom", AssetKind.File, [
+                new AssetDetectRule
+                {
+                    Extensions = [".gba"],
+                    Checks = [new AssetCheck { Offset = 0xAC, EqualsValues = ["A2CJ", "A2CE"] }],
+                },
+            ]),
+            new RuleSource("io.gizlet.nes-smb", "rom", AssetKind.File, [
+                new AssetDetectRule
+                {
+                    Extensions = [".nes"],
+                    Sha256 = [nesSha],
+                    Checks = [new AssetCheck { MinBytes = nesBytes.Length, MaxBytes = nesBytes.Length }],
+                },
+            ]),
+            new RuleSource("io.gizlet.psp-mhp", "rom", AssetKind.File, [
+                new AssetDetectRule
+                {
+                    Extensions = [".iso"],
+                    Checks = [new AssetCheck { Contains = "ULJM-05066", HeadBytes = 65536 }],
+                },
+            ]),
+        ]);
+
+        var romsDir = temp.Combine("roms");
+        Directory.CreateDirectory(romsDir);
+        var nesPath = Path.Combine(romsDir, "SuperMario.NES");
+        File.WriteAllBytes(nesPath, nesBytes);
+        var pspPath = Path.Combine(romsDir, "MHP.ISO");
+        File.WriteAllBytes(pspPath, pspBytes);
+
+        // Single-ROM .zip with uppercase .GBA extension inside!
+        var zipPath = Path.Combine(romsDir, "AriaOfSorrow.zip");
+        File.WriteAllBytes(zipPath, CreateZip(("AriaOfSorrow.GBA", gbaBytes, 0u)));
+        var zipBeforeHash = Sha(File.ReadAllBytes(zipPath));
+
+        var nesHit = Assert.Single(tree.MatchFile(nesPath, TestContext.Current.CancellationToken));
+        Assert.Equal("io.gizlet.nes-smb", nesHit.Rule.AppId);
+        Assert.Null(nesHit.ZipEntry);
+
+        var pspHit = Assert.Single(tree.MatchFile(pspPath, TestContext.Current.CancellationToken));
+        Assert.Equal("io.gizlet.psp-mhp", pspHit.Rule.AppId);
+
+        var zipHit = Assert.Single(tree.MatchFile(zipPath, TestContext.Current.CancellationToken));
+        Assert.Equal("io.gizlet.gba-aria", zipHit.Rule.AppId);
+        Assert.Equal("AriaOfSorrow.GBA", zipHit.ZipEntry);
+        Assert.Equal(zipBeforeHash, Sha(File.ReadAllBytes(zipPath))); // Source .zip untouched!
+
+        // Multi-ROM .zip rejected.
+        var multiZip = Path.Combine(romsDir, "multi.zip");
+        File.WriteAllBytes(multiZip, CreateZip(("a.gba", gbaBytes, 0u), ("b.gba", gbaBytes, 0u)));
+        Assert.Empty(tree.MatchFile(multiZip, TestContext.Current.CancellationToken));
+
+        // Nested .zip rejected.
+        var nestedZip = Path.Combine(romsDir, "nested.zip");
+        File.WriteAllBytes(nestedZip, CreateZip(("inner.zip", File.ReadAllBytes(zipPath), 0u), ("a.gba", gbaBytes, 0u)));
+        Assert.Empty(tree.MatchFile(nestedZip, TestContext.Current.CancellationToken));
+
+        // Symlink inside .zip (Unix mode 0120000 = 0xA000) rejected.
+        var symlinkZip = Path.Combine(romsDir, "symlink.zip");
+        File.WriteAllBytes(symlinkZip, CreateZip(("link.gba", gbaBytes, 0xA1FF0000u)));
+        Assert.Empty(tree.MatchFile(symlinkZip, TestContext.Current.CancellationToken));
+    }
+
+    // --- 4. Steam VDF/ACF Parsing & Manual Scanner with Anchors / Symlinks / Sensitive Dirs ----
+
+    [Fact]
+    public void SteamLibraryLocatorParsesModernAndLegacyVdfAndAppManifests()
+    {
+        var steamRoot = temp.Combine("Steam");
+        var lib2Root = temp.Combine("SteamLib2");
+        Directory.CreateDirectory(Path.Combine(steamRoot, "steamapps", "common", "Undertale"));
+        Directory.CreateDirectory(Path.Combine(lib2Root, "steamapps", "common", "Stardew Valley"));
+
+        var vdf = $$"""
+        "libraryfolders"
+        {
+            "0"
+            {
+                "path"      "{{steamRoot.Replace("\\", "\\\\")}}"
+                "apps"
+                {
+                    "391540"    "123456"
+                }
+            }
+            "1"     "{{lib2Root.Replace("\\", "\\\\")}}"
+        }
+        """;
+        File.WriteAllText(Path.Combine(steamRoot, "steamapps", "libraryfolders.vdf"), vdf);
+
+        File.WriteAllText(Path.Combine(steamRoot, "steamapps", "appmanifest_391540.acf"), """
+        "AppState"
+        {
+            "appid"         "391540"
+            "installdir"    "Undertale"
+        }
+        """);
+        File.WriteAllText(Path.Combine(lib2Root, "steamapps", "appmanifest_413150.acf"), """
+        "AppState"
+        {
+            "appid"         "413150"
+            "installdir"    "Stardew Valley"
+        }
+        """);
+
+        var discovery = SteamLibraryLocator.Discover([steamRoot]);
+        Assert.Equal(2, discovery.CommonRoots.Count);
+        Assert.Equal(Path.GetFullPath(Path.Combine(steamRoot, "steamapps", "common", "Undertale")), discovery.AppInstallDirs[391540]);
+        Assert.Equal(Path.GetFullPath(Path.Combine(lib2Root, "steamapps", "common", "Stardew Valley")), discovery.AppInstallDirs[413150]);
+    }
+
+    [Fact]
+    public void PathSafetyBlocksSensitiveDirectoriesAndScannerSkipsForbiddenAndSymlinks()
+    {
+        Assert.True(PathSafety.IsForbiddenPath("/"));
+        Assert.True(PathSafety.IsForbiddenPath(@"C:\"));
+        Assert.True(PathSafety.IsForbiddenPath(@"C:\", allowNonSystemDriveRoot: true));
+        Assert.False(PathSafety.IsForbiddenPath(@"E:\", allowNonSystemDriveRoot: true));
+        Assert.True(PathSafety.IsForbiddenPath(@"E:\", allowNonSystemDriveRoot: false));
+        Assert.True(PathSafety.IsForbiddenPath(@"C:\Windows\System32"));
+        Assert.True(PathSafety.IsForbiddenPath("/System/Library"));
+        Assert.True(PathSafety.IsForbiddenPath("/etc/passwd"));
+        Assert.True(PathSafety.IsForbiddenPath("/usr/bin"));
+        Assert.True(PathSafety.IsForbiddenPath(@"C:\Users\alice", userProfileOverride: @"C:\Users\alice"));
+        Assert.False(PathSafety.IsForbiddenPath(@"C:\Users\alice\Games", userProfileOverride: @"C:\Users\alice"));
+        Assert.True(PathSafety.IsForbiddenPath(@"C:\Users\alice\.ssh", userProfileOverride: @"C:\Users\alice"));
+        Assert.True(PathSafety.IsForbiddenPath(@"C:\Users\alice\AppData\Roaming\Secret", userProfileOverride: @"C:\Users\alice"));
+        Assert.True(PathSafety.IsForbiddenPath("/tmp/work/node_modules/pkg"));
+        Assert.True(PathSafety.IsForbiddenPath("/tmp/work/.git/objects"));
+        Assert.True(PathSafety.IsForbiddenPath(@"D:\$Recycle.Bin\x"));
+
+        // Create scan root containing: (1) valid game inside depth <= 5, (2) decoy inside node_modules, (3) symlink to external folder.
+        var scanRoot = temp.Combine("tf2");
+        var validDir = Path.Combine(scanRoot, "ports", "gtasa_zh");
+        Directory.CreateDirectory(Path.Combine(validDir, "assets", "Fonts"));
+        File.WriteAllText(Path.Combine(validDir, "libGTASA.so"), "elf-data");
+        File.WriteAllText(Path.Combine(validDir, "CINFO.BIN"), "cinfo");
+        File.WriteAllText(Path.Combine(validDir, "assets", "Fonts", "GTALICENSE-REGULAR.TTF"), "font");
+
+        var forbiddenDir = Path.Combine(scanRoot, "node_modules", "gtasa_decoy");
+        Directory.CreateDirectory(Path.Combine(forbiddenDir, "assets", "Fonts"));
+        File.WriteAllText(Path.Combine(forbiddenDir, "libGTASA.so"), "elf-data");
+        File.WriteAllText(Path.Combine(forbiddenDir, "CINFO.BIN"), "cinfo");
+        File.WriteAllText(Path.Combine(forbiddenDir, "assets", "Fonts", "GTALICENSE-REGULAR.TTF"), "font");
+
+        var outside = temp.Combine("outside-secret");
+        Directory.CreateDirectory(Path.Combine(outside, "assets", "Fonts"));
+        File.WriteAllText(Path.Combine(outside, "libGTASA.so"), "elf-data");
+        File.WriteAllText(Path.Combine(outside, "CINFO.BIN"), "cinfo");
+        File.WriteAllText(Path.Combine(outside, "assets", "Fonts", "GTALICENSE-REGULAR.TTF"), "font");
+        var symlinkPath = Path.Combine(scanRoot, "ports", "linked_gta");
+        Directory.CreateSymbolicLink(symlinkPath, outside);
+
+        var catalog = new AssetRulesCatalog
+        {
+            Entries = [
+                new AssetRuleEntry
+                {
+                    Id = "io.gizlet.pm-gta-sa",
+                    Asset = "gamedata",
+                    Kind = AssetKind.Dir,
+                    Detect = [new AssetDetectRule
+                    {
+                        Dirs = ["gtasa_zh", "linked_gta"],
+                        Files = ["libGTASA.so", "CINFO.BIN", "assets/Fonts/GTALICENSE-REGULAR.TTF"],
+                    }],
+                },
+            ],
+        };
+
+        var layout = new DataLayout(temp.Combine("layout"));
+        var indexStore = new AssetIndexStore(layout.AssetIndex);
+        var bindingsStore = new AssetBindingsStore(layout.AssetBindings);
+        var result = AssetScanner.ScanManual([scanRoot], [], catalog, [], indexStore, bindingsStore, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, result.VolumesScanned);
+        Assert.Equal(1, result.MatchesFound);
+        var index = indexStore.Read();
+        var vol = Assert.Single(index.Volumes.Values);
+        var match = Assert.Single(vol.Matches["io.gizlet.pm-gta-sa"]["gamedata"]);
+        Assert.Equal(Path.GetFullPath(validDir), match.Path);
+    }
+
+    // --- 5. Manual/Unpacked Preservation, RomCache, Launch Env, Safe Unbind & AssetImport -------
+
+    [Fact]
+    public void BindingsPreserveManualAndUnpackedRomCachePrunesOldAndUnbindPreservesSourceFiles()
+    {
+        var layout = new DataLayout(temp.Combine("data"));
+        var library = new AppLibrary(layout, X64);
+        var indexStore = new AssetIndexStore(layout.AssetIndex);
+        var bindingsStore = new AssetBindingsStore(layout.AssetBindings);
+
+        var id = "io.gizlet.combo";
+        var dirSlot = new ManifestAsset("game-data", "content") { Kind = AssetKind.Dir, Download = false, Required = true };
+        var romSlot = new ManifestAsset("rom", "rom/game.gba")
+        {
+            Kind = AssetKind.File,
+            Download = false,
+            Required = true,
+            Detect = [new AssetDetectRule { Extensions = [".gba"] }],
+        };
+        var gzl = WriteSchema5Package(temp.Combine("pkgs"), id, "1.0.0", "x86_64-pc-windows-msvc", [dirSlot, romSlot]);
+        var app = library.Install(gzl, origin: null, assets: [], _ => false);
+
+        // Create external source directory & .zip ROM.
+        var externalDataDir = temp.Combine("external-game");
+        Directory.CreateDirectory(externalDataDir);
+        var sentinelFile = Path.Combine(externalDataDir, "precious.pak");
+        File.WriteAllText(sentinelFile, "DO NOT DELETE");
+
+        var romZip1 = temp.Combine("game-v1.zip");
+        File.WriteAllBytes(romZip1, CreateZip(("mario.gba", "GBA-ROM-V1"u8.ToArray(), 0u)));
+
+        // Bind manually (rejecting forbidden path first).
+        Assert.Equal(GizletError.SensitivePathForbidden,
+            Assert.Throws<GizletException>(() => AssetMountService.BindManual(app, dirSlot, "/etc", bindingsStore)).Error);
+
+        AssetMountService.BindManual(app, dirSlot, externalDataDir, bindingsStore);
+        AssetMountService.BindManual(app, romSlot, romZip1, bindingsStore);
+
+        // Put a different auto candidate in asset-index.json and verify ApplyCachedMatches NEVER overwrites manual!
+        var otherDir = temp.Combine("other-auto");
+        Directory.CreateDirectory(otherDir);
+        indexStore.Update(_ => new AssetIndexFile
+        {
+            Volumes = new Dictionary<string, AssetVolumeIndex>(StringComparer.Ordinal)
+            {
+                ["uuid:1111-2222"] = new AssetVolumeIndex
+                {
+                    Label = "TF2",
+                    Root = otherDir,
+                    ScannedAt = 100,
+                    Matches = new Dictionary<string, Dictionary<string, List<AssetIndexMatch>>>(StringComparer.Ordinal)
+                    {
+                        [id] = new Dictionary<string, List<AssetIndexMatch>>(StringComparer.Ordinal)
+                        {
+                            ["game-data"] = [new AssetIndexMatch { Path = otherDir }],
+                        },
+                    },
+                },
+            },
+        });
+        AssetScanner.ApplyCachedMatches(app.Manifest, indexStore.Read(), bindingsStore);
+        Assert.Equal(AssetBindingMode.Manual, bindingsStore.ForApp(id)["game-data"].Mode);
+        Assert.Equal(Path.GetFullPath(externalDataDir), bindingsStore.ForApp(id)["game-data"].Path);
+
+        // PrepareForLaunch mounts dir & extracts .zip ROM into rom-cache, and injects env vars!
+        var envSlots = AssetMountService.PrepareForLaunch(app, layout, bindingsStore, indexStore, DefaultAssetMounter.Instance, TestContext.Current.CancellationToken);
+        Assert.Equal(2, envSlots.Count);
+        var profileId = new Profiles.ProfileStore(layout).Current("Player").Id;
+        var env = AppLaunch.Environment(app, profileId, layout, "en", boundAssets: envSlots);
+        Assert.True(env.ContainsKey(AppLaunch.AssetsJsonEnvVar));
+        Assert.Equal(Path.Combine(app.Directory, "content"), env["GIZLET_ASSET_GAME_DATA_PATH"]);
+        Assert.Equal(Path.Combine(app.Directory, "rom", "game.gba"), env["GIZLET_ASSET_ROM_PATH"]);
+        Assert.Equal("DO NOT DELETE", File.ReadAllText(Path.Combine(app.Directory, "content", "precious.pak")));
+        Assert.Equal("GBA-ROM-V1", File.ReadAllText(Path.Combine(app.Directory, "rom", "game.gba")));
+
+        // Verify RomCache prunes old cached file when binding changes to a newer .zip (keeping latest 1 per slot).
+        var romCacheDir = layout.RomCache(id);
+        var firstCachedGba = Assert.Single(Directory.GetFiles(romCacheDir, "*.gba"));
+        var romZip2 = temp.Combine("game-v2.zip");
+        File.WriteAllBytes(romZip2, CreateZip(("mario.gba", "GBA-ROM-V2"u8.ToArray(), 0u)));
+        AssetMountService.BindManual(app, romSlot, romZip2, bindingsStore);
+        AssetMountService.PrepareForLaunch(app, layout, bindingsStore, indexStore, DefaultAssetMounter.Instance, TestContext.Current.CancellationToken);
+        var secondCachedGba = Assert.Single(Directory.GetFiles(romCacheDir, "*.gba"));
+        Assert.NotEqual(firstCachedGba, secondCachedGba);
+        Assert.Equal("GBA-ROM-V2", File.ReadAllText(Path.Combine(app.Directory, "rom", "game.gba")));
+
+        // Unbind & uninstall MUST NEVER touch external source files!
+        AssetMountService.Unbind(layout, app, "game-data", bindingsStore, DefaultAssetMounter.Instance);
+        Assert.True(File.Exists(sentinelFile));
+        Assert.Equal("DO NOT DELETE", File.ReadAllText(sentinelFile));
+        Assert.False(Directory.Exists(Path.Combine(app.Directory, "content")));
+
+        // Re-bind and uninstall the whole app; SafeDeleteDirectory must still preserve external source!
+        AssetMountService.BindManual(app, dirSlot, externalDataDir, bindingsStore);
+        AssetMountService.PrepareForLaunch(app, layout, bindingsStore, indexStore, DefaultAssetMounter.Instance, TestContext.Current.CancellationToken);
+        library.Uninstall(id, _ => false);
+        Assert.True(File.Exists(sentinelFile));
+        Assert.Equal("DO NOT DELETE", File.ReadAllText(sentinelFile));
+
+        // Offline detection when bound file disappears.
+        var app2 = library.Install(gzl, origin: null, assets: [], _ => false);
+        File.Delete(romZip2);
+        var resolved = AssetMountService.ResolveSlots(app2, bindingsStore, indexStore);
+        var romResolved = resolved.Single(r => r.Slot.Name == "rom");
+        Assert.Equal(AssetSlotStatus.Offline, romResolved.Status);
+        Assert.Equal(GizletError.AssetSlotOffline,
+            Assert.Throws<GizletException>(() => AssetMountService.PrepareForLaunch(app2, layout, bindingsStore, indexStore, DefaultAssetMounter.Instance)).Error);
+
+        // AssetImport imports a .zip into device/user-assets/<id>/<name>/ as Mode = "unpacked" (preserved on rescan).
+        var importZip = temp.Combine("import-dir.zip");
+        File.WriteAllBytes(importZip, CreateZip(("levels/map1.bin", "MAP"u8.ToArray(), 0u)));
+        var unpackedBinding = AssetImport.ImportArchive(layout, id, dirSlot, importZip, TestContext.Current.CancellationToken);
+        Assert.Equal(AssetBindingMode.Unpacked, unpackedBinding.Mode);
+        Assert.True(File.Exists(Path.Combine(unpackedBinding.Path, "levels", "map1.bin")));
+        bindingsStore.SetBinding(id, dirSlot.Name, unpackedBinding);
+        AssetScanner.ApplyCachedMatches(app2.Manifest, indexStore.Read(), bindingsStore);
+        Assert.Equal(AssetBindingMode.Unpacked, bindingsStore.ForApp(id)["game-data"].Mode);
+    }
+
+    // --- 6. Store /api/v1/asset-rules.json ETag / 304 & Offline Fallback -----------------------
+
+    [Fact]
+    public async Task AssetRulesStoreCachesWithETag304AndFallsBackOffline()
+    {
+        var hits = 0;
+        var offline = false;
+        var handler = new FakeHttp(req =>
+        {
+            hits++;
+            if (offline) throw new HttpRequestException("offline");
+            Assert.Equal("/api/v1/asset-rules.json", req.RequestUri!.AbsolutePath);
+            if (req.Headers.IfNoneMatch.ToString() == "\"v1\"")
+            {
+                var notMod = new HttpResponseMessage(HttpStatusCode.NotModified);
+                notMod.Headers.ETag = new System.Net.Http.Headers.EntityTagHeaderValue("\"v1\"");
+                return notMod;
+            }
+            var ok = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"schema":1,"entries":[{"id":"io.gizlet.a","asset":"rom","kind":"file","detect":[{"extensions":[".gba"]}]}]}""", Encoding.UTF8, "application/json"),
+            };
+            ok.Headers.ETag = new System.Net.Http.Headers.EntityTagHeaderValue("\"v1\"");
+            return ok;
+        });
+
+        var site = new GizletSite(new Uri("https://gizlet.example"), MirrorTable.Empty, isOverride: false);
+        var client = new StoreClient(new HttpClient(handler), X64, site);
+        var layout = new DataLayout(temp.Combine("rules-cache"));
+        var store = new AssetRulesStore(layout.AssetRulesCache, layout.AssetRulesMeta);
+        var ct = TestContext.Current.CancellationToken;
+
+        var first = await store.RefreshAsync(client, ct);
+        Assert.Single(first.Entries);
+        Assert.Equal("\"v1\"", store.ReadMeta().ETag);
+
+        // Second refresh sends If-None-Match -> 304 Not Modified and returns cached catalog.
+        var second = await store.RefreshAsync(client, ct);
+        Assert.Single(second.Entries);
+        Assert.Equal(2, hits);
+
+        // Offline refresh falls back gracefully to cached catalog.
+        offline = true;
+        var third = await store.RefreshAsync(client, ct);
+        Assert.Single(third.Entries);
+    }
+
+    // --- 7. card-tool v0.6.0 Protocol & Inbox v3 ------------------------------------------------
+
+    [Fact]
+    public async Task CardClientRelayMemoryCardAndInboxV3SupportSchema5AssetOps()
+    {
+        var dlcFile = WriteGzla(temp.Combine("card-dlc"), "io.gizlet.pm-gta-sa", "zh-patch", "patches/zh", ("ui.txt", "cn"u8.ToArray()));
+        var reqSlot = new ManifestAsset("base", "base", 1024, new string('1', 64)) { Download = true, Required = true };
+        var optSlot = new ManifestAsset("zh-patch", "patches/zh", dlcFile.Size, dlcFile.Sha256) { Download = true, Required = false, Title = "ZH" };
+        var localSlot = new ManifestAsset("gamedata", "") { Download = false, Required = true, Title = "Data" };
+
+        var card = new MemoryCard
+        {
+            Info = MemoryCard.Json("""{"model":"R36S","targets":["aarch64-unknown-linux-gnu"],"tier":"lite","inbox":3}"""),
+        };
+        card.AddPackage("app", "io.gizlet.pm-gta-sa", "GTA SA", "0.1.0", repo: "github.com/gizlet/pm-gta-sa",
+            assets: [reqSlot, optSlot, localSlot], installedAssets: ["base"]);
+
+        var toCard = new Pipe();
+        var fromCard = new Pipe();
+        var ct = TestContext.Current.CancellationToken;
+        var serverTask = card.ServeAsync(
+            new StreamReader(toCard.Reader.AsStream(), Encoding.UTF8),
+            new StreamWriter(fromCard.Writer.AsStream(), Encoding.UTF8) { AutoFlush = true },
+            ct);
+
+        using var client = new CardClient(
+            new StreamReader(fromCard.Reader.AsStream(), Encoding.UTF8),
+            new StreamWriter(toCard.Writer.AsStream(), Encoding.UTF8) { AutoFlush = true });
+
+        var info = await client.InfoAsync(ct);
+        Assert.True(info.SupportsInboxV3);
+        var pkg = Assert.Single(info.Packages);
+        Assert.Equal(5, pkg.Schema);
+        Assert.Equal(["base"], pkg.InstalledAssets);
+        Assert.True(info.CanReuseAsset(pkg.Id, reqSlot));
+        Assert.False(info.CanReuseAsset(pkg.Id, optSlot)); // Not installed yet!
+        Assert.False(info.CanReuseAsset(pkg.Id, localSlot)); // download=false never reusable!
+
+        // asset_add installs optional DLC and updates installed_assets.
+        var addRes = await client.AssetAddAsync(new AssetAddRequest(pkg.Id, "zh-patch", "patches/zh", dlcFile.Size, dlcFile.Sha256, Source: dlcFile.Path), cancellationToken: ct);
+        Assert.Equal("zh-patch", addRes.Name);
+        Assert.False(addRes.Replaced);
+
+        var infoAfterAdd = await client.InfoAsync(ct);
+        Assert.Equal(["base", "zh-patch"], Assert.Single(infoAfterAdd.Packages).InstalledAssets);
+        Assert.True(infoAfterAdd.CanReuseAsset(pkg.Id, optSlot));
+
+        // asset_remove refuses required slot with code "asset_required".
+        var reqErr = await Assert.ThrowsAsync<CardToolException>(() => client.AssetRemoveAsync(pkg.Id, "base", ct));
+        Assert.Equal(CardToolException.AssetRequired, reqErr.Code);
+
+        // asset_remove removes optional DLC cleanly.
+        var rmRes = await client.AssetRemoveAsync(pkg.Id, "zh-patch", ct);
+        Assert.True(rmRes.Removed);
+        Assert.Equal(["base"], Assert.Single((await client.InfoAsync(ct)).Packages).InstalledAssets);
+
+        // Inbox v3 plan with asset_add & asset_remove stages cleanly through MemoryCard.
+        var plan = new InboxPlan
+        {
+            Id = "20261216T120000Z-a1b2",
+            From = "test",
+            Created = "2026-12-16T12:00:00Z",
+            Changes = [
+                new PlanChange
+                {
+                    Op = PlanChange.AssetAdd,
+                    Id = pkg.Id,
+                    AssetName = "zh-patch",
+                    AssetMount = "patches/zh",
+                    File = "io.gizlet.pm-gta-sa-assets-zh-patch.gzla",
+                    Size = dlcFile.Size,
+                    Sha256 = dlcFile.Sha256,
+                },
+                new PlanChange
+                {
+                    Op = PlanChange.AssetRemove,
+                    Id = pkg.Id,
+                    AssetName = "zh-patch",
+                },
+            ],
+        };
+        Assert.Equal(InboxPlan.AssetOpsSchema, plan.EffectiveSchema);
+        var reparsed = InboxPlan.Parse(plan.ToJson());
+        Assert.NotNull(reparsed);
+        Assert.Equal(0, reparsed.Unreadable);
+        Assert.Equal(2, reparsed.Changes.Count);
+
+        await client.StageAsync(new StageRequest(plan, [new StageFile("io.gizlet.pm-gta-sa-assets-zh-patch.gzla", dlcFile.Path, dlcFile.Size, dlcFile.Sha256)], []), cancellationToken: ct);
+        Assert.NotNull(card.PlanRead);
+        Assert.Equal(InboxPlan.AssetOpsSchema, card.PlanRead!.EffectiveSchema);
+
+        // CardRelay.StageAssetAddBody stages host src and rejects missing src/inbox.
+        var relayReq = CardRelay.Parse(
+            """{"id":9,"op":"asset_add","app":"io.gizlet.pm-gta-sa","asset":{"name":"zh-patch","mount":"patches/zh","size":10,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","src":"C:\\dl\\zh.gzla"}}""",
+            windowsPaths: true);
+        CardRelay.StageAssetAddBody(relayReq.Body, (slot, src, sz, sha) => @"C:\admin\" + slot);
+        Assert.Equal(@"C:\admin\asset.gzla", Nodes.Text(relayReq.Body["asset"]?["src"]));
+
+        toCard.Writer.Complete();
+        await serverTask;
+    }
+
+    // --- 8. Publish Pipeline Schema 5 (download=false zero .gzla + PatchedZip schema: 5) --------
+
+    [Fact]
+    public async Task PublishScannerAndPatchedZipSupportSchema5UnhostedSlotsWithoutGzla()
+    {
+        var projectDir = temp.Combine("pub-proj");
+        var distDir = Path.Combine(projectDir, "dist");
+        Directory.CreateDirectory(distDir);
+        var basePkg = new TestPackage { Schema = 2, Id = "io.gizlet.pm-gta-sa", Version = "0.0.0", Target = HandheldTarget.Gnu, Tier = "lite" };
+        var gzlPath = basePkg.WriteTo(distDir);
+
+        var toml = new TomlInspection
+        {
+            Id = "io.gizlet.pm-gta-sa",
+            Name = "GTA SA",
+            Version = "0.1.0",
+            Assets = [
+                new TomlAsset
+                {
+                    Name = "gamedata",
+                    Mount = "",
+                    Kind = AssetKind.Dir,
+                    Download = false,
+                    Required = true,
+                    Title = "GTA Data",
+                    Titles = new Dictionary<string, string>(StringComparer.Ordinal) { ["zh-CN"] = "游戏数据" },
+                    Detect = [new AssetDetectRule { Dirs = ["gtasa"], Files = ["libGTASA.so"] }],
+                },
+            ],
+            Packages = [
+                new TomlPackage
+                {
+                    Target = HandheldTarget.Gnu,
+                    Tier = "lite",
+                    Platform = HostedPlatforms.GizletOs,
+                    Assets = ["gamedata"],
+                },
+            ],
+        };
+
+        var scanner = new ProjectScanner();
+        var scan = await scanner.ScanAsync(projectDir, "id = \"io.gizlet.pm-gta-sa\"", toml, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(scan.Complete);
+        Assert.Empty(scan.MissingAssets);
+        var scannedAsset = Assert.Single(scan.Assets);
+        Assert.False(scannedAsset.Download);
+        Assert.Equal(0, scannedAsset.UploadSize);
+        Assert.Null(scan.Request().Assets); // download=false never sent in OpenBuildRequest.Assets!
+
+        // PatchedZip stamps schema: 5 preserving download=false, title, titles, detect, and hits no-op fast path!
+        var manifestAsset = toml.Assets[0].ToManifestAsset();
+        var patched = PatchedZip.Open(gzlPath, "0.1.0-dev.1", [manifestAsset]);
+        Assert.True(patched.Patched);
+        var patchedPath = temp.Combine("patched-s5.gzl");
+        File.WriteAllBytes(patchedPath, patched.ReadRange(0, (int)patched.Size));
+
+        var parsed = PackageReader.ReadManifest(patchedPath);
+        Assert.Equal(5, parsed.Schema);
+        Assert.Equal([manifestAsset], parsed.Assets);
+
+        var noop = PatchedZip.Open(patchedPath, "0.1.0-dev.1", [manifestAsset]);
+        Assert.False(noop.Patched);
+        Assert.Equal(patched.Sha256, noop.Sha256);
+    }
+
+    [Fact]
+    public void CompiledRuleTreeRarestAnchorExcludeSubRootAndDepthLimitWork()
+    {
+        // Two games share a common filename "data.win", plus each has a unique anchor file.
+        // Game A also has an "exclude" guard and a "root" subdirectory.
+        var tree = CompiledRuleTree.Compile([
+            new RuleSource("io.gizlet.game-a", "gamedata", AssetKind.Dir, [
+                new AssetDetectRule
+                {
+                    Files = ["data.win", "unique_a.pak"],
+                    Exclude = ["demo.flag"],
+                    Root = "subdata",
+                },
+            ]),
+            new RuleSource("io.gizlet.game-b", "gamedata", AssetKind.Dir, [
+                new AssetDetectRule
+                {
+                    Files = ["data.win", "unique_b.pak"],
+                },
+            ]),
+        ]);
+
+        // Rarest anchor selection picks unique_a.pak and unique_b.pak instead of shared data.win!
+        Assert.True(tree.DirIndex.AnchorMap.ContainsKey("unique_a.pak"));
+        Assert.True(tree.DirIndex.AnchorMap.ContainsKey("unique_b.pak"));
+        Assert.False(tree.DirIndex.AnchorMap.ContainsKey("data.win"));
+
+        var scanRoot = temp.Combine("anchor-scan");
+        var gameADir = Path.Combine(scanRoot, "my-folder");
+        Directory.CreateDirectory(Path.Combine(gameADir, "subdata"));
+        File.WriteAllText(Path.Combine(gameADir, "data.win"), "a");
+        File.WriteAllText(Path.Combine(gameADir, "unique_a.pak"), "a");
+
+        // Excluded demo directory must NOT match.
+        var excludedDir = Path.Combine(scanRoot, "my-demo");
+        Directory.CreateDirectory(Path.Combine(excludedDir, "subdata"));
+        File.WriteAllText(Path.Combine(excludedDir, "data.win"), "a");
+        File.WriteAllText(Path.Combine(excludedDir, "unique_a.pak"), "a");
+        File.WriteAllText(Path.Combine(excludedDir, "demo.flag"), "1");
+
+        // Too-deep directory (> MaxScanDepth = 5) must NOT be visited.
+        var deepDir = Path.Combine(scanRoot, "d1", "d2", "d3", "d4", "d5", "d6", "game-b");
+        Directory.CreateDirectory(deepDir);
+        File.WriteAllText(Path.Combine(deepDir, "data.win"), "b");
+        File.WriteAllText(Path.Combine(deepDir, "unique_b.pak"), "b");
+
+        var layout = new DataLayout(temp.Combine("anchor-layout"));
+        var indexStore = new AssetIndexStore(layout.AssetIndex);
+        var bindingsStore = new AssetBindingsStore(layout.AssetBindings);
+        var catalog = new AssetRulesCatalog
+        {
+            Entries = [
+                new AssetRuleEntry
+                {
+                    Id = "io.gizlet.game-a",
+                    Asset = "gamedata",
+                    Kind = AssetKind.Dir,
+                    Detect = [new AssetDetectRule { Files = ["data.win", "unique_a.pak"], Exclude = ["demo.flag"], Root = "subdata" }],
+                },
+                new AssetRuleEntry
+                {
+                    Id = "io.gizlet.game-b",
+                    Asset = "gamedata",
+                    Kind = AssetKind.Dir,
+                    Detect = [new AssetDetectRule { Files = ["data.win", "unique_b.pak"] }],
+                },
+            ],
+        };
+
+        var res = AssetScanner.ScanManual([scanRoot], [], catalog, [], indexStore, bindingsStore, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Equal(1, res.MatchesFound);
+        var vol = Assert.Single(indexStore.Read().Volumes.Values);
+        var hit = Assert.Single(vol.Matches["io.gizlet.game-a"]["gamedata"]);
+        Assert.Equal(Path.GetFullPath(Path.Combine(gameADir, "subdata")), hit.Path);
+        Assert.False(vol.Matches.ContainsKey("io.gizlet.game-b"));
+    }
+
+    [Fact]
+    public void RomCacheAndRuleTreeRejectZipBombsExceeding64MiB()
+    {
+        // Build a highly compressible .zip whose single entry decompresses to 65 MiB (tiny on disk, > 64 MiB uncompressed!).
+        var zipPath = temp.Combine("bomb.zip");
+        using (var fs = File.Create(zipPath))
+        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create, leaveOpen: false, Encoding.UTF8))
+        {
+            var entry = zip.CreateEntry("huge.gba", CompressionLevel.SmallestSize);
+            using var s = entry.Open();
+            var zeros = new byte[1 << 20]; // 1 MiB chunk
+            for (var i = 0; i < 65; i++) s.Write(zeros);
+        }
+
+        // Rule tree refuses to inspect > 64 MiB uncompressed zip entry.
+        var tree = CompiledRuleTree.Compile([
+            new RuleSource("io.gizlet.bomb", "rom", AssetKind.File, [
+                new AssetDetectRule { Extensions = [".gba"], Checks = [new AssetCheck { MinBytes = 1 }] },
+            ]),
+        ]);
+        Assert.Empty(tree.MatchFile(zipPath, TestContext.Current.CancellationToken));
+
+        // RomCache refuses to extract > 64 MiB zip entry with GizletError.PackageTooLarge.
+        var layout = new DataLayout(temp.Combine("bomb-layout"));
+        var err = Assert.Throws<GizletException>(() =>
+            RomCache.PrepareZipEntry(layout, "io.gizlet.bomb", "rom", zipPath, "huge.gba", TestContext.Current.CancellationToken));
+        Assert.Equal(GizletError.PackageTooLarge, err.Error);
+    }
+
+    sealed class FakeHttp(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(responder(request));
+    }
+}

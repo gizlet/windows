@@ -41,7 +41,8 @@ sealed class AppRunner
             if (job.Main is { } main) Native.Focus(main);
             return;
         }
-        var start = AppLaunch.StartInfo(app, launcher.Profile.Id, launcher.Layout, S.Language, launcher.Profiles.InputConfigPath(launcher.Profile.Id));
+        var boundAssets = launcher.LocalAssets.PrepareLaunchEnvironment(app);
+        var start = AppLaunch.StartInfo(app, launcher.Profile.Id, launcher.Layout, S.Language, launcher.Profiles.InputConfigPath(launcher.Profile.Id), boundAssets);
         if (running.TryRemove(app.Id, out var old)) old.Dispose();
         var sessions = new HostedSessions(launcher.Layout);
         running[app.Id] = AppJob.Start(start, start.ArgumentList.Count == 0 ? null :

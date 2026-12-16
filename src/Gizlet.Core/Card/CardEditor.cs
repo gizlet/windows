@@ -261,10 +261,13 @@ public sealed class CardEditor
     public bool Blocked => Card.PlanUnreadable;
 
     /// <summary>
-    /// Whether any change going through <c>device/inbox/plan.json</c> requires Inbox Schema 2 (split <c>.gzla</c> assets)
-    /// while the card's Gizlet OS only supports <c>inbox &lt; 2</c>.
+    /// Whether any change going through <c>device/inbox/plan.json</c> requires an Inbox schema newer
+    /// than what the card's Gizlet OS supports (<c>inbox &lt; 2</c> for split installs or <c>inbox &lt; 3</c>
+    /// for <c>asset_add</c>/<c>asset_remove</c>).
     /// </summary>
-    public bool NeedsInboxUpgrade => !Card.SupportsSplitInbox && WritingChanges.Any(c => c.Op == PlanChange.Install && c.Assets.Count > 0);
+    public bool NeedsInboxUpgrade =>
+        (!Card.SupportsSplitInbox && WritingChanges.Any(c => c.Op == PlanChange.Install && c.Assets.Count > 0))
+        || (!Card.SupportsInboxV3 && WritingChanges.Any(c => c.Op is PlanChange.AssetAdd or PlanChange.AssetRemove));
 
     public bool IsInstalled(string id) => Card.Packages.Any(p => p.Id == id);
 
@@ -525,6 +528,8 @@ public sealed class CardEditor
     /// </summary>
     public StageRequest Stage(InboxPlan? plan)
     {
+        if (plan is not null && plan.EffectiveSchema >= InboxPlan.AssetOpsSchema && !Card.SupportsInboxV3)
+            throw new GizletException(GizletError.CardInboxUpgradeRequired, Card.Device?.Launcher ?? "");
         if (plan is not null && plan.EffectiveSchema >= InboxPlan.SplitSchema && !Card.SupportsSplitInbox)
             throw new GizletException(GizletError.CardInboxUpgradeRequired, Card.Device?.Launcher ?? "");
         var changes = plan?.Changes ?? [];
@@ -577,6 +582,10 @@ public sealed class CardEditor
                 {
                     if (asset.File is not null) set.Add(asset.File);
                 }
+            }
+            else if (c.Op == PlanChange.AssetAdd && c.File is not null)
+            {
+                set.Add(c.File);
             }
             else if (c.Op == PlanChange.System && c.Dir is not null)
             {

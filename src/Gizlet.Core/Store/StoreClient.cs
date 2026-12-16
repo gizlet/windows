@@ -51,10 +51,10 @@ public sealed class StoreClient
     /// <summary>
     /// Lists ask for the dev channel, so gizlets with only development releases are shown too; every
     /// card then carries its <see cref="StoreGizlet.Channels"/>. <c>hosted=1</c> asks for hosted
-    /// gizlets (<c>gizlet.io/…</c>) as well, and <c>split=1</c> advertises Schema 4 split asset
-    /// package support.
+    /// gizlets (<c>gizlet.io/…</c>) as well, and <c>split=2</c> advertises Schema 5 asset slot
+    /// support (optional DLCs, local slots, and declarative detect rules).
     /// </summary>
-    const string ListChannel = "channel=dev&hosted=1&split=1";
+    const string ListChannel = "channel=dev&hosted=1&split=2";
 
     /// <summary>
     /// The whole catalogue, apps, games and services alike, not only what this PC runs: the Store
@@ -177,7 +177,44 @@ public sealed class StoreClient
     }
 
     public async Task<StoreGizlet> GizletAsync(string repo, CancellationToken cancellationToken = default) =>
-        Rewrite(await GetAsync<StoreGizlet>($"v1/gizlets/{RepoPath(repo)}", cancellationToken).ConfigureAwait(false));
+        Rewrite(await GetAsync<StoreGizlet>($"v1/gizlets/{RepoPath(repo)}?split=2", cancellationToken).ConfigureAwait(false));
+
+    /// <summary>
+    /// Fetches <c>GET /api/v1/asset-rules.json</c> with optional <c>If-None-Match</c> ETag validation.
+    /// Returns <see cref="AssetRulesFetchResult.NotModified"/> on HTTP 304 without downloading the payload.
+    /// </summary>
+    public async Task<AssetRulesFetchResult> AssetRulesAsync(string? etag = null, CancellationToken cancellationToken = default)
+    {
+        var requestUri = new Uri(api, "v1/asset-rules.json");
+        EnsureAllowed(requestUri);
+        using var request = new HttpRequestMessage(HttpMethod.Get, requestUri);
+        if (!string.IsNullOrWhiteSpace(etag))
+        {
+            request.Headers.TryAddWithoutValidation("If-None-Match", etag);
+        }
+        HttpResponseMessage response;
+        try
+        {
+            response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+        catch (HttpRequestException e)
+        {
+            throw new GizletException(GizletError.StoreUnavailable, e.Message, e);
+        }
+        using (response)
+        {
+            EnsureAllowed(response.RequestMessage?.RequestUri);
+            var responseEtag = response.Headers.ETag?.ToString();
+            if (response.StatusCode == HttpStatusCode.NotModified)
+            {
+                return new AssetRulesFetchResult(NotModified: true, Catalog: null, ETag: responseEtag ?? etag);
+            }
+            await EnsureSuccess(response).ConfigureAwait(false);
+            var catalog = await response.Content.ReadFromJsonAsync<AssetRulesCatalog>(JsonFile.Options, cancellationToken).ConfigureAwait(false)
+                ?? throw new GizletException(GizletError.StoreUnavailable, "empty answer for v1/asset-rules.json");
+            return new AssetRulesFetchResult(NotModified: false, Catalog: catalog, ETag: responseEtag);
+        }
+    }
 
     /// <summary>Whether the gizlet has a package for this machine. Services never run on a PC.</summary>
     public bool Runs(StoreGizlet gizlet) => gizlet.Kind == "app" && gizlet.Targets.Any(target.Runs);
@@ -195,7 +232,7 @@ public sealed class StoreClient
             try
             {
                 var install = await GetAsync<StoreInstall>(
-                    $"v1/gizlets/{RepoPath(repo)}/install?target={triple}&tier=lite&channel={channel.Name()}&split=1", cancellationToken).ConfigureAwait(false);
+                    $"v1/gizlets/{RepoPath(repo)}/install?target={triple}&tier=lite&channel={channel.Name()}&split=2", cancellationToken).ConfigureAwait(false);
                 if (install.Package is not { Url: not null, Sha256: not null, Size: not null } package) throw new GizletException(GizletError.StoreNotReady, repo);
                 if (install.Kind is not ("app" or "service" or "runtime")) throw new GizletException(GizletError.PackageBadManifest, install.Kind);
                 return install with
@@ -236,7 +273,7 @@ public sealed class StoreClient
             {
             }
         }
-        var release = await GetAsync<StoreRelease>($"v1/gizlets/{RepoPath(repo)}/releases/{Uri.EscapeDataString(tag)}", cancellationToken).ConfigureAwait(false);
+        var release = await GetAsync<StoreRelease>($"v1/gizlets/{RepoPath(repo)}/releases/{Uri.EscapeDataString(tag)}?split=2", cancellationToken).ConfigureAwait(false);
         if (release.Status != "ready") throw new GizletException(GizletError.StoreNotReady, $"{repo} {tag}");
         var package = HandheldPackageOf(release.Packages) ?? throw new GizletException(GizletError.StoreNoPackage, $"{repo} {tag}");
         if (identity is null)
@@ -273,9 +310,15 @@ public sealed class StoreClient
     {
         var triple = target.Triples.FirstOrDefault(gizlet.Targets.Contains)
             ?? throw new GizletException(GizletError.StoreNoPackage, gizlet.Repo);
+        return await InstallForTargetAsync(gizlet.Repo, triple, channel, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Fetches the Store install offer for <paramref name="repo"/> and exact <paramref name="triple"/>.</summary>
+    public async Task<StoreInstall> InstallForTargetAsync(string repo, string triple, ReleaseChannel channel = ReleaseChannel.Stable, CancellationToken cancellationToken = default)
+    {
         var install = await GetAsync<StoreInstall>(
-            $"v1/gizlets/{RepoPath(gizlet.Repo)}/install?target={Uri.EscapeDataString(triple)}&tier={Tier}&channel={channel.Name()}&split=1", cancellationToken).ConfigureAwait(false);
-        if (install.Package is not { Url: not null, Sha256: not null, Size: not null } package) throw new GizletException(GizletError.StoreNotReady, gizlet.Repo);
+            $"v1/gizlets/{RepoPath(repo)}/install?target={Uri.EscapeDataString(triple)}&tier={Tier}&channel={channel.Name()}&split=2", cancellationToken).ConfigureAwait(false);
+        if (install.Package is not { Url: not null, Sha256: not null, Size: not null } package) throw new GizletException(GizletError.StoreNotReady, repo);
         if (install.Kind != "app") throw new GizletException(GizletError.PackageService, install.Id);
         return install with { Package = Rewrite(package) };
     }
@@ -284,7 +327,7 @@ public sealed class StoreClient
     public async Task<StorePackage> WindowsReleaseAsync(string repo, string tag, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(tag);
-        var release = await GetAsync<StoreRelease>($"v1/gizlets/{RepoPath(repo)}/releases/{Uri.EscapeDataString(tag)}", cancellationToken).ConfigureAwait(false);
+        var release = await GetAsync<StoreRelease>($"v1/gizlets/{RepoPath(repo)}/releases/{Uri.EscapeDataString(tag)}?split=2", cancellationToken).ConfigureAwait(false);
         if (release.Status != "ready" || release.Tag != tag || release.Repo.Length > 0 && release.Repo != repo)
         {
             throw new GizletException(GizletError.StoreNotReady, $"{repo} {tag}");
@@ -321,7 +364,7 @@ public sealed class StoreClient
                 {
                     target = group.Key,
                     tier,
-                    split = true,
+                    split = 2,
                     installed = chunk.Select(a => new { repo = a.Repo, repository_id = a.RepositoryId, id = a.Id, version = a.Version, channel = a.Channel.Name() }),
                 };
                 using var response = await http.PostAsJsonAsync(requestUri, body, JsonFile.Options, cancellationToken).ConfigureAwait(false);

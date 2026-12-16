@@ -1031,6 +1031,81 @@ static class S
         "前回リリースのアセットパックを再利用（.gzla のアップロードを省略）",
         "重用上一版本的資源包（略過上傳 .gzla）");
     public static string AssetMountRoot => T("app root", "应用根目录", "アプリのルート", "應用程式根目錄");
+    public static string AssetLocalNotUploaded => T("Not uploaded (local lookup)", "不上传（本地查找）", "アップロード対象外（ローカル検出）", "不上傳（本機尋找）");
+
+    // Schema 5 local assets, manual scanner, and optional hosted DLCs.
+    public static string LocalAssetsTitle => T("Local assets & storage", "本地游戏资源与存储", "ローカルアセットとストレージ", "本機遊戲資源與儲存空間");
+    public static string LocalAssetsHelp => T(
+        "Scan Steam libraries, removable TF cards, and custom folders on demand to match local game data and ROMs. Scanning only runs when you click the button — never automatically.",
+        "按需手动扫描 Steam 库、读卡器中的原厂 TF 卡与自定义目录以匹配本地游戏数据与 ROM。仅在你点击按钮时扫描，绝不自动扫盘。",
+        "Steam ライブラリ、リムーバブル TF カード、カスタムフォルダーを手動でスキャンしてローカルのゲームデータや ROM を検出します。ボタンを押したときだけ実行され、自動スキャンは行いません。",
+        "按需手動掃描 Steam 庫、讀卡機中的原廠 TF 卡與自訂資料夾以匹配本機遊戲資料與 ROM。僅在你點擊按鈕時掃描，絕不自動掃碟。");
+    public static string ScanLocalAssets => T("Scan Disk / Steam / TF Card", "扫描硬盘 / Steam / TF 卡", "ディスク / Steam / TF カードをスキャン", "掃描磁碟 / Steam / TF 卡");
+    public static string ScanningLocalAssets => T("Scanning folders…", "正在扫描目录…", "フォルダーをスキャン中…", "正在掃描資料夾…");
+    public static string ScanLocalAssetsProgress(int files, int matches) => T(
+        $"Scanning… {files} files checked, {matches} matches found",
+        $"正在扫描… 已检查 {files} 个文件，命中 {matches} 项",
+        $"スキャン中… {files} 件確認、{matches} 件一致",
+        $"正在掃描… 已檢查 {files} 個檔案，命中 {matches} 項");
+    public static string ScanLocalAssetsSummary(int volumes, int files, int matches) => T(
+        $"Last scan: {volumes} volume(s), {files} files checked, {matches} match(es) cached.",
+        $"上次扫描：{volumes} 个卷，检查 {files} 个文件，缓存 {matches} 项匹配。",
+        $"前回のスキャン：{volumes} ボリューム、{files} ファイル確認、{matches} 件をキャッシュ済み。",
+        $"上次掃描：{volumes} 個磁碟區，檢查 {files} 個檔案，快取 {matches} 項匹配。");
+    public static string ScanRootsLabel => T("Custom scan folders", "自定义扫描目录", "カスタムスキャンフォルダー", "自訂掃描資料夾");
+    public static string ScanRootsDefaultHint => T(
+        "Steam libraries and ready removable drives (TF cards) are included automatically when you scan.",
+        "点击扫描时会自动包含 Steam 游戏库与已挂载的可移动磁盘（原厂 TF 卡）。",
+        "スキャン時には Steam ライブラリと接続済みのリムーバブルドライブ（TF カード）も自動的に対象になります。",
+        "點擊掃描時會自動包含 Steam 遊戲庫與已掛載的可移除磁碟（原廠 TF 卡）。");
+    public static string AddScanFolder => T("Add folder…", "添加目录…", "フォルダーを追加…", "新增資料夾…");
+    public static string NoCustomScanFolders => T("No custom folders added yet.", "尚未添加自定义目录。", "カスタムフォルダーはまだありません。", "尚未新增自訂資料夾。");
+
+    public static string AssetsAndExpansions => T("Assets & Expansions", "资源与扩展包", "アセットと拡張パック", "資源與擴充包");
+    public static string ManageAssets => T("Assets & Expansions…", "资源与扩展包…", "アセットと拡張パック…", "資源與擴充包…");
+    public static string AssetStatusHosted => T("Hosted", "已安装", "インストール済み", "已安裝");
+    public static string AssetStatusAuto => T("Auto", "自动匹配", "自動検出", "自動匹配");
+    public static string AssetStatusManual => T("Manual", "手动绑定", "手動指定", "手動綁定");
+    public static string AssetStatusUnpacked => T("Unpacked", "已导入", "インポート済み", "已匯入");
+    public static string AssetStatusOffline => T("Offline", "离线", "オフライン", "離線");
+    public static string AssetStatusMissing => T("Missing", "缺失", "未設定", "缺少");
+    public static string AssetRequiredBadge => T("Required", "必需", "必須", "必需");
+    public static string AssetOptionalBadge => T("Optional", "可选", "任意", "可選");
+    public static string DownloadDlc => T("Download DLC", "下载扩展包", "DLC をダウンロード", "下載擴充包");
+    public static string UninstallDlc => T("Uninstall DLC", "卸载扩展包", "DLC を削除", "解除安裝擴充包");
+    public static string PickFolder => T("Pick folder…", "选择目录…", "フォルダーを選択…", "選擇資料夾…");
+    public static string PickFile => T("Pick file…", "选择文件…", "ファイルを選択…", "選擇檔案…");
+    public static string ImportArchive => T("Import .zip / .gzla…", "导入 .zip / .gzla…", ".zip / .gzla をインポート…", "匯入 .zip / .gzla…");
+    public static string UnbindAsset => T("Unbind", "解绑", "解除", "解除綁定");
+    public static string AssetNeedsAttention => T("Assets needed", "缺少资源", "アセット必要", "缺少資源");
+    public static string RequiresLocalAssetsNotice => T(
+        "This app requires local game assets (from your disk, Steam library, or TF card). No copyrighted game files are downloaded from the Store.",
+        "此应用需要本地游戏资源（来自硬盘、Steam 库或原厂 TF 卡），商店不会分发原版游戏数据。",
+        "このアプリにはローカルのゲームアセット（ディスク、Steam ライブラリ、TF カードなど）が必要です。ストアからは配信されません。",
+        "此應用需要本機遊戲資源（來自磁碟、Steam 庫或原廠 TF 卡），商店不會分發原版遊戲資料。");
+    public static string ConfirmRemoveDlcTitle(string title) => T(
+        $"Uninstall “{title}”?", $"卸载「{title}」？", $"「{title}」を削除しますか？", $"解除安裝「{title}」？");
+    public static string ConfirmRemoveDlcBody => T(
+        "Only this optional expansion pack's files are removed. The base app and all saves are kept.",
+        "仅删除此可选扩展包的文件，应用本体和所有存档都会保留。",
+        "この任意拡張パックのファイルのみが削除されます。本体とセーブデータは保持されます。",
+        "僅刪除此可選擴充包的檔案，應用本體與所有存檔都會保留。");
+    public static string SelectOptionalDlcsTitle(string appName) => T(
+        $"Optional expansions for {appName}", $"{appName} 的可选扩展包", $"{appName} の任意拡張パック", $"{appName} 的可選擴充包");
+    public static string SelectOptionalDlcsBody => T(
+        "Choose which hosted optional expansions to include in this transfer.",
+        "选择要一并传输的托管可选扩展包。",
+        "この転送に含めるホスト型任意拡張パックを選択してください。",
+        "選擇要一併傳輸的託管可選擴充包。");
+    public static string LocalAssetsNotCopiedNote => T(
+        "Local disk asset folders are never copied across devices; bind them directly on the handheld.",
+        "本地硬盘资源目录绝不会跨设备拷贝；请在掌机端插卡或本地绑定。",
+        "ローカルディスクのアセットフォルダーはデバイス間でコピーされません。携帯機側で直接指定してください。",
+        "本機磁碟資源資料夾絕不會跨裝置複製；請在掌機端插卡或本機綁定。");
+    public static string OptionalDlcsLabel => T("Optional expansions", "可选扩展包", "任意拡張パック", "可選擴充包");
+    public static string InstalledDlcsCount(int count) => T(
+        $"{count} DLC(s)", $"{count} 个扩展包", $"DLC {count} 件", $"{count} 個擴充包");
+    public static string Continue => T("Continue", "继续", "続行", "繼續");
     public static string UploadAssetsSummary(int local, int reused) => (local, reused) switch
     {
         (> 0, > 0) => T($"Shared assets: {local} to upload, {reused} reused (0 B)",
@@ -1859,6 +1934,11 @@ static class S
         GizletError.StoreNotReady => T("the release is still being checked; try again in a minute", "这个版本还在检查中，请一分钟后再试", "リリースを確認中です。1分ほどしてからお試しください", "這個版本還在檢查中，請一分鐘後再試"),
         GizletError.StoreLauncherUpgradeRequired => T("this release requires a newer version of Gizlet Launcher", "此版本需要更新 Gizlet 启动器后才能安装", "このリリースをインストールするには新しいバージョンの Gizlet ランチャーが必要です", "此版本需要更新 Gizlet 啟動器後才能安裝"),
         GizletError.CardInboxUpgradeRequired => CardInboxUpgradeRequired,
+        GizletError.AssetRequired => T("a required asset pack cannot be removed", "必需的资源包无法卸载", "必須のアセットパックは削除できません", "必需的資源包無法解除安裝"),
+        GizletError.AssetVersionOutdated => T("this expansion pack is no longer available for the installed version; update the base app first", "当前版本对应的扩展包已被回收，请先更新应用本体后再下载", "この拡張パックは現在のバージョンでは取得できません。先にアプリ本体を更新してください", "目前版本對應的擴充包已被回收，請先更新應用本體後再下載"),
+        GizletError.AssetSlotMissing => T("a required local game asset is not configured yet — open Assets & Expansions to bind or scan it", "缺少必需的本地游戏资源 — 请打开「资源与扩展包」绑定路径或扫描", "必須のローカルゲームアセットが未設定です。「アセットと拡張パック」から指定またはスキャンしてください", "缺少必需的本機遊戲資源 — 請開啟「資源與擴充包」綁定路徑或掃描"),
+        GizletError.AssetSlotOffline => T("the bound local asset path or removable card is currently offline", "已绑定的本地资源路径或原厂 TF 卡当前不在线", "指定済みのローカルアセットまたはリムーバブルカードがオフラインです", "已綁定的本機資源路徑或原廠 TF 卡目前離線"),
+        GizletError.SensitivePathForbidden => T("this system or sensitive folder cannot be scanned or bound", "不允许扫描或绑定此系统或敏感目录", "このシステムまたは機密フォルダーはスキャン・指定できません", "不允許掃描或綁定此系統或敏感資料夾"),
         GizletError.SignatureInvalid => T("the signature is not valid", "签名无效", "署名が無効です", "簽名無效"),
         GizletError.UpdateBadManifest => T("the update information is invalid", "更新信息无效", "更新情報が無効です", "更新資訊無效"),
         GizletError.UpdateDownloadMismatch => T("the downloaded installer does not match", "下载的安装程序校验不一致", "ダウンロードしたインストーラーが一致しません", "下載的安裝程式驗證不一致"),

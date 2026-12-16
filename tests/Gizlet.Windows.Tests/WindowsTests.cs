@@ -370,4 +370,69 @@ public class WindowsTests
             Directory.Delete(root, recursive: true);
         }
     }
+
+    [Fact]
+    public void MountPointReparseBufferEncodesNtfsJunctionFormat()
+    {
+        var buf = WindowsAssetMounter.BuildMountPointReparseBuffer(@"D:\Games\GTA");
+        var tag = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(0, 4));
+        var dataLen = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(buf.AsSpan(4, 2));
+        var subOff = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(buf.AsSpan(8, 2));
+        var subLen = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(buf.AsSpan(10, 2));
+        var printOff = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(buf.AsSpan(12, 2));
+        var printLen = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(buf.AsSpan(14, 2));
+
+        Assert.Equal(0xA0000003u, tag);
+        Assert.Equal(buf.Length - 8, dataLen);
+        Assert.Equal(0, subOff);
+        Assert.Equal(@"\??\D:\Games\GTA", System.Text.Encoding.Unicode.GetString(buf, 16 + subOff, subLen));
+        Assert.Equal(subLen + 2, printOff);
+        Assert.Equal(@"D:\Games\GTA", System.Text.Encoding.Unicode.GetString(buf, 16 + printOff, printLen));
+    }
+
+    [Fact]
+    public void WindowsAssetMounterCreatesNtfsJunctionAndUnmountsWithoutTouchingSource()
+    {
+        OnlyOnWindows();
+        var root = Path.Combine(Path.GetTempPath(), "gizlet-junction-" + Guid.NewGuid().ToString("N"));
+        var sourceDir = Path.Combine(root, "source-data");
+        var sourceRom = Path.Combine(root, "source.gba");
+        var appDir = Path.Combine(root, "app");
+        var dirMount = Path.Combine(appDir, "data");
+        var fileMount = Path.Combine(appDir, "roms", "game.gba");
+        Directory.CreateDirectory(sourceDir);
+        Directory.CreateDirectory(appDir);
+        try
+        {
+            var sentinel = Path.Combine(sourceDir, "keep.bin");
+            File.WriteAllText(sentinel, "ORIGINAL");
+            File.WriteAllText(sourceRom, "ROM-BYTES");
+
+            var mounter = WindowsAssetMounter.Instance;
+            mounter.MountDirectory(dirMount, sourceDir);
+            Assert.True((File.GetAttributes(dirMount) & FileAttributes.ReparsePoint) != 0);
+            Assert.Equal("ORIGINAL", File.ReadAllText(Path.Combine(dirMount, "keep.bin")));
+
+            mounter.MountFile(fileMount, sourceRom, out var isCopy);
+            Assert.Equal("ROM-BYTES", File.ReadAllText(fileMount));
+
+            // Unmounting removes only the junction and file link/copy, never source files.
+            mounter.UnmountDirectory(dirMount);
+            mounter.UnmountFile(fileMount, isCopy);
+            Assert.False(Directory.Exists(dirMount));
+            Assert.False(File.Exists(fileMount));
+            Assert.Equal("ORIGINAL", File.ReadAllText(sentinel));
+            Assert.Equal("ROM-BYTES", File.ReadAllText(sourceRom));
+
+            // SafeDeleteDirectory over an active junction never deletes target files.
+            mounter.MountDirectory(dirMount, sourceDir);
+            Gizlet.Core.Packages.PackageReader.SafeDeleteDirectory(appDir);
+            Assert.False(Directory.Exists(appDir));
+            Assert.Equal("ORIGINAL", File.ReadAllText(sentinel));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Gizlet.Core.Packages.PackageReader.SafeDeleteDirectory(root);
+        }
+    }
 }

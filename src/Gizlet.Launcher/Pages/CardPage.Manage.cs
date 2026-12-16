@@ -457,6 +457,7 @@ sealed partial class CardPage
             var update = UpdateFor(package);
             var pending = Editor?.PendingFor(package.Id) ?? Pending.None;
             var parts = new List<string> { package.Version, Kind(package.Kind, package.Category), origin is null ? S.FromFile : RepoName(origin.Repo) };
+            if (package.InstalledAssets is { Count: > 0 } instDlcs) parts.Add(S.InstalledDlcsCount(instDlcs.Count));
             if (update is { } u && pending != Pending.Update) parts.Add(S.NewVersion(u.Version));
             var (tag, onCard) = PendingTags(package.Id, pending);
             var actions = new List<UIElement>();
@@ -817,9 +818,13 @@ sealed partial class CardPage
             }
             if (card != open || Editor != edit) return;
             var folder = Path.GetDirectoryName(Path.GetFullPath(path)) ?? "";
-            var inboxAssets = package.Assets.Select(a =>
+            // Only transfer hosted (.gzla) packs actually present beside the .gzl; NEVER copy local disk directories.
+            var hostedOnDisk = package.Assets
+                .Where(a => a.Download && File.Exists(Path.Combine(folder, Core.Packages.PackageManifest.AssetFileName(package.Id, a.Name))))
+                .ToList();
+            var inboxAssets = hostedOnDisk.Select(a =>
                 new InboxAsset(a.Name, a.Mount, a.Size, a.Sha256, File: Core.Packages.PackageManifest.AssetFileName(package.Id, a.Name), Reuse: false)).ToList();
-            var installAssets = package.Assets.Select(a =>
+            var installAssets = hostedOnDisk.Select(a =>
                 new InstallAsset(a.Name, a.Mount, a.Size, a.Sha256,
                     Source: Path.Combine(folder, Core.Packages.PackageManifest.AssetFileName(package.Id, a.Name)),
                     UnpackedBytes: package.AssetUnpackedBytes.GetValueOrDefault(a.Name, a.Size))).ToList();
@@ -887,6 +892,27 @@ sealed partial class CardPage
                 return;
             }
             if (offer.Update is not { Package: { } storePackage } update) return;
+            // For Schema 5 optional hosted DLCs, let the user choose which optional hosted packs to include;
+            // NEVER copy download=false local disk directories onto the TF card.
+            HashSet<string>? selectedOptional = null;
+            if (storePackage.OptionalHostedAssets.Count > 0)
+            {
+                var preselected = storePackage.OptionalHostedAssets
+                    .Where(a => package.IsHostedAssetInstalled(a.Name))
+                    .Select(a => a.Name)
+                    .ToHashSet(StringComparer.Ordinal);
+                selectedOptional = await AppAssetsSection.SelectOptionalDlcsAsync(
+                    XamlRoot,
+                    package.NameIn(S.Language),
+                    storePackage.OptionalHostedAssets,
+                    hasLocalAssets: storePackage.LocalAssets.Count > 0,
+                    preselected);
+                if (selectedOptional is null || card != open || Editor is null) return;
+            }
+            var selectedStoreAssets = storePackage.Assets
+                .Where(a => a.Download && (a.Required || (selectedOptional?.Contains(a.Name) == true)))
+                .ToList();
+
             var folder = Path.Combine(Launcher.Layout.Downloads, "card");
             file = await Launcher.Store.DownloadAsync(storePackage, folder);
 
@@ -899,10 +925,10 @@ sealed partial class CardPage
             }
             else
             {
-                var assetInputs = new List<Core.Packages.AssetInput>(storePackage.Assets.Count);
+                var assetInputs = new List<Core.Packages.AssetInput>(selectedStoreAssets.Count);
                 var assetPaths = new Dictionary<string, string>(StringComparer.Ordinal);
                 var reusedNames = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var storeAsset in storePackage.Assets)
+                foreach (var storeAsset in selectedStoreAssets)
                 {
                     if (info is { } cardInfo && cardInfo.CanReuseAsset(package.Id, storeAsset.ToManifestAsset()))
                     {
@@ -923,7 +949,7 @@ sealed partial class CardPage
                     }
                 }
                 checkedPackage = await Task.Run(() => HandheldPackage.ReadWithAssets(file, assetInputs, target));
-                foreach (var storeAsset in storePackage.Assets)
+                foreach (var storeAsset in selectedStoreAssets)
                 {
                     if (reusedNames.Contains(storeAsset.Name))
                     {

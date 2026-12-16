@@ -33,6 +33,7 @@ public sealed record HandheldTarget(IReadOnlyList<string> Targets, string Tier)
 /// <summary>A handheld package, checked: its manifest, size, SHA-256 and unpacked size.</summary>
 public sealed record HandheldPackageInfo
 {
+    public int Schema { get; init; } = 1;
     public required string Id { get; init; }
     public required string Kind { get; init; }
     public required string Name { get; init; }
@@ -66,7 +67,10 @@ public sealed record HandheldPackageInfo
 
     public bool IsService => Kind == "service";
     public bool IsRuntime => Kind == "runtime";
-    public bool IsSplit => Assets.Count > 0;
+    public bool IsSplit => Schema is 4 or 5 && Assets.Count > 0;
+    public IReadOnlyList<Packages.ManifestAsset> HostedAssets => Assets.Where(a => a.Download).ToList();
+    public IReadOnlyList<Packages.ManifestAsset> RequiredHostedAssets => Assets.Where(a => a.IsRequiredHosted).ToList();
+    public IReadOnlyList<Packages.ManifestAsset> OptionalHostedAssets => Assets.Where(a => a.IsOptionalHosted).ToList();
     public IReadOnlyList<string> RuntimeDependencies => Packages.PackageManifest.CollectRuntimeDeps(Runner, Runtimes);
 
     /// <summary>The name the inbox gives it, as the Store names release assets.</summary>
@@ -95,9 +99,9 @@ public static class HandheldPackage
     }
 
     /// <summary>
-    /// Reads only the Schema 4 split asset declaration (<c>id</c> and <c>assets[]</c>) from a handheld
+    /// Reads only the Schema 4 or Schema 5 split asset declaration (<c>id</c> and <c>assets[]</c>) from a handheld
     /// <c>.gzl</c> using POSIX-compatible rules (never rejecting valid Linux paths such as <c>bin/aux</c>).
-    /// Returns <see langword="null"/> for non-split packages (<c>schema != 4</c>).
+    /// Returns <see langword="null"/> for non-split packages (<c>schema &lt; 4</c>).
     /// </summary>
     internal static (string Id, IReadOnlyList<Packages.ManifestAsset> Assets)? ReadSplitDeclaration(string packagePath)
     {
@@ -111,12 +115,12 @@ public static class HandheldPackage
             var buffer = new byte[MaxManifestBytes + 1];
             var read = input.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
             if (read > MaxManifestBytes) throw new GizletException(GizletError.PackageBadManifest, "manifest.json is larger than 64 KiB");
-            using var doc = JsonDocument.Parse(buffer.AsMemory(0, read));
+            using var doc = JsonDocument.Parse(buffer.AsMemory(0, read), new JsonDocumentOptions { MaxDepth = 16 });
             if (doc.RootElement.ValueKind != JsonValueKind.Object) return null;
             if (!doc.RootElement.TryGetProperty("schema", out var schemaEl)
                 || schemaEl.ValueKind != JsonValueKind.Number
                 || !schemaEl.TryGetInt32(out var schema)
-                || schema != 4)
+                || schema is not (4 or 5))
             {
                 return null;
             }
@@ -125,7 +129,7 @@ public static class HandheldPackage
             var id = idEl.GetString()!;
             if (!Packages.PackageManifest.IsValidId(id))
                 throw new GizletException(GizletError.PackageBadManifest, $"invalid id `{id}`");
-            var assets = Packages.PackageManifest.ParseAssets(doc.RootElement, 4);
+            var assets = Packages.PackageManifest.ParseAssets(doc.RootElement, schema);
             return (id, assets);
         }
         catch (InvalidDataException e)
@@ -168,18 +172,22 @@ public static class HandheldPackage
             var found = new List<Packages.AssetInput>(info.Assets.Count);
             foreach (var asset in info.Assets)
             {
+                if (!asset.Download) continue;
                 var fileName = Packages.PackageManifest.AssetFileName(info.Id, asset.Name);
                 var full = Path.Combine(folder, fileName);
                 if (!File.Exists(full))
-                    throw new GizletException(GizletError.PackageMissingAsset, fileName);
+                {
+                    if (asset.Required) throw new GizletException(GizletError.PackageMissingAsset, fileName);
+                    continue;
+                }
                 found.Add(new Packages.AssetInput(asset.Name, asset.Mount, asset.Size, asset.Sha256, FilePath: full));
             }
             effectiveAssets = found;
         }
-        if (effectiveAssets is null || effectiveAssets.Count == 0)
-            throw new GizletException(GizletError.PackageMissingAsset, Packages.PackageManifest.AssetFileName(info.Id, info.Assets[0].Name));
-        if (effectiveAssets.Count != info.Assets.Count)
-            throw new GizletException(GizletError.PackageBadAsset, $"expected {info.Assets.Count} assets, got {effectiveAssets.Count}");
+        effectiveAssets ??= [];
+
+        var toCheck = ResolveHandheldAssetsToCheck(info, effectiveAssets);
+        var unhostedMounts = info.Assets.Where(a => !a.Download && a.Mount.Length > 0).ToList();
 
         var totalEntries = codeEntryCount;
         var totalUnpacked = info.UnpackedBytes;
@@ -190,18 +198,9 @@ public static class HandheldPackage
         var perAssetUnpacked = new Dictionary<string, long>(StringComparer.Ordinal);
         var allLocal = true;
 
-        for (var i = 0; i < info.Assets.Count; i++)
+        foreach (var (declared, provided) in toCheck)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var declared = info.Assets[i];
-            var provided = effectiveAssets[i];
-            if (!string.Equals(declared.Name, provided.Name, StringComparison.Ordinal)
-                || !string.Equals(declared.Mount, provided.Mount, StringComparison.Ordinal)
-                || declared.Size != provided.Size
-                || !string.Equals(declared.Sha256, provided.Sha256, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new GizletException(GizletError.PackageBadAsset, $"asset `{declared.Name}` metadata mismatch");
-            }
             if (provided.Reuse)
             {
                 allLocal = false;
@@ -210,7 +209,7 @@ public static class HandheldPackage
             if (string.IsNullOrEmpty(provided.FilePath))
                 throw new GizletException(GizletError.PackageMissingAsset, Packages.PackageManifest.AssetFileName(info.Id, declared.Name));
 
-            var (assetFiles, assetEntries, assetBytes) = ReadAssetPack(provided.FilePath, info.Id, declared, occupied, cancellationToken);
+            var (assetFiles, assetEntries, assetBytes) = ReadAssetPack(provided.FilePath, info.Id, declared, unhostedMounts, occupied, cancellationToken);
             totalEntries += assetEntries;
             if (totalEntries > MaxEntries)
                 throw new GizletException(GizletError.PackageTooLarge, $"{totalEntries} entries");
@@ -221,10 +220,81 @@ public static class HandheldPackage
             perAssetUnpacked[declared.Name] = assetBytes;
         }
 
-        if (allLocal && info.Entry is { } entryPath && info.Payload is null && info.Rootfs is null && !combinedFiles.Contains(entryPath))
+        if (allLocal && info.Entry is { } entryPath && info.Payload is null && info.Rootfs is null
+            && !combinedFiles.Contains(entryPath)
+            && !(info.Schema == 5 && info.Runner is not null && Packages.PackageManifest.IsEntryCoveredByLocalSlot(info.Assets, entryPath)))
+        {
             throw new GizletException(GizletError.PackageNoEntry, entryPath);
+        }
 
         return info with { UnpackedBytes = totalUnpacked, AssetUnpackedBytes = perAssetUnpacked };
+    }
+
+    static List<(Packages.ManifestAsset Declared, Packages.AssetInput Provided)> ResolveHandheldAssetsToCheck(
+        HandheldPackageInfo info,
+        IReadOnlyList<Packages.AssetInput> effectiveAssets)
+    {
+        var result = new List<(Packages.ManifestAsset, Packages.AssetInput)>();
+        if (info.Schema == 4)
+        {
+            if (effectiveAssets.Count == 0)
+                throw new GizletException(GizletError.PackageMissingAsset, Packages.PackageManifest.AssetFileName(info.Id, info.Assets[0].Name));
+            if (effectiveAssets.Count != info.Assets.Count)
+                throw new GizletException(GizletError.PackageBadAsset, $"expected {info.Assets.Count} assets, got {effectiveAssets.Count}");
+            for (var i = 0; i < info.Assets.Count; i++)
+            {
+                var declared = info.Assets[i];
+                var provided = effectiveAssets[i];
+                ValidateHandheldAssetMatch(declared, provided);
+                result.Add((declared, provided));
+            }
+            return result;
+        }
+
+        var byName = new Dictionary<string, Packages.AssetInput>(StringComparer.Ordinal);
+        foreach (var provided in effectiveAssets)
+        {
+            if (!byName.TryAdd(provided.Name, provided))
+                throw new GizletException(GizletError.PackageBadAsset, $"duplicate asset `{provided.Name}`");
+            var declared = info.Assets.FirstOrDefault(a => string.Equals(a.Name, provided.Name, StringComparison.Ordinal));
+            if (declared is null)
+                throw new GizletException(GizletError.PackageBadAsset, $"unknown asset `{provided.Name}`");
+            if (!declared.Download)
+                throw new GizletException(GizletError.PackageBadAsset, $"asset `{provided.Name}` has download=false and cannot be supplied as .gzla");
+            ValidateHandheldAssetMatch(declared, provided);
+        }
+        foreach (var declared in info.Assets)
+        {
+            if (!declared.Download) continue;
+            if (byName.TryGetValue(declared.Name, out var provided))
+            {
+                result.Add((declared, provided));
+            }
+            else if (declared.Required)
+            {
+                throw new GizletException(GizletError.PackageMissingAsset, Packages.PackageManifest.AssetFileName(info.Id, declared.Name));
+            }
+        }
+        return result;
+    }
+
+    static void ValidateHandheldAssetMatch(Packages.ManifestAsset declared, Packages.AssetInput provided)
+    {
+        if (!string.Equals(declared.Name, provided.Name, StringComparison.Ordinal)
+            || !string.Equals(declared.Mount, provided.Mount, StringComparison.Ordinal)
+            || declared.Size != provided.Size
+            || !string.Equals(declared.Sha256, provided.Sha256, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new GizletException(GizletError.PackageBadAsset, $"asset `{declared.Name}` metadata mismatch");
+        }
+    }
+
+    static bool CollidesPosixMount(string path, string mount)
+    {
+        if (mount.Length == 0) return false;
+        return string.Equals(path, mount, StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith(mount + "/", StringComparison.OrdinalIgnoreCase)
+            || mount.StartsWith(path + "/", StringComparison.OrdinalIgnoreCase);
     }
 
     public static HandheldPackageInfo Read(Stream package, HandheldTarget target, CancellationToken cancellationToken = default) =>
@@ -319,11 +389,17 @@ public static class HandheldPackage
             var info = Manifest(manifestBytes!, files.Keys, package.Length, sha256, total);
             if (info.IsSplit)
             {
+                var unhostedMounts = info.Assets.Where(a => !a.Download && a.Mount.Length > 0).ToList();
                 foreach (var entry in archive.Entries)
                 {
                     var name = entry.FullName.EndsWith('/') ? entry.FullName[..^1] : entry.FullName;
                     if (Packages.PackageManifest.IsGizletPath(name))
                         throw new GizletException(GizletError.PackageBadPath, $"{name} writes to reserved .gizlet/");
+                    foreach (var localSlot in unhostedMounts)
+                    {
+                        if (CollidesPosixMount(name, localSlot.Mount))
+                            throw new GizletException(GizletError.PackageBadAsset, $"{name} collides with local asset mount `{localSlot.Mount}`");
+                    }
                 }
             }
             if (!target.Runs(info.Target)) throw new GizletException(GizletError.HandheldWrongTarget, info.Target);
@@ -336,6 +412,7 @@ public static class HandheldPackage
         string assetPath,
         string appId,
         Packages.ManifestAsset declared,
+        IReadOnlyList<Packages.ManifestAsset> unhostedMounts,
         PosixOccupancy occupied,
         CancellationToken cancellationToken)
     {
@@ -466,6 +543,11 @@ public static class HandheldPackage
                 var mounted = Packages.PackageManifest.JoinMount(declared.Mount, name);
                 if (!IsCanonical(mounted) || Packages.PackageManifest.IsGizletPath(mounted) || Packages.PackageManifest.HasManifestBasename(mounted))
                     throw new GizletException(GizletError.PackageBadAsset, $"{declared.Name}: forbidden mounted path {mounted}");
+                foreach (var localSlot in unhostedMounts)
+                {
+                    if (CollidesPosixMount(mounted, localSlot.Mount))
+                        throw new GizletException(GizletError.PackageBadAsset, $"{declared.Name}: `{mounted}` collides with local mount `{localSlot.Mount}`");
+                }
                 if (isDirectory)
                 {
                     if (!occupied.TryAddDirectory(mounted, allowExistingDir: true))
@@ -547,35 +629,24 @@ public static class HandheldPackage
                 break;
             case 3 when kind is "app" or "service" or "runtime":
                 break;
-            case 4 when kind is "app" or "service":
+            case 4 or 5 when kind is "app" or "service":
                 break;
             default:
                 throw Bad($"schema {schema} with kind {kind ?? "(none)"} is not supported");
         }
-        var assets = new List<Packages.ManifestAsset>();
-        if (schema == 4)
+        List<Packages.ManifestAsset> assets;
+        if (schema is 4 or 5)
         {
-            if (manifest["assets"] is not JsonArray assetList || assetList.Count is 0 or > Packages.PackageManifest.MaxAssets)
-                throw Bad($"schema 4 manifest requires 1..{Packages.PackageManifest.MaxAssets} assets");
-            var seenAssetNames = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var item in assetList)
-            {
-                if (item is not JsonObject obj) throw Bad("manifest.assets items must be objects");
-                var assetName = Nodes.Text(obj["name"]) ?? throw Bad("asset missing name");
-                if (!Packages.PackageManifest.IsValidAssetName(assetName)) throw Bad($"invalid asset name `{assetName}`");
-                if (!seenAssetNames.Add(assetName)) throw Bad($"duplicate asset name `{assetName}`");
-                var mount = obj["mount"] is null ? "" : Nodes.Text(obj["mount"]) ?? throw Bad($"asset `{assetName}` mount must be a string");
-                if (!Packages.PackageManifest.IsValidAssetMount(mount)) throw Bad($"asset `{assetName}` invalid mount `{mount}`");
-                var assetSize = Nodes.Number(obj["size"]) ?? 0;
-                if (assetSize is <= 0 or > Packages.PackageManifest.MaxAssetPackBytes) throw Bad($"asset `{assetName}` invalid size");
-                var assetSha = Nodes.Text(obj["sha256"]) ?? throw Bad($"asset `{assetName}` missing sha256");
-                if (!Packages.PackageManifest.IsSha256Hex(assetSha)) throw Bad($"asset `{assetName}` invalid sha256");
-                assets.Add(new Packages.ManifestAsset(assetName, mount, assetSize, assetSha.ToLowerInvariant()));
-            }
+            using var doc = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 16 });
+            assets = Packages.PackageManifest.ParseAssets(doc.RootElement, (int)schema);
         }
         else if (manifest["assets"] is not null)
         {
             throw Bad($"schema {schema} manifest cannot declare assets");
+        }
+        else
+        {
+            assets = [];
         }
         if (Nodes.Number(manifest["runtime"]) is { } runtime && runtime != 1) throw Bad($"unsupported Gizlet runtime {runtime}");
         string Required(string field) => Nodes.Text(manifest[field]) is { } value && value.Trim().Length > 0 ? value : throw Bad($"manifest has no {field}");
@@ -627,7 +698,7 @@ public static class HandheldPackage
             throw Bad("manifest has no entry");
         }
         var nonEmptyEntry = string.IsNullOrEmpty(entry) ? null : entry;
-        var entryMayBeInAsset = schema == 4 && kind == "app" && runner is not null;
+        var entryMayBeInAsset = schema is 4 or 5 && kind == "app" && runner is not null;
         if (nonEmptyEntry is not null && (!IsCanonical(nonEmptyEntry) || (payload is null && rootfs is null && !entryMayBeInAsset && !fileSet.Contains(nonEmptyEntry))))
             throw new GizletException(GizletError.PackageNoEntry, nonEmptyEntry);
         if (rootfs is not null)
@@ -669,6 +740,7 @@ public static class HandheldPackage
         }
         return new HandheldPackageInfo
         {
+            Schema = (int)schema,
             Id = id,
             Kind = kind,
             Name = name,

@@ -674,9 +674,22 @@ sealed class HandheldPage : LauncherPage
         Say(S.InstallingOn(program.Shown, 0), InfoBarSeverity.Informational);
         try
         {
-            var installed = await lan.InstallFromStoreAsync(client, repo, channel, new Progress<double>(p => Say(S.InstallingOn(program.Shown, p), InfoBarSeverity.Informational)));
+            var installed = await lan.InstallFromStoreAsync(
+                client,
+                repo,
+                channel,
+                new Progress<double>(p => Say(S.InstallingOn(program.Shown, p), InfoBarSeverity.Informational)),
+                selectOptionalAssets: async pkg => await AppAssetsSection.SelectOptionalDlcsAsync(
+                    XamlRoot,
+                    program.Shown,
+                    pkg.OptionalHostedAssets,
+                    hasLocalAssets: pkg.LocalAssets.Count > 0));
             updates.Remove(program.Id);
             Say(S.InstalledOnHandheld(installed.Name, installed.Version));
+        }
+        catch (OperationCanceledException)
+        {
+            message.IsOpen = false;
         }
         catch (HandheldException e)
         {

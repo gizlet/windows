@@ -51,6 +51,10 @@ static unsafe partial class Native
     public const uint FsctlLockVolume = 0x00090018;
     public const uint FsctlUnlockVolume = 0x0009001C;
     public const uint FsctlDismountVolume = 0x00090020;
+    public const uint FsctlSetReparsePoint = 0x000900A4;
+    public const uint FsctlDeleteReparsePoint = 0x000900AC;
+    public const uint IoReparseTagMountPoint = 0xA0000003;
+    public const uint SymbolicLinkFlagAllowUnprivilegedCreate = 0x2;
     public const uint IoctlStorageMediaRemoval = 0x002D4804;
     public const uint IoctlStorageEjectMedia = 0x002D4808;
 
@@ -207,6 +211,14 @@ static unsafe partial class Native
     [LibraryImport("kernel32.dll", EntryPoint = "GetVolumeNameForVolumeMountPointW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool GetVolumeNameForVolumeMountPoint(string mountPoint, char* volume, uint length);
+
+    [LibraryImport("kernel32.dll", EntryPoint = "CreateSymbolicLinkW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static partial bool CreateSymbolicLink(string symlinkFileName, string targetFileName, uint flags);
+
+    [LibraryImport("kernel32.dll", EntryPoint = "CreateHardLinkW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool CreateHardLink(string fileName, string existingFileName, nint securityAttributes);
 
     [LibraryImport("setupapi.dll", EntryPoint = "SetupDiGetClassDevsW", SetLastError = true)]
     public static partial nint SetupDiGetClassDevs(in Guid classGuid, nint enumerator, nint parent, uint flags);
