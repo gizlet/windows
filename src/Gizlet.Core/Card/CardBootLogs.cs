@@ -96,10 +96,10 @@ public sealed record LinuxLogData
     public IReadOnlyList<string> KeyDmesgLines { get; init; } = [];
 }
 
-/// <summary>Active diagnostic boot flags and board selection on <c>GIZLETBOOT</c>.</summary>
-public sealed record BootLogOverrides(bool DiagSafe, string? BoardSelection, IReadOnlyList<string> AllFlags)
+/// <summary>Active frequency overrides and board selection on <c>GIZLETBOOT</c>.</summary>
+public sealed record BootLogOverrides(bool HasCustomFreq, string? FreqSummary, string? BoardSelection, IReadOnlyList<string> AllFlags)
 {
-    public static BootLogOverrides Empty { get; } = new(false, null, []);
+    public static BootLogOverrides Empty { get; } = new(false, null, null, []);
 }
 
 /// <summary>Result of preparing a File Explorer-browsable folder for a card's boot logs.</summary>
@@ -139,7 +139,19 @@ public sealed record BootLogReport
 public static partial class CardBootLogs
 {
     public const string GizletBootLabel = "GIZLETBOOT";
-    public const string DiagSafeFileName = "diag-safe";
+    public const string FreqConfigFileName = "freq.txt";
+    /// <summary>Current and legacy frequency / diagnostic boot override files cleared when restoring defaults.</summary>
+    public static IReadOnlyList<string> ResettableFreqFileNames { get; } =
+    [
+        "freq.txt",
+        "diag-safe",
+        "overclock-cpu",
+        "overclock-gpu",
+        "cpu-freq-dynamic",
+        "cpu-freq-overclock",
+        "gpu-freq-dynamic",
+        "gpu-freq-overclock",
+    ];
     public const string DtbsDirName = "dtbs";
     public const string SelectionFileName = "selection.txt";
     public const string BoardsManifestFileName = "boards.json";
@@ -168,7 +180,14 @@ public static partial class CardBootLogs
         "image",
         "boot.scr",
         "features",
+        "freq.txt",
         "diag-safe",
+        "overclock-cpu",
+        "overclock-gpu",
+        "cpu-freq-dynamic",
+        "cpu-freq-overclock",
+        "gpu-freq-dynamic",
+        "gpu-freq-overclock",
     };
 
     static readonly string[] ExcludedExtensions = [".key", ".pem", ".p12", ".pfx"];
@@ -1566,7 +1585,7 @@ public static partial class CardBootLogs
                 {
                     BootLogStage.NoBootLog => "(no logs written to GIZLETBOOT; fault occurred before U-Boot)",
                     BootLogStage.UBootHalt => "(halted in U-Boot before Linux; charge battery >= 3.6V or check boot files)",
-                    BootLogStage.UBootOnly => "(open folder to share emmc-*.dtb, or enable diag-safe and boot once more)",
+                    BootLogStage.UBootOnly => "(open folder to share emmc-*.dtb, or restore default clocks if customized and boot once more)",
                     _ => "(none)",
                 });
             }
@@ -2143,7 +2162,47 @@ public static partial class CardBootLogs
 
     // ---------- Diagnostic boot options & board selection (Gizlet cards ONLY)
 
-    /// <summary>Reads active <c>diag-safe</c> flag and <c>dtbs/selection.txt</c> from <c>GIZLETBOOT</c>.</summary>
+    /// <summary>
+    /// Parses <c>GIZLETBOOT/freq.txt</c> into a compact summary such as <c>"cpu=816-1296, gpu=200-480"</c>,
+    /// or <see langword="null"/> when no valid min/max pairs are present.
+    /// </summary>
+    public static string? TryParseFreqSummary(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        var trimmed = text.StartsWith('\uFEFF') ? text[1..] : text;
+        var vals = new Dictionary<string, uint>(StringComparer.Ordinal);
+        foreach (var rawLine in trimmed.Split('\n'))
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0 || line.StartsWith('#')) continue;
+            var eq = line.IndexOf('=');
+            if (eq <= 0) continue;
+            var key = line[..eq].Trim().ToLowerInvariant();
+            var rawVal = line[(eq + 1)..].Trim();
+            if (key is not ("cpu_min" or "cpu_max" or "gpu_min" or "gpu_max")) continue;
+            var allDigits = rawVal.Length is > 0 and <= 5 && rawVal.All(c => c is >= '0' and <= '9');
+            if (allDigits && uint.TryParse(rawVal, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) && parsed > 0)
+            {
+                vals[key] = parsed;
+            }
+            else
+            {
+                vals.Remove(key);
+            }
+        }
+        var parts = new List<string>(2);
+        if (vals.TryGetValue("cpu_min", out var cmin) && vals.TryGetValue("cpu_max", out var cmax) && cmin <= cmax)
+        {
+            parts.Add(string.Create(CultureInfo.InvariantCulture, $"cpu={cmin}-{cmax}"));
+        }
+        if (vals.TryGetValue("gpu_min", out var gmin) && vals.TryGetValue("gpu_max", out var gmax) && gmin <= gmax)
+        {
+            parts.Add(string.Create(CultureInfo.InvariantCulture, $"gpu={gmin}-{gmax}"));
+        }
+        return parts.Count > 0 ? string.Join(", ", parts) : null;
+    }
+
+    /// <summary>Reads active frequency overrides (<c>freq.txt</c> and legacy flags) and <c>dtbs/selection.txt</c> from <c>GIZLETBOOT</c>.</summary>
     public static BootLogOverrides ReadOverrides(BootLogVolume volume)
     {
         ArgumentNullException.ThrowIfNull(volume);
@@ -2152,9 +2211,26 @@ public static partial class CardBootLogs
             return BootLogOverrides.Empty;
         }
 
-        var diagSafe = TryResolveSafeFile(volume.RootPath, DiagSafeFileName, out _);
         var flags = new List<string>();
-        if (diagSafe) flags.Add(DiagSafeFileName);
+        string? freqSummary = null;
+        if (TryResolveSafeFile(volume.RootPath, FreqConfigFileName, out var freqPath))
+        {
+            if (TryReadTextSafe(volume.RootPath, freqPath, 4096) is { } text)
+            {
+                freqSummary = TryParseFreqSummary(text);
+            }
+            flags.Add(freqSummary is not null
+                ? $"{FreqConfigFileName}({freqSummary.Replace(", ", ",", StringComparison.Ordinal)})"
+                : FreqConfigFileName);
+        }
+        foreach (var legacy in ResettableFreqFileNames)
+        {
+            if (string.Equals(legacy, FreqConfigFileName, StringComparison.OrdinalIgnoreCase)) continue;
+            if (TryResolveSafeFile(volume.RootPath, legacy, out _))
+            {
+                flags.Add(legacy);
+            }
+        }
 
         string? boardSelection = null;
         if (ReadBoardConfig(volume) is { } config)
@@ -2162,7 +2238,7 @@ public static partial class CardBootLogs
             boardSelection = config.InvalidToken is not null ? $"invalid:{config.InvalidToken}" : config.Selection;
         }
 
-        return new BootLogOverrides(diagSafe, boardSelection, flags);
+        return new BootLogOverrides(flags.Count > 0, freqSummary, boardSelection, flags);
     }
 
     /// <summary>
@@ -2224,24 +2300,39 @@ public static partial class CardBootLogs
         return config.SupportsSelection ? config : null;
     }
 
-    /// <summary>Creates or removes <c>diag-safe</c> on a <c>GIZLETBOOT</c> volume. Refuses non-Gizlet volumes.</summary>
-    public static void SetDiagSafe(BootLogVolume volume, bool enabled)
+    /// <summary>
+    /// Removes <c>freq.txt</c> and any legacy frequency / <c>diag-safe</c> override files from a <c>GIZLETBOOT</c>
+    /// volume so the handheld boots in its default safest fixed-clock state. Refuses non-Gizlet volumes and symlinks/reparse points.
+    /// Returns the filenames that were removed.
+    /// </summary>
+    public static IReadOnlyList<string> ResetFreqConfig(BootLogVolume volume)
     {
         EnsureGizletBootWritable(volume);
-        if (!TryResolveSafePath(volume.RootPath, DiagSafeFileName, out var path))
+        var toDelete = new List<(string Name, string Path)>();
+        foreach (var name in ResettableFreqFileNames)
         {
-            throw new InvalidOperationException("Refused unsafe path on GIZLETBOOT.");
+            if (!TryResolveSafePath(volume.RootPath, name, out var path))
+            {
+                var rawPath = Path.Combine(volume.RootPath, name);
+                if (IsReparsePointOrLink(rawPath))
+                {
+                    throw new IOException($"Refused reparse point or symbolic link: {name}");
+                }
+                throw new InvalidOperationException($"Refused unsafe path on GIZLETBOOT: {name}");
+            }
+            if (Directory.Exists(path) || File.Exists(path) || IsReparsePointOrLink(path))
+            {
+                EnsureNotLinkOrDirectory(path);
+                toDelete.Add((name, path));
+            }
         }
-        if (enabled)
+        var removed = new List<string>(toDelete.Count);
+        foreach (var (name, path) in toDelete)
         {
-            EnsureNotLinkOrDirectory(path);
-            File.WriteAllBytes(path, []);
-        }
-        else if (File.Exists(path))
-        {
-            EnsureNotLinkOrDirectory(path);
             File.Delete(path);
+            removed.Add(name);
         }
+        return removed;
     }
 
     /// <summary>

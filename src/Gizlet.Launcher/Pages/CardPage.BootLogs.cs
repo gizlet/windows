@@ -14,7 +14,7 @@ namespace Gizlet.Launcher.Pages;
 /// <summary>
 /// Read-only TF card Boot Logs dialog: inspects mounted FAT/exFAT boot partitions without UAC,
 /// reveals log and DTB files in File Explorer (mirroring <c>GuidPath</c>-only volumes to temp),
-/// copies redacted summaries, exports <c>.zip</c> bundles, and toggles <c>GIZLETBOOT</c> diagnostic flags.
+/// copies redacted summaries, exports <c>.zip</c> bundles, and resets <c>GIZLETBOOT</c> clock overrides or clears old logs.
 /// </summary>
 sealed partial class CardPage
 {
@@ -83,7 +83,8 @@ sealed partial class CardPage
         Ui.AutomationName(previewBox, S.BootLogsSummaryHeader);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(previewBox, "BootLogsSummary");
 
-        CheckBox? diagSafeBox = null;
+        TextBlock? freqStatusText = null;
+        Button? resetFreqButton = null;
         Button? clearLogsButton = null;
 
         void ShowNotice(InfoBarSeverity severity, string message)
@@ -239,7 +240,16 @@ sealed partial class CardPage
                     }
                 }
 
-                if (diagSafeBox is not null) diagSafeBox.IsChecked = currentReport.Overrides.DiagSafe;
+                if (freqStatusText is not null)
+                {
+                    freqStatusText.Text = currentReport.Overrides.FreqSummary is { } summary
+                        ? S.BootLogsFreqStatusCustom(summary)
+                        : currentReport.Overrides.HasCustomFreq
+                            ? S.BootLogsFreqStatusLegacy
+                            : S.BootLogsFreqStatusDefault;
+                }
+                if (resetFreqButton is not null) resetFreqButton.IsEnabled = currentReport.Overrides.HasCustomFreq;
+                if (clearLogsButton is not null) clearLogsButton.IsEnabled = currentReport.Files.Count > 0;
             }
             finally
             {
@@ -247,19 +257,19 @@ sealed partial class CardPage
             }
         }
 
-        async Task ApplyDiagnosticChangeAsync(Func<Task> change, string? successMessage = null)
+        async Task ApplyDiagnosticChangeAsync(Func<Task<string>> change)
         {
             if (updatingControls) return;
-            if (diagSafeBox is not null) diagSafeBox.IsEnabled = false;
+            if (resetFreqButton is not null) resetFreqButton.IsEnabled = false;
             if (clearLogsButton is not null) clearLogsButton.IsEnabled = false;
             try
             {
-                await change();
+                var successMessage = await change();
                 diagnosticChanged = true;
                 cachedReveal = null;
                 currentReport = await source.InspectBootLogsAsync(disk, clientApp);
                 RenderReport();
-                if (successMessage is not null) ShowNotice(InfoBarSeverity.Success, successMessage);
+                ShowNotice(InfoBarSeverity.Success, successMessage);
             }
             catch (Exception e)
             {
@@ -277,8 +287,8 @@ sealed partial class CardPage
             }
             finally
             {
-                if (diagSafeBox is not null) diagSafeBox.IsEnabled = true;
-                if (clearLogsButton is not null) clearLogsButton.IsEnabled = true;
+                if (resetFreqButton is not null) resetFreqButton.IsEnabled = currentReport.Overrides.HasCustomFreq;
+                if (clearLogsButton is not null) clearLogsButton.IsEnabled = currentReport.Files.Count > 0;
             }
         }
 
@@ -341,30 +351,33 @@ sealed partial class CardPage
         // Diagnostic boot options (Gizlet cards ONLY; never shown for stock/other cards).
         if (currentReport.IsGizletCard)
         {
-            diagSafeBox = new CheckBox { Content = S.BootLogsDiagSafe };
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(diagSafeBox, "BootLogsDiagSafe");
-            diagSafeBox.Checked += (_, _) => _ = ApplyDiagnosticChangeAsync(() => source.SetDiagSafeAsync(disk, true));
-            diagSafeBox.Unchecked += (_, _) => _ = ApplyDiagnosticChangeAsync(() => source.SetDiagSafeAsync(disk, false));
+            freqStatusText = Ui.Secondary("", "BodyTextBlockStyle");
 
-            clearLogsButton = Ui.Button(S.BootLogsClearOldLogs, () => _ = ApplyDiagnosticChangeAsync(() => source.ClearOldLogsAsync(disk), S.BootLogsCleared), "\uE74D");
+            resetFreqButton = Ui.Button(S.BootLogsResetFreq, () => _ = ApplyDiagnosticChangeAsync(async () =>
+            {
+                var removed = await source.ResetFreqConfigAsync(disk);
+                return removed.Count > 0 ? S.BootLogsFreqResetDone : S.BootLogsFreqAlreadyDefault;
+            }), "\uE777");
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(resetFreqButton, "BootLogsResetFreq");
+            ToolTipService.SetToolTip(resetFreqButton, S.BootLogsResetFreqHelp);
+
+            clearLogsButton = Ui.Button(S.BootLogsClearOldLogs, () => _ = ApplyDiagnosticChangeAsync(async () =>
+            {
+                await source.ClearOldLogsAsync(disk);
+                return S.BootLogsCleared;
+            }), "\uE74D");
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(clearLogsButton, "BootLogsClearLogs");
 
-            var diagRow = new Grid { ColumnSpacing = 12 };
-            diagRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            diagRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            diagSafeBox.VerticalAlignment = VerticalAlignment.Center;
-            diagRow.Children.Add(diagSafeBox);
-            clearLogsButton.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(clearLogsButton, 1);
-            diagRow.Children.Add(clearLogsButton);
+            var diagActions = Ui.Row(8, resetFreqButton, clearLogsButton);
+            var diagContent = Ui.Stack(10, freqStatusText, diagActions);
 
             var expander = new Expander
             {
                 Header = S.BootLogsDiagnosticOptions,
-                IsExpanded = false,
+                IsExpanded = currentReport.Overrides.HasCustomFreq,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Content = diagRow,
+                Content = diagContent,
             };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(expander, "BootLogsDiagnostics");
             bodyStack.Children.Add(expander);

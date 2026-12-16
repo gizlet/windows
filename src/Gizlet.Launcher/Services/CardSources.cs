@@ -56,8 +56,8 @@ interface ICardSource
     /// <summary>Inspects the card's mounted FAT/exFAT boot partition(s) for boot logs and DTBs without elevation.</summary>
     Task<BootLogReport> InspectBootLogsAsync(CardDisk disk, string clientApp);
 
-    /// <summary>Toggles <c>diag-safe</c> on <c>GIZLETBOOT</c>; refuses non-Gizlet cards.</summary>
-    Task SetDiagSafeAsync(CardDisk disk, bool enabled);
+    /// <summary>Removes <c>freq.txt</c> and legacy frequency flags on <c>GIZLETBOOT</c>; refuses non-Gizlet cards.</summary>
+    Task<IReadOnlyList<string>> ResetFreqConfigAsync(CardDisk disk);
 
     /// <summary>Writes <c>dtbs/selection.txt</c> on <c>GIZLETBOOT</c> without UAC; refuses non-Gizlet cards.</summary>
     Task SetBoardSelectionAsync(CardDisk disk, string selection);
@@ -96,8 +96,13 @@ sealed class ReaderCards : ICardSource
 
     static readonly string[] ProtectedPaths = [AppContext.BaseDirectory, DataLayout.Default.Root];
 
-    public Task SetDiagSafeAsync(CardDisk disk, bool enabled) =>
-        Task.Run(() => BootVolumeWriter.SetDiagSafe(disk.Disk, enabled, ProtectedPaths));
+    public Task<IReadOnlyList<string>> ResetFreqConfigAsync(CardDisk disk) =>
+        Task.Run(() =>
+        {
+            var removed = BootVolumeWriter.ResetFreqConfig(disk.Disk, ProtectedPaths);
+            lock (boots) boots.Clear();
+            return removed;
+        });
 
     public Task SetBoardSelectionAsync(CardDisk disk, string selection) =>
         Task.Run(() =>
@@ -147,7 +152,7 @@ sealed class DemoCards : ICardSource
         public string? EmmcBootTxt { get; set; }
         public string? StockBootIni { get; set; }
         public FdtSummary? DtbSummary { get; init; }
-        public bool DiagSafe { get; set; }
+        public string? FreqTxt { get; set; }
         public string? BoardSelection { get; set; } = Core.Card.BoardSelection.Auto;
     }
 
@@ -188,12 +193,13 @@ sealed class DemoCards : ICardSource
         return Task.FromResult(BuildDemoReport(disk, state, clientApp));
     }
 
-    public Task SetDiagSafeAsync(CardDisk disk, bool enabled)
+    public Task<IReadOnlyList<string>> ResetFreqConfigAsync(CardDisk disk)
     {
         var state = BootStateFor(disk.Disk.Number);
         if (!state.IsGizlet) throw new InvalidOperationException("Stock cards are strictly read-only.");
-        state.DiagSafe = enabled;
-        return Task.CompletedTask;
+        if (state.FreqTxt is null) return Task.FromResult<IReadOnlyList<string>>([]);
+        state.FreqTxt = null;
+        return Task.FromResult<IReadOnlyList<string>>([CardBootLogs.FreqConfigFileName]);
     }
 
     public Task SetBoardSelectionAsync(CardDisk disk, string selection)
@@ -421,8 +427,15 @@ sealed class DemoCards : ICardSource
         var linux = state.LinuxLog is not null ? CardBootLogs.ParseLinuxLog(state.LinuxLog, state.LateLog) : null;
         var stage = CardBootLogs.ClassifyStage(state.IsGizlet, state.UBootLog is not null, uboot, state.LinuxLog is not null);
         var flags = new List<string>();
-        if (state.IsGizlet && state.DiagSafe) flags.Add(CardBootLogs.DiagSafeFileName);
-        var overrides = new BootLogOverrides(state.IsGizlet && state.DiagSafe, state.IsGizlet ? state.BoardSelection : null, flags);
+        string? freqSummary = null;
+        if (state.IsGizlet && state.FreqTxt is not null)
+        {
+            freqSummary = CardBootLogs.TryParseFreqSummary(state.FreqTxt);
+            flags.Add(freqSummary is not null
+                ? $"{CardBootLogs.FreqConfigFileName}({freqSummary.Replace(", ", ",", StringComparison.Ordinal)})"
+                : CardBootLogs.FreqConfigFileName);
+        }
+        var overrides = new BootLogOverrides(flags.Count > 0, freqSummary, state.IsGizlet ? state.BoardSelection : null, flags);
         IReadOnlyList<FdtSummary> dtbs = state.DtbSummary is not null ? [state.DtbSummary] : [];
         var stockCfg = !state.IsGizlet && state.StockBootIni is not null ? "boot.ini -> dtb=rk3326-r36s-linux.dtb" : null;
 

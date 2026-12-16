@@ -294,23 +294,23 @@ public class WindowsTests
             var (_, serial) = BootVolumeWriter.ReadVolumeInfo(dirHandle);
 
             var verifiedCreate = false;
-            BootVolumeWriter.CreateEmptyFileRelative(dirHandle, "diag-safe", opened =>
+            BootVolumeWriter.CreateEmptyFileRelative(dirHandle, "freq.txt", opened =>
             {
                 var (_, openedSerial) = BootVolumeWriter.ReadVolumeInfo(opened);
                 Assert.Equal(serial, openedSerial);
                 verifiedCreate = true;
             });
             Assert.True(verifiedCreate);
-            var marker = Path.Combine(root, "diag-safe");
+            var marker = Path.Combine(root, "freq.txt");
             Assert.True(File.Exists(marker));
             Assert.Equal(0, new FileInfo(marker).Length);
 
             // Idempotent create does not fail when marker already exists.
-            BootVolumeWriter.CreateEmptyFileRelative(dirHandle, "diag-safe");
+            BootVolumeWriter.CreateEmptyFileRelative(dirHandle, "freq.txt");
 
             // Handle-bound delete removes the exact open handle, and second delete is a no-op.
             var verifiedDelete = false;
-            Assert.True(BootVolumeWriter.DeleteFileRelative(dirHandle, "diag-safe", opened =>
+            Assert.True(BootVolumeWriter.DeleteFileRelative(dirHandle, "freq.txt", opened =>
             {
                 var (_, openedSerial) = BootVolumeWriter.ReadVolumeInfo(opened);
                 Assert.Equal(serial, openedSerial);
@@ -318,7 +318,7 @@ public class WindowsTests
             }));
             Assert.True(verifiedDelete);
             Assert.False(File.Exists(marker));
-            Assert.False(BootVolumeWriter.DeleteFileRelative(dirHandle, "diag-safe"));
+            Assert.False(BootVolumeWriter.DeleteFileRelative(dirHandle, "freq.txt"));
 
             // Traversal and multi-segment names are refused before NtCreateFile.
             Assert.Throws<ArgumentException>(() => BootVolumeWriter.CreateEmptyFileRelative(dirHandle, "../escape"));
@@ -361,7 +361,7 @@ public class WindowsTests
 
             // System / fixed / non-GIZLETBOOT disks are always refused.
             var systemDisk = DiskEnumerator.List().First(d => d.HoldsSystem);
-            Assert.Throws<InvalidOperationException>(() => BootVolumeWriter.SetDiagSafe(systemDisk, true));
+            Assert.Throws<InvalidOperationException>(() => BootVolumeWriter.ResetFreqConfig(systemDisk));
             Assert.Throws<InvalidOperationException>(() => BootVolumeWriter.SetBoardSelection(systemDisk, "g80c.dtb"));
             Assert.Throws<InvalidOperationException>(() => BootVolumeWriter.ClearOldLogs(systemDisk));
         }

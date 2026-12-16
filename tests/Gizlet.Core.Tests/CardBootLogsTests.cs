@@ -518,16 +518,20 @@ public class CardBootLogsTests
         File.WriteAllText(Path.Combine(dtbsDir, "g80c.dtb"), "dtb");
         File.WriteAllText(Path.Combine(dtbsDir, "r36s-v20.dtb"), "dtb");
 
-        // Toggle diag-safe on & off.
-        CardBootLogs.SetDiagSafe(gizletVol, true);
-        Assert.True(File.Exists(gizletTemp.Combine("diag-safe")));
-        Assert.True(CardBootLogs.ReadOverrides(gizletVol).DiagSafe);
+        // Write freq.txt + legacy flag and verify override reporting & exclusion from log list.
+        File.WriteAllText(gizletTemp.Combine("freq.txt"), "cpu_min=816\ncpu_max=1296\ngpu_min=200\ngpu_max=560\n");
+        File.WriteAllBytes(gizletTemp.Combine("overclock-cpu"), []);
+        var opts = CardBootLogs.ReadOverrides(gizletVol);
+        Assert.True(opts.HasCustomFreq);
+        Assert.Equal("cpu=816-1296, gpu=200-560", opts.FreqSummary);
+        Assert.Equal<string>(["freq.txt(cpu=816-1296,gpu=200-560)", "overclock-cpu"], opts.AllFlags);
 
         // Set dtbs/selection.txt and switch it cleanly.
         CardBootLogs.SetBoardSelection(gizletVol, "g80c.dtb");
         Assert.Equal("g80c.dtb\n", File.ReadAllText(Path.Combine(dtbsDir, "selection.txt")));
         var reportWithFlags = CardBootLogs.Inspect([gizletVol], ClientApp);
-        Assert.Contains("overrides=diag-safe", reportWithFlags.Summary, StringComparison.Ordinal);
+        Assert.DoesNotContain(reportWithFlags.Files, f => string.Equals(f.Name, "freq.txt", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains("overrides=freq.txt(cpu=816-1296,gpu=200-560),overclock-cpu", reportWithFlags.Summary, StringComparison.Ordinal);
         Assert.Contains("board_selection=g80c.dtb", reportWithFlags.Summary, StringComparison.Ordinal);
 
         CardBootLogs.SetBoardSelection(gizletVol, "r36s-v20.dtb");
@@ -538,31 +542,47 @@ public class CardBootLogsTests
         Assert.Throws<ArgumentException>(() => CardBootLogs.SetBoardSelection(gizletVol, "../evil.dtb"));
         Assert.Throws<ArgumentException>(() => CardBootLogs.SetBoardSelection(gizletVol, "not-a-dtb.txt"));
 
-        // Reset selection to auto & clear diag-safe.
-        CardBootLogs.SetBoardSelection(gizletVol, BoardSelection.Auto);
-        CardBootLogs.SetDiagSafe(gizletVol, false);
-        Assert.Equal("auto\n", File.ReadAllText(Path.Combine(dtbsDir, "selection.txt")));
-        Assert.False(File.Exists(gizletTemp.Combine("diag-safe")));
-
-        // Clear old logs removes logs and emmc dumps, but preserves features, dtbs/, and non-log files.
+        // Clear old logs removes logs and emmc dumps, but preserves features, dtbs/, freq.txt, and legacy flags.
         CardBootLogs.ClearOldLogs(gizletVol);
         Assert.False(File.Exists(gizletTemp.Combine("uboot.log")));
         Assert.False(File.Exists(gizletTemp.Combine("gizlet.log")));
         Assert.False(File.Exists(gizletTemp.Combine("emmc-0.dtb")));
         Assert.True(File.Exists(gizletTemp.Combine("features")));
+        Assert.True(File.Exists(gizletTemp.Combine("freq.txt")));
+        Assert.True(File.Exists(gizletTemp.Combine("overclock-cpu")));
         Assert.True(File.Exists(Path.Combine(dtbsDir, "selection.txt")));
         Assert.Equal(BootLogStage.NoBootLog, CardBootLogs.Inspect([gizletVol], ClientApp).Stage);
+
+        // Reset selection to auto & restore default clocks (removing freq.txt + legacy flags idempotently).
+        CardBootLogs.SetBoardSelection(gizletVol, BoardSelection.Auto);
+        var resetRemoved = CardBootLogs.ResetFreqConfig(gizletVol);
+        Assert.Equal<string>(["freq.txt", "overclock-cpu"], resetRemoved);
+        Assert.Empty(CardBootLogs.ResetFreqConfig(gizletVol));
+        Assert.Equal("auto\n", File.ReadAllText(Path.Combine(dtbsDir, "selection.txt")));
+        Assert.False(File.Exists(gizletTemp.Combine("freq.txt")));
+        Assert.False(File.Exists(gizletTemp.Combine("overclock-cpu")));
+        Assert.False(CardBootLogs.ReadOverrides(gizletVol).HasCustomFreq);
 
         // Stock card MUST refuse every write operation and touch zero files.
         using var stockTemp = new TempDirectory();
         File.WriteAllText(stockTemp.Combine("uboot.log"), "keep-me");
+        File.WriteAllText(stockTemp.Combine("freq.txt"), "cpu_min=600\ncpu_max=1416\n");
         var stockVol = new BootLogVolume(stockTemp.Path, stockTemp.Path, "BOOT");
-        Assert.Throws<InvalidOperationException>(() => CardBootLogs.SetDiagSafe(stockVol, true));
+        Assert.Throws<InvalidOperationException>(() => CardBootLogs.ResetFreqConfig(stockVol));
         Assert.Throws<InvalidOperationException>(() => CardBootLogs.SetBoardSelection(stockVol, "g80c.dtb"));
         Assert.Throws<InvalidOperationException>(() => CardBootLogs.ClearOldLogs(stockVol));
-        Assert.False(File.Exists(stockTemp.Combine("diag-safe")));
+        Assert.True(File.Exists(stockTemp.Combine("freq.txt")));
         Assert.False(Directory.Exists(stockTemp.Combine("dtbs")));
         Assert.True(File.Exists(stockTemp.Combine("uboot.log")));
+    }
+
+    [Fact]
+    public void ParsesFreqTxtSummaryEdgeCases()
+    {
+        Assert.Equal("cpu=816-1296", CardBootLogs.TryParseFreqSummary("\uFEFF# comment\r\nCPU_MIN = 816\r\ncpu_max = 1296\r\n"));
+        Assert.Equal("cpu=1008-1008, gpu=480-480", CardBootLogs.TryParseFreqSummary("cpu_min=1008\ncpu_max=1008\ngpu_min=480\ngpu_max=480\n"));
+        Assert.Null(CardBootLogs.TryParseFreqSummary("cpu_min=1296\ncpu_max=816\ngpu_min=200\ngpu_max=480\ngpu_max=bad\n"));
+        Assert.Null(CardBootLogs.TryParseFreqSummary("# empty\n"));
     }
 
     [Fact]
@@ -596,6 +616,10 @@ public class CardBootLogsTests
             var vol = new BootLogVolume(temp.Path, temp.Path, CardBootLogs.GizletBootLabel);
             var report = CardBootLogs.Inspect([vol], ClientApp);
             Assert.Empty(report.Files);
+
+            File.CreateSymbolicLink(temp.Combine("freq.txt"), secret);
+            Assert.Throws<IOException>(() => CardBootLogs.ResetFreqConfig(vol));
+            Assert.Equal("do-not-read", File.ReadAllText(secret));
         }
     }
 
@@ -973,7 +997,7 @@ public class CardBootLogsTests
         File.WriteAllText(Path.Combine(diagDir, "wifi.log"), "wifi");
         File.WriteAllText(Path.Combine(diagDir, "usb.json"), "{}");
 
-        var keepNames = new[] { "setup.ini", "authorized_keys", "secret.key", "features", "diag-safe", "force-r36s", "Image", "boot.scr", "r36s.dtb", "user-note.txt" };
+        var keepNames = new[] { "setup.ini", "authorized_keys", "secret.key", "features", "freq.txt", "diag-safe", "force-r36s", "Image", "boot.scr", "r36s.dtb", "user-note.txt" };
         foreach (var keep in keepNames)
         {
             File.WriteAllText(temp.Combine(keep), "keep");

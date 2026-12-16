@@ -9,7 +9,7 @@ using Microsoft.Win32.SafeHandles;
 namespace Gizlet.Windows;
 
 /// <summary>
-/// Unelevated, handle-bound writer for <c>GIZLETBOOT</c> diagnostic flags (<c>diag-safe</c>),
+/// Unelevated, handle-bound writer for <c>GIZLETBOOT</c> frequency resets (<c>freq.txt</c> and legacy flags),
 /// <c>dtbs/selection.txt</c>, and log cleanup. Never uses drive letters (<c>MountPoint</c>); opens the
 /// volume's <c>\\?\Volume{GUID}\</c> directory handle directly while holding the disk query handle,
 /// verifies disk identity, media-change count, volume label and volume serial on open handles, and
@@ -26,12 +26,23 @@ public static unsafe class BootVolumeWriter
         MatchCasing = MatchCasing.CaseInsensitive,
     };
 
-    /// <summary>Creates or removes <c>diag-safe</c> on the verified <c>GIZLETBOOT</c> volume of <paramref name="disk"/>.</summary>
-    public static void SetDiagSafe(DiskInfo disk, bool enabled, IEnumerable<string>? protectedPaths = null)
+    /// <summary>
+    /// Removes <c>freq.txt</c> and any legacy frequency / <c>diag-safe</c> override files from the verified
+    /// <c>GIZLETBOOT</c> volume of <paramref name="disk"/> so the handheld boots at default safest fixed clocks.
+    /// Returns the filenames that were removed.
+    /// </summary>
+    public static IReadOnlyList<string> ResetFreqConfig(DiskInfo disk, IEnumerable<string>? protectedPaths = null)
     {
         using var session = OpenVerified(disk, protectedPaths);
-        if (enabled) session.CreateEmptyMarker(CardBootLogs.DiagSafeFileName);
-        else session.DeleteFile(CardBootLogs.DiagSafeFileName);
+        var removed = new List<string>();
+        foreach (var name in CardBootLogs.ResettableFreqFileNames)
+        {
+            if (session.DeleteFile(name))
+            {
+                removed.Add(name);
+            }
+        }
+        return removed;
     }
 
     /// <summary>Writes <c>dtbs/selection.txt</c> (<c>"auto\n"</c> or <c>"&lt;file&gt;.dtb\n"</c>) on the verified <c>GIZLETBOOT</c> volume.</summary>
@@ -47,7 +58,7 @@ public static unsafe class BootVolumeWriter
     /// Deletes old diagnostic log/dump files (root <c>*.log</c>, <c>emmc-*.dtb</c>, <c>emmc-boot.txt</c>,
     /// and regular files inside <c>diagnostics/</c>) from the verified <c>GIZLETBOOT</c> volume.
     /// Never follows reparse points or deletes protected files (<c>setup.ini</c>, <c>authorized_keys</c>,
-    /// <c>*.key</c>, <c>*.pem</c>, <c>features</c>, <c>diag-safe</c>, <c>Image</c>, <c>boot.scr</c>, or <c>dtbs/</c>).
+    /// <c>*.key</c>, <c>*.pem</c>, <c>features</c>, <c>freq.txt</c>, legacy boot flags, <c>Image</c>, <c>boot.scr</c>, or <c>dtbs/</c>).
     /// </summary>
     public static void ClearOldLogs(DiskInfo disk, IEnumerable<string>? protectedPaths = null)
     {
@@ -517,18 +528,7 @@ public static unsafe class BootVolumeWriter
     {
         public string VolumeGuidPath { get; } = volumeGuidPath;
 
-        public void CreateEmptyMarker(string fileName)
-        {
-            VerifyDiskHandle(diskHandle, disk);
-            VerifyVolumeMatches(volumeHandle, expectedSerial);
-            CreateEmptyFileRelative(volumeHandle, fileName, opened =>
-            {
-                VerifyVolumeMatches(opened, expectedSerial);
-                VerifyDiskHandle(diskHandle, disk);
-            });
-        }
-
-        public void DeleteFile(string fileName) => DeleteFileIn(volumeHandle, fileName);
+        public bool DeleteFile(string fileName) => DeleteFileIn(volumeHandle, fileName);
 
         public SafeFileHandle OpenSubdirectoryRequired(string directoryName)
         {
@@ -556,11 +556,11 @@ public static unsafe class BootVolumeWriter
             });
         }
 
-        public void DeleteFileIn(SafeFileHandle parentHandle, string fileName)
+        public bool DeleteFileIn(SafeFileHandle parentHandle, string fileName)
         {
             VerifyDiskHandle(diskHandle, disk);
             VerifyVolumeMatches(parentHandle, expectedSerial);
-            DeleteFileRelative(parentHandle, fileName, opened =>
+            return DeleteFileRelative(parentHandle, fileName, opened =>
             {
                 VerifyVolumeMatches(opened, expectedSerial);
                 VerifyDiskHandle(diskHandle, disk);

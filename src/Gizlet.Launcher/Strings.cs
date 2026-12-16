@@ -920,10 +920,37 @@ static class S
         "诊断启动选项（直接写 GIZLETBOOT，无需管理员密码）",
         "診断起動オプション（GIZLETBOOT に直接書き込み・管理者権限不要）",
         "診斷開機選項（直接寫入 GIZLETBOOT，無需管理員密碼）");
-    public static string BootLogsDiagSafe => T("Enable safe diagnostic boot (diag-safe: disable cpufreq + lock TF1 to 3.3V)",
-        "启用安全诊断启动（diag-safe：禁调频 + 锁 TF1 3.3V）",
-        "セーフ診断起動を有効にする（diag-safe：cpufreq 無効化 + TF1 3.3V 固定）",
-        "啟用安全診斷開機（diag-safe：停用調頻 + 鎖定 TF1 3.3V）");
+    public static string BootLogsFreqStatusDefault => T(
+        "Default safe clocks active (fixed CPU/GPU baseline; no freq.txt override).",
+        "当前已是默认最稳固定频率（无自定义 freq.txt 覆盖）。",
+        "デフォルトの安定固定クロック状態です（freq.txt の上書きなし）。",
+        "目前已是預設最穩固定頻率（無自訂 freq.txt 覆寫）。");
+    public static string BootLogsFreqStatusCustom(string summary) => T(
+        $"Custom clocks active (freq.txt: {summary}). Restore defaults if the handheld freezes or fails to boot.",
+        $"已启用自定义频率（freq.txt：{summary}）。如掌机卡死或无法启动，可一键恢复默认最稳频率。",
+        $"カスタムクロックが有効です（freq.txt: {summary}）。フリーズや起動不能時はデフォルトへ戻せます。",
+        $"已啟用自訂頻率（freq.txt：{summary}）。如掌機當機或無法開機，可一鍵恢復預設最穩頻率。");
+    public static string BootLogsFreqStatusLegacy => T(
+        "Custom frequency or legacy boot flags found on GIZLETBOOT. Restore defaults for the safest fixed clocks.",
+        "检测到自定义频率或旧版启动标记。可一键清除并恢复默认最稳固定频率。",
+        "カスタム周波数または旧起動フラグがあります。デフォルトの安定固定クロックへ戻せます。",
+        "偵測到自訂頻率或舊版開機旗標。可一鍵清除並恢復預設最穩固定頻率。");
+    public static string BootLogsResetFreq => T("Restore default clocks", "恢复默认频率", "デフォルト周波数に戻す", "恢復預設頻率");
+    public static string BootLogsResetFreqHelp => T(
+        "Removes GIZLETBOOT/freq.txt and any legacy frequency or diag-safe flags so the handheld boots at default safest fixed clocks.",
+        "删除 GIZLETBOOT/freq.txt 及旧版超频 / diag-safe 标记，让掌机开机恢复默认最稳固定频率。",
+        "GIZLETBOOT/freq.txt と旧周波数/diag-safe フラグを削除し、デフォルトの最も安定した固定クロックへ戻します。",
+        "刪除 GIZLETBOOT/freq.txt 及舊版超頻 / diag-safe 旗標，讓掌機開機恢復預設最穩固定頻率。");
+    public static string BootLogsFreqResetDone => T(
+        "Restored default safe clocks on GIZLETBOOT. Put the card back in the handheld and power it on.",
+        "已清除自定义频率并恢复默认最稳状态。请将卡插回掌机重新开机。",
+        "GIZLETBOOT の周波数設定をデフォルトへ戻しました。カードを携帯機に戻して起動してください。",
+        "已清除自訂頻率並恢復預設最穩狀態。請將卡插回掌機重新開機。");
+    public static string BootLogsFreqAlreadyDefault => T(
+        "Clocks are already at default safe settings.",
+        "当前已是默认最稳频率，无需重置。",
+        "すでにデフォルトの安定設定です。",
+        "目前已是預設最穩頻率，無需重設。");
     public static string StartBoardLabel => T("Start board", "启动主板", "起動ボード", "啟動主機板");
     public static string StartBoardAuto => T("Auto-detect (recommended)", "自动识别（推荐）", "自動判定（推奨）", "自動偵測（推薦）");
     public static string StartBoardCustom(string dtb) => T($"{dtb} (custom DTB)", $"{dtb}（自定义 DTB）", $"{dtb}（カスタム DTB）", $"{dtb}（自訂 DTB）");
@@ -978,10 +1005,10 @@ static class S
             "U-Boot が Linux 起動前に停止しました（バッテリー低下や読み込み失敗など）。停止前にハードウェア診断を uboot.log に記録しています。",
             "U-Boot 在進入 Linux 前提前停機（如低電量或載入失敗），停機前已寫出完整 uboot.log 硬體指紋。"),
         Core.Card.BootLogStage.UBootOnly => T(
-            "U-Boot wrote hardware diagnostics to uboot.log, but gizlet.log is missing (Linux stopped early). Share the folder or summary, or enable diag-safe and boot once more.",
-            "U-Boot 已写入完整硬件指纹，但尚未生成 gizlet.log（停在 Linux 早期）。可直接打开目录发文件、复制摘要，或开启 diag-safe 复测。",
-            "U-Boot は uboot.log を書き込みましたが、gizlet.log がありません（Linux 起動初期で停止）。フォルダーや要約を共有するか、diag-safe を有効にして再起動してください。",
-            "U-Boot 已寫入完整硬體指紋，但尚未產生 gizlet.log（停在 Linux 早期）。可直接開啟目錄傳檔案、複製摘要，或開啟 diag-safe 複測。"),
+            "U-Boot wrote hardware diagnostics to uboot.log, but gizlet.log is missing (Linux stopped early). Share the folder or summary, or restore default clocks if customized.",
+            "U-Boot 已写入完整硬件指纹，但尚未生成 gizlet.log（停在 Linux 早期）。可直接打开目录发文件、复制摘要；如调过频率可一键恢复默认。",
+            "U-Boot は uboot.log を書き込みましたが、gizlet.log がありません（Linux 起動初期で停止）。フォルダーや要約を共有するか、周波数を変更した場合はデフォルトへ戻してください。",
+            "U-Boot 已寫入完整硬體指紋，但尚未產生 gizlet.log（停在 Linux 早期）。可直接開啟目錄傳檔案、複製摘要；如調整過頻率可一鍵恢復預設。"),
         Core.Card.BootLogStage.LinuxBooted => T(
             "Boot and diagnostic logs were found. Open files locally, show the folder in Explorer, copy the redacted summary, or export a .zip bundle.",
             "已读到这张卡的启动与运行诊断日志。可本地打开查看、打开目录拖文件、一键复制摘要或导出自动脱敏的 .zip 日志包。",
