@@ -581,12 +581,13 @@ static class S
     }
     public static string SystemNoImage => T("No Gizlet OS image for this handheld is on this PC yet.", "这台电脑上还没有这台掌机的质子 OS 镜像。", "このPCにはまだこの携帯ゲーム機のGizlet OSイメージがありません。", "這台電腦上還沒有這台掌機的質子 OS 映像檔。");
     public static string ImageChecking => T("Checking for the newest Gizlet OS…", "正在查询最新的质子 OS…", "最新のGizlet OSを確認中…", "正在查詢最新的質子 OS…");
-    public static string ImageDownloading(string tag, double? fraction, bool unpacking)
+    public static string ImageDownloading(string tag, double? fraction, bool unpacking, string? board = null)
     {
+        var os = BoardName(board ?? "");
         var percent = fraction is { } f ? string.Create(CultureInfo.CurrentCulture, $" {f:P0}") : "";
         return unpacking
-            ? T($"Unpacking Gizlet OS {tag}…{percent}", $"正在解压质子 OS {tag}…{percent}", $"Gizlet OS {tag}を展開中…{percent}", $"正在解壓質子 OS {tag}…{percent}")
-            : T($"Downloading Gizlet OS {tag}, the newest…{percent}", $"正在下载最新的质子 OS {tag}…{percent}", $"最新のGizlet OS {tag}をダウンロード中…{percent}", $"正在下載最新的質子 OS {tag}…{percent}");
+            ? T($"Unpacking {os} {tag}…{percent}", $"正在解压{os} {tag}…{percent}", $"{os} {tag}を展開中…{percent}", $"正在解壓{os} {tag}…{percent}")
+            : T($"Downloading {os} {tag}, the newest…{percent}", $"正在下载最新的{os} {tag}…{percent}", $"最新の{os} {tag}をダウンロード中…{percent}", $"正在下載最新的{os} {tag}…{percent}");
     }
     public static string ImageDownloadingSystem(string tag, double? fraction)
     {
@@ -594,23 +595,32 @@ static class S
         return T($"Downloading the Runtime and Launcher of Gizlet OS {tag}…{percent}", $"正在下载质子 OS {tag} 的 Runtime 和 Launcher…{percent}",
             $"Gizlet OS {tag}のRuntimeとLauncherをダウンロード中…{percent}", $"正在下載質子 OS {tag} 的 Runtime 和 Launcher…{percent}");
     }
-    public static string ImageCurrent(string tag) => T($"Gizlet OS {tag}, the newest, is on this PC.", $"这台电脑上已有最新的质子 OS {tag}。", $"最新のGizlet OS {tag}がこのPCにあります。", $"這台電腦上已有最新的質子 OS {tag}。");
-    public static string ImageOffline(string? cached) => cached is null
-        ? T("No Gizlet OS image is on this PC, and the Gizlet site cannot be reached to download one. Connect to the internet, then try again.",
-            "这台电脑上没有质子 OS 镜像，也连不上 Gizlet 网站下载。请连上网络后再试。",
-            "このPCにGizlet OSイメージがなく、Gizletサイトに接続できないためダウンロードもできません。インターネットに接続してから、もう一度お試しください。",
-            "這台電腦上沒有質子 OS 映像檔，也連不上 Gizlet 網站下載。請連上網路後再試。")
-        : T($"Offline: Gizlet OS {cached}, downloaded earlier, is used. A newer one is looked for once the Gizlet site can be reached.",
-            $"离线：使用之前下载的质子 OS {cached}。能连上 Gizlet 网站时会再查询更新的版本。",
-            $"オフライン：以前ダウンロードしたGizlet OS {cached}を使います。Gizletサイトに接続できるようになると、新しいものを確認します。",
-            $"離線：使用之前下載的質子 OS {cached}。能連上 Gizlet 網站時會再查詢更新的版本。");
-    public static string ImageFailed(string? newest, string? cached)
+    public static string ImageCurrent(string tag, string? board = null)
     {
-        var name = newest is null ? T("The newest Gizlet OS", "最新的质子 OS", "最新のGizlet OS", "最新的質子 OS") : T($"Gizlet OS {newest}", $"质子 OS {newest}", $"Gizlet OS {newest}", $"質子 OS {newest}");
+        var os = BoardName(board ?? "");
+        return T($"{os} {tag}, the newest, is on this PC.", $"这台电脑上已有最新的{os} {tag}。", $"最新の{os} {tag}がこのPCにあります。", $"這台電腦上已有最新的{os} {tag}。");
+    }
+    public static string ImageOffline(string? cached, string? board = null)
+    {
+        var os = BoardName(board ?? "");
+        return cached is null
+            ? T($"No {os} image is on this PC, and the Gizlet site cannot be reached to download one. Connect to the internet, then try again.",
+                $"这台电脑上没有{os}镜像，也连不上 Gizlet 网站下载。请连上网络后再试。",
+                $"このPCに{os}イメージがなく、Gizletサイトに接続できないためダウンロードもできません。インターネットに接続してから、もう一度お試しください。",
+                $"這台電腦上沒有{os}映像檔，也連不上 Gizlet 網站下載。請連上網路後再試。")
+            : T($"Offline: {os} {cached}, downloaded earlier, is used. A newer one is looked for once the Gizlet site can be reached.",
+                $"离线：使用之前下载的{os} {cached}。能连上 Gizlet 网站时会再查询更新的版本。",
+                $"オフライン：以前ダウンロードした{os} {cached}を使います。Gizletサイトに接続できるようになると、新しいものを確認します。",
+                $"離線：使用之前下載的{os} {cached}。能連上 Gizlet 網站時會再查詢更新的版本。");
+    }
+    public static string ImageFailed(string? newest, string? cached, string? board = null)
+    {
+        var os = BoardName(board ?? "");
+        var name = newest is null ? T($"The newest {os}", $"最新的{os}", $"最新の{os}", $"最新的{os}") : $"{os} {newest}";
         return cached is null
             ? T($"{name} could not be downloaded.", $"{name} 没能下载。", $"{name}をダウンロードできませんでした。", $"{name} 沒能下載。")
-            : T($"{name} could not be downloaded, so Gizlet OS {cached}, downloaded earlier, is used.", $"{name} 没能下载，所以使用之前下载的质子 OS {cached}。",
-                $"{name}をダウンロードできなかったため、以前ダウンロードしたGizlet OS {cached}を使います。", $"{name} 沒能下載，所以使用之前下載的質子 OS {cached}。");
+            : T($"{name} could not be downloaded, so {os} {cached}, downloaded earlier, is used.", $"{name} 没能下载，所以使用之前下载的{os} {cached}。",
+                $"{name}をダウンロードできなかったため、以前ダウンロードした{os} {cached}を使います。", $"{name} 沒能下載，所以使用之前下載的{os} {cached}。");
     }
     public static string ImageSystemFailed(string tag) => T($"The Runtime and Launcher of Gizlet OS {tag}, which go on a card with a system update, could not be downloaded.",
         $"没能下载质子 OS {tag} 的 Runtime 和 Launcher，更新系统时它们会一起写入卡里。",

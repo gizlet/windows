@@ -51,10 +51,10 @@ public class FlashTests
 
     const int DataOffset = 2 << 20;
 
-    static byte[] UpdateImage()
+    static byte[] UpdateImage(uint diskSignature = CardUpdate.Rk3326DiskSignature)
     {
         var image = new byte[3 << 20];
-        BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(440), 0x36335030);
+        BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(440), diskSignature);
         foreach (var (entry, type, start, count) in new (int, byte, uint, uint)[] { (446, 0x0e, 64, 128), (462, 0x83, 192, 3904), (478, 0x83, 4096, 2048) })
         {
             image[entry + 4] = type;
@@ -353,9 +353,9 @@ public class FlashTests
         Assert.Throws<FormatException>(() => FlashRequest.Decode((request with { BoardSelection = "../evil.dtb" }).Encode()));
     }
 
-    static byte[] UpdateImageWithDtbs(string? selection = "auto\n", string? boardsJson = null, string? legacyForceFlag = null)
+    static byte[] UpdateImageWithDtbs(string? selection = "auto\n", string? boardsJson = null, string? legacyForceFlag = null, uint diskSignature = CardUpdate.Rk3326DiskSignature)
     {
-        var image = UpdateImage();
+        var image = UpdateImage(diskSignature);
         const int bootOffset = 64 * 512;
         image[bootOffset + 13] = 1; // 1 sector (512B) per cluster
         const int fat1 = bootOffset + 512;
@@ -499,5 +499,55 @@ public class FlashTests
             CardWriter.Write(plan, oldStream, eraseDisk);
             CardWriter.Verify(plan, oldStream, eraseDisk);
         }
+    }
+
+    [Fact]
+    public void SupportsMultiSoCUpdatesAndRejectsCrossSoCUpdates()
+    {
+        foreach (var signature in new[] { CardUpdate.Rk3326DiskSignature, CardUpdate.H700DiskSignature, CardUpdate.A133DiskSignature })
+        {
+            var image = UpdateImage(signature);
+            Assert.Equal(DataOffset, CardUpdate.DataOffset(image, image.Length));
+
+            var disk = new MemoryDisk(5 << 20);
+            image.CopyTo(disk.Data, 0);
+            BinaryPrimitives.WriteUInt32LittleEndian(disk.Data.AsSpan(490), 6144);
+            disk.Data.AsSpan(DataOffset + 2048).Fill(0xcd);
+            var saved = disk.Data.AsSpan(DataOffset).ToArray();
+            image[32768 + 4096] = 0x57;
+
+            using var stream = new MemoryStream(image);
+            var plan = CardUpdate.Prepare(stream, disk);
+            CardWriter.Write(plan, stream, disk);
+            CardWriter.Verify(plan, stream, disk);
+            Assert.Equal(0x57, disk.Data[32768 + 4096]);
+            Assert.True(disk.Data.AsSpan(DataOffset).SequenceEqual(saved));
+        }
+
+        // Unknown MBR disk signatures are still rejected.
+        var unknown = UpdateImage(0x12345678);
+        Assert.Equal(GizletError.CardUpdateIncompatible, Assert.Throws<GizletException>(() => CardUpdate.DataOffset(unknown, unknown.Length)).Error);
+
+        // Cross-SoC keep-data updates are rejected before writing a single byte.
+        var rk3326Card = new MemoryDisk(5 << 20);
+        UpdateImage(CardUpdate.Rk3326DiskSignature).CopyTo(rk3326Card.Data, 0);
+        using (var a133Stream = new MemoryStream(UpdateImage(CardUpdate.A133DiskSignature)))
+        {
+            Assert.Equal(GizletError.CardUpdateIncompatible, Assert.Throws<GizletException>(() => CardUpdate.Prepare(a133Stream, rk3326Card)).Error);
+            Assert.Equal(0, rk3326Card.Writes);
+        }
+        using (var h700Stream = new MemoryStream(UpdateImage(CardUpdate.H700DiskSignature)))
+        {
+            Assert.Equal(GizletError.CardUpdateIncompatible, Assert.Throws<GizletException>(() => CardUpdate.Prepare(h700Stream, rk3326Card)).Error);
+            Assert.Equal(0, rk3326Card.Writes);
+        }
+
+        // Fat16Boot reads catalogs on non-RK3326 Gizlet OS signatures too.
+        var catalogJson = """{"schema_version":1,"default_dtb":"sun50i-a133-trimui-brick.dtb","boards":[{"id":"trimui-brick","dtb":"sun50i-a133-trimui-brick.dtb","name":"Trimui Brick","root":"PARTUUID=41313333-02"}]}""";
+        var a133WithDtbs = UpdateImageWithDtbs("auto\n", catalogJson, diskSignature: CardUpdate.A133DiskSignature);
+        using var a133Probe = new MemoryStream(a133WithDtbs);
+        var catalog = Fat16Boot.ReadBoardCatalog(a133Probe);
+        Assert.NotNull(catalog);
+        Assert.Single(catalog.Boards);
     }
 }

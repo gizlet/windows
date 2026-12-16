@@ -41,11 +41,15 @@ sealed partial class CardPage
     bool Official => useOfficial;
     Button? eraseWrite;
 
-    /// <summary>The board whose image Erase and write uses: the one picked, else the newest release's.</summary>
-    string? EraseBoard() => Launcher.Flash.EraseBoard(boardPicked ? cachedBoard : null);
+    /// <summary>The board whose image Erase and write uses: the one picked, else the selected Gizlet card's board, else the newest release's.</summary>
+    string? EraseBoard()
+    {
+        var preferred = boardPicked ? cachedBoard : (selected is { IsGizlet: true } disk ? BoardFor(disk) : null);
+        return Launcher.Flash.EraseBoard(preferred);
+    }
 
-    /// <summary>The downloaded image of that board, when it is downloaded.</summary>
-    CardImage? CachedImage => EraseBoard() is { } board && Launcher.Flash.Cached.TryGetValue(board, out var image) ? image : null;
+    /// <summary>The downloaded image of that board, falling back to a compatible legacy alias on the same SoC.</summary>
+    CardImage? CachedImage => EraseBoard() is { } board ? Launcher.Flash.CachedImageFor(board) : null;
 
     /// <summary>
     /// Whether an image is chosen and may be written: a downloaded one while the newest is not being looked
@@ -78,6 +82,7 @@ sealed partial class CardPage
     void GoNew()
     {
         view = View.New;
+        boardPicked = false;
         status.IsOpen = false;
         Build();
         // Erase and write gets the newest image by itself.
@@ -89,7 +94,7 @@ sealed partial class CardPage
     {
         // The boards downloaded and those of the newest release, which download when chosen.
         var options = Launcher.Flash.EraseBoards()
-            .Select(board => new CachedChoice(board, $"{S.BoardName(board)} {Launcher.Flash.Cached.GetValueOrDefault(board)?.Tag ?? Launcher.Flash.Releases.GetValueOrDefault(board)?.Tag}".TrimEnd())).ToList();
+            .Select(board => new CachedChoice(board, $"{S.BoardName(board)} {Launcher.Flash.Cached.GetValueOrDefault(board)?.Tag ?? Launcher.Flash.Releases.GetValueOrDefault(board)?.Tag ?? Launcher.Flash.CachedImageFor(board)?.Tag}".TrimEnd())).ToList();
         cachedBoard = EraseBoard();
         imageChoice = new RadioButtons { IsEnabled = running is null };
         imageChoice.Items.Add(S.OfficialImage);

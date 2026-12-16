@@ -40,6 +40,41 @@ public sealed partial class OsImages
     public const string Namespace = "gizlet-launcher";
     public const long MaxImageBytes = 8L << 30;
     public const string R36S = "gameconsole/r36s";
+    public const string R36 = "gameconsole/r36";
+    public const string Rk3326 = "rockchip/rk3326";
+    public const string H700 = "allwinner/h700";
+    public const string A133 = "allwinner/a133";
+
+    /// <summary>Canonical SoC board identifier, collapsing legacy RK3326 board aliases.</summary>
+    public static string CanonicalBoard(string board)
+    {
+        ArgumentNullException.ThrowIfNull(board);
+        return board is R36 or R36S ? Rk3326 : board;
+    }
+
+    /// <summary>Board identifiers compatible with <paramref name="board"/>, preferred name first.</summary>
+    public static IReadOnlyList<string> CompatibleBoards(string board)
+    {
+        ArgumentNullException.ThrowIfNull(board);
+        return CanonicalBoard(board) == Rk3326
+            ? [Rk3326, R36, R36S]
+            : [board];
+    }
+
+    /// <summary>Orders boards with the primary RK3326 family first, then by ordinal identifier.</summary>
+    public static IReadOnlyList<string> SortBoards(IEnumerable<string> boards)
+    {
+        ArgumentNullException.ThrowIfNull(boards);
+        return boards.OrderBy(BoardRank).ThenBy(b => b, StringComparer.Ordinal).ToList();
+    }
+
+    static int BoardRank(string board) => board switch
+    {
+        Rk3326 => 0,
+        R36 => 1,
+        R36S => 2,
+        _ => 3,
+    };
 
     readonly HttpClient http;
     readonly SshPublicKey trusted;

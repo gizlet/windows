@@ -200,7 +200,7 @@ sealed partial class CardPage
         var installed = info?.UserPackages.Count ?? 0;
         (string Label, string Value)[] items =
         [
-            (S.HandheldLabel, info?.Device?.Model ?? open.Disk.Boot.Model ?? S.NotKnown),
+            (S.HandheldLabel, info?.Device?.Model ?? open.Disk.Boot.Model ?? (open.Disk.Boot.Board is { } detectedBoard ? detectedBoard.Split('/')[^1].ToUpperInvariant() : S.NotKnown)),
             (S.SystemLabel, info?.Device?.Base ?? S.NotKnown),
             (S.InstalledCount, S.Count(installed)),
             (S.FreeSpace, S.Size(info?.FreeBytes ?? 0)),
@@ -320,12 +320,12 @@ sealed partial class CardPage
         }
         else if (image is null)
         {
-            title = $"{S.BoardName("")} {current ?? ""}".TrimEnd();
-            detail = board is null && Launcher.Flash.BoardChoices(open.Disk.Boot.MachineModel).Count > 0 ? S.ChooseBoard : S.SystemNoImage;
+            title = $"{S.BoardName(board ?? "")} {current ?? ""}".TrimEnd();
+            detail = board is null && Launcher.Flash.BoardChoices(open.Disk.Boot.MachineModel, open.Disk.Boot.Board).Count > 0 ? S.ChooseBoard : S.SystemNoImage;
         }
         else
         {
-            title = $"{S.BoardName("")} {current}";
+            title = $"{S.BoardName(image.Value.Board)} {current}".TrimEnd();
             detail = S.SystemCurrent;
         }
         var row = Item(Ui.AppIcon(null, "#1D1D1F", "g", 40), title, detail, tag, action is null ? [] : [action], onCard: systemOnCard);
@@ -393,9 +393,9 @@ sealed partial class CardPage
     /// </summary>
     StackPanel? BoardChoice(OpenCard open)
     {
-        var boards = Launcher.Flash.BoardChoices(open.Disk.Boot.MachineModel);
+        var boards = Launcher.Flash.BoardChoices(open.Disk.Boot.MachineModel, open.Disk.Boot.Board);
         if (boards.Count == 0) return null;
-        var options = boards.Select(board => new CachedChoice(board, $"{S.BoardName(board)} {Launcher.Flash.Cached.GetValueOrDefault(board)?.Tag ?? Launcher.Flash.Releases.GetValueOrDefault(board)?.Tag}".TrimEnd())).ToList();
+        var options = boards.Select(board => new CachedChoice(board, $"{S.BoardName(board)} {Launcher.Flash.Cached.GetValueOrDefault(board)?.Tag ?? Launcher.Flash.Releases.GetValueOrDefault(board)?.Tag ?? Launcher.Flash.CachedImageFor(board)?.Tag}".TrimEnd())).ToList();
         var combo = new ComboBox { ItemsSource = options, DisplayMemberPath = "Name", SelectedValuePath = "Board", PlaceholderText = S.ChooseBoard, MinWidth = 240 };
         Ui.AutomationName(combo, S.ChooseBoard);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(combo, "CardBoard");

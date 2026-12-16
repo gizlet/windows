@@ -192,7 +192,7 @@ public static class Fat16Boot
         bootBytes = 0;
         Span<byte> mbr = stackalloc byte[512];
         if (read(0, mbr) != 512) return false;
-        if (mbr[510] != 0x55 || mbr[511] != 0xAA || BinaryPrimitives.ReadUInt32LittleEndian(mbr[440..]) != 0x36335030) return false;
+        if (mbr[510] != 0x55 || mbr[511] != 0xAA || !CardUpdate.IsKnownDiskSignature(BinaryPrimitives.ReadUInt32LittleEndian(mbr[440..]))) return false;
         if (mbr[450] != 0x0E || mbr[466] != 0x83 || mbr[482] != 0x83) return false;
         bootStart = (long)BinaryPrimitives.ReadUInt32LittleEndian(mbr[454..]) * 512L;
         bootBytes = (long)BinaryPrimitives.ReadUInt32LittleEndian(mbr[458..]) * 512L;

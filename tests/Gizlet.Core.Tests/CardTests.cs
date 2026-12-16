@@ -798,6 +798,43 @@ public class CardTests
         Assert.Null(BootInfo.Read(temp.Combine("missing")).Model);
     }
 
+    [Fact]
+    public void DetectsSoCBoardFromBootPartition()
+    {
+        foreach (var (partUuid, expected) in new[]
+        {
+            ("36335030", OsImages.Rk3326),
+            ("48373030", OsImages.H700),
+            ("41313333", OsImages.A133),
+        })
+        {
+            using var temp = new TempDirectory();
+            var header = Enumerable.Repeat((byte)0x9F, 64).ToArray();
+            var script = Encoding.ASCII.GetBytes($"setenv bootargs root=PARTUUID={partUuid}-02 rootwait\n");
+            File.WriteAllBytes(temp.Combine("boot.scr"), [.. header, .. script]);
+            Assert.Equal(expected, BootInfo.Read(temp.Path).Board);
+        }
+
+        // Fallback to root DTB filename when boot.scr is absent or has no PARTUUID.
+        foreach (var (dtb, expected) in new[]
+        {
+            ("rk3326-r36s-v30.dtb", OsImages.Rk3326),
+            ("sun50i-h700-anbernic-rg35xx-h.dtb", OsImages.H700),
+            ("sun50i-a133-trimui-brick.dtb", OsImages.A133),
+        })
+        {
+            using var temp = new TempDirectory();
+            File.WriteAllBytes(temp.Combine(dtb), [0xd0, 0x0d, 0xfe, 0xed]);
+            Assert.Equal(expected, BootInfo.Read(temp.Path).Board);
+        }
+
+        // Conflicting or unknown markers return null rather than guessing.
+        Assert.Null(BootInfo.BoardFromBootScript(Encoding.ASCII.GetBytes("root=PARTUUID=deadbeef-02")));
+        Assert.Null(BootInfo.BoardFromBootScript(Encoding.ASCII.GetBytes("PARTUUID=36335030-02 PARTUUID=41313333-02")));
+        Assert.Null(BootInfo.BoardFromBootFileNames(["rk3326-r36s.dtb", "sun50i-a133-brick.dtb"]));
+        Assert.Null(BootInfo.BoardFromBootFileNames(["unrelated.dtb", "readme.txt"]));
+    }
+
     /// <summary>An image whose FAT16 boot partition holds <c>features</c>, two clusters long.</summary>
     static byte[] ImageWithFeatures(string? features)
     {

@@ -162,11 +162,11 @@ sealed class DemoCards : ICardSource
         var withInbox = new HashSet<string> { BootInfo.CardInbox };
         disks =
         [
-            Disk(4, "SanDisk", "SD Card", 31_914_983_424, "GIZLETBOOT", new BootInfo("R36S V30", lastBoot, withInbox) { MachineModel = "Game Console R36S V30" }),
-            Disk(5, "Kingston", "SD Card", 15_931_539_456, "GIZLETBOOT", new BootInfo("R36S V30", lastBoot.AddDays(-12), new HashSet<string>()) { MachineModel = "Game Console R36S V30" }),
-            Disk(6, "Lexar", "SD Card", 63_864_569_856, "GIZLETBOOT", new BootInfo("R36MAX2", lastBoot.AddDays(-2), withInbox) { MachineModel = "R36MAX2 (1024x768)" }),
+            Disk(4, "SanDisk", "SD Card", 31_914_983_424, "GIZLETBOOT", new BootInfo("R36S V30", lastBoot, withInbox) { MachineModel = "Game Console R36S V30", Board = OsImages.Rk3326 }),
+            Disk(5, "Kingston", "SD Card", 15_931_539_456, "GIZLETBOOT", new BootInfo("R36S V30", lastBoot.AddDays(-12), new HashSet<string>()) { MachineModel = "Game Console R36S V30", Board = OsImages.Rk3326 }),
+            Disk(6, "Lexar", "SD Card", 63_864_569_856, "GIZLETBOOT", new BootInfo("R36MAX2", lastBoot.AddDays(-2), withInbox) { MachineModel = "R36MAX2 (1024x768)", Board = OsImages.Rk3326 }),
             Disk(7, "Generic", "SD Card", 63_864_569_856, "NO NAME", BootInfo.Unknown),
-            Disk(8, "Transcend", "SD Card", 31_914_983_424, "GIZLETBOOT", new BootInfo("R36S V30", lastBoot.AddDays(-1), withInbox) { MachineModel = "Game Console R36S V30" }),
+            Disk(8, "Transcend", "SD Card", 31_914_983_424, "GIZLETBOOT", new BootInfo("R36S V30", lastBoot.AddDays(-1), withInbox) { MachineModel = "Game Console R36S V30", Board = OsImages.Rk3326 }),
         ];
     }
 

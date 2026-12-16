@@ -315,13 +315,44 @@ sealed class FlashSession : ICardImageSource
     Dictionary<string, string?> Tags() => Cached.ToDictionary(pair => pair.Key, pair => pair.Value.Tag, StringComparer.Ordinal);
 
     /// <summary>The board whose newest image a card gets (<see cref="CardImagePlan.CardBoard"/>): only the card's own.</summary>
-    public string? TargetBoard(string? machineModel, string? chosenBoard) => CardImagePlan.CardBoard(BoardModels(), Released, machineModel, chosenBoard);
+    public string? TargetBoard(string? machineModel, string? chosenBoard, string? detectedBoard = null) =>
+        CardImagePlan.CardBoard(BoardModels(), Released, machineModel, chosenBoard, detectedBoard);
 
     /// <summary>The board whose image Erase and write uses (<see cref="CardImagePlan.EraseBoard"/>).</summary>
     public string? EraseBoard(string? picked) => CardImagePlan.EraseBoard(Cached.Keys.ToList(), Released, picked);
 
-    /// <summary>The boards Erase and write offers: those downloaded and those of the newest release.</summary>
-    public IReadOnlyList<string> EraseBoards() => Cached.Keys.Union(Released, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
+    /// <summary>
+    /// The boards Erase and write offers: those of the newest release, plus any downloaded boards whose
+    /// canonical SoC is not already covered by the newest release, ordered with RK3326 first.
+    /// </summary>
+    public IReadOnlyList<string> EraseBoards()
+    {
+        var released = Released;
+        var releasedCanonical = released.Select(OsImages.CanonicalBoard).ToHashSet(StringComparer.Ordinal);
+        var boards = released.Concat(Cached.Keys.Where(b => !releasedCanonical.Contains(OsImages.CanonicalBoard(b))))
+            .Distinct(StringComparer.Ordinal);
+        return OsImages.SortBoards(boards);
+    }
+
+    /// <summary>
+    /// The downloaded cache entry for <paramref name="board"/>: an exact match first, otherwise the newest
+    /// compatible legacy alias on the same SoC (never another SoC).
+    /// </summary>
+    public (string Board, CardImage Image)? CachedEntryFor(string board)
+    {
+        if (Cached.TryGetValue(board, out var exact)) return (board, exact);
+        (string Board, CardImage Image)? best = null;
+        foreach (var candidate in OsImages.CompatibleBoards(board))
+        {
+            if (candidate == board || !Cached.TryGetValue(candidate, out var image)) continue;
+            if (best is null || (image.Tag is not null && (best.Value.Image.Tag is null || GizletVersion.Compare(image.Tag, best.Value.Image.Tag) > 0)))
+                best = (candidate, image);
+        }
+        return best;
+    }
+
+    /// <summary>The downloaded image for <paramref name="board"/>, falling back to a compatible legacy alias on the same SoC.</summary>
+    public CardImage? CachedImageFor(string board) => CachedEntryFor(board)?.Image;
 
     readonly Dictionary<string, IReadOnlyList<string>?> modelLists = new(StringComparer.OrdinalIgnoreCase);
 
@@ -339,26 +370,42 @@ sealed class FlashSession : ICardImageSource
     }
 
     /// <summary>
-    /// The newest downloaded image that may update a card whose kernel reported <paramref name="machineModel"/>:
-    /// the one whose update models list it, or else only <paramref name="chosenBoard"/>, a board the person chose
-    /// among <see cref="BoardChoices"/>. The helper checks the models again before it writes.
+    /// The newest downloaded image that may update a card whose kernel reported <paramref name="machineModel"/>
+    /// or whose boot partition identified <paramref name="detectedBoard"/>: the one whose update models list it,
+    /// else a compatible downloaded image for <paramref name="detectedBoard"/> whose update models allow it,
+    /// else only <paramref name="chosenBoard"/>, a board the person chose among <see cref="BoardChoices"/>.
+    /// The helper checks the disk signature and models again before it writes.
     /// </summary>
-    public (string Board, CardImage Image)? ImageFor(string? machineModel, string? chosenBoard) =>
-        UpdateModels.Pick(BoardModels(), machineModel, chosenBoard, Tags()) is { } board && Cached.TryGetValue(board, out var image) ? (board, image) : null;
+    public (string Board, CardImage Image)? ImageFor(string? machineModel, string? chosenBoard, string? detectedBoard = null)
+    {
+        var models = BoardModels();
+        if (UpdateModels.Pick(models, machineModel, chosenBoard, Tags()) is { } board && Cached.TryGetValue(board, out var image))
+            return (board, image);
+        if (chosenBoard is null && detectedBoard is not null && CachedEntryFor(detectedBoard) is { } compatible)
+        {
+            var list = models.GetValueOrDefault(compatible.Board);
+            if (machineModel is null || list is null || list.Contains(machineModel, StringComparer.Ordinal))
+                return compatible;
+        }
+        return null;
+    }
 
     /// <summary>
-    /// The boards to choose from for a card whose image <see cref="ImageFor"/> cannot tell by itself: with
-    /// the card's handheld unknown, or no image here known to be its while the release has several, the
-    /// newest release's boards too, downloaded once one is chosen.
+    /// The boards to choose from for a card whose image <see cref="ImageFor"/> cannot tell by itself: none when
+    /// the card's boot partition already identifies its SoC board; otherwise, with the card's handheld unknown,
+    /// or no image here known to be its while the release has several, the newest release's boards too,
+    /// downloaded once one is chosen.
     /// </summary>
-    public IReadOnlyList<string> BoardChoices(string? machineModel)
+    public IReadOnlyList<string> BoardChoices(string? machineModel, string? detectedBoard = null)
     {
+        if (detectedBoard is not null && TargetBoard(machineModel, null, detectedBoard) is not null)
+            return [];
         var models = BoardModels();
         var tags = Tags();
         var choices = UpdateModels.Choices(models, machineModel, tags);
         if (machineModel is null || (choices.Count == 0 && UpdateModels.Pick(models, machineModel, null, tags) is null && Released.Count > 1))
-            return choices.Union(Released, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
-        return choices;
+            return OsImages.SortBoards(choices.Union(Released, StringComparer.Ordinal));
+        return OsImages.SortBoards(choices);
     }
 
     /// <summary>Card readers: USB, SD and MMC disks that hold no system volume, smallest first.</summary>
