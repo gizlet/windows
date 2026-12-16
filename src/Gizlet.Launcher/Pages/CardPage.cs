@@ -36,36 +36,21 @@ sealed partial class CardPage : LauncherPage
     CardDisk? selected;
     bool listing;
     bool savingBoardSelection;
+    bool imageRefreshedOnSelect;
     CancellationTokenSource? running;
-    /// <summary>The board chosen for a card that does not say which handheld it is in; kept with the Launcher, like the card's changes.</summary>
-    (CardDisk Card, string Board)? ChosenBoard
+    (string Path, string Key)? activeCatalogTarget;
+    BoardCatalog? activeCatalog;
+    int activeCatalogGeneration;
+
+    string SelectedDtb
     {
-        get => Launcher.Flash.ChosenBoard;
-        set => Launcher.Flash.ChosenBoard = value;
+        get => Launcher.Flash.SelectedDtb ?? BoardSelection.Auto;
+        set => Launcher.Flash.SelectedDtb = value;
     }
 
-    /// <summary>
-    /// The downloaded image that may update <paramref name="disk"/>: the one listing the model its kernel
-    /// reported, or a compatible downloaded image for its boot-partition SoC, or else the board chosen for
-    /// this card. Never another SoC's image.
-    /// </summary>
-    (string Board, CardImage Image)? ImageFor(CardDisk disk) => Launcher.Flash.ImageFor(disk.Boot.MachineModel, ChosenFor(disk), disk.Boot.Board);
+    /// <summary>The OS image board currently selected on the TF card page (RK3326 by default).</summary>
+    string? ImageBoard() => Launcher.Flash.ActiveBoard();
 
-    string? ChosenFor(CardDisk disk) => ChosenBoard is { } chosen && chosen.Card.SameMedia(disk) ? chosen.Board : null;
-
-    /// <summary>The board whose newest image <paramref name="disk"/> gets: only the card's own (<see cref="CardImagePlan.CardBoard"/>).</summary>
-    string? BoardFor(CardDisk disk) => Launcher.Flash.TargetBoard(disk.Boot.MachineModel, ChosenFor(disk), disk.Boot.Board);
-
-    /// <summary>The board whose image the page brings now: Erase and write's, the open card's, or the selected Gizlet OS card's.</summary>
-    string? ImageBoard() => view switch
-    {
-        View.New => EraseBoard(),
-        View.Manage when card is not null => BoardFor(card.Disk),
-        _ => selected is { IsGizlet: true } disk ? BoardFor(disk) : null,
-    };
-
-    /// <summary>The card last selected whose image was brought up to date.</summary>
-    CardDisk? imageCheckedFor;
     /// <summary>The download shown now, updated as it goes without building the page again.</summary>
     TextBlock? imageText;
     ProgressBar? imageBar;
@@ -303,18 +288,18 @@ sealed partial class CardPage : LauncherPage
     /// <summary>Why the newest image could not be had, when the image of <paramref name="board"/> is offline or failed.</summary>
     string? ImageProblem(string? board) => Launcher.Flash.CardImages.Status(board) is { State: CardImageState.Offline or CardImageState.Failed } status ? status.Reason : null;
 
-    /// <summary>The first reason a system update of <paramref name="disk"/> cannot start now (<see cref="SystemUpdateCheck"/>).</summary>
-    SystemUpdateRefusal? SystemRefusal(CardDisk disk, bool opened, bool needsSystemFiles)
+    /// <summary>The first reason a system update cannot start now (<see cref="SystemUpdateCheck"/>).</summary>
+    SystemUpdateRefusal? SystemRefusal(bool opened, bool needsSystemFiles)
     {
-        var image = ImageFor(disk);
-        var current = opened ? info?.Device?.Base : null;
+        var board = ImageBoard();
+        var image = Launcher.Flash.ActiveImage();
         return SystemUpdateCheck.Check(
             busy: running is not null || Launcher.Flash.Busy,
-            work: Launcher.Flash.CardImages.Work(BoardFor(disk)),
-            chooseBoard: image is null && ChosenFor(disk) is null && Launcher.Flash.BoardChoices(disk.Boot.MachineModel, disk.Boot.Board).Count > 0,
+            work: Launcher.Flash.CardImages.Work(board),
+            chooseBoard: false,
             hasImage: image is not null,
             readOnly: opened && !Writable,
-            newer: image is { } found && (current is null || GizletVersion.Compare(found.Image.Tag!, current) > 0),
+            newer: true,
             needsSystemFiles: needsSystemFiles,
             hasSystemFiles: image is { } withFiles && Launcher.Flash.Images.CachedSystem(withFiles.Board, withFiles.Image.Tag!) is not null);
     }
@@ -322,20 +307,166 @@ sealed partial class CardPage : LauncherPage
     /// <summary>Says why a system update of <paramref name="disk"/> does not start, and logs it.</summary>
     void Refuse(SystemUpdateRefusal refusal, CardDisk disk)
     {
-        var board = BoardFor(disk);
-        var tag = ImageFor(disk)?.Image.Tag ?? "";
+        var board = ImageBoard();
+        var active = Launcher.Flash.ActiveImage();
+        var tag = active?.Image.Tag ?? "";
         var text = refusal switch
         {
             SystemUpdateRefusal.Busy => S.CardInUse,
             SystemUpdateRefusal.ImageComing => S.UpdateWaits(Launcher.Flash.CardImages.Work(board) ?? new CardImageWork(CardImageWorkKind.Checking)),
             SystemUpdateRefusal.ChooseBoard => S.ChooseBoardFirst,
-            SystemUpdateRefusal.NoImage => S.UpdateNoImage(ImageProblem(board)),
+            SystemUpdateRefusal.NoImage => S.UpdateNoImage(ImageProblem(board), board),
             SystemUpdateRefusal.ReadOnly => openState?.State == CardOpenState.Interrupted ? S.Interrupted : openState?.State == CardOpenState.Errors ? S.FsErrors : S.WriteProtected,
             SystemUpdateRefusal.UpToDate => S.UpdateUpToDate(tag),
-            _ => S.SystemFilesMissing(tag, (ImageFor(disk) is { } found ? Launcher.Flash.Errors.GetValueOrDefault(found.Board) : null) ?? Launcher.Flash.ReleaseError),
+            _ => S.SystemFilesMissing(tag, (active is { } found ? Launcher.Flash.Errors.GetValueOrDefault(found.Board) : null) ?? Launcher.Flash.ReleaseError),
         };
         App.Log($"Card: Update system for disk {disk.Disk.Number} does not start: {refusal}.");
         Show(refusal is SystemUpdateRefusal.ImageComing or SystemUpdateRefusal.UpToDate or SystemUpdateRefusal.ChooseBoard ? InfoBarSeverity.Informational : InfoBarSeverity.Warning, text);
+    }
+
+    (string Path, string Key)? ActiveCatalogTarget()
+    {
+        if (view == View.New && !useOfficial)
+        {
+            return string.IsNullOrEmpty(localImage) ? null : (localImage, $"local|{localImage}");
+        }
+        if (Launcher.Flash.ActiveImage() is { } active)
+        {
+            return (active.Image.Path, $"cached|{active.Board}|{active.Image.Sha256}|{active.Image.Path}");
+        }
+        return null;
+    }
+
+    void RefreshActiveBoardCatalog()
+    {
+        var target = ActiveCatalogTarget();
+        if (target == activeCatalogTarget) return;
+        activeCatalogTarget = target;
+        activeCatalog = null;
+        if (target is not { } current) return;
+        var generation = ++activeCatalogGeneration;
+        _ = Task.Run(() => Fat16Boot.ReadBoardCatalogFromFile(current.Path)).ContinueWith(t =>
+        {
+            var loaded = t.IsCompletedSuccessfully ? t.Result : null;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (generation != activeCatalogGeneration || activeCatalogTarget != current) return;
+                activeCatalog = loaded;
+                if (loaded is not null)
+                {
+                    SelectedDtb = loaded.ResolveSelection(SelectedDtb);
+                }
+                if (running is null && (view is View.Pick or View.New || (view == View.Manage && (!filesTab || files is null)))) Build();
+            });
+        }, TaskScheduler.Default);
+    }
+
+    async Task<BoardCatalog?> ResolveCatalogForImageAsync(string path, CancellationToken token)
+    {
+        if (activeCatalog is not null && activeCatalogTarget is { } target && string.Equals(target.Path, path, StringComparison.OrdinalIgnoreCase))
+        {
+            return activeCatalog;
+        }
+        return await Task.Run(() => Fat16Boot.ReadBoardCatalogFromFile(path), token);
+    }
+
+    static string? BoardDisplayName(BoardCatalog? catalog, string? selection)
+    {
+        if (catalog is null || string.IsNullOrEmpty(selection)) return null;
+        var resolved = catalog.ResolveSelection(selection);
+        if (string.Equals(resolved, BoardSelection.Auto, StringComparison.OrdinalIgnoreCase)) return S.StartBoardAuto;
+        return catalog.Boards.FirstOrDefault(b => string.Equals(b.Dtb, resolved, StringComparison.OrdinalIgnoreCase))?.Name ?? resolved;
+    }
+
+    static string DescribeTargetImage(string board, string tag, BoardCatalog? catalog, string? selection)
+    {
+        var baseText = $"{S.BoardName(board)} {tag}".TrimEnd();
+        return BoardDisplayName(catalog, selection) is { } dtbLabel ? $"{baseText} · {dtbLabel}" : baseText;
+    }
+
+    FrameworkElement? BuildOsImagePicker(bool enabled, string automationId)
+    {
+        var boards = Launcher.Flash.EraseBoards();
+        if (boards.Count == 0) return null;
+        var active = ImageBoard();
+        var options = boards.Select(board => new CachedChoice(
+            board,
+            $"{S.BoardName(board)} {Launcher.Flash.Cached.GetValueOrDefault(board)?.Tag ?? Launcher.Flash.Releases.GetValueOrDefault(board)?.Tag ?? Launcher.Flash.CachedImageFor(board)?.Tag}".TrimEnd())).ToList();
+        var combo = new ComboBox
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            DisplayMemberPath = "Name",
+            SelectedValuePath = "Board",
+            ItemsSource = options,
+            SelectedItem = options.FirstOrDefault(option => option.Board == active),
+            IsEnabled = enabled,
+        };
+        Ui.AutomationName(combo, S.OsImageLabel);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(combo, automationId);
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (combo.SelectedValue is not string picked || picked == ImageBoard()) return;
+            Launcher.Flash.SelectedBoard = picked;
+            _ = RefreshImageAsync($"{picked} chosen");
+            DispatcherQueue.TryEnqueue(Build);
+        };
+        var row = new Grid { ColumnSpacing = 12 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var label = Ui.Text(S.OsImageLabel, wrap: false);
+        label.VerticalAlignment = VerticalAlignment.Center;
+        row.Children.Add(label);
+        Grid.SetColumn(combo, 1);
+        row.Children.Add(combo);
+        return row;
+    }
+
+    StackPanel? BuildImageStartBoardPanel(bool enabled, string automationId)
+    {
+        if (activeCatalog is not { Boards.Count: > 0 } catalog) return null;
+        var resolved = catalog.ResolveSelection(SelectedDtb);
+        var items = new List<BoardSelectionItem>();
+        if (catalog.SupportsAuto)
+        {
+            items.Add(new BoardSelectionItem(BoardSelection.Auto, S.StartBoardAuto));
+        }
+        foreach (var board in catalog.Boards)
+        {
+            var dtb = board.Dtb.ToLowerInvariant();
+            var hint = board.LocalizedHint(S.Language);
+            items.Add(new BoardSelectionItem(dtb, hint.Length > 0 ? $"{board.Name} — {hint}" : board.Name));
+        }
+        if (items.Count == 0) return null;
+        var combo = new ComboBox
+        {
+            ItemsSource = items,
+            DisplayMemberPath = "Label",
+            SelectedItem = items.FirstOrDefault(i => string.Equals(i.Value, resolved, StringComparison.OrdinalIgnoreCase)) ?? items[0],
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            IsEnabled = enabled,
+        };
+        Ui.AutomationName(combo, S.StartBoardLabel);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(combo, automationId);
+        var hintText = Ui.Secondary(string.Equals(resolved, BoardSelection.Auto, StringComparison.OrdinalIgnoreCase)
+            ? S.StartBoardEraseAutoHint
+            : S.StartBoardEraseManualHint(resolved));
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (combo.SelectedItem is not BoardSelectionItem chosen) return;
+            SelectedDtb = chosen.Value;
+            hintText.Text = string.Equals(chosen.Value, BoardSelection.Auto, StringComparison.OrdinalIgnoreCase)
+                ? S.StartBoardEraseAutoHint
+                : S.StartBoardEraseManualHint(chosen.Value);
+        };
+        var row = new Grid { ColumnSpacing = 12 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var label = Ui.Text(S.StartBoardLabel, wrap: false);
+        label.VerticalAlignment = VerticalAlignment.Center;
+        row.Children.Add(label);
+        Grid.SetColumn(combo, 1);
+        row.Children.Add(combo);
+        return Ui.Stack(4, row, hintText);
     }
 
     void OnHandheldsChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(() =>
@@ -351,6 +482,7 @@ sealed partial class CardPage : LauncherPage
             (changes?.Installs.SelectMany(i => new[] { i.Path }.Concat(i.Assets.Select(a => a.Source)).Concat(i.LocalAssetFallbacks.Select(a => a.Source))) ?? [])
             .Concat(erasing).OfType<string>().Select(Path.GetFullPath), StringComparer.OrdinalIgnoreCase);
         SweepDownloads();
+        RefreshActiveBoardCatalog();
         imageText = null;
         imageBar = null;
         body.Content = view switch
@@ -406,10 +538,10 @@ sealed partial class CardPage : LauncherPage
             if (same && !force) return;
             disks = found;
             selected = (selected is null ? null : disks.FirstOrDefault(d => d.SameCard(selected)) ?? disks.FirstOrDefault(d => d.SameMedia(selected))) ?? (disks.Count > 0 ? disks[0] : null);
-            // A Gizlet OS card selected now gets the newest image for its handheld.
-            if (selected is { IsGizlet: true } shown && (imageCheckedFor is null || !imageCheckedFor.SameMedia(shown)))
+            // Refresh the active OS image once a Gizlet OS card appears.
+            if (selected is { IsGizlet: true } shown && !imageRefreshedOnSelect)
             {
-                imageCheckedFor = shown;
+                imageRefreshedOnSelect = true;
                 _ = RefreshImageAsync($"disk {shown.Disk.Number} selected");
             }
             // The open card's volumes are locked by the helper, so Windows no longer describes them: it is
@@ -456,13 +588,9 @@ sealed partial class CardPage : LauncherPage
             {
                 if (selected is not null && selected.SameCard(disk)) return;
                 selected = disk;
-                if (view == View.New && !boardPicked)
+                if (view == View.Pick && disk.IsGizlet && !imageRefreshedOnSelect)
                 {
-                    _ = RefreshImageAsync($"disk {disk.Disk.Number} selected for Erase and write");
-                }
-                else if (disk.IsGizlet && (imageCheckedFor is null || !imageCheckedFor.SameMedia(disk)))
-                {
-                    imageCheckedFor = disk;
+                    imageRefreshedOnSelect = true;
                     _ = RefreshImageAsync($"disk {disk.Disk.Number} selected");
                 }
                 DispatcherQueue.TryEnqueue(Build);
@@ -507,11 +635,11 @@ sealed partial class CardPage : LauncherPage
             return panel;
         }
         var facts = new StackPanel { Spacing = 8 };
-        facts.Children.Add(Fact(S.ModelLabel, current.Boot.Model ?? (current.Boot.Board is { } detected ? detected.Split('/')[^1].ToUpperInvariant() : S.NotKnown)));
+        facts.Children.Add(Fact(S.ModelLabel, current.Boot.Model ?? S.NotKnown));
         facts.Children.Add(Fact(S.LastBoot, current.Boot.LastBoot is { } when ? S.DayTime(when) : S.NotKnown));
-        if (current.Boot.BoardConfig is { SupportsSelection: true } boardConfig)
+        if (current.Boot.BoardConfig is { SupportsSelection: true } boardConfig && BuildPickBoardSelector(current, boardConfig) is { } cardBoardSelector)
         {
-            facts.Children.Add(BuildPickBoardSelector(current, boardConfig));
+            facts.Children.Add(cardBoardSelector);
         }
         facts.Children.Add(Ui.Secondary(S.OpenCardHint));
         var open = Ui.Button(S.OpenCard, () => _ = OpenAsync(current, then: null), accent: true);
@@ -520,8 +648,16 @@ sealed partial class CardPage : LauncherPage
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(update, "CardUpdateSystem");
         // Update system is offered whatever the image: asked when it cannot start, it says why.
         open.IsEnabled = update.IsEnabled = running is null && !Launcher.Flash.Busy;
-        if (ImageStatusView(BoardFor(current)) is { } imageStatus) facts.Children.Add(imageStatus);
         panel.Children.Add(Ui.Stack(8, Ui.Subtitle(S.ThisCard), Ui.Card(facts)));
+
+        var osControlsEnabled = running is null && !Launcher.Flash.Busy;
+        var osContent = new StackPanel { Spacing = 8 };
+        if (BuildOsImagePicker(osControlsEnabled, "CardPickBoard") is { } osPicker) osContent.Children.Add(osPicker);
+        if (ImageStatusView(ImageBoard()) is { } imageStatus) osContent.Children.Add(imageStatus);
+        if (BuildImageStartBoardPanel(osControlsEnabled, "CardPickImageStartBoard") is { } startBoardPicker) osContent.Children.Add(startBoardPicker);
+        if (osContent.Children.Count == 0) osContent.Children.Add(Ui.Secondary(S.NoImageYet));
+        panel.Children.Add(Ui.Stack(8, Ui.Subtitle(S.BoardName("")), Ui.Card(osContent)));
+
         panel.Children.Add(PickActionBar(bootLogs, open, update, erase));
         return panel;
     }
@@ -555,7 +691,12 @@ sealed partial class CardPage : LauncherPage
 
     static List<BoardSelectionItem> BuildBoardItems(CardBoardConfig config)
     {
-        var items = new List<BoardSelectionItem> { new(BoardSelection.Auto, S.StartBoardAuto) };
+        var supportsAuto = config.Catalog?.SupportsAuto ?? true;
+        var items = new List<BoardSelectionItem>();
+        if (supportsAuto || string.Equals(config.Selection, BoardSelection.Auto, StringComparison.OrdinalIgnoreCase))
+        {
+            items.Add(new BoardSelectionItem(BoardSelection.Auto, S.StartBoardAuto));
+        }
         var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var availableSet = new HashSet<string>(config.AvailableDtbs, StringComparer.OrdinalIgnoreCase);
         if (config.Catalog is { Boards: { Count: > 0 } boards })
@@ -584,9 +725,10 @@ sealed partial class CardPage : LauncherPage
         return items;
     }
 
-    StackPanel BuildPickBoardSelector(CardDisk current, CardBoardConfig config)
+    StackPanel? BuildPickBoardSelector(CardDisk current, CardBoardConfig config)
     {
         var items = BuildBoardItems(config);
+        if (items.Count == 0) return null;
         var combo = new ComboBox
         {
             ItemsSource = items,
@@ -612,7 +754,9 @@ sealed partial class CardPage : LauncherPage
         Grid.SetColumn(combo, 1);
         row.Children.Add(combo);
         var hint = config.InvalidToken is { } bad
-            ? Ui.Secondary(S.StartBoardInvalidHint(bad))
+            ? Ui.Secondary(config.Catalog is { SupportsAuto: false } cat
+                ? S.StartBoardInvalidFallbackHint(bad, cat.DefaultSelection)
+                : S.StartBoardInvalidHint(bad))
             : Ui.Secondary(S.StartBoardCardHint);
         return Ui.Stack(4, row, hint);
     }
@@ -708,6 +852,8 @@ sealed partial class CardPage : LauncherPage
         var open = card;
         card = null;
         if (Launcher.Flash.Card == open) Launcher.Flash.Card = null;
+        Launcher.Flash.StagedSystemImage = null;
+        Launcher.Flash.StagedSystemBoardSelection = null;
         open.Dispose();
         open.Session.Editor = null;
         info = null;
@@ -729,6 +875,8 @@ sealed partial class CardPage : LauncherPage
     {
         // The changes are on the card now: a page built again reads them from it, not from these edits.
         open.Session.Editor = null;
+        Launcher.Flash.StagedSystemImage = null;
+        Launcher.Flash.StagedSystemBoardSelection = null;
         try
         {
             await open.Session.EjectAsync();
@@ -852,6 +1000,8 @@ sealed partial class CardPage : LauncherPage
     void CloseOpen(OpenCard open)
     {
         if (Launcher.Flash.Card == open) Launcher.Flash.Card = null;
+        Launcher.Flash.StagedSystemImage = null;
+        Launcher.Flash.StagedSystemBoardSelection = null;
         open.Dispose();
         open.Session.Editor = null;
         info = null;

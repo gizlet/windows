@@ -2280,18 +2280,23 @@ public static partial class CardBootLogs
             catalog = BoardCatalog.TryParse(Encoding.UTF8.GetBytes(boardsText));
         }
 
+        var fallbackSelection = catalog?.DefaultSelection ?? BoardSelection.Auto;
         var hasSelectionFile = TryResolveSafeFile(volume.RootPath, $"{actualDtbsName}/{SelectionFileName}", out var selPath);
-        var selection = BoardSelection.Auto;
+        var selection = fallbackSelection;
         string? invalidToken = null;
         if (hasSelectionFile && TryReadTextSafe(volume.RootPath, selPath, 4096) is { } selText)
         {
-            if (BoardSelection.TryParse(selText, out var parsed))
+            if (BoardSelection.FirstActiveToken(selText) is null)
+            {
+                selection = fallbackSelection;
+            }
+            else if (BoardSelection.TryParse(selText, out var parsed))
             {
                 selection = parsed;
             }
             else
             {
-                selection = BoardSelection.Auto;
+                selection = fallbackSelection;
                 invalidToken = BoardSelection.FirstActiveToken(selText) ?? "bad";
             }
         }

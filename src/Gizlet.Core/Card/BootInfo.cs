@@ -1,8 +1,6 @@
 using System.Buffers.Binary;
-using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
-using Gizlet.Core.Flash;
 
 namespace Gizlet.Core.Card;
 
@@ -22,11 +20,8 @@ public sealed partial record BootInfo(string? Model, DateTimeOffset? LastBoot, I
 
     public static BootInfo Unknown { get; } = new(null, null, new HashSet<string>());
 
-    /// <summary>The kernel's <c>Machine model:</c> exactly, as an image's update models list it (<see cref="Flash.UpdateModels"/>).</summary>
+    /// <summary>The kernel's <c>Machine model:</c> from <c>gizlet.log</c>, if booted before.</summary>
     public string? MachineModel { get; init; }
-
-    /// <summary>Canonical SoC board detected from <c>GIZLETBOOT</c> (<c>boot.scr</c> or root <c>*.dtb</c> files), or <see langword="null"/> if unknown.</summary>
-    public string? Board { get; init; }
 
     /// <summary>Board selection metadata from <c>GIZLETBOOT/dtbs/</c>, or <see langword="null"/> on older OS cards.</summary>
     public CardBoardConfig? BoardConfig { get; init; }
@@ -36,9 +31,6 @@ public sealed partial record BootInfo(string? Model, DateTimeOffset? LastBoot, I
 
     [GeneratedRegex(@"^\[\s*[0-9.]+\] Machine model: (.+?)\s*$", RegexOptions.Multiline)]
     private static partial Regex MachineModelLine();
-
-    [GeneratedRegex(@"PARTUUID=([0-9a-fA-F]{8})-")]
-    private static partial Regex PartUuidPrefix();
 
     /// <summary>Reads the boot partition mounted at <paramref name="root"/> (a drive or <c>\\?\Volume{…}\</c>).</summary>
     public static BootInfo Read(string root)
@@ -69,75 +61,8 @@ public sealed partial record BootInfo(string? Model, DateTimeOffset? LastBoot, I
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
         }
-        var board = DetectBoard(root);
         var boardConfig = CardBootLogs.ReadBoardConfig(new BootLogVolume(root, null, CardBootLogs.GizletBootLabel));
-        return new BootInfo(model, lastBoot, features) { MachineModel = machine, Board = board, BoardConfig = boardConfig };
-    }
-
-    /// <summary>
-    /// Detects the canonical SoC board from a mounted <c>GIZLETBOOT</c> folder without administrator rights:
-    /// first by parsing the MBR disk signature in <c>boot.scr</c>'s <c>PARTUUID=&lt;8-hex&gt;-</c>, then falling
-    /// back to root <c>*.dtb</c> filenames when unambiguous.
-    /// </summary>
-    public static string? DetectBoard(string root)
-    {
-        ArgumentNullException.ThrowIfNull(root);
-        try
-        {
-            var scriptPath = Path.Combine(root, "boot.scr");
-            var info = new FileInfo(scriptPath);
-            if (info.Exists && info.Length > 0 && info.Length <= 64 << 10
-                && BoardFromBootScript(File.ReadAllBytes(scriptPath)) is { } fromScript)
-            {
-                return fromScript;
-            }
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-        }
-        try
-        {
-            if (Directory.Exists(root))
-            {
-                return BoardFromBootFileNames(Directory.EnumerateFiles(root).Select(Path.GetFileName).OfType<string>());
-            }
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-        }
-        return null;
-    }
-
-    /// <summary>Extracts a known Gizlet OS canonical board from <c>PARTUUID=&lt;8-hex&gt;-</c> in raw <c>boot.scr</c> bytes.</summary>
-    public static string? BoardFromBootScript(ReadOnlySpan<byte> scriptBytes)
-    {
-        if (scriptBytes.IsEmpty) return null;
-        var text = Encoding.ASCII.GetString(scriptBytes);
-        var found = new HashSet<string>(StringComparer.Ordinal);
-        for (var match = PartUuidPrefix().Match(text); match.Success; match = match.NextMatch())
-        {
-            if (uint.TryParse(match.Groups[1].ValueSpan, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var signature)
-                && CardUpdate.BoardForDiskSignature(signature) is { } board)
-            {
-                found.Add(board);
-            }
-        }
-        return found.Count == 1 ? found.First() : null;
-    }
-
-    /// <summary>Infers a canonical board from root boot partition filenames (<c>*.dtb</c>), returning <see langword="null"/> if none or ambiguous.</summary>
-    public static string? BoardFromBootFileNames(IEnumerable<string> names)
-    {
-        ArgumentNullException.ThrowIfNull(names);
-        var found = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var raw in names)
-        {
-            if (string.IsNullOrEmpty(raw) || !raw.EndsWith(".dtb", StringComparison.OrdinalIgnoreCase)) continue;
-            if (raw.StartsWith("sun50i-a133-", StringComparison.OrdinalIgnoreCase)) found.Add(OsImages.A133);
-            else if (raw.StartsWith("sun50i-h700-", StringComparison.OrdinalIgnoreCase)) found.Add(OsImages.H700);
-            else if (raw.StartsWith("rk3326-", StringComparison.OrdinalIgnoreCase)) found.Add(OsImages.Rk3326);
-        }
-        return found.Count == 1 ? found.First() : null;
+        return new BootInfo(model, lastBoot, features) { MachineModel = machine, BoardConfig = boardConfig };
     }
 
     /// <summary>The first <c>[ &lt;time&gt;] Machine model: &lt;model&gt;</c> line's model, as <c>flash.sh</c> reads it.</summary>

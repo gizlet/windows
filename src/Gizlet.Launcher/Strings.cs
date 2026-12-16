@@ -402,6 +402,11 @@ static class S
         "替换启动和系统分区，保留已安装的 Gizlets、用户资料、存档、Wi-Fi 网络和设置。",
         "起動・システムパーティションを更新し、インストール済みのGizlet、プロフィール、セーブデータ、Wi-Fiネットワークと設定を保持します。",
         "替換開機和系統分割區，保留已安裝的 Gizlets、使用者資料、存檔、Wi-Fi 網路和設定。");
+    public static string UpdateCardBodyWithTarget(string target) => T(
+        $"Write {target} to the boot and system partitions and keep installed Gizlets, profiles, saves, Wi-Fi networks and settings.",
+        $"将 {target} 写入启动和系统分区，保留已安装的 Gizlets、用户资料、存档、Wi-Fi 网络和设置。",
+        $"起動・システムパーティションに {target} を書き込み、インストール済みのGizlet、プロフィール、セーブデータ、Wi-Fiネットワークと設定を保持します。",
+        $"將 {target} 寫入開機和系統分割區，保留已安裝的 Gizlets、使用者資料、存檔、Wi-Fi 網路和設定。");
     public static string CardUpdated => T("Gizlet OS was updated and your data was kept. You can now eject the card.",
         "质子 OS 已更新，卡上的数据已保留。现在可以弹出卡片。", "Gizlet OSを更新しました。データは保持されています。カードを取り出せます。",
         "質子 OS 已更新，卡上的資料已保留。現在可以退出卡片。");
@@ -497,7 +502,8 @@ static class S
         "missing" => T("a file was missing", "缺少文件", "ファイルがありません", "缺少檔案"),
         _ => T("it failed", "没有成功", "失敗しました", "沒有成功"),
     };
-    public static string SystemUpgrade(string from, string to) => $"{BoardName("")} {from} → {to}";
+    public static string SystemUpgrade(string from, string to, string board = "") =>
+        string.Equals(from, to, StringComparison.Ordinal) ? $"{BoardName(board)} {to}" : $"{BoardName(board)} {from} → {to}";
     public static string SystemKeeps => T("Downloaded · keeps apps, saves and settings", "已下载 · 保留应用、存档和设置", "ダウンロード済み・アプリ、セーブデータ、設定は保持", "已下載 · 保留應用、存檔和設定");
     public static string SystemDownloaded => T("Downloaded", "已下载", "ダウンロード済み", "已下載");
     public static string SystemOnCard => T("On the card · keeps apps, saves and settings", "已在卡上 · 保留应用、存档和设置", "カードに保存済み・アプリ、セーブデータ、設定は保持", "已在卡上 · 保留應用、存檔和設定");
@@ -579,7 +585,11 @@ static class S
                 $"変更は書き込んで確認しましたが、Windows はカードを取り出せませんでした{why}。抜く前にエクスプローラーで取り出してください。",
                 $"更改已寫入並檢查過，但 Windows 沒能退出這張卡{why}。請先在檔案總管中退出再拔卡。");
     }
-    public static string SystemNoImage => T("No Gizlet OS image for this handheld is on this PC yet.", "这台电脑上还没有这台掌机的质子 OS 镜像。", "このPCにはまだこの携帯ゲーム機のGizlet OSイメージがありません。", "這台電腦上還沒有這台掌機的質子 OS 映像檔。");
+    public static string SystemNoImage(string? board = null)
+    {
+        var os = BoardName(board ?? "");
+        return T($"No {os} image is on this PC yet.", $"这台电脑上还没有{os}镜像。", $"このPCにはまだ{os}イメージがありません。", $"這台電腦上還沒有{os}映像檔。");
+    }
     public static string ImageChecking => T("Checking for the newest Gizlet OS…", "正在查询最新的质子 OS…", "最新のGizlet OSを確認中…", "正在查詢最新的質子 OS…");
     public static string ImageDownloading(string tag, double? fraction, bool unpacking, string? board = null)
     {
@@ -674,15 +684,19 @@ static class S
             $"最新的质子 OS {tag} 已在确认期间下载完成。没有写入任何内容；请重新选择「更新系统」来写入它。",
             $"最新のGizlet OS {tag}が、確認しているあいだにダウンロードを終えました。何も書き込んでいません。書き込むにはもう一度「システムを更新」を選んでください。",
             $"最新的質子 OS {tag} 已在確認期間下載完成。沒有寫入任何內容；請重新選擇「更新系統」來寫入它。");
-    public static string UpdateNoImage(string? reason) => reason is null
-        ? T("No Gizlet OS image for this handheld is on this PC yet. This page downloads the newest one by itself while this PC is online; try again then.",
-            "这台电脑上还没有这台掌机的质子 OS 镜像。联网时，这个页面会自动下载最新的镜像，之后再试。",
-            "このPCにはまだこの携帯ゲーム機のGizlet OSイメージがありません。オンラインのとき、このページが最新のイメージを自動でダウンロードします。その後もう一度お試しください。",
-            "這台電腦上還沒有這台掌機的質子 OS 映像檔。連網時，這個頁面會自動下載最新的映像檔，之後再試。")
-        : T($"No Gizlet OS image for this handheld is on this PC, and the newest could not be downloaded: {reason}. Connect to the internet, then try again.",
-            $"这台电脑上没有这台掌机的质子 OS 镜像，也没能下载最新的：{reason}。请连上网络后再试。",
-            $"このPCにこの携帯ゲーム機のGizlet OSイメージがなく、最新のものもダウンロードできませんでした：{reason}。インターネットに接続してから、もう一度お試しください。",
-            $"這台電腦上沒有這台掌機的質子 OS 映像檔，也沒能下載最新的：{reason}。請連上網路後再試。");
+    public static string UpdateNoImage(string? reason, string? board = null)
+    {
+        var os = BoardName(board ?? "");
+        return reason is null
+            ? T($"No {os} image is on this PC yet. This page downloads the newest one by itself while this PC is online; try again then.",
+                $"这台电脑上还没有{os}镜像。联网时，这个页面会自动下载最新的镜像，之后再试。",
+                $"このPCにはまだ{os}イメージがありません。オンラインのとき、このページが最新のイメージを自動でダウンロードします。その後もう一度お試しください。",
+                $"這台電腦上還沒有{os}映像檔。連網時，這個頁面會自動下載最新的映像檔，之後再試。")
+            : T($"No {os} image is on this PC, and the newest could not be downloaded: {reason}. Connect to the internet, then try again.",
+                $"这台电脑上没有{os}镜像，也没能下载最新的：{reason}。请连上网络后再试。",
+                $"このPCに{os}イメージがなく、最新のものもダウンロードできませんでした：{reason}。インターネットに接続してから、もう一度お試しください。",
+                $"這台電腦上沒有{os}映像檔，也沒能下載最新的：{reason}。請連上網路後再試。");
+    }
     public static string EraseNoImage(string? reason) => reason is null
         ? NoImageYet
         : T($"No Gizlet OS image is on this PC, and the newest could not be downloaded: {reason}. Connect to the internet and try again, or choose an image file on this PC.",
@@ -961,6 +975,7 @@ static class S
         "当前已是默认最稳频率，无需重置。",
         "すでにデフォルトの安定設定です。",
         "目前已是預設最穩頻率，無需重設。");
+    public static string OsImageLabel => T("OS image", "系统镜像", "OSイメージ", "系統映像檔");
     public static string StartBoardLabel => T("Start board", "启动主板", "起動ボード", "啟動主機板");
     public static string StartBoardAuto => T("Auto-detect (recommended)", "自动识别（推荐）", "自動判定（推奨）", "自動偵測（推薦）");
     public static string StartBoardCustom(string dtb) => T($"{dtb} (custom DTB)", $"{dtb}（自定义 DTB）", $"{dtb}（カスタム DTB）", $"{dtb}（自訂 DTB）");
@@ -985,6 +1000,11 @@ static class S
         $"dtbs/selection.txt 中的内容无法识别（\"{token}\"），开机时会回退到自动识别。重新选择即可修复。",
         $"dtbs/selection.txt の内容（「{token}」）が認識できないため自動判定にフォールバックします。選び直すと修復されます。",
         $"dtbs/selection.txt 中的內容無法辨識（「{token}」），開機時會回退到自動偵測。重新選擇即可修復。");
+    public static string StartBoardInvalidFallbackHint(string token, string fallback) => T(
+        $"dtbs/selection.txt had an unrecognized value (\"{token}\"); U-Boot falls back to {fallback}. Pick an option to repair it.",
+        $"dtbs/selection.txt 中的内容无法识别（\"{token}\"），开机时会回退到默认主板 {fallback}。重新选择即可修复。",
+        $"dtbs/selection.txt の内容（「{token}」）が認識できないため既定の {fallback} にフォールバックします。選び直すと修復されます。",
+        $"dtbs/selection.txt 中的內容無法辨識（「{token}」），開機時會回退到預設主機板 {fallback}。重新選擇即可修復。");
     public static string StartBoardWriteFailed(string why) => T(
         $"Could not update dtbs/selection.txt: {why}",
         $"无法更新 dtbs/selection.txt：{why}",

@@ -4,7 +4,7 @@ using System.Text.Json.Serialization;
 
 namespace Gizlet.Core.Card;
 
-/// <summary>One supported RK3326 board profile described in <c>GIZLETBOOT/dtbs/boards.json</c>.</summary>
+/// <summary>One supported board profile described in <c>GIZLETBOOT/dtbs/boards.json</c>.</summary>
 public sealed record BoardOption
 {
     [JsonPropertyName("id")]
@@ -44,8 +44,45 @@ public sealed record BoardCatalog
     [JsonPropertyName("default_dtb")]
     public string DefaultDtb { get; init; } = "";
 
+    [JsonPropertyName("supports_auto")]
+    public bool SupportsAuto { get; init; } = true;
+
     [JsonPropertyName("boards")]
     public List<BoardOption> Boards { get; init; } = [];
+
+    /// <summary>Default selection for this catalog: <c>"auto"</c> when <see cref="SupportsAuto"/> is true, otherwise <see cref="DefaultDtb"/> (or the first listed DTB).</summary>
+    [JsonIgnore]
+    public string DefaultSelection =>
+        SupportsAuto
+            ? BoardSelection.Auto
+            : !string.IsNullOrEmpty(DefaultDtb)
+                ? DefaultDtb.ToLowerInvariant()
+                : Boards.Count > 0
+                    ? Boards[0].Dtb.ToLowerInvariant()
+                    : BoardSelection.Auto;
+
+    /// <summary>Normalizes a user-requested selection against this catalog's capabilities and listed DTBs.</summary>
+    public string ResolveSelection(string? requested)
+    {
+        if (!string.IsNullOrEmpty(requested))
+        {
+            if (string.Equals(requested, BoardSelection.Auto, StringComparison.OrdinalIgnoreCase))
+            {
+                if (SupportsAuto) return BoardSelection.Auto;
+            }
+            else
+            {
+                foreach (var board in Boards)
+                {
+                    if (string.Equals(board.Dtb, requested, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return board.Dtb.ToLowerInvariant();
+                    }
+                }
+            }
+        }
+        return DefaultSelection;
+    }
 
     public static BoardCatalog? TryParse(ReadOnlySpan<byte> utf8)
     {

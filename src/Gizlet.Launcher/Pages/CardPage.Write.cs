@@ -279,20 +279,25 @@ sealed partial class CardPage
         }
         var (uninstall, install, update, system) = edit.Counts;
         CardImage? image = null;
+        string? boardSelection = null;
         if (edit.System is { Directory: not null } requested)
         {
+            var staged = Launcher.Flash.StagedSystemImage ?? Launcher.Flash.ActiveImage();
+            var targetBoard = staged?.Board ?? ImageBoard();
             // The newest still coming is waited for; the image must be the release staged with it.
-            if (Launcher.Flash.CardImages.Work(BoardFor(open.Disk)) is { } work)
+            if (Launcher.Flash.CardImages.Work(targetBoard) is { } work)
             {
                 Show(InfoBarSeverity.Informational, S.UpdateWaits(work));
                 return;
             }
-            if (ImageFor(open.Disk) is not { } found || found.Image.Tag != requested.Tag)
+            var currentImage = targetBoard is not null ? Launcher.Flash.CachedEntryFor(targetBoard) : null;
+            if (currentImage is not { } found || found.Image.Tag != requested.Tag)
             {
                 Show(InfoBarSeverity.Warning, S.SystemImageChanged);
                 return;
             }
             image = found.Image;
+            boardSelection = Launcher.Flash.StagedSystemBoardSelection;
         }
         var apps = edit.Apps;
         var stage = edit.InboxChanged;
@@ -310,10 +315,10 @@ sealed partial class CardPage
         try
         {
             BeginSteps(S.WritingCard(open.Disk.Name), names);
-            App.Log($"Card: writing changes (uninstall {uninstall}, install {install}, update {update}, system {system}, image {image?.Tag ?? "kept"}; {apps.Count} on the card, inbox {(stage ? "written" : "kept")}).");
+            App.Log($"Card: writing changes (uninstall {uninstall}, install {install}, update {update}, system {system}, image {image?.Tag ?? "kept"}, board {boardSelection ?? "default"}; {apps.Count} on the card, inbox {(stage ? "written" : "kept")}).");
             if (image is not null)
             {
-                await open.Client.UpdateSystemAsync(image, StepProgress(), cancellationToken: token);
+                await open.Client.UpdateSystemAsync(image, StepProgress(), boardSelection, token);
                 StepTo(++at);
             }
             token.ThrowIfCancellationRequested();
@@ -437,10 +442,10 @@ sealed partial class CardPage
     /// confirmed with, is not written (the newest is still coming, or another is ready now); null when it is
     /// still the one.
     /// </summary>
-    string? UpdateImageChange(CardDisk disk, CardImage chosen)
+    string? UpdateImageChange(string board, CardImage chosen)
     {
-        var work = Launcher.Flash.CardImages.Work(BoardFor(disk));
-        var now = ImageFor(disk)?.Image.Tag;
+        var work = Launcher.Flash.CardImages.Work(board);
+        var now = board == ImageBoard() ? Launcher.Flash.CachedImageFor(board)?.Tag : null;
         return CardImagePlan.AfterConfirmation(chosen.Tag, now, work) switch
         {
             CardImageChange.Coming => S.UpdateWaits(work!),
@@ -458,12 +463,14 @@ sealed partial class CardPage
     {
         if (card is not { } open) return;
         App.Log($"Card: Update system requested for the open disk {open.Disk.Disk.Number}.");
-        if (SystemRefusal(open.Disk, opened: true, needsSystemFiles: false) is { } refusal)
+        if (SystemRefusal(opened: true, needsSystemFiles: false) is { } refusal)
         {
             Refuse(refusal, open.Disk);
             return;
         }
-        var found = ImageFor(open.Disk)!.Value;
+        var activeBoard = ImageBoard();
+        var found = Launcher.Flash.ActiveImage()!.Value;
+        var targetBoard = activeBoard ?? found.Board;
         // An image that takes app changes puts its release's Runtime and Launcher in the card's inbox: they are
         // downloaded first, and without them nothing is written.
         var takesInbox = await Task.Run(() =>
@@ -482,15 +489,19 @@ sealed partial class CardPage
                 return;
             }
         }
-        if (!await Ui.ConfirmAsync(XamlRoot, S.UpdateCard, S.UpdateCardBody, S.Update)) return;
+        var catalog = await ResolveCatalogForImageAsync(found.Image.Path, CancellationToken.None);
+        if (card != open) return;
+        var selection = catalog?.ResolveSelection(SelectedDtb);
+        var confirmBody = S.UpdateCardBodyWithTarget(DescribeTargetImage(targetBoard, found.Image.Tag!, catalog, selection));
+        if (!await Ui.ConfirmAsync(XamlRoot, S.UpdateCard, confirmBody, S.Update)) return;
         // Asked again: the card may have gone, a write started or a newer image come while the dialog was up.
         if (card != open) return;
-        if (SystemRefusal(open.Disk, opened: true, needsSystemFiles: false) is { } late)
+        if (SystemRefusal(opened: true, needsSystemFiles: false) is { } late)
         {
             Refuse(late, open.Disk);
             return;
         }
-        if (UpdateImageChange(open.Disk, found.Image) is { } changed)
+        if (UpdateImageChange(targetBoard, found.Image) is { } changed)
         {
             App.Log($"Card: the update of disk {open.Disk.Disk.Number} is not written: the image changed while it was confirmed.");
             Show(InfoBarSeverity.Warning, changed);
@@ -505,7 +516,7 @@ sealed partial class CardPage
         try
         {
             BeginSteps(S.WritingCard(open.Disk.Name), [S.StepSystem, S.StepCheck, S.StepInbox, S.StepCheckAgain]);
-            await open.Client.UpdateSystemAsync(found.Image, StepProgress(), cancellationToken: token);
+            await open.Client.UpdateSystemAsync(found.Image, StepProgress(), selection, token);
             var features = await Task.Run(() =>
             {
                 using var image = File.OpenRead(found.Image.Path);
@@ -531,7 +542,7 @@ sealed partial class CardPage
                 var closed = await open.Session.CloseAsync();
                 if (!closed.Ok) throw new CardToolException(CardToolException.FsErrors, string.Join("; ", closed.Problems));
             }
-            App.Log($"Card: system updated to {found.Image.Tag}.");
+            App.Log($"Card: system updated to {found.Board} {found.Image.Tag} (board={selection ?? "default"}).");
             await LoadAsync(open);
             Show(InfoBarSeverity.Success, S.CardUpdated);
         }
@@ -560,21 +571,19 @@ sealed partial class CardPage
     }
 
     /// <summary>
-    /// "Update system…" on a card not opened yet: opened (one UAC), then updated with its inbox. Whatever
-    /// keeps it from starting is said, before Windows asks for permission when it can be told then: the
-    /// newest image still being looked for or downloaded, or none here for the card's handheld.
+    /// "Update system…" on a card not opened yet: opened (one UAC), then updated with the chosen OS image
+    /// and Start board. Whatever keeps it from starting is said before Windows asks for permission when
+    /// it can be told then: the newest image still being looked for or downloaded, or none here yet.
     /// </summary>
     async Task UpdateFromPickAsync(CardDisk disk)
     {
         App.Log($"Card: Update system requested for disk {disk.Disk.Number}.");
-        if (Launcher.Flash.CardImages.Work(BoardFor(disk)) is not null)
+        if (Launcher.Flash.CardImages.Work(ImageBoard()) is not null)
         {
             Refuse(SystemUpdateRefusal.ImageComing, disk);
             return;
         }
-        // A card that says its handheld or SoC and has no image for it: nothing to open it for. Without either it
-        // opens, and its model is chosen under System.
-        if ((disk.Boot.MachineModel is not null || disk.Boot.Board is not null) && ImageFor(disk) is null)
+        if (Launcher.Flash.ActiveImage() is null)
         {
             Refuse(SystemUpdateRefusal.NoImage, disk);
             return;
@@ -588,27 +597,35 @@ sealed partial class CardPage
                 await UpdateOldCardAsync();
                 return;
             }
-            var refusal = SystemRefusal(open.Disk, opened: true, needsSystemFiles: true);
-            if (refusal == SystemUpdateRefusal.NoSystemFiles && ImageFor(open.Disk) is { } missing)
+            var refusal = SystemRefusal(opened: true, needsSystemFiles: true);
+            if (refusal == SystemUpdateRefusal.NoSystemFiles && Launcher.Flash.ActiveImage() is { } missing)
             {
                 await Launcher.Flash.DownloadSystemAsync(missing.Board);
-                refusal = SystemRefusal(open.Disk, opened: true, needsSystemFiles: true);
+                refusal = SystemRefusal(opened: true, needsSystemFiles: true);
             }
             if (refusal is not null)
             {
                 Refuse(refusal.Value, open.Disk);
                 return;
             }
-            var found = ImageFor(open.Disk)!.Value;
+            var activeBoard = ImageBoard();
+            var found = Launcher.Flash.ActiveImage()!.Value;
+            var targetBoard = activeBoard ?? found.Board;
             var dir = Launcher.Flash.Images.CachedSystem(found.Board, found.Image.Tag!)!;
-            if (!await Ui.ConfirmAsync(XamlRoot, S.UpdateCard, S.UpdateCardBody, S.Update) || Editor != edit || card != open) return;
+            var catalog = await ResolveCatalogForImageAsync(found.Image.Path, CancellationToken.None);
+            if (Editor != edit || card != open) return;
+            var selection = catalog?.ResolveSelection(SelectedDtb);
+            var confirmBody = S.UpdateCardBodyWithTarget(DescribeTargetImage(targetBoard, found.Image.Tag!, catalog, selection));
+            if (!await Ui.ConfirmAsync(XamlRoot, S.UpdateCard, confirmBody, S.Update) || Editor != edit || card != open) return;
             // Right before writing: a newer image may have come, or started coming, while the dialog was up.
-            if (UpdateImageChange(open.Disk, found.Image) is { } changed)
+            if (UpdateImageChange(targetBoard, found.Image) is { } changed)
             {
                 App.Log($"Card: the update of disk {open.Disk.Disk.Number} is not written: the image changed while it was confirmed.");
                 Show(InfoBarSeverity.Warning, changed);
                 return;
             }
+            Launcher.Flash.StagedSystemImage = (targetBoard, found.Image);
+            Launcher.Flash.StagedSystemBoardSelection = selection;
             edit.SetSystem(new SystemSource(found.Image.Tag!, dir, OsImages.FolderBytes(dir)));
             await WriteAsync();
         });
