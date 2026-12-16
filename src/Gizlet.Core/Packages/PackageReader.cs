@@ -1334,6 +1334,8 @@ public static class PackageReader
             if (File.Exists(full))
             {
                 if (IsReparsePoint(full)) throw new GizletException(GizletError.PackageLink, mounted);
+                var attrs = File.GetAttributes(full);
+                if ((attrs & FileAttributes.ReadOnly) != 0) File.SetAttributes(full, attrs & ~FileAttributes.ReadOnly);
                 File.Delete(full);
             }
             if (Path.GetDirectoryName(full) is { } parent) PruneEmptyParents(parent, appDirectory);
@@ -1423,11 +1425,14 @@ public static class PackageReader
             }
             else
             {
-                if (!isLink && (attrs & FileAttributes.ReadOnly) != 0)
+                if (!isLink && new FileInfo(entry).LinkTarget is null && (attrs & FileAttributes.ReadOnly) != 0)
                     File.SetAttributes(entry, attrs & ~FileAttributes.ReadOnly);
                 File.Delete(entry);
             }
         }
+        var dirAttrs = File.GetAttributes(directory);
+        if ((dirAttrs & FileAttributes.ReadOnly) != 0)
+            File.SetAttributes(directory, dirAttrs & ~FileAttributes.ReadOnly);
         System.IO.Directory.Delete(directory, recursive: false);
     }
 

@@ -133,7 +133,22 @@ public static class RomCache
                 var prevPath = Path.Combine(cacheDir, prevName);
                 if (File.Exists(prevPath)) ClearReadOnlyAndDelete(prevPath);
             }
-            File.Delete(slotMarker);
+            ClearReadOnlyAndDelete(slotMarker);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    /// <summary>Safely clears the entire <c>rom-cache</c> directory for <paramref name="appId"/>, stripping read-only attributes on cached files.</summary>
+    public static void ClearApp(DataLayout layout, string appId)
+    {
+        ArgumentNullException.ThrowIfNull(layout);
+        if (!PackageManifest.IsValidId(appId)) return;
+        var cacheDir = layout.RomCache(appId);
+        if (!Directory.Exists(cacheDir)) return;
+        try
+        {
+            PackageReader.SafeDeleteDirectory(cacheDir);
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }

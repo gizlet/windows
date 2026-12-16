@@ -609,6 +609,7 @@ sealed class Launcher : IDisposable
         {
             if (Library.Find(id) is { } existing) LocalAssetsService.UnmountForApp(existing.Directory);
             Library.Uninstall(id, Runner.IsRunning);
+            Core.Assets.RomCache.ClearApp(Layout, id);
         });
         AppUpdates.Forget(id);
         RaiseAppsChanged();

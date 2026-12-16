@@ -587,7 +587,14 @@ public sealed class Schema5AssetSlotsTests : IDisposable
         AssetMountService.PrepareForLaunch(app, layout, bindingsStore, indexStore, DefaultAssetMounter.Instance, TestContext.Current.CancellationToken);
         var secondCachedGba = Assert.Single(Directory.GetFiles(romCacheDir, "*.gba"));
         Assert.NotEqual(firstCachedGba, secondCachedGba);
+        Assert.False(File.Exists(firstCachedGba));
         Assert.Equal("GBA-ROM-V2", File.ReadAllText(Path.Combine(app.Directory, "rom", "game.gba")));
+
+        // Verify RomCache.ClearSlot cleanly removes read-only cached ROM files (Windows FileAttributes.ReadOnly).
+        RomCache.ClearSlot(layout, id, "rom");
+        Assert.False(File.Exists(secondCachedGba));
+        AssetMountService.PrepareForLaunch(app, layout, bindingsStore, indexStore, DefaultAssetMounter.Instance, TestContext.Current.CancellationToken);
+        Assert.True(File.Exists(secondCachedGba));
 
         // Unbind & uninstall MUST NEVER touch external source files!
         AssetMountService.Unbind(layout, app, "game-data", bindingsStore, DefaultAssetMounter.Instance);
