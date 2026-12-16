@@ -15,9 +15,12 @@ public static class StoreGamePlatforms
     public const string Pce = "pce";
     public const string WSwan = "wswan";
     public const string Psp = "psp";
+    public const string Dc = "dc";
+    public const string Naomi = "naomi";
+    public const string Atomiswave = "atomiswave";
 
     public static IReadOnlyList<string> All { get; } =
-        [Native, PortMaster, Nes, Snes, Gb, Gba, Pce, WSwan, Psp];
+        [Native, PortMaster, Nes, Snes, Gb, Gba, Pce, WSwan, Psp, Dc, Naomi, Atomiswave];
 
     public static bool IsKnown(string? value) =>
         value is not null && All.Contains(value.Trim(), StringComparer.OrdinalIgnoreCase);
