@@ -329,7 +329,7 @@ public sealed partial record PackageManifest
         }
     }
 
-    static List<ManifestAsset> ParseAssets(JsonElement root, int schema)
+    internal static List<ManifestAsset> ParseAssets(JsonElement root, int schema)
     {
         var result = new List<ManifestAsset>();
         if (root.TryGetProperty("assets", out var value) && value.ValueKind != JsonValueKind.Null)

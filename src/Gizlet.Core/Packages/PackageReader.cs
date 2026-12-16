@@ -573,14 +573,15 @@ public static class PackageReader
         {
             throw new GizletException(GizletError.AssetReuseInvalid, $"{declared.Name}: missing .gizlet/assets");
         }
-        var sumsPath = Path.Combine(assetsDir, $"{declared.Name}.{ChecksumsName}");
+        var metaBase = AssetMetaBaseName(declared.Name);
+        var sumsPath = Path.Combine(assetsDir, $"{metaBase}.{ChecksumsName}");
         if (!File.Exists(sumsPath) || IsReparsePoint(sumsPath))
             throw new GizletException(GizletError.AssetReuseInvalid, $"{declared.Name}: missing checksums");
         var sumsInfo = new FileInfo(sumsPath);
         if (sumsInfo.Length > MaxChecksumsBytes)
             throw new GizletException(GizletError.AssetReuseInvalid, $"{declared.Name}: checksums too large");
 
-        var dirsPath = Path.Combine(assetsDir, $"{declared.Name}.{AssetDirsSuffix}");
+        var dirsPath = Path.Combine(assetsDir, $"{metaBase}.{AssetDirsSuffix}");
         if (!File.Exists(dirsPath) || IsReparsePoint(dirsPath))
             throw new GizletException(GizletError.AssetReuseInvalid, $"{declared.Name}: missing directory manifest");
         var dirsInfo = new FileInfo(dirsPath);
@@ -718,7 +719,8 @@ public static class PackageReader
                     && !string.Equals(otherMountKey, mountKey, StringComparison.Ordinal)
                     && !mountKey.StartsWith(otherMountKey + "/", StringComparison.Ordinal))
                     continue;
-                var otherSumsPath = Path.Combine(assetsDir, $"{other.Name}.{ChecksumsName}");
+                var otherMetaBase = AssetMetaBaseName(other.Name);
+                var otherSumsPath = Path.Combine(assetsDir, $"{otherMetaBase}.{ChecksumsName}");
                 if (File.Exists(otherSumsPath) && !IsReparsePoint(otherSumsPath))
                 {
                     try
@@ -735,7 +737,7 @@ public static class PackageReader
                     {
                     }
                 }
-                var otherDirsPath = Path.Combine(assetsDir, $"{other.Name}.{AssetDirsSuffix}");
+                var otherDirsPath = Path.Combine(assetsDir, $"{otherMetaBase}.{AssetDirsSuffix}");
                 if (File.Exists(otherDirsPath) && !IsReparsePoint(otherDirsPath))
                 {
                     try
@@ -867,12 +869,17 @@ public static class PackageReader
         totalUnpacked += verified.TotalBytes;
     }
 
+    /// <summary>Encodes Windows reserved device names (e.g. <c>aux</c>, <c>nul</c>, <c>con.data</c>) with a collision-free <c>~</c> prefix for local metadata files.</summary>
+    internal static string AssetMetaBaseName(string assetName) =>
+        WindowsNames.IsDevice(assetName) ? $"~{assetName}" : assetName;
+
     static void WriteAssetMetadata(string stagingDirectory, string assetName, byte[] checksumsBytes, byte[] dirsBytes)
     {
         var dir = Path.Combine(stagingDirectory, ".gizlet", "assets");
         System.IO.Directory.CreateDirectory(dir);
-        File.WriteAllBytes(Path.Combine(dir, $"{assetName}.{ChecksumsName}"), checksumsBytes);
-        File.WriteAllBytes(Path.Combine(dir, $"{assetName}.{AssetDirsSuffix}"), dirsBytes);
+        var metaBase = AssetMetaBaseName(assetName);
+        File.WriteAllBytes(Path.Combine(dir, $"{metaBase}.{ChecksumsName}"), checksumsBytes);
+        File.WriteAllBytes(Path.Combine(dir, $"{metaBase}.{AssetDirsSuffix}"), dirsBytes);
     }
 
     static bool IsReparsePoint(string path)

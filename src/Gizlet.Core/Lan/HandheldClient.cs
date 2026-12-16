@@ -287,10 +287,18 @@ public sealed partial class HandheldClient : IDisposable
     /// </summary>
     public static IReadOnlyList<CompanionUpload> ResolveSiblingCompanions(string packagePath)
     {
-        var manifest = Packages.PackageReader.ReadManifest(packagePath);
-        if (!manifest.IsSplit) return [];
-        var siblings = Packages.PackageReader.FindSiblingAssets(packagePath, manifest);
-        return siblings.Select(a => new CompanionUpload(a.FilePath!, Packages.PackageManifest.AssetFileName(manifest.Id, a.Name))).ToList();
+        if (Card.HandheldPackage.ReadSplitDeclaration(packagePath) is not { } split) return [];
+        var folder = Path.GetDirectoryName(Path.GetFullPath(packagePath)) ?? "";
+        var uploads = new List<CompanionUpload>(split.Assets.Count);
+        foreach (var asset in split.Assets)
+        {
+            var fileName = Packages.PackageManifest.AssetFileName(split.Id, asset.Name);
+            var full = Path.Combine(folder, fileName);
+            if (!File.Exists(full))
+                throw new GizletException(GizletError.PackageMissingAsset, fileName);
+            uploads.Add(new CompanionUpload(full, fileName));
+        }
+        return uploads;
     }
 
     /// <summary>

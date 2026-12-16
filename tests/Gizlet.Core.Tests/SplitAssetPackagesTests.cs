@@ -1104,6 +1104,123 @@ public sealed class SplitAssetPackagesTests : IDisposable
         Assert.Equal(GizletError.PackageMissingAsset, Assert.Throws<GizletException>(() => HandheldClient.ResolveSiblingCompanions(gzlPath)).Error);
     }
 
+    [Fact]
+    public void WindowsMetadataEncodingHandlesReservedAssetNames()
+    {
+        var layout = new DataLayout(temp.Combine("data-reserved-assets"));
+        var library = new AppLibrary(layout, X64);
+        var packDir = temp.Combine("packs-reserved-assets");
+
+        var auxPack = new TestAssetPack { Id = "io.gizlet.res", Name = "aux", Mount = "assets/a" };
+        auxPack.Files["a.bin"] = [1, 2, 3];
+        var (_, auxDecl) = auxPack.WriteTo(packDir);
+
+        var conPack = new TestAssetPack { Id = "io.gizlet.res", Name = "con.data", Mount = "assets/c" };
+        conPack.Files["c.bin"] = [4, 5, 6];
+        var (_, conDecl) = conPack.WriteTo(packDir);
+
+        var v1 = new TestPackage
+        {
+            Schema = 4,
+            Id = "io.gizlet.res",
+            Version = "1.0.0",
+            Assets = [auxDecl, conDecl],
+        };
+        var installed1 = library.Install(v1.WriteTo(packDir), origin: null, isRunning: _ => false);
+        var metaDir = Path.Combine(installed1.Directory, ".gizlet", "assets");
+        Assert.True(File.Exists(Path.Combine(metaDir, "~aux.CHECKSUMS")));
+        Assert.True(File.Exists(Path.Combine(metaDir, "~aux.DIRS")));
+        Assert.True(File.Exists(Path.Combine(metaDir, "~con.data.CHECKSUMS")));
+        Assert.True(File.Exists(Path.Combine(metaDir, "~con.data.DIRS")));
+        Assert.True(library.CanReuseAsset("io.gizlet.res", auxDecl));
+        Assert.True(library.CanReuseAsset("io.gizlet.res", conDecl));
+
+        // Reuse both reserved-named assets into v2.
+        var v2 = new TestPackage
+        {
+            Schema = 4,
+            Id = "io.gizlet.res",
+            Version = "2.0.0",
+            Assets = [auxDecl, conDecl],
+        };
+        var installed2 = library.Install(v2.WriteTo(temp.Combine("v2-reserved")), origin: null,
+            assets:
+            [
+                new AssetInput(auxDecl.Name, auxDecl.Mount, auxDecl.Size, auxDecl.Sha256, Reuse: true),
+                new AssetInput(conDecl.Name, conDecl.Mount, conDecl.Size, conDecl.Sha256, Reuse: true),
+            ],
+            isRunning: _ => false);
+        Assert.Equal("2.0.0", installed2.Manifest.Version);
+        Assert.True(File.Exists(Path.Combine(installed2.Directory, "assets", "a", "a.bin")));
+        Assert.True(File.Exists(Path.Combine(installed2.Directory, "assets", "c", "c.bin")));
+    }
+
+    [Fact]
+    public void HandheldCacheReplacesCorruptedEqualLengthAssetBlob()
+    {
+        var layout = new DataLayout(temp.Combine("cache-corrupt-data"));
+        var cache = new HandheldCache(layout);
+        var goodBytes = Encoding.UTF8.GetBytes("verified-gzla-content-1234567890");
+        var goodSha = Sha(goodBytes);
+
+        // Plant a corrupted equal-length file at the content-addressed path.
+        Directory.CreateDirectory(cache.AssetsRoot);
+        var cachedPath = cache.AssetPath(goodSha);
+        var badBytes = Encoding.UTF8.GetBytes("corrupt!-gzla-content-1234567890");
+        Assert.Equal(goodBytes.Length, badBytes.Length);
+        File.WriteAllBytes(cachedPath, badBytes);
+
+        // FindAsset must reject and remove the equal-length corrupted file.
+        Assert.Null(cache.FindAsset(goodSha, goodBytes.Length));
+        Assert.False(File.Exists(cachedPath));
+
+        // Plant corrupted equal-length file again and call AddAsset with a freshly verified download.
+        File.WriteAllBytes(cachedPath, badBytes);
+        var fresh = temp.Combine("fresh.gzla");
+        File.WriteAllBytes(fresh, goodBytes);
+        var stored = cache.AddAsset(fresh, goodSha, goodBytes.Length);
+        Assert.Equal(cachedPath, stored);
+        Assert.Equal(goodBytes, File.ReadAllBytes(stored));
+        Assert.Equal(cachedPath, cache.FindAsset(goodSha, goodBytes.Length));
+    }
+
+    [Fact]
+    public void HandheldSiblingResolutionAcceptsLinuxReservedEntryNames()
+    {
+        var dir = temp.Combine("linux-aux-entry");
+        // Non-split Linux package with entry "bin/aux" (Windows device name) must be accepted without error.
+        var plain = new TestPackage
+        {
+            Schema = 2,
+            Id = "io.gizlet.linuxplain",
+            Version = "1.0.0",
+            Target = HandheldTarget.Gnu,
+            Tier = "lite",
+            Entry = "bin/aux",
+        };
+        plain.Files["bin/aux"] = [0x7F, (byte)'E', (byte)'L', (byte)'F'];
+        Assert.Empty(HandheldClient.ResolveSiblingCompanions(plain.WriteTo(dir)));
+
+        // Split Schema 4 Linux package with entry "bin/aux" must still resolve its sibling .gzla.
+        var pack = new TestAssetPack { Id = "io.gizlet.linuxsplit", Name = "data", Mount = "assets" };
+        pack.Files["d.bin"] = [9, 8, 7];
+        var (assetPath, assetDecl) = pack.WriteTo(dir);
+        var split = new TestPackage
+        {
+            Schema = 4,
+            Id = "io.gizlet.linuxsplit",
+            Version = "1.0.0",
+            Target = HandheldTarget.Gnu,
+            Tier = "lite",
+            Entry = "bin/aux",
+            Assets = [assetDecl],
+        };
+        split.Files["bin/aux"] = [0x7F, (byte)'E', (byte)'L', (byte)'F'];
+        var companion = Assert.Single(HandheldClient.ResolveSiblingCompanions(split.WriteTo(dir)));
+        Assert.Equal("io.gizlet.linuxsplit-assets-data.gzla", companion.RemoteName);
+        Assert.Equal(assetPath, companion.LocalPath);
+    }
+
     static PackageManifest ReadManifestFromBytes(byte[] zipBytes)
     {
         using var ms = new MemoryStream(zipBytes, writable: false);

@@ -106,7 +106,7 @@ public sealed class HandheldCache(DataLayout layout)
         return System.IO.Path.Combine(AssetsRoot, $"{sha256.ToLowerInvariant()}.gzla");
     }
 
-    /// <summary>Returns the cached <c>.gzla</c> path if it exists with the expected byte size; otherwise null.</summary>
+    /// <summary>Returns the cached <c>.gzla</c> path if it exists with the expected byte size and SHA-256; otherwise null (removing unreferenced corrupted blobs).</summary>
     public string? FindAsset(string sha256, long size)
     {
         if (!Packages.PackageManifest.IsSha256Hex(sha256) || size <= 0) return null;
@@ -114,7 +114,10 @@ public sealed class HandheldCache(DataLayout layout)
         {
             var path = AssetPath(sha256);
             var info = new FileInfo(path);
-            return info.Exists && info.Length == size ? path : null;
+            if (!info.Exists) return null;
+            if (info.Length == size && MatchesSha256(path, sha256)) return path;
+            if (!Used(path)) TryDelete(path);
+            return null;
         }
     }
 
@@ -128,7 +131,7 @@ public sealed class HandheldCache(DataLayout layout)
             Directory.CreateDirectory(AssetsRoot);
             var target = AssetPath(sha256);
             var existing = new FileInfo(target);
-            if (existing.Exists && existing.Length == size)
+            if (existing.Exists && existing.Length == size && MatchesSha256(target, sha256))
             {
                 if (!string.Equals(System.IO.Path.GetFullPath(downloaded), System.IO.Path.GetFullPath(target), StringComparison.OrdinalIgnoreCase))
                     TryDelete(downloaded);
@@ -136,6 +139,20 @@ public sealed class HandheldCache(DataLayout layout)
             }
             System.IO.File.Move(downloaded, target, overwrite: true);
             return target;
+        }
+    }
+
+    static bool MatchesSha256(string path, string expectedSha256)
+    {
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
+            var actual = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(stream));
+            return string.Equals(actual, expectedSha256, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
         }
     }
 

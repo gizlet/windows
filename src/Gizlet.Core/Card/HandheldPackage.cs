@@ -95,6 +95,50 @@ public static class HandheldPackage
     }
 
     /// <summary>
+    /// Reads only the Schema 4 split asset declaration (<c>id</c> and <c>assets[]</c>) from a handheld
+    /// <c>.gzl</c> using POSIX-compatible rules (never rejecting valid Linux paths such as <c>bin/aux</c>).
+    /// Returns <see langword="null"/> for non-split packages (<c>schema != 4</c>).
+    /// </summary>
+    internal static (string Id, IReadOnlyList<Packages.ManifestAsset> Assets)? ReadSplitDeclaration(string packagePath)
+    {
+        using var file = new FileStream(packagePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
+        try
+        {
+            using var archive = new ZipArchive(file, ZipArchiveMode.Read, leaveOpen: true, Encoding.UTF8);
+            var manifestEntry = archive.Entries.FirstOrDefault(e => e.FullName == "manifest.json");
+            if (manifestEntry is null) return null;
+            using var input = manifestEntry.Open();
+            var buffer = new byte[MaxManifestBytes + 1];
+            var read = input.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
+            if (read > MaxManifestBytes) throw new GizletException(GizletError.PackageBadManifest, "manifest.json is larger than 64 KiB");
+            using var doc = JsonDocument.Parse(buffer.AsMemory(0, read));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return null;
+            if (!doc.RootElement.TryGetProperty("schema", out var schemaEl)
+                || schemaEl.ValueKind != JsonValueKind.Number
+                || !schemaEl.TryGetInt32(out var schema)
+                || schema != 4)
+            {
+                return null;
+            }
+            if (!doc.RootElement.TryGetProperty("id", out var idEl) || idEl.ValueKind != JsonValueKind.String)
+                throw new GizletException(GizletError.PackageBadManifest, "manifest.json id is missing");
+            var id = idEl.GetString()!;
+            if (!Packages.PackageManifest.IsValidId(id))
+                throw new GizletException(GizletError.PackageBadManifest, $"invalid id `{id}`");
+            var assets = Packages.PackageManifest.ParseAssets(doc.RootElement, 4);
+            return (id, assets);
+        }
+        catch (InvalidDataException e)
+        {
+            throw new GizletException(GizletError.PackageUnreadable, e.Message, e);
+        }
+        catch (JsonException e)
+        {
+            throw new GizletException(GizletError.PackageBadManifest, e.Message, e);
+        }
+    }
+
+    /// <summary>
     /// Checks a handheld <c>.gzl</c> together with its companion Schema 1 <c>.gzla</c> asset packs:
     /// validates every <c>.gzla</c> archive's size, SHA-256, <c>asset.json</c> and <c>CHECKSUMS</c>,
     /// enforces entry-level and file-vs-directory ancestor disjointness across the code pack and all
