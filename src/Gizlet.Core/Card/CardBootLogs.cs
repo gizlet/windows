@@ -23,6 +23,7 @@ public enum BootLogFileKind
     UBootLog,
     LinuxLog,
     LinuxLateLog,
+    LinuxShutdownLog,
     EmmcDtb,
     EmmcBootConfig,
     OtherLog,
@@ -74,7 +75,7 @@ public sealed record UBootLogData(
     public string? BootArgs => TopFields.GetValueOrDefault("bootargs");
 }
 
-/// <summary>Key diagnostics extracted from <c>gizlet.log</c> and optionally <c>gizlet-late.log</c>.</summary>
+/// <summary>Key diagnostics extracted from <c>gizlet.log</c>, optionally <c>gizlet-late.log</c> and <c>gizlet-shutdown.log</c>.</summary>
 public sealed record LinuxLogData
 {
     public string? OsVersion { get; init; }
@@ -158,7 +159,7 @@ public static partial class CardBootLogs
     const int MaxStockDtbsInspected = 8;
     const int MaxDiagSummaryLines = 64;
 
-    public static IReadOnlyList<string> ClearableLogFiles { get; } = ["uboot.log", "gizlet.log", "gizlet-late.log", "emmc-boot.txt"];
+    public static IReadOnlyList<string> ClearableLogFiles { get; } = ["uboot.log", "gizlet.log", "gizlet-late.log", "gizlet-shutdown.log", "emmc-boot.txt"];
 
     static readonly HashSet<string> ExcludedExactNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -299,6 +300,9 @@ public static partial class CardBootLogs
     [GeneratedRegex(@"(\b(?:Connected to(?: network)?|station\s+\S+\s+connect)\s+)(?!\[REDACTED\])(?:""[^""\r\n]*""|'[^'\r\n]*'|\S+)", RegexOptions.IgnoreCase)]
     private static partial Regex ConnectedNetworkRegex();
 
+    [GeneratedRegex(@"(\bConnected[ \t]+network(?>[ \t]*:[ \t]*|[ \t]+))(?!\[hidden\]|\[REDACTED\])[^\r\n]+", RegexOptions.IgnoreCase)]
+    private static partial Regex ConnectedNetworkValueRegex();
+
     [GeneratedRegex(@"\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b")]
     private static partial Regex MacRegex();
 
@@ -360,6 +364,7 @@ public static partial class CardBootLogs
         UBootLogData? uboot = null;
         string? gizletLogText = null;
         string? gizletLateText = null;
+        string? gizletShutdownText = null;
 
         BootLogFile? AddCore(string name, BootLogFileKind kind)
         {
@@ -388,6 +393,11 @@ public static partial class CardBootLogs
         {
             hasLate = true;
             gizletLateText = TryReadTextSafe(bootVolume.RootPath, lateFile.FullPath, MaxLogReadBytes);
+        }
+
+        if (AddCore("gizlet-shutdown.log", BootLogFileKind.LinuxShutdownLog) is { } shutdownFile)
+        {
+            gizletShutdownText = TryReadTextSafe(bootVolume.RootPath, shutdownFile.FullPath, MaxLogReadBytes);
         }
 
         _ = AddCore("emmc-boot.txt", BootLogFileKind.EmmcBootConfig);
@@ -453,8 +463,8 @@ public static partial class CardBootLogs
                 NeedsRedaction: true));
         }
 
-        var linux = (gizletLogText is not null || gizletLateText is not null)
-            ? ParseLinuxLog(gizletLogText ?? "", gizletLateText)
+        var linux = (gizletLogText is not null || gizletLateText is not null || gizletShutdownText is not null)
+            ? ParseLinuxLog(gizletLogText ?? "", gizletLateText, gizletShutdownText)
             : null;
         var hasUBoot = files.Any(f => f.Kind == BootLogFileKind.UBootLog);
         var hasLinux = files.Any(f => f.Kind == BootLogFileKind.LinuxLog);
@@ -843,8 +853,8 @@ public static partial class CardBootLogs
         }
     }
 
-    /// <summary>Parses <c>gizlet.log</c> and optional <c>gizlet-late.log</c> into a concise, redacted summary.</summary>
-    public static LinuxLogData ParseLinuxLog(string gizletLogText, string? lateLogText = null)
+    /// <summary>Parses <c>gizlet.log</c> and optional <c>gizlet-late.log</c> / <c>gizlet-shutdown.log</c> into a concise, redacted summary.</summary>
+    public static LinuxLogData ParseLinuxLog(string gizletLogText, string? lateLogText = null, string? shutdownLogText = null)
     {
         ArgumentNullException.ThrowIfNull(gizletLogText);
         string? osVersion = null;
@@ -862,6 +872,7 @@ public static partial class CardBootLogs
         var diagSummaryLines = new List<string>();
         var bootDmesgLines = new List<string>();
         var lateDmesgLines = new List<string>();
+        var shutdownDmesgLines = new List<string>();
         var wifiPower = new List<string>();
         var iwdErrors = new List<string>();
         var failedList = new List<string>();
@@ -959,8 +970,15 @@ public static partial class CardBootLogs
             ParseLateLogSupplements(lateLogText, ref audio, ref usb, failedList, wifiPower, iwdErrors, lateDmesgLines);
         }
 
-        // Prefer gizlet-late.log dmesg (captures post-boot USB / Wi-Fi / firmware events), falling back to gizlet.log.
-        var primaryDmesg = lateDmesgLines.Count > 0 ? lateDmesgLines : bootDmesgLines;
+        if (!string.IsNullOrWhiteSpace(shutdownLogText))
+        {
+            ParseShutdownLogSupplements(shutdownLogText, failedList, iwdErrors, shutdownDmesgLines);
+        }
+
+        // Prefer gizlet-late.log dmesg (captures post-boot USB / Wi-Fi / firmware events), falling back to gizlet.log or gizlet-shutdown.log.
+        var primaryDmesg = lateDmesgLines.Count > 0
+            ? lateDmesgLines
+            : (bootDmesgLines.Count > 0 ? bootDmesgLines : shutdownDmesgLines);
         foreach (var source in new[] { primaryDmesg, bootDmesgLines })
         {
             foreach (var trimmed in source)
@@ -1160,6 +1178,41 @@ public static partial class CardBootLogs
         }
     }
 
+    static void ParseShutdownLogSupplements(
+        string shutdownLogText,
+        List<string> failedList,
+        List<string> iwdErrors,
+        List<string> shutdownDmesgLines)
+    {
+        var section = "";
+        foreach (var rawLine in shutdownLogText.Split('\n'))
+        {
+            var trimmed = rawLine.Trim();
+            if (trimmed.Length == 0) continue;
+            if (trimmed.StartsWith("== ", StringComparison.Ordinal))
+            {
+                section = trimmed[3..].Trim();
+                continue;
+            }
+            if (section.Equals("unit logs", StringComparison.OrdinalIgnoreCase))
+            {
+                ParseIwdUnitErrorLine(trimmed, iwdErrors);
+            }
+            else if (section.Equals("failed units", StringComparison.OrdinalIgnoreCase))
+            {
+                if (trimmed.Contains(" loaded failed ", StringComparison.OrdinalIgnoreCase))
+                {
+                    var unit = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries)[0];
+                    if (unit.Length > 0 && !failedList.Contains(unit)) failedList.Add(unit);
+                }
+            }
+            else if (section.Equals("dmesg", StringComparison.OrdinalIgnoreCase))
+            {
+                shutdownDmesgLines.Add(trimmed);
+            }
+        }
+    }
+
     static void ParseWifiPowerRegulatorLine(string line, List<string> target)
     {
         // Format: "vcc_wifi: state=enabled uV=3300000 users=1"
@@ -1244,8 +1297,9 @@ public static partial class CardBootLogs
     }
 
     /// <summary>
-    /// Redacts IPv4, IPv6, MAC addresses, credentials (<c>--passphrase</c>, <c>ssh-password</c>, <c>psk=</c>,
-    /// passwords/tokens), Wi-Fi SSIDs, and Windows/macOS user profile paths (<c>C:\Users\&lt;name&gt;</c>, <c>/Users/&lt;name&gt;</c>).
+    /// Redacts public IPv4 (preserving private/local IPv4 ranges for LAN debugging), IPv6, MAC addresses,
+    /// credentials (<c>--passphrase</c>, <c>ssh-password</c>, <c>psk=</c>, passwords/tokens), Wi-Fi SSIDs,
+    /// and Windows/macOS user profile paths (<c>C:\Users\&lt;name&gt;</c>, <c>/Users/&lt;name&gt;</c>).
     /// </summary>
     public static string Redact(string text)
     {
@@ -1258,13 +1312,44 @@ public static partial class CardBootLogs
         result = SsidKeyValueRegex().Replace(result, "$1[REDACTED]");
         result = IwctlConnectRegex().Replace(result, "$1[REDACTED]");
         result = ConnectedNetworkRegex().Replace(result, "$1[REDACTED]");
+        result = ConnectedNetworkValueRegex().Replace(result, "$1[REDACTED]");
         result = MacRegex().Replace(result, "[MAC]");
         result = Ipv6FullRegex().Replace(result, "[IPv6]");
         result = Ipv6CompressedRegex().Replace(result, "[IPv6]");
-        result = Ipv4Regex().Replace(result, "[IPv4]");
+        result = Ipv4Regex().Replace(result, static match => IsPrivateOrLocalIpv4(match.ValueSpan) ? match.Value : "[IPv4]");
         result = WindowsUserPathRegex().Replace(result, "$1[USER]");
         result = UnixUserPathRegex().Replace(result, "$1[USER]");
         return result;
+    }
+
+    static bool IsPrivateOrLocalIpv4(ReadOnlySpan<char> token)
+    {
+        var slash = token.IndexOf('/');
+        var addr = slash >= 0 ? token[..slash] : token;
+        var dot1 = addr.IndexOf('.');
+        if (dot1 <= 0) return false;
+        var rest1 = addr[(dot1 + 1)..];
+        var dot2 = rest1.IndexOf('.');
+        if (dot2 <= 0) return false;
+        var rest2 = rest1[(dot2 + 1)..];
+        var dot3 = rest2.IndexOf('.');
+        if (dot3 <= 0) return false;
+
+        if (!byte.TryParse(addr[..dot1], NumberStyles.None, CultureInfo.InvariantCulture, out var a)
+            || !byte.TryParse(rest1[..dot2], NumberStyles.None, CultureInfo.InvariantCulture, out var b)
+            || !byte.TryParse(rest2[..dot3], NumberStyles.None, CultureInfo.InvariantCulture, out var c)
+            || !byte.TryParse(rest2[(dot3 + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var d))
+        {
+            return false;
+        }
+
+        return (a == 0 && b == 0 && c == 0 && d == 0)
+            || a == 10
+            || (a == 100 && b is >= 64 and <= 127)
+            || a == 127
+            || (a == 169 && b == 254)
+            || (a == 172 && b is >= 16 and <= 31)
+            || (a == 192 && b == 168);
     }
 
     static string RedactFileText(string text, string fileName, string? csvHeaderOverride = null)
