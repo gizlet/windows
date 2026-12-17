@@ -341,7 +341,11 @@ function Pick-File($process, [string]$path, [string]$name = 'file-dialog', [doub
         # Its controls settle a moment after it comes to the front; File name has the focus then.
         Start-Sleep -Seconds 1
         [void][Gizlet.Win]::SetForegroundWindow($dialog)
-        Start-Sleep -Milliseconds 300
+        Start-Sleep -Milliseconds 800
+        # The first keystroke can arrive before File name has the focus and be lost (C:\… became :\…). Select
+        # what the box holds first: losing that costs nothing, and the path then replaces the box whole.
+        [Windows.Forms.SendKeys]::SendWait('^a')
+        Start-Sleep -Milliseconds 200
         [Windows.Forms.SendKeys]::SendWait(($path -replace '[+^%~(){}\[\]]', '{$0}'))
     } else {
         Snap-Screen "$name-missing$script:suffix"
