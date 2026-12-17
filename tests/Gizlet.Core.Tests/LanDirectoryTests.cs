@@ -91,8 +91,9 @@ sealed class GatewayServer : HttpMessageHandler
                 answer = PublishServer.Error(HttpStatusCode.NotFound, "not_found");
             }
         }
-        if (read >= 0 && Hold is { } hold) await hold(read);
-        if (listRead >= 0 && HoldList is { } holdList) await holdList(listRead);
+        // A held answer gives up when the request does, as a real server's would.
+        if (read >= 0 && Hold is { } hold) await hold(read).WaitAsync(cancellationToken);
+        if (listRead >= 0 && HoldList is { } holdList) await holdList(listRead).WaitAsync(cancellationToken);
         answer.RequestMessage ??= request;
         return answer;
     }
@@ -341,5 +342,61 @@ public sealed class LanDirectoryTests
         Assert.Null(lans.List);
         Assert.Empty(lans.Members);
         Assert.Equal(["GET /api/v1/gateways/gw_a/members"], server.Requests.Where(request => request.EndsWith("/members", StringComparison.Ordinal)));
+    }
+
+    /// <summary>Holds the first answer of one kind for good, saying when it is asked for.</summary>
+    static TaskCompletionSource Stall(Action<Func<int, Task>> hold)
+    {
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var never = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        hold(read =>
+        {
+            if (read != 0) return Task.CompletedTask;
+            asked.TrySetResult();
+            return never.Task;
+        });
+        return asked;
+    }
+
+    [Fact]
+    public async Task AMembersReadThatStallsHoldsBackNeitherTheListNorTheNextRead()
+    {
+        var server = new GatewayServer();
+        server.Lan("gw_a", ("u_tom", GatewayMember.PendingAdmin));
+        var asked = Stall(hold => server.Hold = hold);
+        var lans = new LanDirectory(TimeSpan.FromMilliseconds(300));
+        var changes = 0;
+        lans.Changed += (_, _) => Interlocked.Increment(ref changes);
+
+        // The list shows, and says so, before the members of the LAN with a request waiting are read.
+        var refresh = lans.RefreshAsync(server.Client(), Ct);
+        await asked.Task.WaitAsync(Patience, Ct);
+        Assert.Equal(["gw_a"], Ids(lans.List));
+        Assert.Equal(1, Volatile.Read(ref changes));
+        // That read never answers: past the time limit it counts as failed, which keeps what was read before.
+        Assert.True(await refresh.WaitAsync(Patience, Ct));
+        Assert.Empty(lans.Members);
+
+        // The next read is not held behind it, and its members show.
+        Assert.True(await lans.RefreshAsync(server.Client(), Ct));
+        Assert.Equal(GatewayMember.PendingAdmin, Member(lans.Members["gw_a"], "u_tom").Status);
+    }
+
+    [Fact]
+    public async Task AListReadThatStallsFailsAsANetworkErrorAndTheNextReadIsNotHeldBehindIt()
+    {
+        var server = new GatewayServer();
+        server.Lan("gw_a");
+        var asked = Stall(hold => server.HoldList = hold);
+        var lans = new LanDirectory(TimeSpan.FromMilliseconds(300));
+
+        var refresh = lans.RefreshAsync(server.Client(), Ct);
+        await asked.Task.WaitAsync(Patience, Ct);
+        var failed = await Assert.ThrowsAsync<PublishException>(() => refresh.WaitAsync(Patience, Ct));
+        Assert.Equal(PublishErrors.Network, failed.Code);
+        Assert.Null(lans.List);
+
+        Assert.True(await lans.RefreshAsync(server.Client(), Ct));
+        Assert.Equal(["gw_a"], Ids(lans.List));
     }
 }

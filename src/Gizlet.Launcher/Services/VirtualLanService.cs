@@ -54,6 +54,8 @@ sealed class VirtualLanService : IDisposable
         listTimer.Interval = ListEvery;
         listTimer.IsRepeating = true;
         listTimer.Tick += (_, _) => _ = RefreshAsync();
+        // The list shows as soon as it is read, and the members as each answers, on the page's thread.
+        directory.Changed += (_, _) => dispatcher.TryEnqueue(Raise);
         statusTimer = dispatcher.CreateTimer();
         statusTimer.Interval = StatusEvery;
         statusTimer.IsRepeating = true;

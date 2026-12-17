@@ -7,11 +7,17 @@ namespace Gizlet.Core.Lan;
 /// own LANs the page shows, those with requests to join waiting ("Waiting for you") and those whose Members sheet is
 /// open. An open sheet's members are read again with every list, so what each of its rows offers follows what happened
 /// meanwhile, such as an invite accepted. Of the reads of one LAN's members, the one asked for last is kept, whatever
-/// order they answer in; nothing read for one sign-in is kept after <see cref="Clear"/>. Thread-safe.
+/// order they answer in; nothing read for one sign-in is kept after <see cref="Clear"/>. The list shows as soon as it
+/// is read, and the members as each answers (<see cref="Changed"/>); each request to gizlet.io gets a time limit, so
+/// one that stalls holds nothing up for long. Thread-safe.
 /// </summary>
 public sealed class LanDirectory
 {
+    /// <summary>How long one request to gizlet.io may take, unless given otherwise.</summary>
+    public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(30);
+
     readonly Lock gate = new();
+    readonly TimeSpan timeout;
     readonly Dictionary<string, int> sheets = new(StringComparer.Ordinal);
     readonly Dictionary<string, long> keptFrom = new(StringComparer.Ordinal);
     long asked;
@@ -24,6 +30,24 @@ public sealed class LanDirectory
 
     // Replaced whole, never changed once published, so readers need no lock.
     Dictionary<string, GatewayMembers> members = new(StringComparer.Ordinal);
+
+    public LanDirectory()
+        : this(DefaultTimeout)
+    {
+    }
+
+    /// <param name="timeout">
+    /// How long one request to gizlet.io may take: a list slower than that fails as a network error, and a LAN's
+    /// members slower than that keep what was read before.
+    /// </param>
+    public LanDirectory(TimeSpan timeout)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);
+        this.timeout = timeout;
+    }
+
+    /// <summary>The list or the members read changed; raised on the thread that read them, outside the lock.</summary>
+    public event EventHandler? Changed;
 
     /// <summary>The account's LANs, the invites it has and the requests to join it sent; null until read.</summary>
     public MyGateways? List
@@ -129,13 +153,16 @@ public sealed class LanDirectory
     {
         long mine;
         lock (gate) mine = refreshing = ++asked;
-        var read = await client.GatewaysAsync(cancellationToken).ConfigureAwait(false);
+        var read = await WithinAsync(limit => client.GatewaysAsync(limit), cancellationToken).ConfigureAwait(false);
         IReadOnlyList<string> needed;
         lock (gate)
         {
             if (refreshing != mine) return false;
+            // The list shows now, however long its members take.
+            list = read;
             needed = LanView.MembersToRead(read, sheets.Keys);
         }
+        Changed?.Invoke(this, EventArgs.Empty);
         foreach (var id in needed)
         {
             long ticket;
@@ -151,17 +178,33 @@ public sealed class LanDirectory
             }
             catch (PublishException e) when (e.Status != 401 && e.Code != PublishErrors.Unauthorized)
             {
-                // Read again with the next list; what was read before shows meanwhile.
+                // Read again with the next list (one that took too long, too); what was read before shows meanwhile.
             }
         }
         lock (gate)
         {
             if (refreshing != mine) return false;
-            list = read;
             // Only what the page shows now: a sheet opened meanwhile keeps the members it read.
             var shown = LanView.MembersToRead(read, sheets.Keys).ToHashSet(StringComparer.Ordinal);
-            if (members.Keys.Any(id => !shown.Contains(id))) members = members.Where(pair => shown.Contains(pair.Key)).ToDictionary(StringComparer.Ordinal);
-            return true;
+            if (!members.Keys.Any(id => !shown.Contains(id))) return true;
+            members = members.Where(pair => shown.Contains(pair.Key)).ToDictionary(StringComparer.Ordinal);
+        }
+        Changed?.Invoke(this, EventArgs.Empty);
+        return true;
+    }
+
+    /// <summary>One request to gizlet.io, failed as a network error when it takes longer than the time limit.</summary>
+    async Task<T> WithinAsync<T>(Func<CancellationToken, Task<T>> request, CancellationToken cancellationToken)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(timeout);
+        try
+        {
+            return await request(limit.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException e) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new PublishException(0, PublishErrors.Network, $"gizlet.io did not answer within {timeout.TotalSeconds:0.#} s", inner: e);
         }
     }
 
@@ -182,7 +225,7 @@ public sealed class LanDirectory
     /// <summary>A read of a LAN's members asked for as <paramref name="ticket"/>, kept as <see cref="MembersAsync"/> says.</summary>
     async Task<GatewayMembers> ReadMembersAsync(PublishClient client, string gatewayId, long ticket, CancellationToken cancellationToken)
     {
-        var read = await client.GatewayMembersAsync(gatewayId, cancellationToken).ConfigureAwait(false);
+        var read = await WithinAsync(limit => client.GatewayMembersAsync(gatewayId, limit), cancellationToken).ConfigureAwait(false);
         lock (gate)
         {
             // Asked for before the sign-in changed: it is the other account's.
@@ -190,8 +233,9 @@ public sealed class LanDirectory
             if (keptFrom.GetValueOrDefault(gatewayId) > ticket) return members.GetValueOrDefault(gatewayId) ?? read;
             keptFrom[gatewayId] = ticket;
             members = new Dictionary<string, GatewayMembers>(members, StringComparer.Ordinal) { [gatewayId] = read };
-            return read;
         }
+        Changed?.Invoke(this, EventArgs.Empty);
+        return read;
     }
 
     /// <summary>
