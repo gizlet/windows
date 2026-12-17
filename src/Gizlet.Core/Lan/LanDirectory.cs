@@ -256,7 +256,17 @@ public sealed class LanDirectory
         ArgumentException.ThrowIfNullOrEmpty(status);
         var now = await MembersAsync(client, gatewayId, cancellationToken).ConfigureAwait(false);
         if (now.Members.FirstOrDefault(member => member.UserId == userId) is not { } found || found.Status != status) return false;
-        await client.RemoveGatewayMemberAsync(gatewayId, userId, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            // gizlet.io checks the status again with the removal itself, for a change in the moment since the read.
+            await client.RemoveGatewayMemberAsync(gatewayId, userId, status, cancellationToken).ConfigureAwait(false);
+        }
+        catch (PublishException e) when (e.Code is GatewayErrors.StatusChanged or PublishErrors.NotFound)
+        {
+            // Changed, or gone, in that moment: the members read again show how.
+            await MembersAsync(client, gatewayId, cancellationToken).ConfigureAwait(false);
+            return false;
+        }
         return true;
     }
 

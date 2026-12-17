@@ -110,6 +110,7 @@ public class GatewayClientTests
             "POST /api/v1/gateways/apply" => PublishServer.Error(HttpStatusCode.Forbidden, GatewayErrors.AppliesClosed),
             "POST /api/v1/gateways/gw_aaaaaaaaaaaa/invite" => PublishServer.Error(HttpStatusCode.Conflict, GatewayErrors.AlreadyInvited),
             "DELETE /api/v1/gateways/gw_aaaaaaaaaaaa/members/u_me" => PublishServer.Error(HttpStatusCode.BadRequest, GatewayErrors.OwnerCannotLeave),
+            "DELETE /api/v1/gateways/gw_aaaaaaaaaaaa/members/u_2" => PublishServer.Error(HttpStatusCode.Conflict, GatewayErrors.StatusChanged, ",\"status\":\"active\""),
             _ => new HttpResponseMessage(HttpStatusCode.Unauthorized),
         });
         var client = server.Client();
@@ -117,6 +118,10 @@ public class GatewayClientTests
         Assert.Equal(GatewayErrors.AppliesClosed, (await Assert.ThrowsAsync<PublishException>(() => client.ApplyToGatewayAsync("GW-7KQ2-M8XD", Ct))).Code);
         Assert.Equal(GatewayErrors.AlreadyInvited, (await Assert.ThrowsAsync<PublishException>(() => client.InviteToGatewayAsync("gw_aaaaaaaaaaaa", "mei", Ct))).Code);
         Assert.Equal(GatewayErrors.OwnerCannotLeave, (await Assert.ThrowsAsync<PublishException>(() => client.RemoveGatewayMemberAsync("gw_aaaaaaaaaaaa", "u_me", Ct))).Code);
+        // A removal names the status the caller saw; one that changed meanwhile removes nobody.
+        Assert.Equal(GatewayErrors.StatusChanged,
+            (await Assert.ThrowsAsync<PublishException>(() => client.RemoveGatewayMemberAsync("gw_aaaaaaaaaaaa", "u_2", GatewayMember.PendingAdmin, Ct))).Code);
+        Assert.Equal("?status=pending_admin", server.Requests[^1].Query);
         // A token no longer good is said as such, so the Launcher signs out.
         Assert.Equal(PublishErrors.Unauthorized, (await Assert.ThrowsAsync<PublishException>(() => client.GatewaysAsync(Ct))).Code);
         // Ids go in the path escaped.

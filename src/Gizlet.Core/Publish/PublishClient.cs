@@ -305,6 +305,19 @@ public sealed class PublishClient
     public Task<GatewayRemoval> RemoveGatewayMemberAsync(string id, string userId, CancellationToken cancellationToken = default) =>
         SendAsync<GatewayRemoval>(HttpMethod.Delete, $"{GatewayPath(id)}/members/{MemberSegment(userId)}", null, cancellationToken);
 
+    /// <summary>
+    /// <see cref="RemoveGatewayMemberAsync(string, string, CancellationToken)"/>, only while the membership still has
+    /// <paramref name="status"/>, which gizlet.io checks with the removal itself: otherwise it removes nobody and
+    /// answers <see cref="GatewayErrors.StatusChanged"/>. An invite accepted or a request approved meanwhile is not
+    /// turned into removing a member.
+    /// </summary>
+    public Task<GatewayRemoval> RemoveGatewayMemberAsync(string id, string userId, string status, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(status);
+        return SendAsync<GatewayRemoval>(HttpMethod.Delete, $"{GatewayPath(id)}/members/{MemberSegment(userId)}?status={Uri.EscapeDataString(status)}", null,
+            cancellationToken);
+    }
+
     static string GatewayPath(string id)
     {
         ArgumentException.ThrowIfNullOrEmpty(id);

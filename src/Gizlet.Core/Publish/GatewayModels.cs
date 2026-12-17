@@ -188,6 +188,8 @@ public static class GatewayErrors
     public const string SelfInvite = "self_invite";
     public const string AlreadyInvited = "already_invited";
     public const string OwnerCannotLeave = "owner_cannot_leave";
+    /// <summary>A removal given the status the caller saw found another: nothing was removed.</summary>
+    public const string StatusChanged = "status_changed";
 }
 
 /// <summary>What the gateway API accepts, checked before asking it.</summary>

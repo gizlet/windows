@@ -26,6 +26,9 @@ sealed class GatewayServer : HttpMessageHandler
     /// <summary>Waited for before a read of the list answers, with its answer decided already; given which read it is, from 0.</summary>
     public Func<int, Task>? HoldList { get; set; }
 
+    /// <summary>Run as a removal reaches the server, before it looks at anyone: a change in the moment since the caller read.</summary>
+    public Action? BeforeRemoval { get; set; }
+
     /// <summary>While set, every read of members answers with this status instead.</summary>
     public HttpStatusCode? MembersFail { get; set; }
 
@@ -40,6 +43,11 @@ sealed class GatewayServer : HttpMessageHandler
         lock (gate) lans[id].Single(person => person.UserId == userId).Status = status;
     }
 
+    public void Remove(string id, string userId)
+    {
+        lock (gate) lans[id].RemoveAll(person => person.UserId == userId);
+    }
+
     public string? StatusOf(string id, string userId)
     {
         lock (gate) return lans[id].SingleOrDefault(person => person.UserId == userId)?.Status;
@@ -51,12 +59,15 @@ sealed class GatewayServer : HttpMessageHandler
     {
         var path = request.RequestUri!.AbsolutePath;
         var parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        // gizlet.io removes someone only while they still have the status a removal names, when it names one.
+        var expected = System.Web.HttpUtility.ParseQueryString(request.RequestUri.Query)["status"];
+        if (request.Method == HttpMethod.Delete) BeforeRemoval?.Invoke();
         HttpResponseMessage answer;
         var read = -1;
         var listRead = -1;
         lock (gate)
         {
-            Requests.Add($"{request.Method} {path}");
+            Requests.Add($"{request.Method} {request.RequestUri.PathAndQuery}");
             if (request.Method == HttpMethod.Get && parts is ["api", "v1", "me", "gateways"])
             {
                 listRead = listReads++;
@@ -75,7 +86,11 @@ sealed class GatewayServer : HttpMessageHandler
             else if (request.Method == HttpMethod.Delete && parts is ["api", "v1", "gateways", var gateway, "members", var userId]
                 && lans.TryGetValue(gateway, out var crowd) && crowd.SingleOrDefault(person => person.UserId == userId) is { } removed)
             {
-                if (removed.Status == GatewayMember.Active)
+                if (expected is not null && removed.Status != expected)
+                {
+                    answer = PublishServer.Error(HttpStatusCode.Conflict, GatewayErrors.StatusChanged, $",\"status\":\"{removed.Status}\"");
+                }
+                else if (removed.Status == GatewayMember.Active)
                 {
                     removed.Status = GatewayMember.Kicked;
                     answer = PublishServer.Json("""{"action":"kicked","rev":2}""");
@@ -165,7 +180,7 @@ public sealed class LanDirectoryTests
         Assert.Empty(Removals(server));
         // Removing Tom as the member he is, confirmed, does: he is kept as removed, and can be invited again.
         Assert.True(await lans.RemoveIfAsync(client, "gw_a", "u_tom", GatewayMember.Active, Ct));
-        Assert.Equal(["DELETE /api/v1/gateways/gw_a/members/u_tom"], Removals(server));
+        Assert.Equal(["DELETE /api/v1/gateways/gw_a/members/u_tom?status=active"], Removals(server));
         Assert.Equal([LanMemberAction.Reinvite], LanView.Actions(Member(await lans.MembersAsync(client, "gw_a", Ct), "u_tom"), "u_me"));
 
         // A read of the sheet's members that fails keeps what it showed; gw_b, with no request waiting any more and
@@ -424,5 +439,30 @@ public sealed class LanDirectoryTests
         Assert.True(await tick.WaitAsync(Patience, Ct));
         Assert.Equal(["gw_a"], Ids(lans.List));
         Assert.Equal(2, ListReads(server));
+    }
+
+    [Fact]
+    public async Task AStatusChangedBetweenTheReadAndTheRemovalIsCaughtByGizletIo()
+    {
+        var server = new GatewayServer();
+        server.Lan("gw_a", ("u_tom", GatewayMember.PendingUser), ("u_kevin", GatewayMember.PendingAdmin));
+        var client = server.Client();
+        var lans = new LanDirectory();
+
+        // Tom accepts his invite in the moment between the read of the members and the removal: gizlet.io, given the
+        // status the row showed, removes nobody, and the members read again show him as the member he is now.
+        server.BeforeRemoval = () => server.Set("gw_a", "u_tom", GatewayMember.Active);
+        Assert.False(await lans.RemoveIfAsync(client, "gw_a", "u_tom", GatewayMember.PendingUser, Ct));
+        Assert.Equal(GatewayMember.Active, server.StatusOf("gw_a", "u_tom"));
+        Assert.Equal(GatewayMember.Active, Member(lans.Members["gw_a"], "u_tom").Status);
+
+        // Kevin withdraws his request in that moment: there is nobody to reject, and his row goes.
+        server.BeforeRemoval = () => server.Remove("gw_a", "u_kevin");
+        Assert.False(await lans.RemoveIfAsync(client, "gw_a", "u_kevin", GatewayMember.PendingAdmin, Ct));
+        Assert.DoesNotContain(lans.Members["gw_a"].Members, member => member.UserId == "u_kevin");
+
+        // Each removal named the status its row showed.
+        Assert.Equal(["DELETE /api/v1/gateways/gw_a/members/u_tom?status=pending_user", "DELETE /api/v1/gateways/gw_a/members/u_kevin?status=pending_admin"],
+            Removals(server));
     }
 }
