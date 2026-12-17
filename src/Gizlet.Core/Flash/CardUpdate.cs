@@ -29,8 +29,13 @@ public static class CardUpdate
     /// <summary>Whether <paramref name="signature"/> is a known Gizlet OS MBR disk signature.</summary>
     public static bool IsKnownDiskSignature(uint signature) => BoardForDiskSignature(signature) is not null;
 
-    /// <param name="machineModel">The model the card's kernel last reported (<c>gizlet.log</c>), checked against the image's update models.</param>
-    public static CardPlan Prepare(Stream image, IBlockDevice card, string? machineModel = null, string? boardSelection = null)
+    /// <summary>
+    /// Prepares a keep-data system update that writes the target image's bootloader, boot partition,
+    /// and rootfs (<c>[0, dataStart)</c>) while preserving the card's existing <c>GIZLETDATA</c>
+    /// partition entry and contents. Allows cross-SoC updates (e.g. A133 → RK3326) whenever the
+    /// partition layout and <c>GIZLETDATA</c> filesystem match.
+    /// </summary>
+    public static CardPlan Prepare(Stream image, IBlockDevice card, string? boardSelection = null)
     {
         if (card.SectorSize != SectorSize) throw Incompatible("logical sector size is not 512 bytes");
         var imageMbr = new byte[SectorSize];
@@ -41,8 +46,7 @@ public static class CardUpdate
 
         var imageStart = CheckLayout(imageMbr, image.Length);
         var cardStart = CheckLayout(cardMbr, card.Length);
-        if (U32(imageMbr, 440) != U32(cardMbr, 440)
-            || imageStart != cardStart || Sectors(cardMbr, DataEntry) < Sectors(imageMbr, DataEntry)
+        if (imageStart != cardStart || Sectors(cardMbr, DataEntry) < Sectors(imageMbr, DataEntry)
             || !SamePartition(imageMbr, cardMbr, BootEntry) || !SamePartition(imageMbr, cardMbr, RootEntry))
         {
             throw Incompatible("the image and card partitions differ");
@@ -58,32 +62,36 @@ public static class CardUpdate
         var bootLength = Sectors(cardMbr, BootEntry) * SectorSize;
         CheckBootFiles(card, bootStart, bootLength);
 
-        // The boards the image's system supports must include this card's, unless the card has the same list.
-        var imageModels = new byte[UpdateModels.Bytes];
-        var cardModels = new byte[UpdateModels.Bytes];
-        image.Position = UpdateModels.Offset;
-        image.ReadExactly(imageModels);
-        card.Read(UpdateModels.Offset, cardModels);
-        if (!UpdateModels.Allows(imageModels, cardModels, machineModel))
-        {
-            throw new GizletException(GizletError.CardUpdateModel, $"the image's update models do not list {machineModel ?? "an unknown model"}");
-        }
-
-        // Preserve existing dtbs/selection.txt across keep-data updates (or migrate legacy force-* once).
-        string effectiveSelection;
+        // Explicit user board selection always wins; otherwise preserve existing dtbs/selection.txt
+        // (or migrate legacy force-* once) only when staying on the same SoC. When switching SoCs
+        // without an explicit selection, keep the target image's own default dtbs/selection.txt.
+        var sameSoC = U32(imageMbr, 440) == U32(cardMbr, 440);
+        string? effectiveSelection = null;
         if (!string.IsNullOrEmpty(boardSelection))
         {
             effectiveSelection = boardSelection;
         }
-        else if (Fat16Boot.ReadFile(card, bootStart, bootLength, "dtbs/selection.txt", limit: 4096) is { } existingSel)
+        else if (sameSoC)
         {
-            effectiveSelection = BoardSelection.ParseOrAuto(existingSel);
+            if (Fat16Boot.ReadFile(card, bootStart, bootLength, "dtbs/selection.txt", limit: 4096) is { } existingSel)
+            {
+                var slice = existingSel.Length > 512 ? existingSel.AsSpan(0, 512) : existingSel.AsSpan();
+                if (BoardSelection.TryParse(System.Text.Encoding.UTF8.GetString(slice), out var parsed)
+                    && !string.Equals(parsed, BoardSelection.Auto, StringComparison.Ordinal))
+                {
+                    effectiveSelection = parsed;
+                }
+            }
+            else
+            {
+                var migrated = BoardSelection.MigrateLegacyForceFlag(flag => Fat16Boot.FileExists(card, bootStart, bootLength, flag));
+                if (!string.Equals(migrated, BoardSelection.Auto, StringComparison.Ordinal))
+                {
+                    effectiveSelection = migrated;
+                }
+            }
         }
-        else
-        {
-            effectiveSelection = BoardSelection.MigrateLegacyForceFlag(flag => Fat16Boot.FileExists(card, bootStart, bootLength, flag));
-        }
-        var selectionPatch = Fat16Boot.TryCreateSelectionPatch(image, effectiveSelection);
+        var selectionPatch = effectiveSelection is not null ? Fat16Boot.TryCreateSelectionPatch(image, effectiveSelection) : null;
 
         cardMbr.AsSpan(DataEntry, 16).CopyTo(imageMbr.AsSpan(DataEntry));
         return new CardPlan(cardStart, imageMbr, []) { PartitionTableLast = true, SelectionPatch = selectionPatch };
@@ -97,7 +105,7 @@ public static class CardUpdate
 
     static long CheckLayout(ReadOnlySpan<byte> mbr, long length)
     {
-        if (mbr.Length < SectorSize || mbr[510] != 0x55 || mbr[511] != 0xaa || !IsKnownDiskSignature(U32(mbr, 440))
+        if (mbr.Length < SectorSize || mbr[510] != 0x55 || mbr[511] != 0xaa || U32(mbr, 440) == 0
             || mbr[BootEntry + 4] != 0x0e || mbr[RootEntry + 4] != 0x83 || mbr[DataEntry + 4] != 0x83
             || mbr.Slice(494, 16).ContainsAnyExcept((byte)0))
         {

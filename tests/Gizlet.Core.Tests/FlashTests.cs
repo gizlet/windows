@@ -170,21 +170,18 @@ public class FlashTests
     }
 
     [Fact]
-    public void RefusesAnUpdateForAnotherBoardBeforeWriting()
+    public void AllowsKeepDataUpdateRegardlessOfUpdateModelsSector()
     {
         var image = UpdateImage();
         ModelSector(R36S).CopyTo(image, UpdateModels.Offset);
         var disk = new MemoryDisk(5 << 20);
         UpdateImage().CopyTo(disk.Data, 0);
+        ModelSector(Max2).CopyTo(disk.Data, UpdateModels.Offset);
         using var stream = new MemoryStream(image);
-        Assert.Equal(GizletError.CardUpdateModel, Assert.Throws<GizletException>(() => CardUpdate.Prepare(stream, disk, Max2)).Error);
-        Assert.Equal(GizletError.CardUpdateModel, Assert.Throws<GizletException>(() => CardUpdate.Prepare(stream, disk, null)).Error);
-        Assert.Equal(0, disk.Writes);
-        var plan = CardUpdate.Prepare(stream, disk, R36S);
+        var plan = CardUpdate.Prepare(stream, disk);
         CardWriter.Write(plan, stream, disk);
+        CardWriter.Verify(plan, stream, disk);
         Assert.True(disk.Data.AsSpan(UpdateModels.Offset, UpdateModels.Bytes).SequenceEqual(ModelSector(R36S)));
-        // Written from this list already: the same list on the card is enough, model or not.
-        CardUpdate.Prepare(stream, disk, null);
     }
 
     [Fact]
@@ -502,9 +499,9 @@ public class FlashTests
     }
 
     [Fact]
-    public void SupportsMultiSoCUpdatesAndRejectsCrossSoCUpdates()
+    public void SupportsMultiSoCAndCrossSoCKeepDataUpdates()
     {
-        foreach (var signature in new[] { CardUpdate.Rk3326DiskSignature, CardUpdate.H700DiskSignature, CardUpdate.A133DiskSignature })
+        foreach (var signature in new[] { CardUpdate.Rk3326DiskSignature, CardUpdate.H700DiskSignature, CardUpdate.A133DiskSignature, 0x12345678u })
         {
             var image = UpdateImage(signature);
             Assert.Equal(DataOffset, CardUpdate.DataOffset(image, image.Length));
@@ -524,30 +521,50 @@ public class FlashTests
             Assert.True(disk.Data.AsSpan(DataOffset).SequenceEqual(saved));
         }
 
-        // Unknown MBR disk signatures are still rejected.
-        var unknown = UpdateImage(0x12345678);
-        Assert.Equal(GizletError.CardUpdateIncompatible, Assert.Throws<GizletException>(() => CardUpdate.DataOffset(unknown, unknown.Length)).Error);
+        // Zero MBR disk signature is still rejected.
+        var zeroSig = UpdateImage(0);
+        Assert.Equal(GizletError.CardUpdateIncompatible, Assert.Throws<GizletException>(() => CardUpdate.DataOffset(zeroSig, zeroSig.Length)).Error);
 
-        // Cross-SoC keep-data updates are rejected before writing a single byte.
-        var rk3326Card = new MemoryDisk(5 << 20);
-        UpdateImage(CardUpdate.Rk3326DiskSignature).CopyTo(rk3326Card.Data, 0);
-        using (var a133Stream = new MemoryStream(UpdateImage(CardUpdate.A133DiskSignature)))
+        // Cross-SoC keep-data update (A133 card -> RK3326 image) preserves GIZLETDATA and keeps target image's default selection.txt.
+        var a133Card = new MemoryDisk(5 << 20);
+        UpdateImageWithDtbs("sun50i-a133-trimui-brick.dtb\n", diskSignature: CardUpdate.A133DiskSignature).CopyTo(a133Card.Data, 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(a133Card.Data.AsSpan(490), 6144);
+        a133Card.Data.AsSpan(DataOffset + 2048).Fill(0xef);
+        var savedA133Data = a133Card.Data.AsSpan(DataOffset).ToArray();
+        var rk3326Image = UpdateImageWithDtbs("auto\n", diskSignature: CardUpdate.Rk3326DiskSignature);
+        using (var rkStream = new MemoryStream(rk3326Image))
         {
-            Assert.Equal(GizletError.CardUpdateIncompatible, Assert.Throws<GizletException>(() => CardUpdate.Prepare(a133Stream, rk3326Card)).Error);
-            Assert.Equal(0, rk3326Card.Writes);
+            var plan = CardUpdate.Prepare(rkStream, a133Card);
+            Assert.Null(plan.SelectionPatch);
+            CardWriter.Write(plan, rkStream, a133Card);
+            CardWriter.Verify(plan, rkStream, a133Card);
         }
-        using (var h700Stream = new MemoryStream(UpdateImage(CardUpdate.H700DiskSignature)))
-        {
-            Assert.Equal(GizletError.CardUpdateIncompatible, Assert.Throws<GizletException>(() => CardUpdate.Prepare(h700Stream, rk3326Card)).Error);
-            Assert.Equal(0, rk3326Card.Writes);
-        }
+        Assert.Equal(CardUpdate.Rk3326DiskSignature, BinaryPrimitives.ReadUInt32LittleEndian(a133Card.Data.AsSpan(440)));
+        Assert.Equal(6144u, BinaryPrimitives.ReadUInt32LittleEndian(a133Card.Data.AsSpan(490)));
+        Assert.True(a133Card.Data.AsSpan(DataOffset).SequenceEqual(savedA133Data));
+        Assert.Equal("auto\n", Encoding.UTF8.GetString(Fat16Boot.ReadFile(a133Card, 64 * 512, 128 * 512, "dtbs/selection.txt")!));
 
-        // Fat16Boot reads catalogs on non-RK3326 Gizlet OS signatures too.
-        var catalogJson = """{"schema_version":1,"default_dtb":"sun50i-a133-trimui-brick.dtb","boards":[{"id":"trimui-brick","dtb":"sun50i-a133-trimui-brick.dtb","name":"Trimui Brick","root":"PARTUUID=41313333-02"}]}""";
-        var a133WithDtbs = UpdateImageWithDtbs("auto\n", catalogJson, diskSignature: CardUpdate.A133DiskSignature);
+        // Cross-SoC keep-data update with explicit boardSelection (RK3326 card -> H700 image + RG40XX H DTB).
+        var h700Catalog = """{"schema_version":1,"default_dtb":"sun50i-h700-anbernic-rg35xx-plus.dtb","supports_auto":false,"boards":[{"id":"rg40xx-h","dtb":"sun50i-h700-anbernic-rg40xx-h.dtb","name":"Anbernic RG40XX H"}]}""";
+        var h700Image = UpdateImageWithDtbs("sun50i-h700-anbernic-rg35xx-plus.dtb\n", h700Catalog, diskSignature: CardUpdate.H700DiskSignature);
+        using (var h700Stream = new MemoryStream(h700Image))
+        {
+            var plan = CardUpdate.Prepare(h700Stream, a133Card, boardSelection: "sun50i-h700-anbernic-rg40xx-h.dtb");
+            Assert.NotNull(plan.SelectionPatch);
+            CardWriter.Write(plan, h700Stream, a133Card);
+            CardWriter.Verify(plan, h700Stream, a133Card);
+        }
+        Assert.Equal(CardUpdate.H700DiskSignature, BinaryPrimitives.ReadUInt32LittleEndian(a133Card.Data.AsSpan(440)));
+        Assert.True(a133Card.Data.AsSpan(DataOffset).SequenceEqual(savedA133Data));
+        Assert.Equal("sun50i-h700-anbernic-rg40xx-h.dtb\n", Encoding.UTF8.GetString(Fat16Boot.ReadFile(a133Card, 64 * 512, 128 * 512, "dtbs/selection.txt")!));
+
+        // Fat16Boot reads catalogs on non-RK3326 and future Gizlet OS signatures too.
+        var catalogJson = """{"schema_version":1,"default_dtb":"sun50i-a133-trimui-brick.dtb","supports_auto":false,"boards":[{"id":"trimui-brick","dtb":"sun50i-a133-trimui-brick.dtb","name":"Trimui Brick","root":"PARTUUID=41313333-02"}]}""";
+        var a133WithDtbs = UpdateImageWithDtbs("sun50i-a133-trimui-brick.dtb\n", catalogJson, diskSignature: CardUpdate.A133DiskSignature);
         using var a133Probe = new MemoryStream(a133WithDtbs);
         var catalog = Fat16Boot.ReadBoardCatalog(a133Probe);
         Assert.NotNull(catalog);
+        Assert.False(catalog.SupportsAuto);
         Assert.Single(catalog.Boards);
     }
 }

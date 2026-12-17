@@ -419,4 +419,31 @@ public class CardImageTests
         Assert.Null(images.Work(R36));
         Assert.True(changes >= 2);
     }
+
+    [Fact]
+    public async Task QueuedRefreshForAnotherBoardReportsCheckingWhileWaiting()
+    {
+        var source = new FakeImageSource
+        {
+            Site = new() { [OsImages.Rk3326] = "v0.17.2", [OsImages.H700] = "v0.17.2" },
+            HoldDownload = new(TaskCreationOptions.RunContinuationsAsynchronously),
+        };
+        using var images = new CardImages(source, () => source.Now());
+        var first = images.RefreshAsync(() => OsImages.Rk3326, "initial");
+        for (var i = 0; i < 100 && images.Work(OsImages.Rk3326)?.Kind != CardImageWorkKind.Image; i++)
+        {
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+        }
+        Assert.Equal(CardImageWorkKind.Image, images.Work(OsImages.Rk3326)?.Kind);
+
+        var second = images.RefreshAsync(() => OsImages.H700, "switched");
+        Assert.Equal(CardImageState.Checking, images.Status(OsImages.H700)?.State);
+        Assert.Equal(CardImageWorkKind.Checking, images.Work(OsImages.H700)?.Kind);
+
+        source.HoldDownload.SetResult();
+        await Task.WhenAll(first, second);
+        Assert.Equal("v0.17.2", source.Images[OsImages.Rk3326]);
+        Assert.Equal("v0.17.2", source.Images[OsImages.H700]);
+        Assert.Null(images.Work(OsImages.H700));
+    }
 }

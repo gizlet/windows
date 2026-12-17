@@ -50,6 +50,7 @@ public sealed class CardImages(ICardImageSource source, Func<DateTimeOffset>? cl
     readonly SemaphoreSlim gate = new(1, 1);
     readonly Func<DateTimeOffset> now = clock ?? (() => DateTimeOffset.Now);
     int checking;
+    int queued;
     int refreshing;
 
     /// <summary>The page asked the site, and the site could not be reached: the next check that reaches it asks again.</summary>
@@ -75,7 +76,19 @@ public sealed class CardImages(ICardImageSource source, Func<DateTimeOffset>? cl
     {
         ArgumentNullException.ThrowIfNull(board);
         Interlocked.Increment(ref refreshing);
-        await gate.WaitAsync().ConfigureAwait(true);
+        Interlocked.Increment(ref queued);
+        Changed?.Invoke(this, EventArgs.Empty);
+        try
+        {
+            await gate.WaitAsync().ConfigureAwait(true);
+        }
+        catch
+        {
+            Interlocked.Decrement(ref queued);
+            Interlocked.Decrement(ref refreshing);
+            throw;
+        }
+        Interlocked.Decrement(ref queued);
         try
         {
             WaitsForSite = false;
@@ -155,7 +168,7 @@ public sealed class CardImages(ICardImageSource source, Func<DateTimeOffset>? cl
     public CardImageStatus? Status(string? board)
     {
         if (board is not null && source.Transfer(board) is { } transfer) return new(CardImageState.Downloading, transfer.Tag, source.Cached(board), Transfer: transfer);
-        if (checking > 0) return new(CardImageState.Checking);
+        if (checking > 0 || Volatile.Read(ref queued) > 0) return new(CardImageState.Checking);
         var cached = board is null ? null : source.Cached(board);
         var newest = board is null ? null : source.Newest(board);
         if (board is not null && source.Failure(board) is { } error) return new(CardImageState.Failed, newest, cached, error);
@@ -168,7 +181,7 @@ public sealed class CardImages(ICardImageSource source, Func<DateTimeOffset>? cl
     public CardImageWork? Work(string? board)
     {
         if (board is not null && source.Transfer(board) is { } transfer) return new(transfer.System ? CardImageWorkKind.System : CardImageWorkKind.Image, transfer.Tag);
-        return checking > 0 ? new(CardImageWorkKind.Checking) : null;
+        return checking > 0 || Volatile.Read(ref queued) > 0 ? new(CardImageWorkKind.Checking) : null;
     }
 
     public void Dispose() => gate.Dispose();

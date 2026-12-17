@@ -68,11 +68,20 @@ sealed class FlashSession : ICardImageSource
     /// </summary>
     public HashSet<string> CardDownloads { get; } = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>
-    /// The board chosen on the TF card page for a card whose kernel has not said which handheld it is in,
-    /// kept with the card's changes when the page is built again; it applies to that card only.
-    /// </summary>
-    public (CardDisk Card, string Board)? ChosenBoard { get; set; }
+    /// <summary>The OS image board chosen on the TF card page (e.g. <c>rockchip/rk3326</c>, <c>allwinner/h700</c>, <c>allwinner/a133</c>), kept when the page is built again.</summary>
+    public string? SelectedBoard { get; set; }
+
+    /// <summary>The Start board (DTB or <c>"auto"</c>) chosen for Erase and Write, kept when the page is built again.</summary>
+    public string? SelectedDtb { get; set; }
+
+    /// <summary>Optional explicit Start board override for Update System (<see langword="null"/> preserves the card's existing setting on same-SoC updates).</summary>
+    public string? UpdateSelectedDtb { get; set; }
+
+    /// <summary>The OS image staged by a pending system update on the open card, kept when the page is built again.</summary>
+    public (string Board, CardImage Image)? StagedSystemImage { get; set; }
+
+    /// <summary>The Start board (DTB or <c>"auto"</c>) staged by a pending system update on the open card, kept when the page is built again.</summary>
+    public string? StagedSystemBoardSelection { get; set; }
 
     /// <summary>The services confirmed on the TF card page, each for its exact package, for as long as the Launcher runs.</summary>
     public Core.Card.ServiceConsent Consent { get; } = new();
@@ -312,17 +321,14 @@ sealed class FlashSession : ICardImageSource
     /// <summary>The boards of the newest release, when the last check reached the site.</summary>
     List<string> Released => ReleaseError is null ? [.. Releases.Keys] : [];
 
-    Dictionary<string, string?> Tags() => Cached.ToDictionary(pair => pair.Key, pair => pair.Value.Tag, StringComparer.Ordinal);
+    /// <summary>The OS image board currently selected on the TF card page, defaulting to RK3326 first.</summary>
+    public string? ActiveBoard() => CardImagePlan.EraseBoard(Cached.Keys.ToList(), Released, SelectedBoard);
 
-    /// <summary>The board whose newest image a card gets (<see cref="CardImagePlan.CardBoard"/>): only the card's own.</summary>
-    public string? TargetBoard(string? machineModel, string? chosenBoard, string? detectedBoard = null) =>
-        CardImagePlan.CardBoard(BoardModels(), Released, machineModel, chosenBoard, detectedBoard);
-
-    /// <summary>The board whose image Erase and write uses (<see cref="CardImagePlan.EraseBoard"/>).</summary>
-    public string? EraseBoard(string? picked) => CardImagePlan.EraseBoard(Cached.Keys.ToList(), Released, picked);
+    /// <summary>The downloaded cache entry for <see cref="ActiveBoard"/>, if any.</summary>
+    public (string Board, CardImage Image)? ActiveImage() => ActiveBoard() is { } board ? CachedEntryFor(board) : null;
 
     /// <summary>
-    /// The boards Erase and write offers: those of the newest release, plus any downloaded boards whose
+    /// The boards the TF card page offers: those of the newest release, plus any downloaded boards whose
     /// canonical SoC is not already covered by the newest release, ordered with RK3326 first.
     /// </summary>
     public IReadOnlyList<string> EraseBoards()
@@ -353,60 +359,6 @@ sealed class FlashSession : ICardImageSource
 
     /// <summary>The downloaded image for <paramref name="board"/>, falling back to a compatible legacy alias on the same SoC.</summary>
     public CardImage? CachedImageFor(string board) => CachedEntryFor(board)?.Image;
-
-    readonly Dictionary<string, IReadOnlyList<string>?> modelLists = new(StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>Each downloaded image's board and the models its system may replace, each image read once.</summary>
-    Dictionary<string, IReadOnlyList<string>?> BoardModels()
-    {
-        lock (modelLists)
-        {
-            return Cached.ToDictionary(pair => pair.Key, pair =>
-            {
-                if (!modelLists.TryGetValue(pair.Value.Path, out var models)) modelLists[pair.Value.Path] = models = UpdateModels.Read(pair.Value.Path);
-                return models;
-            }, StringComparer.Ordinal);
-        }
-    }
-
-    /// <summary>
-    /// The newest downloaded image that may update a card whose kernel reported <paramref name="machineModel"/>
-    /// or whose boot partition identified <paramref name="detectedBoard"/>: the one whose update models list it,
-    /// else a compatible downloaded image for <paramref name="detectedBoard"/> whose update models allow it,
-    /// else only <paramref name="chosenBoard"/>, a board the person chose among <see cref="BoardChoices"/>.
-    /// The helper checks the disk signature and models again before it writes.
-    /// </summary>
-    public (string Board, CardImage Image)? ImageFor(string? machineModel, string? chosenBoard, string? detectedBoard = null)
-    {
-        var models = BoardModels();
-        if (UpdateModels.Pick(models, machineModel, chosenBoard, Tags()) is { } board && Cached.TryGetValue(board, out var image))
-            return (board, image);
-        if (chosenBoard is null && detectedBoard is not null && CachedEntryFor(detectedBoard) is { } compatible)
-        {
-            var list = models.GetValueOrDefault(compatible.Board);
-            if (machineModel is null || list is null || list.Contains(machineModel, StringComparer.Ordinal))
-                return compatible;
-        }
-        return null;
-    }
-
-    /// <summary>
-    /// The boards to choose from for a card whose image <see cref="ImageFor"/> cannot tell by itself: none when
-    /// the card's boot partition already identifies its SoC board; otherwise, with the card's handheld unknown,
-    /// or no image here known to be its while the release has several, the newest release's boards too,
-    /// downloaded once one is chosen.
-    /// </summary>
-    public IReadOnlyList<string> BoardChoices(string? machineModel, string? detectedBoard = null)
-    {
-        if (detectedBoard is not null && TargetBoard(machineModel, null, detectedBoard) is not null)
-            return [];
-        var models = BoardModels();
-        var tags = Tags();
-        var choices = UpdateModels.Choices(models, machineModel, tags);
-        if (machineModel is null || (choices.Count == 0 && UpdateModels.Pick(models, machineModel, null, tags) is null && Released.Count > 1))
-            return OsImages.SortBoards(choices.Union(Released, StringComparer.Ordinal));
-        return OsImages.SortBoards(choices);
-    }
 
     /// <summary>Card readers: USB, SD and MMC disks that hold no system volume, smallest first.</summary>
     public static Task<IReadOnlyList<DiskInfo>> CardsAsync() => Task.Run<IReadOnlyList<DiskInfo>>(() =>

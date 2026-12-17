@@ -799,40 +799,69 @@ public class CardTests
     }
 
     [Fact]
-    public void DetectsSoCBoardFromBootPartition()
+    public void BoardCatalogSupportsAutoAndResolvesDefaultSelection()
     {
-        foreach (var (partUuid, expected) in new[]
-        {
-            ("36335030", OsImages.Rk3326),
-            ("48373030", OsImages.H700),
-            ("41313333", OsImages.A133),
-        })
-        {
-            using var temp = new TempDirectory();
-            var header = Enumerable.Repeat((byte)0x9F, 64).ToArray();
-            var script = Encoding.ASCII.GetBytes($"setenv bootargs root=PARTUUID={partUuid}-02 rootwait\n");
-            File.WriteAllBytes(temp.Combine("boot.scr"), [.. header, .. script]);
-            Assert.Equal(expected, BootInfo.Read(temp.Path).Board);
-        }
+        // Omitted supports_auto defaults to true (backwards compatibility with RK3326 boards.json).
+        var legacy = BoardCatalog.TryParse("""{"schema_version":1,"default_dtb":"r36s-v30.dtb","boards":[{"id":"r36s","dtb":"r36s-v30.dtb","name":"R36S"}]}"""u8);
+        Assert.NotNull(legacy);
+        Assert.True(legacy.SupportsAuto);
+        Assert.Equal(BoardSelection.Auto, legacy.DefaultSelection);
+        Assert.Equal(BoardSelection.Auto, legacy.ResolveSelection(BoardSelection.Auto));
+        Assert.Equal("r36s-v30.dtb", legacy.ResolveSelection("R36S-V30.DTB"));
+        Assert.Equal(BoardSelection.Auto, legacy.ResolveSelection("missing.dtb"));
 
-        // Fallback to root DTB filename when boot.scr is absent or has no PARTUUID.
-        foreach (var (dtb, expected) in new[]
-        {
-            ("rk3326-r36s-v30.dtb", OsImages.Rk3326),
-            ("sun50i-h700-anbernic-rg35xx-h.dtb", OsImages.H700),
-            ("sun50i-a133-trimui-brick.dtb", OsImages.A133),
-        })
-        {
-            using var temp = new TempDirectory();
-            File.WriteAllBytes(temp.Combine(dtb), [0xd0, 0x0d, 0xfe, 0xed]);
-            Assert.Equal(expected, BootInfo.Read(temp.Path).Board);
-        }
+        // H700/A133 catalogs set supports_auto=false and resolve "auto" or unknown DTBs to default_dtb.
+        var manual = BoardCatalog.TryParse("""{"schema_version":1,"default_dtb":"sun50i-h700-anbernic-rg35xx-plus.dtb","supports_auto":false,"boards":[{"id":"rg35xx-plus","dtb":"sun50i-h700-anbernic-rg35xx-plus.dtb","name":"Anbernic RG35XX Plus"},{"id":"rg40xx-h","dtb":"sun50i-h700-anbernic-rg40xx-h.dtb","name":"Anbernic RG40XX H"}]}"""u8);
+        Assert.NotNull(manual);
+        Assert.False(manual.SupportsAuto);
+        Assert.Equal("sun50i-h700-anbernic-rg35xx-plus.dtb", manual.DefaultSelection);
+        Assert.Equal("sun50i-h700-anbernic-rg35xx-plus.dtb", manual.ResolveSelection(BoardSelection.Auto));
+        Assert.Equal("sun50i-h700-anbernic-rg35xx-plus.dtb", manual.ResolveSelection(null));
+        Assert.Equal("sun50i-h700-anbernic-rg40xx-h.dtb", manual.ResolveSelection("sun50i-h700-anbernic-rg40xx-h.dtb"));
+        Assert.Equal("sun50i-h700-anbernic-rg35xx-plus.dtb", manual.ResolveSelection("r36s-v30.dtb"));
 
-        // Conflicting or unknown markers return null rather than guessing.
-        Assert.Null(BootInfo.BoardFromBootScript(Encoding.ASCII.GetBytes("root=PARTUUID=deadbeef-02")));
-        Assert.Null(BootInfo.BoardFromBootScript(Encoding.ASCII.GetBytes("PARTUUID=36335030-02 PARTUUID=41313333-02")));
-        Assert.Null(BootInfo.BoardFromBootFileNames(["rk3326-r36s.dtb", "sun50i-a133-brick.dtb"]));
-        Assert.Null(BootInfo.BoardFromBootFileNames(["unrelated.dtb", "readme.txt"]));
+        // Update System override resolution returns null unless an explicit valid override is set.
+        Assert.Null(legacy.ResolveUpdateSelection(null));
+        Assert.Null(legacy.ResolveUpdateSelection(""));
+        Assert.Equal(BoardSelection.Auto, legacy.ResolveUpdateSelection(BoardSelection.Auto));
+        Assert.Equal("r36s-v30.dtb", legacy.ResolveUpdateSelection("R36S-V30.DTB"));
+        Assert.Null(legacy.ResolveUpdateSelection("sun50i-h700-anbernic-rg40xx-h.dtb"));
+        Assert.Null(manual.ResolveUpdateSelection(null));
+        Assert.Null(manual.ResolveUpdateSelection(BoardSelection.Auto));
+        Assert.Equal("sun50i-h700-anbernic-rg40xx-h.dtb", manual.ResolveUpdateSelection("sun50i-h700-anbernic-rg40xx-h.dtb"));
+        Assert.Null(manual.ResolveUpdateSelection("r36s-v30.dtb"));
+
+        // Malformed boards.json with null boards is safely rejected without throwing.
+        Assert.Null(BoardCatalog.TryParse("""{"supports_auto":false,"boards":null}"""u8));
+        var normalized = BoardCatalog.TryParse("""{"supports_auto":false,"default_dtb":null,"boards":[null,{"id":null,"dtb":"sun50i-h700-anbernic-rg40xx-h.dtb","name":null,"hint":null,"root":null}]}"""u8);
+        Assert.NotNull(normalized);
+        Assert.False(normalized.SupportsAuto);
+        Assert.Single(normalized.Boards);
+        Assert.Equal("sun50i-h700-anbernic-rg40xx-h.dtb", normalized.DefaultSelection);
+
+        // CardBootLogs.ReadBoardConfig defaults missing/empty selection.txt to catalog.DefaultSelection
+        // and does not throw when a card carries a malformed boards.json.
+        using var temp = new TempDirectory();
+        var dtbs = Directory.CreateDirectory(temp.Combine("dtbs"));
+        File.WriteAllText(Path.Combine(dtbs.FullName, "boards.json"), """{"supports_auto":false,"boards":null}""");
+        File.WriteAllBytes(Path.Combine(dtbs.FullName, "sun50i-h700-anbernic-rg35xx-plus.dtb"), [0xd0, 0x0d, 0xfe, 0xed]);
+        var malformedCfg = CardBootLogs.ReadBoardConfig(new BootLogVolume(temp.Path, null, CardBootLogs.GizletBootLabel));
+        Assert.NotNull(malformedCfg);
+        Assert.Null(malformedCfg.Catalog);
+        Assert.Equal(BoardSelection.Auto, malformedCfg.Selection);
+
+        File.WriteAllText(Path.Combine(dtbs.FullName, "boards.json"),
+            """{"schema_version":1,"default_dtb":"sun50i-h700-anbernic-rg35xx-plus.dtb","supports_auto":false,"boards":[{"id":"rg35xx-plus","dtb":"sun50i-h700-anbernic-rg35xx-plus.dtb","name":"Anbernic RG35XX Plus"}]}""");
+        var cfg = CardBootLogs.ReadBoardConfig(new BootLogVolume(temp.Path, null, CardBootLogs.GizletBootLabel));
+        Assert.NotNull(cfg);
+        Assert.Equal("sun50i-h700-anbernic-rg35xx-plus.dtb", cfg.Selection);
+        Assert.Null(cfg.InvalidToken);
+
+        File.WriteAllText(Path.Combine(dtbs.FullName, "selection.txt"), "bad/path\n");
+        var badCfg = CardBootLogs.ReadBoardConfig(new BootLogVolume(temp.Path, null, CardBootLogs.GizletBootLabel));
+        Assert.NotNull(badCfg);
+        Assert.Equal("sun50i-h700-anbernic-rg35xx-plus.dtb", badCfg.Selection);
+        Assert.Equal("bad/path", badCfg.InvalidToken);
     }
 
     /// <summary>An image whose FAT16 boot partition holds <c>features</c>, two clusters long.</summary>

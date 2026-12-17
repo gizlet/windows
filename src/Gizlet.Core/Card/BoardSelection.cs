@@ -4,7 +4,7 @@ using System.Text.Json.Serialization;
 
 namespace Gizlet.Core.Card;
 
-/// <summary>One supported RK3326 board profile described in <c>GIZLETBOOT/dtbs/boards.json</c>.</summary>
+/// <summary>One supported board profile described in <c>GIZLETBOOT/dtbs/boards.json</c>.</summary>
 public sealed record BoardOption
 {
     [JsonPropertyName("id")]
@@ -25,11 +25,12 @@ public sealed record BoardOption
     /// <summary>Returns the localized silkscreen/panel hint for <paramref name="languageTag"/> (<c>en</c>, <c>zh-CN</c>, <c>zh-TW</c>, <c>ja</c>).</summary>
     public string LocalizedHint(string languageTag)
     {
-        if (Hint.TryGetValue(languageTag, out var exact) && exact.Length > 0) return exact;
-        if (Hint.TryGetValue("en", out var english) && english.Length > 0) return english;
+        if (Hint is null) return "";
+        if (Hint.TryGetValue(languageTag, out var exact) && !string.IsNullOrEmpty(exact)) return exact;
+        if (Hint.TryGetValue("en", out var english) && !string.IsNullOrEmpty(english)) return english;
         foreach (var pair in Hint.OrderBy(p => p.Key, StringComparer.Ordinal))
         {
-            if (pair.Value.Length > 0) return pair.Value;
+            if (!string.IsNullOrEmpty(pair.Value)) return pair.Value;
         }
         return "";
     }
@@ -44,14 +45,100 @@ public sealed record BoardCatalog
     [JsonPropertyName("default_dtb")]
     public string DefaultDtb { get; init; } = "";
 
+    /// <summary>Raw nullable JSON backing field so omitted <c>supports_auto</c> defaults to <see langword="true"/> under STJ source generation.</summary>
+    [JsonPropertyName("supports_auto")]
+    public bool? SupportsAutoRaw { get; init; }
+
+    [JsonIgnore]
+    public bool SupportsAuto => SupportsAutoRaw ?? true;
+
     [JsonPropertyName("boards")]
     public List<BoardOption> Boards { get; init; } = [];
+
+    /// <summary>Default selection for this catalog: <c>"auto"</c> when <see cref="SupportsAuto"/> is true, otherwise <see cref="DefaultDtb"/> (or the first listed DTB).</summary>
+    [JsonIgnore]
+    public string DefaultSelection =>
+        SupportsAuto
+            ? BoardSelection.Auto
+            : !string.IsNullOrEmpty(DefaultDtb)
+                ? DefaultDtb.ToLowerInvariant()
+                : Boards is { Count: > 0 }
+                    ? Boards[0].Dtb.ToLowerInvariant()
+                    : BoardSelection.Auto;
+
+    /// <summary>Normalizes a user-requested selection (for Erase and Write) against this catalog's capabilities and listed DTBs.</summary>
+    public string ResolveSelection(string? requested)
+    {
+        if (!string.IsNullOrEmpty(requested))
+        {
+            if (string.Equals(requested, BoardSelection.Auto, StringComparison.OrdinalIgnoreCase))
+            {
+                if (SupportsAuto) return BoardSelection.Auto;
+            }
+            else if (Boards is not null)
+            {
+                foreach (var board in Boards)
+                {
+                    if (board is not null && string.Equals(board.Dtb, requested, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return board.Dtb.ToLowerInvariant();
+                    }
+                }
+            }
+        }
+        return DefaultSelection;
+    }
+
+    /// <summary>
+    /// Normalizes an optional Update System override against this catalog: returns <see langword="null"/>
+    /// when none was explicitly chosen (or when the override does not apply to this catalog), so
+    /// <see cref="Flash.CardUpdate"/> preserves the card's existing setting on same-SoC updates and uses
+    /// the target image's default on cross-SoC updates.
+    /// </summary>
+    public string? ResolveUpdateSelection(string? requested)
+    {
+        if (string.IsNullOrEmpty(requested)) return null;
+        if (string.Equals(requested, BoardSelection.Auto, StringComparison.OrdinalIgnoreCase))
+        {
+            return SupportsAuto ? BoardSelection.Auto : null;
+        }
+        if (Boards is not null)
+        {
+            foreach (var board in Boards)
+            {
+                if (board is not null && string.Equals(board.Dtb, requested, StringComparison.OrdinalIgnoreCase))
+                {
+                    return board.Dtb.ToLowerInvariant();
+                }
+            }
+        }
+        return null;
+    }
 
     public static BoardCatalog? TryParse(ReadOnlySpan<byte> utf8)
     {
         try
         {
-            return JsonSerializer.Deserialize(utf8, BoardCatalogJson.Default.BoardCatalog);
+            var parsed = JsonSerializer.Deserialize(utf8, BoardCatalogJson.Default.BoardCatalog);
+            if (parsed is null || parsed.Boards is null) return null;
+            var boards = new List<BoardOption>(parsed.Boards.Count);
+            foreach (var board in parsed.Boards)
+            {
+                if (board is null || string.IsNullOrEmpty(board.Dtb)) continue;
+                boards.Add(new BoardOption
+                {
+                    Id = board.Id ?? "",
+                    Dtb = board.Dtb,
+                    Name = board.Name ?? board.Dtb,
+                    Hint = board.Hint ?? [],
+                    Root = board.Root ?? "",
+                });
+            }
+            return parsed with
+            {
+                DefaultDtb = parsed.DefaultDtb ?? "",
+                Boards = boards,
+            };
         }
         catch (JsonException)
         {
