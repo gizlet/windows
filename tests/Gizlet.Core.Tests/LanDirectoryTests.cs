@@ -271,9 +271,11 @@ public sealed class LanDirectoryTests
         server.Lan("gw_b");
         held[0].Answer.SetResult();
 
-        // The slow list shows as soon as it answers; one more read, for both ticks, then shows the new LAN.
+        // The slow list shows, and answers the call it was read for, as soon as it answers; one more read, for both
+        // ticks, then shows the new LAN.
         await held[1].Asked.Task.WaitAsync(Patience, Ct);
         Assert.Equal(["gw_a"], Ids(lans.List));
+        Assert.True(opening.IsCompletedSuccessfully);
         Assert.False(tick.IsCompleted);
         held[1].Answer.SetResult();
         Assert.True(await tick);
@@ -398,5 +400,29 @@ public sealed class LanDirectoryTests
 
         Assert.True(await lans.RefreshAsync(server.Client(), Ct));
         Assert.Equal(["gw_a"], Ids(lans.List));
+    }
+
+    [Fact]
+    public async Task AFailedReadFailsItsOwnCallsAtOnceAndTheCallsMadeMeanwhileGetTheReadAfterIt()
+    {
+        var server = new GatewayServer();
+        server.Lan("gw_a");
+        var asked = Stall(hold => server.HoldList = hold);
+        var lans = new LanDirectory(TimeSpan.FromMilliseconds(300));
+
+        // The list stalls past the time limit while the timer asks twice, as it does whenever the limit is longer than
+        // the timer's interval.
+        var refresh = lans.RefreshAsync(server.Client(), Ct);
+        await asked.Task.WaitAsync(Patience, Ct);
+        var tick = lans.RefreshAsync(server.Client(), Ct);
+        var nextTick = lans.RefreshAsync(server.Client(), Ct);
+        Assert.Same(tick, nextTick);
+
+        // The call it was read for fails as a network error, so the page shows it, not a spinner for good.
+        Assert.Equal(PublishErrors.Network, (await Assert.ThrowsAsync<PublishException>(() => refresh.WaitAsync(Patience, Ct))).Code);
+        // The ticks get the one read after it, which answers.
+        Assert.True(await tick.WaitAsync(Patience, Ct));
+        Assert.Equal(["gw_a"], Ids(lans.List));
+        Assert.Equal(2, ListReads(server));
     }
 }

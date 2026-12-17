@@ -24,9 +24,9 @@ public sealed class LanDirectory
     long cleared;
     long refreshing;
     MyGateways? list;
-    // The reads of the list running now, and whether one more was asked for meanwhile.
-    Task<bool>? reading;
-    bool readAgain;
+    // The read of the list running now answers `current`; calls made while it runs wait for the read after it, `next`.
+    TaskCompletionSource<bool>? current;
+    TaskCompletionSource<bool>? next;
 
     // Replaced whole, never changed once published, so readers need no lock.
     Dictionary<string, GatewayMembers> members = new(StringComparer.Ordinal);
@@ -81,10 +81,11 @@ public sealed class LanDirectory
 
     /// <summary>
     /// Reads the list, then the members of the LANs that need them (<see cref="LanView.MembersToRead"/>). One read
-    /// runs at a time: asked for while one runs, the call waits for it and for one more read after it, which sees what
-    /// changed meanwhile. So a read slower than the page's timer is kept, not overtaken by the next one each time.
-    /// Members that cannot be read now keep what was read before; those of LANs no longer shown are dropped. A token
-    /// gizlet.io no longer takes fails the whole read.
+    /// runs at a time. A call made while one runs waits for the read after it, which sees what changed meanwhile, and
+    /// every call made during one read shares that next read. So each call is answered by a read begun after it, and a
+    /// read slower than the page's timer still answers its own calls, shows, and fails visibly, rather than being
+    /// overtaken. Members that cannot be read now keep what was read before; those of LANs no longer shown are dropped.
+    /// A token gizlet.io no longer takes fails the whole read.
     /// </summary>
     /// <param name="client">
     /// The client for each read, made as it begins, so a read after a sign-in change is that sign-in's; null when there
@@ -92,25 +93,24 @@ public sealed class LanDirectory
     /// </param>
     /// <param name="cancellationToken">Cancels the reads.</param>
     /// <returns>
-    /// False when the sign-in changed (<see cref="Clear"/>) during the last read, or there was no client for it: that
-    /// list is not kept.
+    /// False when the sign-in changed (<see cref="Clear"/>) during the read, or there was no client for it: that list
+    /// is not kept.
     /// </returns>
     public Task<bool> RefreshAsync(Func<PublishClient?> client, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(client);
-        TaskCompletionSource<bool> done;
+        TaskCompletionSource<bool> first;
         lock (gate)
         {
-            if (reading is not null)
+            if (current is not null)
             {
-                readAgain = true;
-                return reading;
+                next ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                return next.Task;
             }
-            done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            reading = done.Task;
+            first = current = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         }
-        _ = ReadWhileAskedAsync(client, done, cancellationToken);
-        return done.Task;
+        _ = ReadWhileAskedAsync(first, client, cancellationToken);
+        return first.Task;
     }
 
     /// <inheritdoc cref="RefreshAsync(Func{PublishClient?}, CancellationToken)"/>
@@ -120,12 +120,14 @@ public sealed class LanDirectory
         return RefreshAsync(() => client, cancellationToken);
     }
 
-    /// <summary>Reads the list until nobody asked for another read during the last one; its outcome is everyone's.</summary>
-    async Task ReadWhileAskedAsync(Func<PublishClient?> client, TaskCompletionSource<bool> done, CancellationToken cancellationToken)
+    /// <summary>
+    /// Reads the list for the calls <paramref name="answering"/> stands for, answers them, then reads again for those
+    /// that called meanwhile, until nobody did.
+    /// </summary>
+    async Task ReadWhileAskedAsync(TaskCompletionSource<bool> answering, Func<PublishClient?> client, CancellationToken cancellationToken)
     {
         while (true)
         {
-            lock (gate) readAgain = false;
             var kept = false;
             Exception? failed = null;
             try
@@ -136,15 +138,17 @@ public sealed class LanDirectory
             {
                 failed = e;
             }
+            TaskCompletionSource<bool>? following;
             lock (gate)
             {
-                // Asked for during this read: the next one answers them, whatever this one did.
-                if (readAgain) continue;
-                reading = null;
+                following = next;
+                next = null;
+                current = following;
             }
-            if (failed is not null) done.SetException(failed);
-            else done.SetResult(kept);
-            return;
+            if (failed is not null) answering.SetException(failed);
+            else answering.SetResult(kept);
+            if (following is null) return;
+            answering = following;
         }
     }
 

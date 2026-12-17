@@ -157,8 +157,9 @@ sealed class VirtualLanService : IDisposable
 
     /// <summary>
     /// Reads the account's LANs, and the members of those with requests to join waiting or with their Members sheet
-    /// open (<see cref="LanDirectory"/>). Asked for while a read runs (the timer, a change), it waits for that read and
-    /// one more, so a read slower than the timer still shows.
+    /// open (<see cref="LanDirectory"/>). Asked for while a read runs (the timer, a change), it waits for the read after
+    /// that one. Each read's outcome shows as it answers, unless the sign-in changed since it was asked for; reads
+    /// answer in the order they ran, so the newest shows last, and a read slower than the timer shows, failure too.
     /// </summary>
     public async Task RefreshAsync()
     {
@@ -173,23 +174,23 @@ sealed class VirtualLanService : IDisposable
         {
             if (demo is null && launcher.Publishing.Account is null) _ = launcher.Publishing.LoadAccountAsync();
             // Each read is made with the sign-in it begins in.
-            if (!await directory.RefreshAsync(() => disposed || !launcher.Publishing.SignedIn ? null : Client()) || request != listRequest) return;
+            if (!await directory.RefreshAsync(() => disposed || !launcher.Publishing.SignedIn ? null : Client()) || !SignedInAs(session)) return;
             ListError = null;
             foreach (var id in settled) staleOnline.Remove(id);
         }
         catch (PublishException e)
         {
-            if (request == listRequest && !launcher.Publishing.TokenRefused(e, session)) ListError = S.PublishError(e, host: launcher.Site.Host);
+            if (SignedInAs(session) && !launcher.Publishing.TokenRefused(e, session)) ListError = S.PublishError(e, host: launcher.Site.Host);
         }
         finally
         {
-            if (request == listRequest)
-            {
-                Loading = false;
-                Raise();
-            }
+            if (request == listRequest) Loading = false;
+            Raise();
         }
     }
+
+    /// <summary>Still in the sign-in <paramref name="session"/>, so what was read in it shows.</summary>
+    bool SignedInAs(long session) => !disposed && launcher.Publishing.Session == session;
 
     /// <summary>A LAN's Members sheet opened: its members are read again with every list until it closes.</summary>
     public void OpenMembers(string gatewayId) => directory.OpenMembers(gatewayId);
