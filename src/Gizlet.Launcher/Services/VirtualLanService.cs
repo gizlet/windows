@@ -239,11 +239,15 @@ sealed class VirtualLanService : IDisposable
         await ApproveAsync(gatewayId, me);
     }
 
-    /// <summary>Declines an invite, withdraws a request to join, or leaves someone's LAN.</summary>
-    public async Task LeaveAsync(string gatewayId)
+    /// <summary>
+    /// Declines an invite (<see cref="GatewayMember.PendingUser"/>), withdraws a request to join
+    /// (<see cref="GatewayMember.PendingAdmin"/>) or leaves someone's LAN (<see cref="GatewayMember.Active"/>), only
+    /// while the account is still <paramref name="status"/> there, as the page showed it.
+    /// </summary>
+    public async Task LeaveAsync(string gatewayId, string status)
     {
         var me = await MyIdAsync();
-        await ManageAsync(client => client.RemoveGatewayMemberAsync(gatewayId, me));
+        await ManageAsync(client => client.RemoveGatewayMemberAsync(gatewayId, me, status));
     }
 
     /// <summary>Deletes one of the account's LANs: stopped here first, and its subnet number on this PC is free again.</summary>

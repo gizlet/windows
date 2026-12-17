@@ -243,7 +243,7 @@ sealed class LanPage : LauncherPage
             Button yes;
             if (invite)
             {
-                no = Ui.Button(S.LanDecline, () => _ = RunAsync(() => lan.LeaveAsync(item.GatewayId)));
+                no = Ui.Button(S.LanDecline, () => _ = RunAsync(() => lan.LeaveAsync(item.GatewayId, GatewayMember.PendingUser)));
                 yes = Ui.Button(S.LanAccept, () => _ = RunAsync(() => lan.AcceptInviteAsync(item.GatewayId)), accent: true);
             }
             else
@@ -454,7 +454,7 @@ sealed class LanPage : LauncherPage
             if (item.Pending)
             {
                 line = Ui.Row(6, Dot(Tone.Caution), Ui.Secondary(S.LanRequested(item.Owner), wrap: false));
-                button = Ui.Button(S.LanWithdraw, () => _ = RunAsync(() => lan.LeaveAsync(item.GatewayId)));
+                button = Ui.Button(S.LanWithdraw, () => _ = RunAsync(() => lan.LeaveAsync(item.GatewayId, GatewayMember.PendingAdmin)));
             }
             else
             {
@@ -616,7 +616,7 @@ sealed class LanPage : LauncherPage
 
     async Task LeaveAsync(LanJoined joined)
     {
-        if (await ConfirmAsync(S.LanLeaveTitle(joined.Name), S.LanLeaveBody, S.LanLeave, destructive: true)) await RunAsync(() => lan.LeaveAsync(joined.GatewayId));
+        if (await ConfirmAsync(S.LanLeaveTitle(joined.Name), S.LanLeaveBody, S.LanLeave, destructive: true)) await RunAsync(() => lan.LeaveAsync(joined.GatewayId, GatewayMember.Active));
     }
 
     async Task DeleteAsync(GatewaySummary gateway)
