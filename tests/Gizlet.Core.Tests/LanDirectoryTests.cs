@@ -16,11 +16,15 @@ sealed class GatewayServer : HttpMessageHandler
     readonly Lock gate = new();
     readonly Dictionary<string, List<Person>> lans = new(StringComparer.Ordinal);
     int membersReads;
+    int listReads;
 
     public List<string> Requests { get; } = [];
 
     /// <summary>Waited for before a read of members answers, with its answer decided already; given which read it is, from 0.</summary>
     public Func<int, Task>? Hold { get; set; }
+
+    /// <summary>Waited for before a read of the list answers, with its answer decided already; given which read it is, from 0.</summary>
+    public Func<int, Task>? HoldList { get; set; }
 
     /// <summary>While set, every read of members answers with this status instead.</summary>
     public HttpStatusCode? MembersFail { get; set; }
@@ -49,11 +53,13 @@ sealed class GatewayServer : HttpMessageHandler
         var parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
         HttpResponseMessage answer;
         var read = -1;
+        var listRead = -1;
         lock (gate)
         {
             Requests.Add($"{request.Method} {path}");
             if (request.Method == HttpMethod.Get && parts is ["api", "v1", "me", "gateways"])
             {
+                listRead = listReads++;
                 answer = PublishServer.Json($$"""{"gateways":[{{string.Join(",", lans.Select(lan => Summary(lan.Key, lan.Value)))}}],"invites":[],"applications":[]}""");
             }
             else if (request.Method == HttpMethod.Get && parts is ["api", "v1", "gateways", var id, "members"] && lans.TryGetValue(id, out var people))
@@ -86,6 +92,7 @@ sealed class GatewayServer : HttpMessageHandler
             }
         }
         if (read >= 0 && Hold is { } hold) await hold(read);
+        if (listRead >= 0 && HoldList is { } holdList) await holdList(listRead);
         answer.RequestMessage ??= request;
         return answer;
     }
@@ -225,5 +232,86 @@ public sealed class LanDirectoryTests
         // The next sign-in's list reads them afresh.
         Assert.True(await lans.RefreshAsync(client, Ct));
         Assert.Equal(GatewayMember.Active, Member(lans.Members["gw_a"], "u_tom").Status);
+    }
+
+    static string[] Ids(MyGateways? list) => list?.Gateways.Select(lan => lan.Id).Order(StringComparer.Ordinal).ToArray() ?? [];
+
+    static int ListReads(GatewayServer server) => server.Requests.Count(asked => asked == "GET /api/v1/me/gateways");
+
+    static Dictionary<int, (TaskCompletionSource Asked, TaskCompletionSource Answer)> HoldLists(GatewayServer server, params int[] reads)
+    {
+        var held = reads.ToDictionary(read => read, _ =>
+            (Asked: new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), Answer: new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)));
+        server.HoldList = read =>
+        {
+            if (!held.TryGetValue(read, out var hold)) return Task.CompletedTask;
+            hold.Asked.TrySetResult();
+            return hold.Answer.Task;
+        };
+        return held;
+    }
+
+    [Fact]
+    public async Task AListReadSlowerThanTheTimerShowsAndTheReadsAskedMeanwhileShareOneMore()
+    {
+        var server = new GatewayServer();
+        server.Lan("gw_a");
+        var held = HoldLists(server, 0, 1);
+        var lans = new LanDirectory();
+
+        // The page opens and its first list is slow: the timer asks twice before it answers. Neither starts a read of
+        // its own, which would make this one's answer stale before it ever shows.
+        var opening = lans.RefreshAsync(server.Client, Ct);
+        await held[0].Asked.Task.WaitAsync(Patience, Ct);
+        var tick = lans.RefreshAsync(server.Client, Ct);
+        var nextTick = lans.RefreshAsync(server.Client, Ct);
+        Assert.Equal(1, ListReads(server));
+        // A LAN made on the website meanwhile is in the read after it.
+        server.Lan("gw_b");
+        held[0].Answer.SetResult();
+
+        // The slow list shows as soon as it answers; one more read, for both ticks, then shows the new LAN.
+        await held[1].Asked.Task.WaitAsync(Patience, Ct);
+        Assert.Equal(["gw_a"], Ids(lans.List));
+        Assert.False(tick.IsCompleted);
+        held[1].Answer.SetResult();
+        Assert.True(await tick);
+        Assert.True(await nextTick);
+        Assert.True(await opening);
+        Assert.Equal(["gw_a", "gw_b"], Ids(lans.List));
+        Assert.Equal(2, ListReads(server));
+
+        // Nothing runs now: the next ask reads at once.
+        Assert.True(await lans.RefreshAsync(server.Client, Ct));
+        Assert.Equal(3, ListReads(server));
+    }
+
+    [Fact]
+    public async Task SignedOutDuringAReadTheReadAskedForMeanwhileIsNotMade()
+    {
+        var server = new GatewayServer();
+        server.Lan("gw_a");
+        var held = HoldLists(server, 0);
+        var lans = new LanDirectory();
+        var signedIn = true;
+        PublishClient? Client() => signedIn ? server.Client() : null;
+
+        var reading = lans.RefreshAsync(Client, Ct);
+        await held[0].Asked.Task.WaitAsync(Patience, Ct);
+        var tick = lans.RefreshAsync(Client, Ct);
+        signedIn = false;
+        lans.Clear();
+        held[0].Answer.SetResult();
+
+        // The read on its way is the other sign-in's, and there is no sign-in for the one asked for meanwhile.
+        Assert.False(await tick);
+        Assert.False(await reading);
+        Assert.Null(lans.List);
+        Assert.Equal(1, ListReads(server));
+
+        // Signed in again, the list is read afresh.
+        signedIn = true;
+        Assert.True(await lans.RefreshAsync(Client, Ct));
+        Assert.Equal(["gw_a"], Ids(lans.List));
     }
 }

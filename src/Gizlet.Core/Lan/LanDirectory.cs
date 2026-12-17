@@ -18,6 +18,9 @@ public sealed class LanDirectory
     long cleared;
     long refreshing;
     MyGateways? list;
+    // The reads of the list running now, and whether one more was asked for meanwhile.
+    Task<bool>? reading;
+    bool readAgain;
 
     // Replaced whole, never changed once published, so readers need no lock.
     Dictionary<string, GatewayMembers> members = new(StringComparer.Ordinal);
@@ -53,17 +56,77 @@ public sealed class LanDirectory
     }
 
     /// <summary>
-    /// Reads the list, then the members of the LANs that need them (<see cref="LanView.MembersToRead"/>). Members that
-    /// cannot be read now keep what was read before; those of LANs no longer shown are dropped. A token gizlet.io no
-    /// longer takes fails the whole read.
+    /// Reads the list, then the members of the LANs that need them (<see cref="LanView.MembersToRead"/>). One read
+    /// runs at a time: asked for while one runs, the call waits for it and for one more read after it, which sees what
+    /// changed meanwhile. So a read slower than the page's timer is kept, not overtaken by the next one each time.
+    /// Members that cannot be read now keep what was read before; those of LANs no longer shown are dropped. A token
+    /// gizlet.io no longer takes fails the whole read.
     /// </summary>
+    /// <param name="client">
+    /// The client for each read, made as it begins, so a read after a sign-in change is that sign-in's; null when there
+    /// is no sign-in, which reads nothing.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the reads.</param>
     /// <returns>
-    /// False when a later read of the list began meanwhile, or the sign-in changed (<see cref="Clear"/>): this list is
-    /// not kept then.
+    /// False when the sign-in changed (<see cref="Clear"/>) during the last read, or there was no client for it: that
+    /// list is not kept.
     /// </returns>
-    public async Task<bool> RefreshAsync(PublishClient client, CancellationToken cancellationToken = default)
+    public Task<bool> RefreshAsync(Func<PublishClient?> client, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(client);
+        TaskCompletionSource<bool> done;
+        lock (gate)
+        {
+            if (reading is not null)
+            {
+                readAgain = true;
+                return reading;
+            }
+            done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            reading = done.Task;
+        }
+        _ = ReadWhileAskedAsync(client, done, cancellationToken);
+        return done.Task;
+    }
+
+    /// <inheritdoc cref="RefreshAsync(Func{PublishClient?}, CancellationToken)"/>
+    public Task<bool> RefreshAsync(PublishClient client, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        return RefreshAsync(() => client, cancellationToken);
+    }
+
+    /// <summary>Reads the list until nobody asked for another read during the last one; its outcome is everyone's.</summary>
+    async Task ReadWhileAskedAsync(Func<PublishClient?> client, TaskCompletionSource<bool> done, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            lock (gate) readAgain = false;
+            var kept = false;
+            Exception? failed = null;
+            try
+            {
+                kept = client() is { } now && await ReadOnceAsync(now, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                failed = e;
+            }
+            lock (gate)
+            {
+                // Asked for during this read: the next one answers them, whatever this one did.
+                if (readAgain) continue;
+                reading = null;
+            }
+            if (failed is not null) done.SetException(failed);
+            else done.SetResult(kept);
+            return;
+        }
+    }
+
+    /// <summary>One read of the list and the members it needs; false when the sign-in changed meanwhile.</summary>
+    async Task<bool> ReadOnceAsync(PublishClient client, CancellationToken cancellationToken)
+    {
         long mine;
         lock (gate) mine = refreshing = ++asked;
         var read = await client.GatewaysAsync(cancellationToken).ConfigureAwait(false);

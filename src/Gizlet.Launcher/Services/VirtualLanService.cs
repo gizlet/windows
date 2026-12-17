@@ -155,7 +155,8 @@ sealed class VirtualLanService : IDisposable
 
     /// <summary>
     /// Reads the account's LANs, and the members of those with requests to join waiting or with their Members sheet
-    /// open (<see cref="LanDirectory"/>).
+    /// open (<see cref="LanDirectory"/>). Asked for while a read runs (the timer, a change), it waits for that read and
+    /// one more, so a read slower than the timer still shows.
     /// </summary>
     public async Task RefreshAsync()
     {
@@ -169,7 +170,8 @@ sealed class VirtualLanService : IDisposable
         try
         {
             if (demo is null && launcher.Publishing.Account is null) _ = launcher.Publishing.LoadAccountAsync();
-            if (!await directory.RefreshAsync(Client()) || request != listRequest) return;
+            // Each read is made with the sign-in it begins in.
+            if (!await directory.RefreshAsync(() => disposed || !launcher.Publishing.SignedIn ? null : Client()) || request != listRequest) return;
             ListError = null;
             foreach (var id in settled) staleOnline.Remove(id);
         }
