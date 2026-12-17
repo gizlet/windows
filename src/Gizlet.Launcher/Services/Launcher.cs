@@ -113,7 +113,7 @@ sealed class Launcher : IDisposable
     /// <summary>The account's handhelds on this PC's networks, opened over Wi-Fi.</summary>
     public LanHandhelds Lan { get; }
 
-    /// <summary>The local gizlet-lan Virtual LAN daemon and 127.0.0.1 Router Dashboard controller.</summary>
+    /// <summary>The account's Virtual LANs from gizlet.io, and this PC hosting its own through the gizlet-lan daemon.</summary>
     public VirtualLanService VirtualLan { get; }
 
     public Profile Profile { get; private set; }

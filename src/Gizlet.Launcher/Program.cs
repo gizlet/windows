@@ -53,6 +53,8 @@ static class Program
             // The publish console's settings and its DPAPI-protected sign-in.
             _ = new Core.Publish.PublishSettingsStore(layout.PublishSettings).Read();
             _ = new Core.Publish.AccountTokenStore(layout.AccountToken, new Gizlet.Windows.Dpapi()).Read();
+            // Each Virtual LAN's subnet number on this PC.
+            _ = new Core.Lan.LanSettingsStore(layout.LanSettings).Nets();
             return 0;
         }
         catch (Exception e)

@@ -17,7 +17,7 @@ public static class DemoHandhelds
 
     public static bool Enabled => Environment.GetEnvironmentVariable(Variable) == "1";
 
-    static string Key(string name) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes("demo:" + name)));
+    internal static string Key(string name) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes("demo:" + name)));
 
     public static IReadOnlyList<AccountDevice> Devices(DateTimeOffset now) =>
     [

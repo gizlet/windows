@@ -35,6 +35,9 @@ public sealed class DataLayout(string root)
     public string PublishSettings => Path.Combine(Settings, "publish.json");
     /// <summary>Manual local-asset scan settings (custom roots), stored outside every app directory.</summary>
     public string AssetScanSettings => Path.Combine(Settings, "asset-scan.json");
+
+    /// <summary>Each Virtual LAN's subnet number on this PC, kept from the first time it hosted the LAN.</summary>
+    public string LanSettings => Path.Combine(Settings, "lan.json");
     public string Origins => Path.Combine(Store, "origins.json");
     /// <summary>Cached <c>GET /api/v1/asset-rules.json</c> snapshot, stored outside every app directory.</summary>
     public string AssetRulesCache => Path.Combine(Store, "asset-rules.json");

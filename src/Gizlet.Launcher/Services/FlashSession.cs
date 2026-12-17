@@ -597,13 +597,14 @@ sealed class FlashSession : ICardImageSource
     /// <summary>
     /// Starts the verified <c>Gizlet.FlashHelper.exe</c> once through UAC in <c>--lan</c> mode so
     /// it stages and verifies <c>gizlet-lan.exe</c> + <c>wintun.dll</c> in an admin-only folder and
-    /// serves <c>\\.\pipe\gizlet-lan</c> exclusively to the signed-in user SID until disposed.
+    /// runs <c>gizlet-lan serve</c> on <c>\\.\pipe\gizlet-lan</c>, open only to this Windows user, until
+    /// disposed. The daemon then starts one <c>gizlet-lan host</c> per LAN this PC hosts.
     /// </summary>
-    public static async Task<OpenLanHelper> StartLanHelperAsync(int dashboardPort, CancellationToken cancellationToken)
+    public static async Task<OpenLanHelper> StartLanHelperAsync(CancellationToken cancellationToken)
     {
         var (helper, pinned) = await PinnedHelperAsync(cancellationToken);
         var pipeName = Core.Lan.LanHelperRequest.PipePrefix + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12));
-        var request = new Core.Lan.LanHelperRequest { Pipe = pipeName, DashboardPort = dashboardPort };
+        var request = new Core.Lan.LanHelperRequest { Pipe = pipeName };
         var pipe = FlashPipe.CreateServer(pipeName);
         Process? process = null;
         try
@@ -615,7 +616,7 @@ sealed class FlashSession : ICardImageSource
             }
             catch (Win32Exception e) when (e.NativeErrorCode == ErrorCancelled)
             {
-                throw new OperationCanceledException(S.PermissionDenied, e);
+                throw new OperationCanceledException(S.VirtualLanPermissionDenied, e);
             }
             App.Log("LAN helper: started; waiting for connection.");
             using (var connect = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))

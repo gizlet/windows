@@ -15,7 +15,10 @@
 # console signed in, its Build and Settings tabs in light and dark, against a gizlet.io on a loopback port,
 # with its Install on handheld menu open. The Handhelds page asks to sign in while signed out; signed in,
 # it runs on in-memory demo handhelds (GIZLET_DEMO_HANDHELDS=1): the list in its four states, then one
-# opened, its Apps, Files and System tabs (with the log), in light, dark and Simplified Chinese.
+# opened, its Apps, Files and System tabs (with the log), in light, dark and Simplified Chinese. The Virtual
+# LAN page asks to sign in while signed out; signed in, it runs on in-memory demo LANs (GIZLET_DEMO_LAN=1):
+# one hosted on this PC with its devices, one hosted here before, one on another computer, the LANs joined
+# and asked to join, an invite and a request waiting, then the Members sheet, in light, dark and Simplified Chinese.
 # Fails when the Launcher does not show a window or exits on its own.
 # Uses its own GIZLET_PREFIX, so no user data is touched.
 #
@@ -47,12 +50,14 @@ function Open-Launcher {
     $env:GIZLET_PREFIX = $prefix
     $env:GIZLET_DEMO_CARDS = '1'
     $env:GIZLET_DEMO_HANDHELDS = '1'
+    $env:GIZLET_DEMO_LAN = '1'
     try {
         $process = Start-Process -FilePath $Launcher -PassThru
     } finally {
         $env:GIZLET_PREFIX = $savedPrefix
         Remove-Item Env:GIZLET_DEMO_CARDS -ErrorAction SilentlyContinue
         Remove-Item Env:GIZLET_DEMO_HANDHELDS -ErrorAction SilentlyContinue
+        Remove-Item Env:GIZLET_DEMO_LAN -ErrorAction SilentlyContinue
     }
     $started.Add($process.Id)
     for ($i = 0; $i -lt 120; $i++) {
@@ -336,7 +341,11 @@ function Pick-File($process, [string]$path, [string]$name = 'file-dialog', [doub
         # Its controls settle a moment after it comes to the front; File name has the focus then.
         Start-Sleep -Seconds 1
         [void][Gizlet.Win]::SetForegroundWindow($dialog)
-        Start-Sleep -Milliseconds 300
+        Start-Sleep -Milliseconds 800
+        # The first keystroke can arrive before File name has the focus and be lost (C:\… became :\…). Select
+        # what the box holds first: losing that costs nothing, and the path then replaces the box whole.
+        [Windows.Forms.SendKeys]::SendWait('^a')
+        Start-Sleep -Milliseconds 200
         [Windows.Forms.SendKeys]::SendWait(($path -replace '[+^%~(){}\[\]]', '{$0}'))
     } else {
         Snap-Screen "$name-missing$script:suffix"
@@ -663,6 +672,25 @@ function Walk-Handhelds($process, [string]$suffix) {
     Snap $process "handheld-system-log$suffix"
 }
 
+# The account's demo LANs: the one hosted on this PC (its switch on, its status page link and devices), the one
+# on another computer, a request sent, an invite and a request to join waiting; then the hosted LAN's Members
+# sheet with its join code and a request to approve, closed again.
+function Walk-Lan($process, [string]$suffix) {
+    Use-Element $process 'Nav:lan' 4
+    $null = Wait-Element $process 'LanHost:gw_demo_weekend' 20
+    $null = Wait-Element $process 'LanStatus:gw_demo_weekend' 15
+    $null = Wait-Element $process 'LanHost:gw_demo_office'
+    $null = Wait-Element $process 'LanLeave:gw_demo_blocks'
+    $null = Wait-Element $process 'LanWaitingYes:gw_demo_party:'
+    Snap $process "lan$suffix"
+    Use-Element $process 'LanMembers:gw_demo_weekend' 3
+    $null = Wait-Element $process 'LanJoinCodeValue' 15
+    $null = Wait-Element $process 'LanMemberApprove:u_demo_kevin' 15
+    Snap $process "lan-members$suffix"
+    Press $process '{ESC}' 2
+    if (Find-Element $process 'LanJoinCodeValue') { throw 'The Members sheet did not close' }
+}
+
 try {
     # A Store install as gizlet/channels-test's dev release would leave it, following the dev channel.
     $seed = Join-Path $prefix 'device/apps/io.gizlet.channels-test'
@@ -732,6 +760,9 @@ try {
     Press $running '^7' 4
     $null = Wait-Element $running 'HandheldsSignIn'
     Snap $running 'handhelds-signed-out'
+    Use-Element $running 'Nav:lan' 4
+    $null = Wait-Element $running 'LanSignIn'
+    Snap $running 'lan-signed-out'
     $log = Join-Path $prefix 'device/launcher.log'
     if (-not (Test-Path $log) -or -not (Select-String -LiteralPath $log -Pattern 'Gizlet Launcher .* on Windows' -Quiet)) {
         throw 'The launcher did not record its startup in launcher.log'
@@ -760,6 +791,9 @@ try {
     Press $running '^7' 4
     $null = Wait-Element $running 'HandheldsSignIn'
     Snap $running 'handhelds-signed-out-zh-dark'
+    Use-Element $running 'Nav:lan' 4
+    $null = Wait-Element $running 'LanSignIn'
+    Snap $running 'lan-signed-out-zh-dark'
     Press $running '^,' 4; Invoke-Button $running 'OpenControllers'; Snap $running 'controllers-zh-dark'
     Stop-Process -Id $running.Id -Force
     foreach ($locale in @('ja', 'zh-TW')) {
@@ -846,6 +880,7 @@ try {
             $null = Wait-Element $running 'PublishDelete'
             Snap $running "publish-console-settings-$theme"
             Walk-Handhelds $running "-$theme"
+            Walk-Lan $running "-$theme"
             Stop-Process -Id $running.Id -Force
         }
         # The handhelds once more in Simplified Chinese.
@@ -854,6 +889,7 @@ try {
         $env:GIZLET_MIRROR = $site.Origin
         try { $running = Open-Launcher } finally { Remove-Item Env:GIZLET_MIRROR -ErrorAction SilentlyContinue }
         Walk-Handhelds $running '-zh'
+        Walk-Lan $running '-zh'
         Stop-Process -Id $running.Id -Force
     } finally {
         Stop-FakeSite $site

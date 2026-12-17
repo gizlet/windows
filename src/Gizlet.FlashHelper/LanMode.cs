@@ -14,7 +14,9 @@ namespace Gizlet.FlashHelper;
 /// Virtual LAN mode (<c>--lan</c>): stages both <c>gizlet-lan.exe</c> and <c>wintun.dll</c> into an
 /// administrator-only folder, verifies both SHA-256 digests against the compile-time pins in
 /// <see cref="LanTool"/>, obtains the unelevated Launcher user's SID from the authenticated control
-/// pipe, and supervises <c>gizlet-lan.exe serve</c> until the Launcher sends <c>stop</c> or disconnects.
+/// pipe, and supervises <c>gizlet-lan.exe serve</c> (which runs one <c>gizlet-lan host</c> child per LAN the
+/// Launcher hosts) until the Launcher sends <c>stop</c> or disconnects. The Launcher's request names only
+/// its pipe; the daemon's arguments are fixed here.
 /// </summary>
 static class LanMode
 {
@@ -83,7 +85,7 @@ static class LanMode
                 RedirectStandardOutput = false,
                 RedirectStandardError = false,
             };
-            foreach (var arg in LanTool.ServeArguments(callerSid!, stagedWintun, request.DashboardPort))
+            foreach (var arg in LanTool.ServeArguments(callerSid!, stagedWintun))
             {
                 psi.ArgumentList.Add(arg);
             }
