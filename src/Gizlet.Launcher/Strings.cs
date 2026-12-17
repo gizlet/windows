@@ -175,6 +175,11 @@ static class S
     public static string LanErrSelfInvite => T("You can't invite yourself", "不能邀请自己", "自分は招待できません", "不能邀請自己");
     public static string LanErrBadHandle => T("Check the handle", "用户名格式不对", "ハンドルを確認してください", "使用者名稱格式不對");
     public static string LanErrInviteeMember(string handle) => T($"@{handle} is already a member", $"@{handle} 已经是成员了", $"@{handle} さんはすでにメンバーです", $"@{handle} 已經是成員了");
+    public static string LanMemberChanged(string handle) => T(
+        $"@{handle}'s status just changed, so nothing was done. Check it again.",
+        $"@{handle} 的状态刚刚变了，这次没有改动。请再确认一下。",
+        $"@{handle} さんの状態が変わったため、何も変更していません。もう一度確認してください。",
+        $"@{handle} 的狀態剛剛變了，這次沒有變更。請再確認一下。");
     public static string LanApplied(string name) => T($"Asked to join “{name}”; waiting for approval", $"已申请加入「{name}」，等对方批准", $"「{name}」に参加を申請しました。承認を待っています", $"已申請加入「{name}」，等對方批准");
     public static string LanJoinedNotice(string name) => T($"Joined “{name}”", $"已加入「{name}」", $"「{name}」に参加しました", $"已加入「{name}」");
     public static string LanSignedOut => T("Sign in to Gizlet to manage and host LANs.", "登录 Gizlet 后才能管理和托管局域网。", "LAN の管理とホストには Gizlet へのサインインが必要です。", "登入 Gizlet 後才能管理和託管區域網路。");

@@ -249,7 +249,7 @@ sealed class LanPage : LauncherPage
             else
             {
                 var userId = item.UserId ?? "";
-                no = Ui.Button(S.LanReject, () => _ = RunAsync(() => lan.RemoveAsync(item.GatewayId, userId)));
+                no = Ui.Button(S.LanReject, () => _ = RunAsync(() => RejectAsync(item, userId)));
                 yes = Ui.Button(S.LanApprove, () => _ = RunAsync(() => lan.ApproveAsync(item.GatewayId, userId)), accent: true);
             }
             AutomationProperties.SetAutomationId(no, $"LanWaitingNo:{item.GatewayId}:{item.UserId}");
@@ -524,6 +524,12 @@ sealed class LanPage : LauncherPage
         {
             Say(S.LanError(e, Launcher.Site.Host), InfoBarSeverity.Error);
         }
+    }
+
+    /// <summary>Rejects a request to join only while it still waits: one approved meanwhile is not turned into a removal.</summary>
+    async Task RejectAsync(LanWaiting asked, string userId)
+    {
+        if (!await lan.RemoveIfAsync(asked.GatewayId, userId, GatewayMember.PendingAdmin)) Say(S.LanMemberChanged(asked.Who), InfoBarSeverity.Warning);
     }
 
     async Task JoinAsync()

@@ -1,0 +1,229 @@
+using System.Net;
+using Gizlet.Core.Lan;
+using Gizlet.Core.Publish;
+using Gizlet.Core.Sites;
+
+namespace Gizlet.Core.Tests;
+
+/// <summary>
+/// gizlet.io's gateway API for one account (<c>u_me</c>) and the LANs it owns, in memory. People's status changes when
+/// the test says, as their own accepts on gizlet.io, or an approval on the website, would; removals follow gizlet.io's
+/// rules: a member is kept as kicked, anyone else's row goes.
+/// </summary>
+sealed class GatewayServer : HttpMessageHandler
+{
+    const string Me = "u_me";
+    readonly Lock gate = new();
+    readonly Dictionary<string, List<Person>> lans = new(StringComparer.Ordinal);
+    int membersReads;
+
+    public List<string> Requests { get; } = [];
+
+    /// <summary>Waited for before a read of members answers, with its answer decided already; given which read it is, from 0.</summary>
+    public Func<int, Task>? Hold { get; set; }
+
+    /// <summary>While set, every read of members answers with this status instead.</summary>
+    public HttpStatusCode? MembersFail { get; set; }
+
+    /// <summary>A LAN the account owns, with the people in it or on their way in: user ids and their status.</summary>
+    public void Lan(string id, params (string UserId, string Status)[] people)
+    {
+        lock (gate) lans[id] = [new Person(Me, GatewaySummary.Admin, GatewayMember.Active), .. people.Select(person => new Person(person.UserId, GatewaySummary.Member, person.Status))];
+    }
+
+    public void Set(string id, string userId, string status)
+    {
+        lock (gate) lans[id].Single(person => person.UserId == userId).Status = status;
+    }
+
+    public string? StatusOf(string id, string userId)
+    {
+        lock (gate) return lans[id].SingleOrDefault(person => person.UserId == userId)?.Status;
+    }
+
+    public PublishClient Client() => new(new HttpClient(this), GizletSite.OfficialDefault, "tok");
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var path = request.RequestUri!.AbsolutePath;
+        var parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        HttpResponseMessage answer;
+        var read = -1;
+        lock (gate)
+        {
+            Requests.Add($"{request.Method} {path}");
+            if (request.Method == HttpMethod.Get && parts is ["api", "v1", "me", "gateways"])
+            {
+                answer = PublishServer.Json($$"""{"gateways":[{{string.Join(",", lans.Select(lan => Summary(lan.Key, lan.Value)))}}],"invites":[],"applications":[]}""");
+            }
+            else if (request.Method == HttpMethod.Get && parts is ["api", "v1", "gateways", var id, "members"] && lans.TryGetValue(id, out var people))
+            {
+                read = membersReads++;
+                answer = MembersFail switch
+                {
+                    HttpStatusCode.Unauthorized => new HttpResponseMessage(HttpStatusCode.Unauthorized),
+                    { } failing => PublishServer.Error(failing, "server_error"),
+                    null => PublishServer.Json($$"""{"gateway_id":"{{id}}","rev":1,"members":[{{string.Join(",", people.Select(Member))}}]}"""),
+                };
+            }
+            else if (request.Method == HttpMethod.Delete && parts is ["api", "v1", "gateways", var gateway, "members", var userId]
+                && lans.TryGetValue(gateway, out var crowd) && crowd.SingleOrDefault(person => person.UserId == userId) is { } removed)
+            {
+                if (removed.Status == GatewayMember.Active)
+                {
+                    removed.Status = GatewayMember.Kicked;
+                    answer = PublishServer.Json("""{"action":"kicked","rev":2}""");
+                }
+                else
+                {
+                    crowd.Remove(removed);
+                    answer = PublishServer.Json("""{"action":"removed","rev":1}""");
+                }
+            }
+            else
+            {
+                answer = PublishServer.Error(HttpStatusCode.NotFound, "not_found");
+            }
+        }
+        if (read >= 0 && Hold is { } hold) await hold(read);
+        answer.RequestMessage ??= request;
+        return answer;
+    }
+
+    static string Summary(string id, List<Person> people) => $$"""
+        {"id":"{{id}}","name":"{{id}}","owner_user_id":"{{Me}}","owner_handle":"me","owner_name":"Me","role":"admin","status":"active",
+         "join_code":"GW-7KQ2-M8XD","accept_applies":true,"max_devices":32,"rev":1,"shared":true,
+         "member_count":{{people.Count(person => person.Status == GatewayMember.Active)}},"pending_count":{{people.Count(person => person.Status == GatewayMember.PendingAdmin)}},
+         "online":false,"host_seen_at":null,"created_at":"2026-12-01T08:00:00.000Z","updated_at":"2026-12-01T08:00:00.000Z"}
+        """;
+
+    static string Member(Person person) => $$"""
+        {"user_id":"{{person.UserId}}","handle":"{{person.UserId[2..]}}","name":"{{person.UserId[2..]}}","role":"{{person.Role}}","status":"{{person.Status}}",
+         "invited_by":null,"invited_by_handle":null,"kicked_at":null,"created_at":"2026-12-01T08:00:00.000Z","updated_at":"2026-12-01T08:00:00.000Z"}
+        """;
+
+    sealed class Person(string userId, string role, string status)
+    {
+        public string UserId { get; } = userId;
+        public string Role { get; } = role;
+        public string Status { get; set; } = status;
+    }
+}
+
+/// <summary>
+/// The account's LANs and the members the Virtual LAN page shows: an open Members sheet follows what people did
+/// meanwhile, and a removal goes only to someone still as their row showed them.
+/// </summary>
+public sealed class LanDirectoryTests
+{
+    static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
+
+    static GatewayMember Member(GatewayMembers read, string userId) => read.Members.Single(member => member.UserId == userId);
+
+    static IEnumerable<string> Removals(GatewayServer server) => server.Requests.Where(asked => asked.StartsWith("DELETE ", StringComparison.Ordinal));
+
+    [Fact]
+    public async Task AnOpenMembersSheetIsReadWithEveryListSoItsRowsFollowAnInviteAccepted()
+    {
+        var server = new GatewayServer();
+        server.Lan("gw_a", ("u_tom", GatewayMember.PendingUser));
+        server.Lan("gw_b", ("u_kevin", GatewayMember.PendingAdmin));
+        var client = server.Client();
+        var lans = new LanDirectory();
+
+        // No sheet open: only the LAN with a request waiting has its members read.
+        Assert.True(await lans.RefreshAsync(client, Ct));
+        Assert.Equal(["gw_b"], lans.Members.Keys);
+        Assert.Equal(["GET /api/v1/me/gateways", "GET /api/v1/gateways/gw_b/members"], server.Requests);
+
+        // The sheet of gw_a opens on @tom's invite: Cancel invite.
+        lans.OpenMembers("gw_a");
+        Assert.Equal([LanMemberAction.RevokeInvite], LanView.Actions(Member(await lans.MembersAsync(client, "gw_a", Ct), "u_tom"), "u_me"));
+        // Tom accepts on gizlet.io. The next list reads the open sheet's members again: his row now offers Remove,
+        // which the sheet confirms first.
+        server.Set("gw_a", "u_tom", GatewayMember.Active);
+        Assert.True(await lans.RefreshAsync(client, Ct));
+        Assert.Equal([LanMemberAction.Kick], LanView.Actions(Member(lans.Members["gw_a"], "u_tom"), "u_me"));
+
+        // Cancel invite from a row still showing the invite removes nobody: he is a member now.
+        Assert.False(await lans.RemoveIfAsync(client, "gw_a", "u_tom", GatewayMember.PendingUser, Ct));
+        Assert.Equal(GatewayMember.Active, server.StatusOf("gw_a", "u_tom"));
+        // Nor does Reject on a request approved meanwhile, on the website.
+        server.Set("gw_b", "u_kevin", GatewayMember.Active);
+        Assert.False(await lans.RemoveIfAsync(client, "gw_b", "u_kevin", GatewayMember.PendingAdmin, Ct));
+        Assert.Equal(GatewayMember.Active, server.StatusOf("gw_b", "u_kevin"));
+        Assert.Empty(Removals(server));
+        // Removing Tom as the member he is, confirmed, does: he is kept as removed, and can be invited again.
+        Assert.True(await lans.RemoveIfAsync(client, "gw_a", "u_tom", GatewayMember.Active, Ct));
+        Assert.Equal(["DELETE /api/v1/gateways/gw_a/members/u_tom"], Removals(server));
+        Assert.Equal([LanMemberAction.Reinvite], LanView.Actions(Member(await lans.MembersAsync(client, "gw_a", Ct), "u_tom"), "u_me"));
+
+        // A read of the sheet's members that fails keeps what it showed; gw_b, with no request waiting any more and
+        // no sheet, is neither read nor kept. A token gizlet.io no longer takes fails the whole read.
+        server.MembersFail = HttpStatusCode.InternalServerError;
+        Assert.True(await lans.RefreshAsync(client, Ct));
+        Assert.Equal(["gw_a"], lans.Members.Keys);
+        Assert.Equal(GatewayMember.Kicked, Member(lans.Members["gw_a"], "u_tom").Status);
+        server.MembersFail = HttpStatusCode.Unauthorized;
+        Assert.Equal(PublishErrors.Unauthorized, (await Assert.ThrowsAsync<PublishException>(() => lans.RefreshAsync(client, Ct))).Code);
+        server.MembersFail = null;
+
+        // The sheet closes: its members are no longer read with the list, nor kept.
+        lans.CloseMembers("gw_a");
+        var before = server.Requests.Count;
+        Assert.True(await lans.RefreshAsync(client, Ct));
+        Assert.Empty(lans.Members);
+        Assert.Equal(["GET /api/v1/me/gateways"], server.Requests.Skip(before));
+    }
+
+    [Fact]
+    public async Task TheMembersReadAskedForLastStayAndNothingAskedForBeforeASignOut()
+    {
+        var server = new GatewayServer();
+        server.Lan("gw_a", ("u_tom", GatewayMember.PendingUser));
+        var held = new[] { 0, 2, 3 }.ToDictionary(read => read, _ =>
+            (Asked: new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), Answer: new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)));
+        server.Hold = read =>
+        {
+            if (!held.TryGetValue(read, out var hold)) return Task.CompletedTask;
+            hold.Asked.TrySetResult();
+            return hold.Answer.Task;
+        };
+        var client = server.Client();
+        var lans = new LanDirectory();
+        lans.OpenMembers("gw_a");
+
+        // The list's read of the sheet's members (read 0) is slow: it answers with the invite still open after the
+        // sheet, acting meanwhile, has read it accepted (read 1). The read asked for last is the one that stays.
+        var refresh = lans.RefreshAsync(client, Ct);
+        await held[0].Asked.Task.WaitAsync(Patience, Ct);
+        server.Set("gw_a", "u_tom", GatewayMember.Active);
+        Assert.Equal(GatewayMember.Active, Member(await lans.MembersAsync(client, "gw_a", Ct), "u_tom").Status);
+        held[0].Answer.SetResult();
+        Assert.True(await refresh);
+        Assert.Equal(GatewayMember.Active, Member(lans.Members["gw_a"], "u_tom").Status);
+        Assert.NotNull(lans.List);
+
+        // Signed out while the sheet's members (read 2), then a list (read 3), were on their way: nothing of them is kept.
+        var reading = lans.MembersAsync(client, "gw_a", Ct);
+        await held[2].Asked.Task.WaitAsync(Patience, Ct);
+        lans.Clear();
+        Assert.Null(lans.List);
+        held[2].Answer.SetResult();
+        await reading;
+        Assert.Empty(lans.Members);
+        var stale = lans.RefreshAsync(client, Ct);
+        await held[3].Asked.Task.WaitAsync(Patience, Ct);
+        lans.Clear();
+        held[3].Answer.SetResult();
+        Assert.False(await stale);
+        Assert.Null(lans.List);
+        Assert.Empty(lans.Members);
+
+        // The next sign-in's list reads them afresh.
+        Assert.True(await lans.RefreshAsync(client, Ct));
+        Assert.Equal(GatewayMember.Active, Member(lans.Members["gw_a"], "u_tom").Status);
+    }
+}

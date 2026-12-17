@@ -187,6 +187,19 @@ public static partial class LanView
     public static IReadOnlyList<string> WithRequests(MyGateways list) =>
         [.. Owned(list).Where(gateway => gateway.PendingCount > 0).Select(gateway => gateway.Id)];
 
+    /// <summary>
+    /// The LANs whose members are read with every list: the account's own with requests to join waiting, for "Waiting
+    /// for you", and those whose Members sheet is open (<paramref name="open"/>), so what a sheet offers follows what
+    /// happened meanwhile, such as an invite accepted. In the order of <see cref="Owned"/>.
+    /// </summary>
+    public static IReadOnlyList<string> MembersToRead(MyGateways list, IEnumerable<string> open)
+    {
+        ArgumentNullException.ThrowIfNull(list);
+        ArgumentNullException.ThrowIfNull(open);
+        var sheets = open.ToHashSet(StringComparer.Ordinal);
+        return [.. Owned(list).Where(gateway => gateway.PendingCount > 0 || sheets.Contains(gateway.Id)).Select(gateway => gateway.Id)];
+    }
+
     /// <summary>The Members sheet's order: admins, members, requests, invites, then those removed.</summary>
     public static IReadOnlyList<GatewayMember> MemberOrder(IEnumerable<GatewayMember> members)
     {

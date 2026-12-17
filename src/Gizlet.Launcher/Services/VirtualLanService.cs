@@ -30,10 +30,13 @@ sealed class VirtualLanService : IDisposable
     readonly HttpClient statusHttp = LanHostStatus.CreateHttpClient();
     readonly HttpClient? demoHttp;
     readonly LanHosting hosting;
+    readonly LanDirectory directory = new();
     readonly HashSet<string> staleOnline = new(StringComparer.Ordinal);
     readonly HashSet<string> wasLive = new(StringComparer.Ordinal);
     readonly HashSet<string> wasRunning = new(StringComparer.Ordinal);
-    Dictionary<string, GatewayMembers> members = new(StringComparer.Ordinal);
+    // The LANs turned on while the background service starts, each waiting for that start; turning one off drops its wait.
+    readonly Dictionary<string, object> awaitingService = new(StringComparer.Ordinal);
+    Task starting = Task.CompletedTask;
     OpenLanHelper? helper;
     string? helperError;
     bool signedIn;
@@ -91,15 +94,18 @@ sealed class VirtualLanService : IDisposable
     public event EventHandler<string>? TakeoverNeeded;
 
     /// <summary>The account's LANs, invites and requests; null until read.</summary>
-    public MyGateways? List { get; private set; }
+    public MyGateways? List => directory.List;
 
     /// <summary>Why the list could not be read, the last time.</summary>
     public string? ListError { get; private set; }
 
     public bool Loading { get; private set; }
 
-    /// <summary>The members of the account's LANs read so far: those with requests waiting, and those opened.</summary>
-    public IReadOnlyDictionary<string, GatewayMembers> Members => members;
+    /// <summary>
+    /// The members of the account's LANs that show: those with requests waiting, and those whose Members sheet is
+    /// open, read again with every list.
+    /// </summary>
+    public IReadOnlyDictionary<string, GatewayMembers> Members => directory.Members;
 
     /// <summary>How many LANs this PC hosts now.</summary>
     public int HostedHere => hosting.Hosts.Values.Count(host => host.State == LanHost.Running);
@@ -119,12 +125,13 @@ sealed class VirtualLanService : IDisposable
     /// <summary>Each LAN's subnet number kept on this PC.</summary>
     public IReadOnlyDictionary<string, int> KeptNets() => hosting.KeptNets();
 
-    /// <summary>An owned LAN's row, given <see cref="KeptNets"/>.</summary>
+    /// <summary>An owned LAN's row, given <see cref="KeptNets"/>. One turned on while the service starts is starting.</summary>
     public LanRowState Row(GatewaySummary gateway, IReadOnlyDictionary<string, int> kept)
     {
         ArgumentNullException.ThrowIfNull(gateway);
         ArgumentNullException.ThrowIfNull(kept);
-        return LanView.Row(gateway, hosting.Hosts.GetValueOrDefault(gateway.Id), hosting.IsRequesting(gateway.Id), hosting.Failures.GetValueOrDefault(gateway.Id),
+        var requesting = hosting.IsRequesting(gateway.Id) || awaitingService.ContainsKey(gateway.Id);
+        return LanView.Row(gateway, hosting.Hosts.GetValueOrDefault(gateway.Id), requesting, hosting.Failures.GetValueOrDefault(gateway.Id),
             kept.TryGetValue(gateway.Id, out var n) ? n : null, hosting.Statuses.GetValueOrDefault(gateway.Id), staleOnline.Contains(gateway.Id));
     }
 
@@ -146,7 +153,10 @@ sealed class VirtualLanService : IDisposable
         listTimer.Stop();
     }
 
-    /// <summary>Reads the account's LANs, and the members of those with requests to join waiting.</summary>
+    /// <summary>
+    /// Reads the account's LANs, and the members of those with requests to join waiting or with their Members sheet
+    /// open (<see cref="LanDirectory"/>).
+    /// </summary>
     public async Task RefreshAsync()
     {
         if (disposed || !launcher.Publishing.SignedIn) return;
@@ -159,25 +169,7 @@ sealed class VirtualLanService : IDisposable
         try
         {
             if (demo is null && launcher.Publishing.Account is null) _ = launcher.Publishing.LoadAccountAsync();
-            var client = Client();
-            var list = await client.GatewaysAsync();
-            if (request != listRequest) return;
-            var read = new Dictionary<string, GatewayMembers>(StringComparer.Ordinal);
-            foreach (var id in LanView.WithRequests(list))
-            {
-                try
-                {
-                    read[id] = await client.GatewayMembersAsync(id);
-                }
-                catch (PublishException e) when (e.Status != 401 && e.Code != PublishErrors.Unauthorized)
-                {
-                    // Its requests show with the next list that reads them.
-                    if (members.TryGetValue(id, out var known)) read[id] = known;
-                }
-            }
-            if (request != listRequest) return;
-            List = list;
-            members = read;
+            if (!await directory.RefreshAsync(Client()) || request != listRequest) return;
             ListError = null;
             foreach (var id in settled) staleOnline.Remove(id);
         }
@@ -195,11 +187,15 @@ sealed class VirtualLanService : IDisposable
         }
     }
 
-    /// <summary>A LAN's members now, read again for its Members sheet.</summary>
+    /// <summary>A LAN's Members sheet opened: its members are read again with every list until it closes.</summary>
+    public void OpenMembers(string gatewayId) => directory.OpenMembers(gatewayId);
+
+    public void CloseMembers(string gatewayId) => directory.CloseMembers(gatewayId);
+
+    /// <summary>A LAN's members now, read again for its Members sheet: the newest known.</summary>
     public async Task<GatewayMembers> MembersAsync(string gatewayId)
     {
-        var read = await ManageAsync(client => client.GatewayMembersAsync(gatewayId), refresh: false);
-        members = new Dictionary<string, GatewayMembers>(members, StringComparer.Ordinal) { [gatewayId] = read };
+        var read = await ManageAsync(client => directory.MembersAsync(client, gatewayId), refresh: false);
         Raise();
         return read;
     }
@@ -219,8 +215,17 @@ sealed class VirtualLanService : IDisposable
         return true;
     });
 
-    /// <summary>Removes a member (kept as removed), rejects a request or cancels an invite.</summary>
-    public Task RemoveAsync(string gatewayId, string userId) => ManageAsync(client => client.RemoveGatewayMemberAsync(gatewayId, userId));
+    /// <summary>
+    /// Removes a member (kept as removed), rejects a request or cancels an invite, only while they are still
+    /// <paramref name="status"/>, as their row showed: an invite accepted meanwhile is not cancelled by removing a
+    /// member unconfirmed. False when their status changed, with their LAN's members read again so the row follows.
+    /// </summary>
+    public async Task<bool> RemoveIfAsync(string gatewayId, string userId, string status)
+    {
+        var removed = await ManageAsync(client => directory.RemoveIfAsync(client, gatewayId, userId, status));
+        Raise();
+        return removed;
+    }
 
     /// <summary>Accepts an invite to someone's LAN.</summary>
     public async Task AcceptInviteAsync(string gatewayId)
@@ -233,7 +238,7 @@ sealed class VirtualLanService : IDisposable
     public async Task LeaveAsync(string gatewayId)
     {
         var me = await MyIdAsync();
-        await RemoveAsync(gatewayId, me);
+        await ManageAsync(client => client.RemoveGatewayMemberAsync(gatewayId, me));
     }
 
     /// <summary>Deletes one of the account's LANs: stopped here first, and its subnet number on this PC is free again.</summary>
@@ -250,8 +255,9 @@ sealed class VirtualLanService : IDisposable
 
     /// <summary>
     /// Turns hosting of one of the account's LANs on, starting the background service first (one UAC prompt) when it
-    /// is not running, or off. <paramref name="takeover"/> moves the hosting from the computer that has it now. A
-    /// start outlived by its sign-in (signed out while the service started, or while the daemon answered) hosts nothing.
+    /// is not running, or off. <paramref name="takeover"/> moves the hosting from the computer that has it now. A LAN
+    /// turned on while the service starts waits for that start, whoever asked for it, and is refused only if it failed.
+    /// A start outlived by its sign-in (signed out while the service started, or while the daemon answered) hosts nothing.
     /// </summary>
     public async Task SetHostingAsync(GatewaySummary gateway, bool on, bool takeover = false)
     {
@@ -259,6 +265,7 @@ sealed class VirtualLanService : IDisposable
         if (disposed) return;
         if (!on)
         {
+            if (awaitingService.Remove(gateway.Id)) Raise();
             await hosting.StopAsync(gateway.Id);
             return;
         }
@@ -266,7 +273,25 @@ sealed class VirtualLanService : IDisposable
         if (launcher.Publishing.SessionToken is not { } token || List?.Gateways.Any(lan => lan.IsAdmin && lan.Id == gateway.Id) != true) return;
         var session = launcher.Publishing.Session;
         var generation = hosting.Generation;
-        if (!hosting.Connected) await EnableDaemonAsync();
+        if (!hosting.Connected)
+        {
+            var wait = new object();
+            if (!awaitingService.TryAdd(gateway.Id, wait)) return;
+            Raise();
+            bool dropped;
+            try
+            {
+                await EnableDaemonAsync();
+            }
+            finally
+            {
+                // Turned off meanwhile: its wait was dropped, and it does not start.
+                dropped = !awaitingService.TryGetValue(gateway.Id, out var still) || !ReferenceEquals(still, wait);
+                if (!dropped) awaitingService.Remove(gateway.Id);
+                Raise();
+            }
+            if (dropped) return;
+        }
         // Signed out (and maybe in again) during the UAC prompt: the token above is not this sign-in's.
         if (disposed || launcher.Publishing.Session != session) return;
         if (!hosting.Connected)
@@ -278,20 +303,38 @@ sealed class VirtualLanService : IDisposable
         await hosting.StartAsync(gateway.Id, token, launcher.Site.OriginText, ComputerName.Current(), takeover, generation);
     }
 
-    /// <summary>Starts the background service through UAC (once per Launcher run) and connects to it.</summary>
-    public async Task EnableDaemonAsync()
+    /// <summary>
+    /// Starts the background service through UAC and connects to it. Whatever asks while it starts (Enable, or LANs
+    /// turned on) waits for that same start: one UAC prompt, and one outcome for all of them.
+    /// </summary>
+    public Task EnableDaemonAsync()
     {
-        if (Enabling || disposed || demo is not null) return;
+        if (Enabling) return starting;
+        if (disposed || demo is not null) return Task.CompletedTask;
         Enabling = true;
         helperError = null;
+        starting = StartServiceAsync();
         Raise();
+        return starting;
+    }
+
+    /// <summary>The helper through UAC unless it runs, then the daemon's pipe; why not, in <see cref="DaemonError"/>.</summary>
+    async Task StartServiceAsync()
+    {
         try
         {
             if (helper is not { HasExited: false })
             {
                 helper?.Dispose();
                 helper = null;
-                helper = await FlashSession.StartLanHelperAsync(CancellationToken.None);
+                var started = await FlashSession.StartLanHelperAsync(CancellationToken.None);
+                // Quit during the UAC prompt: the helper goes again at once.
+                if (disposed)
+                {
+                    started.Dispose();
+                    return;
+                }
+                helper = started;
             }
             // The daemon opens its pipe a moment after it starts.
             for (var attempt = 1; ; attempt++)
@@ -368,10 +411,9 @@ sealed class VirtualLanService : IDisposable
         signedIn = launcher.Publishing.SignedIn;
         // Whatever was read belongs to the other sign-in.
         listRequest++;
-        List = null;
+        directory.Clear();
         ListError = null;
         Loading = false;
-        members = new Dictionary<string, GatewayMembers>(StringComparer.Ordinal);
         staleOnline.Clear();
         if (!signedIn)
         {

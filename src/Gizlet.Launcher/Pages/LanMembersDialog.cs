@@ -16,7 +16,9 @@ namespace Gizlet.Launcher.Pages;
 /// with it), inviting by @handle, and everyone in it or on the way in or out, each with what they are, whether a
 /// device of theirs is on the LAN while it is hosted here, and what the owner can do: remove a member (confirmed),
 /// approve or reject a request, cancel an invite, invite someone removed again. Every change is a gizlet.io call;
-/// a removed member's devices leave within 45 seconds, at the host's next heartbeat.
+/// a removed member's devices leave within 45 seconds, at the host's next heartbeat. While it is open its members are
+/// read again with every list, so each row offers what fits its member now; a removal goes only to someone still as
+/// their row showed them, and says so when they changed meanwhile.
 /// </summary>
 sealed class LanMembersDialog
 {
@@ -32,6 +34,7 @@ sealed class LanMembersDialog
     GatewaySummary current;
     GatewayMembers? members;
     string? error;
+    string? changed;
     string? done;
     string? rendered;
     bool busy;
@@ -71,6 +74,8 @@ sealed class LanMembersDialog
         dialog.Content = Ui.Scroll(Ui.Stack(14, code, inviteRow, problems, Ui.Card(list, 0), Ui.Secondary(S.LanKickNote)));
         dialog.Opened += (_, _) => _ = LoadAsync();
         lan.Changed += OnChanged;
+        // Read again with every list from now on, until it closes.
+        lan.OpenMembers(current.Id);
         Render();
         try
         {
@@ -80,6 +85,7 @@ sealed class LanMembersDialog
         {
             closed = true;
             lan.Changed -= OnChanged;
+            lan.CloseMembers(current.Id);
         }
     }
 
@@ -109,7 +115,8 @@ sealed class LanMembersDialog
     string Key()
     {
         var status = lan.StatusOf(current.Id);
-        var key = new StringBuilder().Append(current).Append('|').Append(error).Append('|').Append(done).Append('|').Append(lan.MyUserId).Append('\n');
+        var key = new StringBuilder().Append(current).Append('|').Append(error).Append('|').Append(changed).Append('|').Append(done).Append('|')
+            .Append(lan.MyUserId).Append('\n');
         if (members is not null)
         {
             foreach (var member in members.Members) key.Append(member).Append(LanView.DeviceOnline(member, status)).Append('\n');
@@ -127,6 +134,7 @@ sealed class LanMembersDialog
         code.Child = JoinCode();
         problems.Children.Clear();
         if (error is not null) problems.Children.Add(Notice(error, Tone.Critical, "\uE783"));
+        else if (changed is not null) problems.Children.Add(Notice(changed, Tone.Caution));
         else if (done is not null) problems.Children.Add(Notice(done, Tone.Success, "\uE73E"));
         list.Children.Clear();
         if (members is null)
@@ -208,8 +216,8 @@ sealed class LanMembersDialog
         var button = action switch
         {
             LanMemberAction.Approve => Ui.Button(S.LanApprove, () => _ = ActAsync(() => lan.ApproveAsync(current.Id, member.UserId)), accent: true),
-            LanMemberAction.Reject => Ui.Button(S.LanReject, () => _ = ActAsync(() => lan.RemoveAsync(current.Id, member.UserId))),
-            LanMemberAction.RevokeInvite => Ui.Button(S.LanRevokeInvite, () => _ = ActAsync(() => lan.RemoveAsync(current.Id, member.UserId))),
+            LanMemberAction.Reject => Ui.Button(S.LanReject, () => _ = RemoveAsync(member, GatewayMember.PendingAdmin)),
+            LanMemberAction.RevokeInvite => Ui.Button(S.LanRevokeInvite, () => _ = RemoveAsync(member, GatewayMember.PendingUser)),
             LanMemberAction.Reinvite => Ui.Button(S.LanReinvite, () => _ = ActAsync(() => lan.InviteAsync(current.Id, member.Handle ?? ""))),
             _ => KickButton(member),
         };
@@ -224,7 +232,7 @@ sealed class LanMembersDialog
         var confirm = Ui.Button(S.LanKick, () =>
         {
             flyout.Hide();
-            _ = ActAsync(() => lan.RemoveAsync(current.Id, member.UserId));
+            _ = RemoveAsync(member, GatewayMember.Active);
         }, accent: true);
         var content = Ui.Stack(10, Ui.Strong(S.LanKickTitle(member.Shown)), Ui.Text(S.LanKickNote), confirm);
         content.MaxWidth = 320;
@@ -242,6 +250,7 @@ sealed class LanMembersDialog
         Clipboard.SetContent(data);
         Clipboard.Flush();
         error = null;
+        changed = null;
         done = S.Copied;
         Render();
     }
@@ -250,6 +259,7 @@ sealed class LanMembersDialog
     {
         if (busy) return;
         busy = true;
+        changed = null;
         done = null;
         try
         {
@@ -271,6 +281,7 @@ sealed class LanMembersDialog
     async Task InviteAsync()
     {
         if (busy) return;
+        changed = null;
         done = null;
         if (GatewayInput.Handle(invite.Text) is not { } handle)
         {
@@ -297,10 +308,20 @@ sealed class LanMembersDialog
         Render();
     }
 
+    /// <summary>
+    /// Rejects a request, cancels an invite or removes a member (confirmed already), only while they are still
+    /// <paramref name="status"/>, as their row showed them; when they changed meanwhile, says so, and the row follows.
+    /// </summary>
+    Task RemoveAsync(GatewayMember member, string status) => ActAsync(async () =>
+    {
+        if (!await lan.RemoveIfAsync(current.Id, member.UserId, status)) changed = S.LanMemberChanged(member.Shown);
+    });
+
     async Task ActAsync(Func<Task> action)
     {
         if (busy) return;
         busy = true;
+        changed = null;
         done = null;
         try
         {

@@ -603,6 +603,9 @@ public sealed class LanHostingTests
         };
         Assert.Equal(["gw_old", "gw_new"], LanView.Owned(list).Select(gateway => gateway.Id));
         Assert.Equal(["gw_old"], LanView.WithRequests(list));
+        // With the list, the members of those with requests and of those with their Members sheet open: only the account's own.
+        Assert.Equal(["gw_old"], LanView.MembersToRead(list, []));
+        Assert.Equal(["gw_old", "gw_new"], LanView.MembersToRead(list, ["gw_new", "gw_old", "gw_theirs", "gw_gone"]));
         Assert.Equal([new LanJoined("gw_theirs", "Theirs", "mei", true, false), new LanJoined("gw_asked", "Blocks", "Wang", false, true)], LanView.Joined(list));
 
         var owner = new GatewayMember { UserId = "u_me", Handle = "idy", Role = GatewaySummary.Admin, Status = GatewayMember.Active };
