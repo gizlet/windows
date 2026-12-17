@@ -314,4 +314,32 @@ public sealed class LanDirectoryTests
         Assert.True(await lans.RefreshAsync(Client, Ct));
         Assert.Equal(["gw_a"], Ids(lans.List));
     }
+
+    [Fact]
+    public async Task SignedOutBetweenTwoMembersReadsOfAListTheSecondIsNotMade()
+    {
+        var server = new GatewayServer();
+        server.Lan("gw_a", ("u_tom", GatewayMember.PendingAdmin));
+        server.Lan("gw_b", ("u_kevin", GatewayMember.PendingAdmin));
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.Hold = read =>
+        {
+            if (read != 0) return Task.CompletedTask;
+            asked.TrySetResult();
+            return answer.Task;
+        };
+        var lans = new LanDirectory();
+
+        // Both LANs have requests waiting, so the list reads their members one after the other. Signed out while the
+        // first is on its way: the second would be read with the other account's token, so it is not read at all.
+        var refresh = lans.RefreshAsync(server.Client(), Ct);
+        await asked.Task.WaitAsync(Patience, Ct);
+        lans.Clear();
+        answer.SetResult();
+        Assert.False(await refresh);
+        Assert.Null(lans.List);
+        Assert.Empty(lans.Members);
+        Assert.Equal(["GET /api/v1/gateways/gw_a/members"], server.Requests.Where(request => request.EndsWith("/members", StringComparison.Ordinal)));
+    }
 }

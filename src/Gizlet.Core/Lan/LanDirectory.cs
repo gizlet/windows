@@ -138,9 +138,16 @@ public sealed class LanDirectory
         }
         foreach (var id in needed)
         {
+            long ticket;
+            lock (gate)
+            {
+                // Signed out meanwhile: this client is the other account's, so nothing more is read with it.
+                if (refreshing != mine) return false;
+                ticket = ++asked;
+            }
             try
             {
-                await MembersAsync(client, id, cancellationToken).ConfigureAwait(false);
+                await ReadMembersAsync(client, id, ticket, cancellationToken).ConfigureAwait(false);
             }
             catch (PublishException e) when (e.Status != 401 && e.Code != PublishErrors.Unauthorized)
             {
@@ -169,6 +176,12 @@ public sealed class LanDirectory
         ArgumentException.ThrowIfNullOrEmpty(gatewayId);
         long ticket;
         lock (gate) ticket = ++asked;
+        return await ReadMembersAsync(client, gatewayId, ticket, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>A read of a LAN's members asked for as <paramref name="ticket"/>, kept as <see cref="MembersAsync"/> says.</summary>
+    async Task<GatewayMembers> ReadMembersAsync(PublishClient client, string gatewayId, long ticket, CancellationToken cancellationToken)
+    {
         var read = await client.GatewayMembersAsync(gatewayId, cancellationToken).ConfigureAwait(false);
         lock (gate)
         {
