@@ -405,6 +405,8 @@ public sealed class AssetRulesStore
     public static bool TryParse(ReadOnlySpan<byte> utf8Json, out AssetRulesCatalog catalog)
     {
         catalog = AssetRulesCatalog.Empty();
+        if (utf8Json.Length >= 3 && utf8Json[0] == 0xEF && utf8Json[1] == 0xBB && utf8Json[2] == 0xBF)
+            utf8Json = utf8Json[3..];
         try
         {
             using var doc = JsonDocument.Parse(utf8Json.ToArray());
