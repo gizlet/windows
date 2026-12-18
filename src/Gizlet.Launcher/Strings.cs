@@ -1279,6 +1279,12 @@ static class S
         "點擊掃描時會自動包含 Steam 遊戲庫與已掛載的可移除磁碟（原廠 TF 卡）。");
     public static string AddScanFolder => T("Add folder…", "添加目录…", "フォルダーを追加…", "新增資料夾…");
     public static string NoCustomScanFolders => T("No custom folders added yet.", "尚未添加自定义目录。", "カスタムフォルダーはまだありません。", "尚未新增自訂資料夾。");
+    public static string MatchedUninstalledAssetsLabel => T(
+        "Matched games available in the Store",
+        "已匹配到本地资源（可前往商店安装）",
+        "ストアからインストール可能な一致済みゲーム",
+        "已匹配到本機資源（可前往商店安裝）");
+    public static string InstallFromStore => T("Install from Store", "前往商店安装", "ストアからインストール", "前往商店安裝");
 
     public static string AssetsAndExpansions => T("Assets & Expansions", "资源与扩展包", "アセットと拡張パック", "資源與擴充包");
     public static string ManageAssets => T("Assets & Expansions…", "资源与扩展包…", "アセットと拡張パック…", "資源與擴充包…");

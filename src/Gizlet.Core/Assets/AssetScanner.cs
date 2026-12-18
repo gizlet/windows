@@ -370,6 +370,79 @@ public static class AssetScanner
         return offlineFallback;
     }
 
+    /// <summary>
+    /// Returns uninstalled apps whose cached scan matches in <paramref name="index"/> hit a
+    /// <c>schema: 2</c> <paramref name="catalog"/> entry with a non-empty <c>repo</c>, sorted
+    /// deterministically by display name then app ID so the UI can prompt installing them from the Store.
+    /// </summary>
+    public static IReadOnlyList<MatchedUninstalledAsset> FindMatchedUninstalled(
+        AssetRulesCatalog? catalog,
+        AssetIndexFile index,
+        IReadOnlySet<string> installedAppIds)
+    {
+        ArgumentNullException.ThrowIfNull(index);
+        ArgumentNullException.ThrowIfNull(installedAppIds);
+        if (catalog is not { IsCurrentSchema: true } || catalog.Entries.Count == 0 || index.Volumes.Count == 0)
+            return [];
+
+        var matchedSlotsByApp = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        foreach (var vol in index.Volumes.Values)
+        {
+            foreach (var (appId, slots) in vol.Matches)
+            {
+                if (installedAppIds.Contains(appId)) continue;
+                foreach (var (slotName, matches) in slots)
+                {
+                    if (matches.Count == 0) continue;
+                    if (!matchedSlotsByApp.TryGetValue(appId, out var set))
+                    {
+                        set = new HashSet<string>(StringComparer.Ordinal);
+                        matchedSlotsByApp[appId] = set;
+                    }
+                    set.Add(slotName);
+                }
+            }
+        }
+        if (matchedSlotsByApp.Count == 0) return [];
+
+        var grouped = new Dictionary<string, (AssetRuleEntry Best, HashSet<string> Slots)>(StringComparer.Ordinal);
+        foreach (var entry in catalog.Entries)
+        {
+            if (string.IsNullOrEmpty(entry.Id)
+                || string.IsNullOrEmpty(entry.Asset)
+                || string.IsNullOrWhiteSpace(entry.Repo)
+                || installedAppIds.Contains(entry.Id))
+            {
+                continue;
+            }
+            if (!matchedSlotsByApp.TryGetValue(entry.Id, out var matchedSlots) || !matchedSlots.Contains(entry.Asset))
+                continue;
+            if (!grouped.TryGetValue(entry.Id, out var existing))
+            {
+                grouped[entry.Id] = (entry, new HashSet<string>(StringComparer.Ordinal) { entry.Asset });
+            }
+            else
+            {
+                existing.Slots.Add(entry.Asset);
+                if (existing.Best.Name.Length == 0 && entry.Name.Length > 0)
+                {
+                    grouped[entry.Id] = (entry, existing.Slots);
+                }
+            }
+        }
+
+        return grouped.Values
+            .Select(g => new MatchedUninstalledAsset(
+                g.Best.Id,
+                g.Best.Repo.Trim(),
+                g.Best.Name,
+                new Dictionary<string, string>(g.Best.Names, StringComparer.Ordinal),
+                g.Slots.Count))
+            .OrderBy(a => a.Name.Length > 0 ? a.Name : a.Id, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(a => a.Id, StringComparer.Ordinal)
+            .ToList();
+    }
+
     static void ProbeDirNames(
         string parentDir,
         Dictionary<string, List<RuleRef>> dirNameMap,

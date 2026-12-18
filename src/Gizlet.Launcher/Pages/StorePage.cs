@@ -779,6 +779,8 @@ sealed class StorePage : LauncherPage
         }
     }
 
+    internal void OpenRepo(string repo) => _ = OpenAsync(repo);
+
     async Task OpenAsync(string repo)
     {
         var token = Begin();

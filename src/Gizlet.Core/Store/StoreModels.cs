@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Gizlet.Core.Packages;
 
@@ -313,30 +315,197 @@ public sealed record StoreUpdate
     public bool IsUpgradeRequired => Status == "launcher_upgrade_required";
 }
 
-/// <summary>One aggregated local-asset detection rule entry from <c>GET /api/v1/asset-rules.json</c>.</summary>
+/// <summary>Origin of one entry in local <c>device/store/asset-rules.json</c> (schema 2).</summary>
+public static class AssetRuleSource
+{
+    public const string Installed = "installed";
+    public const string External = "external";
+
+    public static bool IsInstalled(string? value) => string.Equals(value, Installed, StringComparison.Ordinal);
+
+    public static bool IsValid(string? value) => value is Installed or External;
+
+    /// <summary>Returns <see cref="Installed"/> for <c>"installed"</c>, and <see cref="External"/> otherwise.</summary>
+    public static string Normalize(string? value) => IsInstalled(value) ? Installed : External;
+}
+
+/// <summary>
+/// Strictly reads <c>"installed"</c> or <c>"external"</c> and always serializes the source explicitly.
+/// When the <c>source</c> property is omitted in JSON, <see cref="AssetRuleEntry.Source"/> defaults to <c>"external"</c>.
+/// </summary>
+public sealed class AssetRuleSourceConverter : JsonConverter<string>
+{
+    public override bool HandleNull => true;
+
+    public override string Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType != JsonTokenType.String)
+            throw new JsonException($"asset-rules entry source must be a string, got {reader.TokenType}");
+        var value = reader.GetString();
+        return value switch
+        {
+            AssetRuleSource.Installed => AssetRuleSource.Installed,
+            AssetRuleSource.External => AssetRuleSource.External,
+            _ => throw new JsonException($"asset-rules entry source `{value}` must be \"installed\" or \"external\""),
+        };
+    }
+
+    public override void Write(Utf8JsonWriter writer, string value, JsonSerializerOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        writer.WriteStringValue(AssetRuleSource.Normalize(value));
+    }
+}
+
+/// <summary>One local-asset detection rule entry in <c>device/store/asset-rules.json</c> (schema 2).</summary>
 public sealed record AssetRuleEntry
 {
-    public string Repo { get; init; } = "";
-    public string Id { get; init; } = "";
-    public string Name { get; init; } = "";
-    public Dictionary<string, string> Names { get; init; } = [];
-    public string Asset { get; init; } = "";
-    public string Kind { get; init; } = AssetKind.Dir;
-    public string Mount { get; init; } = "";
+    readonly string source = AssetRuleSource.External;
+    readonly string repo = "";
+    readonly string id = "";
+    readonly string name = "";
+    readonly Dictionary<string, string> names = new(StringComparer.Ordinal);
+    readonly string asset = "";
+    readonly string kind = AssetKind.Dir;
+    readonly string mount = "";
+    readonly List<AssetDetectRule> detect = [];
+
+    [JsonPropertyName("source")]
+    [JsonConverter(typeof(AssetRuleSourceConverter))]
+    public string Source
+    {
+        get => source;
+        init => source = AssetRuleSource.Normalize(value);
+    }
+
+    public string Repo
+    {
+        get => repo;
+        init => repo = value ?? "";
+    }
+
+    public string Id
+    {
+        get => id;
+        init => id = value ?? "";
+    }
+
+    public string Name
+    {
+        get => name;
+        init => name = value ?? "";
+    }
+
+    public Dictionary<string, string> Names
+    {
+        get => names;
+        init => names = value ?? new(StringComparer.Ordinal);
+    }
+
+    public string Asset
+    {
+        get => asset;
+        init => asset = value ?? "";
+    }
+
+    public string Kind
+    {
+        get => kind;
+        init => kind = string.IsNullOrEmpty(value) ? AssetKind.Dir : value;
+    }
+
+    public string Mount
+    {
+        get => mount;
+        init => mount = value ?? "";
+    }
+
     public bool Required { get; init; } = true;
     public bool Download { get; init; }
-    public List<AssetDetectRule> Detect { get; init; } = [];
 
-    public string NameIn(string language) => Names.TryGetValue(language, out var localized) ? localized : Name;
+    public List<AssetDetectRule> Detect
+    {
+        get => detect;
+        init => detect = value ?? [];
+    }
+
+    public string NameIn(string language) =>
+        Names.TryGetValue(language, out var localized) && localized.Length > 0 ? localized : Name;
+
+    /// <summary>Structural equality across all persisted fields, independent of <see cref="Names"/> insertion order.</summary>
+    public bool ContentEquals(AssetRuleEntry? other)
+    {
+        if (other is null) return false;
+        if (ReferenceEquals(this, other)) return true;
+        return string.Equals(Source, other.Source, StringComparison.Ordinal)
+            && string.Equals(Repo, other.Repo, StringComparison.Ordinal)
+            && string.Equals(Id, other.Id, StringComparison.Ordinal)
+            && string.Equals(Name, other.Name, StringComparison.Ordinal)
+            && NamesEqual(Names, other.Names)
+            && string.Equals(Asset, other.Asset, StringComparison.Ordinal)
+            && string.Equals(Kind, other.Kind, StringComparison.Ordinal)
+            && string.Equals(Mount, other.Mount, StringComparison.Ordinal)
+            && Required == other.Required
+            && Download == other.Download
+            && DetectEqual(Detect, other.Detect);
+    }
+
+    static bool NamesEqual(Dictionary<string, string> a, Dictionary<string, string> b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a.Count != b.Count) return false;
+        foreach (var (k, v) in a)
+        {
+            if (!b.TryGetValue(k, out var bv) || !string.Equals(v, bv, StringComparison.Ordinal)) return false;
+        }
+        return true;
+    }
+
+    static bool DetectEqual(List<AssetDetectRule> a, List<AssetDetectRule> b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a.Count != b.Count) return false;
+        for (var i = 0; i < a.Count; i++)
+        {
+            if (!JsonNode.DeepEquals(a[i].ToJsonObject(), b[i].ToJsonObject())) return false;
+        }
+        return true;
+    }
 }
 
-/// <summary>Catalog returned by <c>GET /api/v1/asset-rules.json</c>.</summary>
+/// <summary>Local <c>device/store/asset-rules.json</c> document (schema 2), shared with Gizlet OS and macOS.</summary>
 public sealed record AssetRulesCatalog
 {
-    public int Schema { get; init; } = 1;
-    public string? GeneratedAt { get; init; }
-    public List<AssetRuleEntry> Entries { get; init; } = [];
-}
+    public const int CurrentSchema = 2;
 
-/// <summary>Conditional fetch result for <c>GET /api/v1/asset-rules.json</c> with HTTP <c>ETag</c> / <c>304 Not Modified</c>.</summary>
-public sealed record AssetRulesFetchResult(bool NotModified, AssetRulesCatalog? Catalog, string? ETag);
+    readonly string updatedAt = "";
+    readonly List<AssetRuleEntry> entries = [];
+
+    /// <summary>
+    /// Schema version. Defaults to <c>0</c> (not <c>2</c>) so JSON omitting <c>schema</c> is rejected as invalid.
+    /// </summary>
+    public int Schema { get; init; }
+
+    [JsonPropertyName("updated_at")]
+    public string UpdatedAt
+    {
+        get => updatedAt;
+        init => updatedAt = value ?? "";
+    }
+
+    public List<AssetRuleEntry> Entries
+    {
+        get => entries;
+        init => entries = value ?? [];
+    }
+
+    [JsonIgnore]
+    public bool IsCurrentSchema => Schema == CurrentSchema;
+
+    public static AssetRulesCatalog Empty(string updatedAt = "") => new()
+    {
+        Schema = CurrentSchema,
+        UpdatedAt = updatedAt,
+        Entries = [],
+    };
+}

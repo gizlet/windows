@@ -185,11 +185,14 @@ public sealed class CardEditor
     /// <summary>
     /// The editor for <paramref name="card"/>, whose boot partition has <paramref name="features"/> (or, for a
     /// card just written, its image's). On legacy 3-partition cards, apps are installed directly on p3 by
-    /// <c>gizlet-card</c> unless the card has no profile yet and lacks <see cref="BootInfo.CardInstall"/>.
-    /// On <c>storage-v2</c> cards (<see cref="BootInfo.StorageV2"/>), apps live on p4 (<c>GIZLETDATA</c> at
+    /// <c>gizlet-card</c> unless the card has no profile yet and lacks <see cref="BootInfo.CardInstall"/>;
+    /// because <c>gizlet-card</c> restricts file operations to <c>profiles/&lt;id&gt;/home/</c>, Gizlet OS
+    /// reconciles <c>device/store/asset-rules.json</c> (schema 2) on the card's next boot or scan. On
+    /// <c>storage-v2</c> cards (<see cref="BootInfo.StorageV2"/>), apps live on p4 (<c>GIZLETDATA</c> at
     /// <c>/media/tf1/apps/</c> with <c>payload.sqfs</c> for native binaries), so app changes go through the
-    /// inbox (<see cref="AppsThroughInbox"/>) for the handheld to install onto <c>/media/tf1/apps/</c> at
-    /// its next start.
+    /// inbox (<see cref="AppsThroughInbox"/>) for the handheld to install onto <c>/media/tf1/apps/</c> and
+    /// update <c>device/store/asset-rules.json</c> at its next start; <see cref="UserDataVolume"/> reconciles
+    /// any mounted card <c>asset-rules.json</c> in memory without writing to the volume.
     /// </summary>
     public static CardEditor For(CardInfo card, IReadOnlySet<string> features)
     {

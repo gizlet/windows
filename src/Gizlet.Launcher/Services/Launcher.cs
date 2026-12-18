@@ -273,6 +273,7 @@ sealed class Launcher : IDisposable
         var app = await Task.Run(() => Library.Install(packagePath, origin, assets, Runner.IsRunning, cancellationToken), cancellationToken);
         // Zero disk traversal: only consults existing asset-index.json cache to auto-bind ready slots.
         LocalAssets.ApplyCachedMatchesOnInstall(app);
+        LocalAssets.NotifyChanged();
         AppUpdates.Forget(app.Id);
         RaiseAppsChanged();
         return app;
@@ -295,6 +296,7 @@ sealed class Launcher : IDisposable
             ready.TrySetResult();
         }
         Updates.Start();
+        _ = SyncLocalAssetsRulesAsync();
         _ = CheckAppUpdatesAsync();
         _ = Handhelds.RefreshAsync();
         _ = Lan.StartAsync();
@@ -309,6 +311,18 @@ sealed class Launcher : IDisposable
         try
         {
             await Sites.RefreshAsync(forceMirrors: true, forceLocation: true);
+        }
+        catch (Exception e)
+        {
+            App.Log(e);
+        }
+    }
+
+    async Task SyncLocalAssetsRulesAsync()
+    {
+        try
+        {
+            await Task.Run(() => _ = LocalAssets.SyncRules());
         }
         catch (Exception e)
         {
@@ -611,6 +625,7 @@ sealed class Launcher : IDisposable
             Library.Uninstall(id, Runner.IsRunning);
             Core.Assets.RomCache.ClearApp(Layout, id);
         });
+        LocalAssets.NotifyChanged();
         AppUpdates.Forget(id);
         RaiseAppsChanged();
     }

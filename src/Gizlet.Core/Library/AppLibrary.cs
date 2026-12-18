@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Gizlet.Core.Assets;
 using Gizlet.Core.Packages;
 using Gizlet.Core.Store;
 
@@ -58,23 +59,12 @@ public sealed record InstalledApp(PackageManifest Manifest, string Directory, Ap
 public sealed class AppLibrary(DataLayout layout, WindowsTarget target)
 {
     readonly Lock gate = new();
+    readonly AssetRulesStore rulesStore = new(layout.AssetRules);
+    readonly AssetIndexStore indexStore = new(layout.AssetIndex);
 
     public IReadOnlyList<InstalledApp> List()
     {
-        lock (gate)
-        {
-            var origins = ReadOrigins();
-            var apps = new List<InstalledApp>();
-            if (!Directory.Exists(layout.Apps)) return apps;
-            foreach (var directory in Directory.EnumerateDirectories(layout.Apps))
-            {
-                var name = Path.GetFileName(directory);
-                if (name.StartsWith('.')) continue;
-                if (Load(directory, origins) is { } app && app.Id == name) apps.Add(app);
-            }
-            apps.Sort((a, b) => StringComparer.CurrentCultureIgnoreCase.Compare(a.Manifest.Name, b.Manifest.Name));
-            return apps;
-        }
+        lock (gate) return LoadAllUnlocked(ReadOrigins());
     }
 
     public InstalledApp? Find(string id)
@@ -182,7 +172,15 @@ public sealed class AppLibrary(DataLayout layout, WindowsTarget target)
                 }
                 WriteOrigins(origins);
                 if (old is not null) TryDelete(old);
-                return Load(final, origins) ?? throw new GizletException(GizletError.PackageBadManifest, id);
+                var installed = Load(final, origins) ?? throw new GizletException(GizletError.PackageBadManifest, id);
+                IReadOnlyList<InstalledApp>? allApps = null;
+                IReadOnlyList<InstalledApp> GetAll() => allApps ??= LoadAllUnlocked(origins);
+                var sync = rulesStore.UpsertInstalledRules(installed, GetAll);
+                if (sync.MigratedFromLegacySchema)
+                {
+                    PruneStaleAssetIndex(GetAll(), sync.Catalog);
+                }
+                return installed;
             }
         }
         finally
@@ -295,6 +293,13 @@ public sealed class AppLibrary(DataLayout layout, WindowsTarget target)
             var origins = ReadOrigins();
             if (origins.Remove(id)) WriteOrigins(origins);
             TryDelete(old);
+            IReadOnlyList<InstalledApp>? remaining = null;
+            IReadOnlyList<InstalledApp> GetRemaining() => remaining ??= LoadAllUnlocked(origins);
+            var sync = rulesStore.RemoveInstalledRules(id, GetRemaining);
+            if (sync.MigratedFromLegacySchema || !AssetRulesStore.AppIdsOf(sync.Catalog).Contains(id))
+            {
+                PruneStaleAssetIndex(GetRemaining(), sync.Catalog);
+            }
         }
     }
 
@@ -306,6 +311,27 @@ public sealed class AppLibrary(DataLayout layout, WindowsTarget target)
             TryDelete(Path.Combine(layout.Apps, ".staging"));
             TryDelete(Path.Combine(layout.Apps, ".trash"));
         }
+    }
+
+    List<InstalledApp> LoadAllUnlocked(Dictionary<string, AppOrigin> origins)
+    {
+        var apps = new List<InstalledApp>();
+        if (!Directory.Exists(layout.Apps)) return apps;
+        foreach (var directory in Directory.EnumerateDirectories(layout.Apps))
+        {
+            var name = Path.GetFileName(directory);
+            if (name.StartsWith('.')) continue;
+            if (Load(directory, origins) is { } app && app.Id == name) apps.Add(app);
+        }
+        apps.Sort((a, b) => StringComparer.CurrentCultureIgnoreCase.Compare(a.Manifest.Name, b.Manifest.Name));
+        return apps;
+    }
+
+    void PruneStaleAssetIndex(IReadOnlyList<InstalledApp> installedApps, AssetRulesCatalog catalog)
+    {
+        var installedIds = installedApps.Select(a => a.Id).ToHashSet(StringComparer.Ordinal);
+        var ruleIds = AssetRulesStore.AppIdsOf(catalog);
+        indexStore.PruneStaleApps(installedIds, ruleIds);
     }
 
     static InstalledApp? Load(string directory, Dictionary<string, AppOrigin> origins)

@@ -101,7 +101,12 @@ public sealed class CompiledRuleTree
     public bool HasFileRules => fileBuckets.Count > 0;
     public bool HasDirRules => DirIndex.SteamMap.Count > 0 || DirIndex.DirNameMap.Count > 0 || DirIndex.AnchorMap.Count > 0;
 
-    /// <summary>Combines <paramref name="catalog"/> entries and installed app manifests into a deduplicated rule list.</summary>
+    /// <summary>
+    /// Combines installed app manifests and a valid <c>schema: 2</c> <paramref name="catalog"/> into a
+    /// deduplicated rule list. Precedence for the same <c>(appId, slot)</c> is:
+    /// <paramref name="installedManifests"/>, then <c>source = "installed"</c> catalog entries, then
+    /// <c>source = "external"</c> catalog entries.
+    /// </summary>
     public static IReadOnlyList<RuleSource> CollectSources(
         AssetRulesCatalog? catalog,
         IEnumerable<PackageManifest>? installedManifests)
@@ -122,16 +127,25 @@ public sealed class CompiledRuleTree
                 }
             }
         }
-        if (catalog is not null)
+        if (catalog is { IsCurrentSchema: true })
         {
-            foreach (var entry in catalog.Entries)
+            void AddEntry(AssetRuleEntry entry)
             {
-                if (string.IsNullOrEmpty(entry.Id) || string.IsNullOrEmpty(entry.Asset) || entry.Detect.Count == 0) continue;
+                if (string.IsNullOrEmpty(entry.Id) || string.IsNullOrEmpty(entry.Asset) || entry.Detect.Count == 0) return;
                 if (seen.Add((entry.Id, entry.Asset)))
                 {
                     var kind = AssetKind.IsValid(entry.Kind) ? entry.Kind : AssetKind.Dir;
                     list.Add(new RuleSource(entry.Id, entry.Asset, kind, entry.Detect));
                 }
+            }
+
+            foreach (var entry in catalog.Entries)
+            {
+                if (AssetRuleSource.IsInstalled(entry.Source)) AddEntry(entry);
+            }
+            foreach (var entry in catalog.Entries)
+            {
+                if (!AssetRuleSource.IsInstalled(entry.Source)) AddEntry(entry);
             }
         }
         return list;
