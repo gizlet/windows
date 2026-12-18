@@ -18,8 +18,11 @@ public class StorePlatformAndBreakdownTests
     {
         var legacyGame = new StoreGizlet { Kind = "app", Category = "game", Platform = null };
         var blankGame = new StoreGizlet { Kind = "app", Category = "game", Platform = "  " };
+        var portGame = new StoreGizlet { Kind = "app", Category = "game", Platform = "Port" };
+        var portMasterGame = new StoreGizlet { Kind = "app", Category = "game", Platform = "portmaster" };
         var nesGame = new StoreGizlet { Kind = "app", Category = "game", Platform = "NES" };
         var app = new StoreGizlet { Kind = "app", Category = "app", Platform = null };
+        var portApp = new StoreGizlet { Kind = "app", Category = "app", Platform = "port" };
         var nesApp = new StoreGizlet { Kind = "app", Category = "app", Platform = "NES" };
         var service = new StoreGizlet { Kind = "service", Category = "game", Platform = "portmaster" };
         var runtime = new StoreGizlet { Kind = "runtime", Category = "game", Platform = "portmaster" };
@@ -27,18 +30,53 @@ public class StorePlatformAndBreakdownTests
         Assert.Equal("native", legacyGame.EffectiveGamePlatform);
         Assert.False(legacyGame.HasNonNativePlatform);
         Assert.Equal("native", blankGame.EffectiveGamePlatform);
+        Assert.Equal("port", portGame.EffectiveGamePlatform);
+        Assert.True(portGame.HasNonNativePlatform);
+        Assert.Equal("portmaster", portMasterGame.EffectiveGamePlatform);
+        Assert.True(portMasterGame.HasNonNativePlatform);
         Assert.Equal("nes", nesGame.EffectiveGamePlatform);
         Assert.True(nesGame.HasNonNativePlatform);
         Assert.Equal("native", app.EffectiveGamePlatform);
         Assert.False(app.HasNonNativePlatform);
+        Assert.Equal("port", portApp.EffectiveGamePlatform);
+        Assert.True(portApp.HasNonNativePlatform);
         Assert.Equal("nes", nesApp.EffectiveGamePlatform);
         Assert.True(nesApp.HasNonNativePlatform);
         Assert.Null(service.EffectiveGamePlatform);
         Assert.Null(runtime.EffectiveGamePlatform);
         Assert.True(runtime.IsRuntime);
+        Assert.True(StoreGamePlatforms.IsKnown("port"));
+        Assert.True(StoreGamePlatforms.IsKnown(" PORT "));
+        Assert.True(StoreGamePlatforms.IsKnown("portmaster"));
         Assert.True(StoreGamePlatforms.IsKnown("dc"));
         Assert.True(StoreGamePlatforms.IsKnown("naomi"));
         Assert.True(StoreGamePlatforms.IsKnown("atomiswave"));
+    }
+
+    [Fact]
+    public void KnownPlatformsPlacePortBetweenNativeAndPortMaster()
+    {
+        Assert.Equal(
+            [
+                "native",
+                "port",
+                "portmaster",
+                "nes",
+                "snes",
+                "gb",
+                "gba",
+                "pce",
+                "wswan",
+                "psp",
+                "dc",
+                "naomi",
+                "atomiswave",
+            ],
+            StoreGamePlatforms.All);
+        Assert.Equal(StoreGamePlatforms.Port, StoreGamePlatforms.All[1]);
+        Assert.Equal(StoreGamePlatforms.PortMaster, StoreGamePlatforms.All[2]);
+        Assert.Equal("port", StoreGamePlatforms.Normalize(" PORT "));
+        Assert.Equal("portmaster", StoreGamePlatforms.Normalize("PortMaster"));
     }
 
     [Fact]
@@ -80,6 +118,10 @@ public class StorePlatformAndBreakdownTests
         Assert.Equal(["Micro Mages"], browse.Gizlets.Select(g => g.Name));
         Assert.Contains("category=game", handler.Requests.Last().Query, StringComparison.Ordinal);
         Assert.Contains("platform=nes", handler.Requests.Last().Query, StringComparison.Ordinal);
+
+        _ = await store.BrowseAsync(category: "game", platform: "Port", cancellationToken: Ct);
+        Assert.Contains("category=game", handler.Requests.Last().Query, StringComparison.Ordinal);
+        Assert.Contains("platform=port", handler.Requests.Last().Query, StringComparison.Ordinal);
 
         var browseApps = await store.BrowseAsync(category: "app", platform: "NES", cancellationToken: Ct);
         Assert.Contains("category=app", handler.Requests.Last().Query, StringComparison.Ordinal);

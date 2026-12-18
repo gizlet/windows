@@ -336,6 +336,7 @@ static class S
     public static string GamePlatform(string platform) => platform.ToLowerInvariant() switch
     {
         StoreGamePlatforms.Native => T("Native", "原生", "ネイティブ", "原生"),
+        StoreGamePlatforms.Port => T("Port", "移植", "移植", "移植"),
         StoreGamePlatforms.PortMaster => "PortMaster",
         StoreGamePlatforms.Nes => "NES",
         StoreGamePlatforms.Snes => "SNES",

@@ -7,6 +7,7 @@ namespace Gizlet.Core.Store;
 public static class StoreGamePlatforms
 {
     public const string Native = "native";
+    public const string Port = "port";
     public const string PortMaster = "portmaster";
     public const string Nes = "nes";
     public const string Snes = "snes";
@@ -20,7 +21,7 @@ public static class StoreGamePlatforms
     public const string Atomiswave = "atomiswave";
 
     public static IReadOnlyList<string> All { get; } =
-        [Native, PortMaster, Nes, Snes, Gb, Gba, Pce, WSwan, Psp, Dc, Naomi, Atomiswave];
+        [Native, Port, PortMaster, Nes, Snes, Gb, Gba, Pce, WSwan, Psp, Dc, Naomi, Atomiswave];
 
     public static bool IsKnown(string? value) =>
         value is not null && All.Contains(value.Trim(), StringComparer.OrdinalIgnoreCase);
