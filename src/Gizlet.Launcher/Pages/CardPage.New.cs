@@ -388,12 +388,13 @@ sealed partial class CardPage
             List<string> names = [S.StepImage, S.StepCheck, .. WriteSteps(Changes(new CardInfo())), S.StepCheckAgain, S.StepEject];
             BeginSteps(S.WritingCard(now.Name), names);
             Report(S.AskingCardPermission, null);
-            App.Log($"Card: erasing disk {now.Disk.Number} (board={selectedBoard ?? "default"}) with {chosen.Count} favorite apps{(resolvedRuntimes.Count > 0 ? $", {resolvedRuntimes.Count} runtimes" : "")}, {(imageFeatures.Contains(BootInfo.CardInstall) ? "installed on the card" : "through the inbox")}.");
+            App.Log($"Card: erasing disk {now.Disk.Number} (board={selectedBoard ?? "default"}) with {chosen.Count} favorite apps{(resolvedRuntimes.Count > 0 ? $", {resolvedRuntimes.Count} runtimes" : "")}, {(imageFeatures.Contains(BootInfo.CardInstall) && !imageFeatures.Contains(BootInfo.StorageV2) ? "installed on the card" : "through the inbox")}.");
             open = await source.OpenAsync(now, () => { }, token);
             card = open;
             Launcher.Flash.Card = open;
             EndReport();
             await open.Client.WriteImageAsync(image, StepProgress(), selectedBoard, token);
+            open.UserData = null;
             StepTo(1);
             open.Disk = open.Disk with { Boot = open.Disk.Boot with { Features = await Task.Run(() => { using var stream = File.OpenRead(image.Path); return BootInfo.ImageFeatures(stream); }, CancellationToken.None) } };
             openState = open.State = await open.Client.OpenAsync(CancellationToken.None);

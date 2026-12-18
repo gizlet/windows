@@ -192,10 +192,9 @@ public static class Fat16Boot
         bootBytes = 0;
         Span<byte> mbr = stackalloc byte[512];
         if (read(0, mbr) != 512) return false;
-        if (mbr[510] != 0x55 || mbr[511] != 0xAA || BinaryPrimitives.ReadUInt32LittleEndian(mbr[440..]) == 0) return false;
-        if (mbr[450] != 0x0E || mbr[466] != 0x83 || mbr[482] != 0x83 || mbr.Slice(494, 16).ContainsAnyExcept((byte)0)) return false;
-        bootStart = (long)BinaryPrimitives.ReadUInt32LittleEndian(mbr[454..]) * 512L;
-        bootBytes = (long)BinaryPrimitives.ReadUInt32LittleEndian(mbr[458..]) * 512L;
+        if (!CardLayout.TryParseMbr(mbr, totalLength, out var layout, out _)) return false;
+        bootStart = layout!.Boot.StartBytes;
+        bootBytes = layout.Boot.LengthBytes;
         return bootStart > 0 && bootBytes > 0 && bootStart + bootBytes <= totalLength;
     }
 

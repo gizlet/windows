@@ -1975,6 +1975,12 @@ static class S
         "この携帯ゲーム機にはまだ何もインストールされていません。", "這台掌機上還沒有安裝任何應用。");
     public static string ConnectedEncrypted => T("Connected · encrypted", "已连接 · 加密", "接続済み · 暗号化", "已連線 · 加密");
     public static string DataStorage => T("Data", "数据", "データ", "資料");
+    public static string SystemStorage => T("System", "系统", "システム", "系統");
+    public static string StorageLabel(Core.Lan.HandheldStorage storage, bool hasTf1) =>
+        storage.IsTf1 ? "TF1"
+        : storage.IsTf2 ? "TF2"
+        : storage.IsSystemPartition(hasTf1) ? SystemStorage
+        : DataStorage;
     public static string FreeOn(string where, string size) => T($"{where} {size} free", $"{where} 剩余 {size}", $"{where} 空き {size}", $"{where} 剩餘 {size}");
     public static string Battery(int percent, bool charging) => charging
         ? T($"Battery {percent}%, charging", $"电量 {percent}%，充电中", $"バッテリー {percent}%・充電中", $"電量 {percent}%，充電中")
@@ -2015,10 +2021,11 @@ static class S
     public static string StepSecuring => T("Making an encrypted connection", "建立加密连接", "暗号化された接続を確立", "建立加密連線");
     public static string SystemTab => T("System", "系统", "システム", "系統");
 
-    /// <summary>A place the handheld keeps files: <c>home</c>, <c>tf2</c>, <c>profile</c>, <c>device</c> or <c>root</c>.</summary>
+    /// <summary>A place the handheld keeps files: <c>home</c>, <c>tf1</c>, <c>tf2</c>, <c>profile</c>, <c>device</c> or <c>root</c>.</summary>
     public static string Place(string id) => id switch
     {
         "home" => T("Home", "主目录", "ホーム", "主目錄"),
+        "tf1" => T("TF1 card", "TF1 卡", "TF1 カード", "TF1 卡"),
         "tf2" => T("TF2 card", "TF2 卡", "TF2 カード", "TF2 卡"),
         "profile" => T("Profile", "档案", "プロフィール", "設定檔"),
         "device" => T("Device", "设备", "デバイス", "裝置"),
@@ -2184,6 +2191,25 @@ static class S
             "请使用质子 OS 更新脚本保留启动分区上的 setup.ini 和 authorized_keys。没有写入任何内容。",
             "起動パーティションのsetup.iniとauthorized_keysを保持するには、Gizlet OS更新スクリプトを使ってください。書き込みは行われませんでした。",
             "請使用質子 OS 更新指令碼保留開機分割區上的 setup.ini 和 authorized_keys。沒有寫入任何內容。"),
+        GizletError.CardUpdateDowngrade => T("This card already uses the 4-partition storage-v2 layout and cannot be updated with an older Gizlet OS image. Use a newer Gizlet OS image, or choose Erase and write… to start fresh. Nothing was written.",
+            "这张卡已使用新版 4 分区（storage-v2）存储布局，无法用旧版质子 OS 镜像保留数据更新。请改用新版质子 OS 镜像，或选择「抹掉并写入…」重新刷卡。没有写入任何内容。",
+            "このカードは 4 パーティション（storage-v2）構成のため、古い Gizlet OS イメージではデータを保持したまま更新できません。新しい Gizlet OS イメージを使うか、「消去して書き込む…」で新しく書き込んでください。書き込みは行われませんでした。",
+            "這張卡已使用新版 4 分割區（storage-v2）儲存配置，無法用舊版質子 OS 映像檔保留資料更新。請改用新版質子 OS 映像檔，或選擇「清除並寫入…」重新刷卡。沒有寫入任何內容。"),
         _ => error.ToString(),
     };
+
+    public static string StorageLayoutLabel => T("Storage layout", "存储分区", "ストレージ構成", "儲存分割區");
+    public static string StorageV2Layout => T("4-partition (GIZLETDATA)", "4 分区（GIZLETDATA）", "4 パーティション（GIZLETDATA）", "4 分割區（GIZLETDATA）");
+    public static string StorageV1Upgradeable => T("3-partition (upgradeable in handheld Settings)", "3 分区（可在掌机设置中无损升级为 4 分区）", "3 パーティション（携帯ゲーム機の設定から 4 パーティションへアップグレード可能）", "3 分割區（可在掌機設定中無損升級為 4 分割區）");
+    public static string OpenGizletData => T("Open GIZLETDATA", "打开 GIZLETDATA", "GIZLETDATA を開く", "開啟 GIZLETDATA");
+    public static string StorageV2FreeSummary(string userFree, string systemFree) => T(
+        $"{userFree} (GIZLETDATA) · {systemFree} (System)",
+        $"{userFree}（GIZLETDATA）· {systemFree}（系统）",
+        $"{userFree}（GIZLETDATA）· {systemFree}（システム）",
+        $"{userFree}（GIZLETDATA）· {systemFree}（系統）");
+    public static string CardStorageV2Notice => T(
+        "This card uses the 4-partition layout (GIZLETDATA). App changes made here apply at the handheld's next start; you can also copy .gzl files straight into GIZLETDATA\\apps\\ when the card is not open here.",
+        "这张卡使用新版 4 分区布局（GIZLETDATA）。在这里添加的应用改动会在掌机下次开机时生效；未在此打开卡时，也可以直接在资源管理器里把 .gzl 拷进 GIZLETDATA\\apps\\。",
+        "このカードは 4 パーティション構成（GIZLETDATA）です。ここで加えたアプリの変更は次回起動時に適用されます。カードを開いていないときは GIZLETDATA\\apps\\ へ直接 .gzl ファイルをコピーすることもできます。",
+        "這張卡使用新版 4 分割區配置（GIZLETDATA）。在這裡新增的應用變更會在掌機下次開機時生效；未在此開啟卡時，也可以直接在檔案總管裡把 .gzl 拷進 GIZLETDATA\\apps\\。");
 }

@@ -31,9 +31,12 @@ public static class CardUpdate
 
     /// <summary>
     /// Prepares a keep-data system update that writes the target image's bootloader, boot partition,
-    /// and rootfs (<c>[0, dataStart)</c>) while preserving the card's existing <c>GIZLETDATA</c>
-    /// partition entry and contents. Allows cross-SoC updates (e.g. A133 → RK3326) whenever the
-    /// partition layout and <c>GIZLETDATA</c> filesystem match.
+    /// and rootfs (<c>[0, dataStart)</c>) while preserving the card's existing partition 3
+    /// (<c>GIZLETVAR</c> / legacy <c>GIZLETDATA</c>) and partition 4 (<c>GIZLETDATA</c> exFAT on
+    /// <c>storage-v2</c> cards) entries and contents. Refuses to downgrade an already 4-partition
+    /// card to an image lacking <c>storage-v2</c> in <c>p1/features</c> before writing anything.
+    /// Allows cross-SoC updates (e.g. A133 → RK3326) whenever the partition layout and ext4
+    /// filesystem match.
     /// </summary>
     public static CardPlan Prepare(Stream image, IBlockDevice card, string? boardSelection = null)
     {
@@ -44,12 +47,21 @@ public static class CardUpdate
         image.ReadExactly(imageMbr);
         card.Read(0, cardMbr);
 
-        var imageStart = CheckLayout(imageMbr, image.Length);
-        var cardStart = CheckLayout(cardMbr, card.Length);
-        if (imageStart != cardStart || Sectors(cardMbr, DataEntry) < Sectors(imageMbr, DataEntry)
+        var imageLayout = CardLayout.ParseMbr(imageMbr, image.Length);
+        var cardLayout = CardLayout.ParseMbr(cardMbr, card.Length);
+        var imageStart = imageLayout.DataStartBytes;
+        var cardStart = cardLayout.DataStartBytes;
+        if (imageStart != cardStart || cardLayout.Data.SectorCount < imageLayout.Data.SectorCount
             || !SamePartition(imageMbr, cardMbr, BootEntry) || !SamePartition(imageMbr, cardMbr, RootEntry))
         {
             throw Incompatible("the image and card partitions differ");
+        }
+
+        // Anti-downgrade guard: never update an already 4-partition storage-v2 card with an image
+        // whose p1/features lacks storage-v2 (0 bytes written).
+        if (cardLayout.IsFourPartition && !BootInfo.ImageFeatures(image).Contains(BootInfo.StorageV2))
+        {
+            throw new GizletException(GizletError.CardUpdateDowngrade, "cannot update a 4-partition storage-v2 card with an image lacking storage-v2");
         }
 
         Span<byte> superblock = stackalloc byte[1024];
@@ -58,8 +70,8 @@ public static class CardUpdate
         CheckDataFilesystem(superblock);
         card.Read(cardStart + 1024, superblock);
         CheckDataFilesystem(superblock);
-        var bootStart = Start(cardMbr, BootEntry);
-        var bootLength = Sectors(cardMbr, BootEntry) * SectorSize;
+        var bootStart = cardLayout.Boot.StartBytes;
+        var bootLength = cardLayout.Boot.LengthBytes;
         CheckBootFiles(card, bootStart, bootLength);
 
         // Explicit user board selection always wins; otherwise preserve existing dtbs/selection.txt
@@ -93,46 +105,20 @@ public static class CardUpdate
         }
         var selectionPatch = effectiveSelection is not null ? Fat16Boot.TryCreateSelectionPatch(image, effectiveSelection) : null;
 
-        cardMbr.AsSpan(DataEntry, 16).CopyTo(imageMbr.AsSpan(DataEntry));
+        // Preserve both p3 (478..494) and p4 (494..510) from the card's MBR.
+        cardMbr.AsSpan(DataEntry, 32).CopyTo(imageMbr.AsSpan(DataEntry));
         return new CardPlan(cardStart, imageMbr, []) { PartitionTableLast = true, SelectionPatch = selectionPatch };
     }
 
     /// <summary>
-    /// The byte offset of a Gizlet OS card's data partition (partition 3), from its MBR, after
-    /// checking the card is laid out as Gizlet OS lays it out.
+    /// The byte offset of a Gizlet OS card's ext4 system/data partition (partition 3), from its MBR,
+    /// after checking the card has a valid 3-partition or 4-partition Gizlet OS layout.
     /// </summary>
-    public static long DataOffset(ReadOnlySpan<byte> mbr, long diskBytes) => CheckLayout(mbr, diskBytes);
-
-    static long CheckLayout(ReadOnlySpan<byte> mbr, long length)
-    {
-        if (mbr.Length < SectorSize || mbr[510] != 0x55 || mbr[511] != 0xaa || U32(mbr, 440) == 0
-            || mbr[BootEntry + 4] != 0x0e || mbr[RootEntry + 4] != 0x83 || mbr[DataEntry + 4] != 0x83
-            || mbr.Slice(494, 16).ContainsAnyExcept((byte)0))
-        {
-            throw Incompatible("the card or image lacks the Gizlet OS partition layout");
-        }
-
-        long end = 1;
-        foreach (var entry in new[] { BootEntry, RootEntry, DataEntry })
-        {
-            var start = Start(mbr, entry) / SectorSize;
-            var count = Sectors(mbr, entry);
-            if (start < end || count == 0 || start + count > length / SectorSize)
-                throw Incompatible("a partition overlaps or extends past the disk");
-            end = start + count;
-        }
-
-        var dataStart = Start(mbr, DataEntry);
-        if (dataStart < 2 * 1024 * 1024 || dataStart % (1024 * 1024) != 0 || Sectors(mbr, DataEntry) < 4)
-            throw Incompatible("invalid data partition");
-        return dataStart;
-    }
+    public static long DataOffset(ReadOnlySpan<byte> mbr, long diskBytes) => CardLayout.ParseMbr(mbr, diskBytes).DataStartBytes;
 
     static bool SamePartition(ReadOnlySpan<byte> image, ReadOnlySpan<byte> card, int entry) =>
         image[entry + 4] == card[entry + 4] && image.Slice(entry + 8, 8).SequenceEqual(card.Slice(entry + 8, 8));
 
-    static long Start(ReadOnlySpan<byte> mbr, int entry) => (long)U32(mbr, entry + 8) * SectorSize;
-    static long Sectors(ReadOnlySpan<byte> mbr, int entry) => U32(mbr, entry + 12);
     static uint U32(ReadOnlySpan<byte> bytes, int offset) => BinaryPrimitives.ReadUInt32LittleEndian(bytes[offset..]);
     static ushort U16(ReadOnlySpan<byte> bytes, int offset) => BinaryPrimitives.ReadUInt16LittleEndian(bytes[offset..]);
 

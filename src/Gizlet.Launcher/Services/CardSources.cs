@@ -32,6 +32,8 @@ sealed class OpenCard(CardDisk disk, CardClient client, Action close) : IDisposa
     public CardSession Session { get; } = new(client) { Log = message => App.Log(message) };
     /// <summary>What <c>open</c> said about the data filesystem.</summary>
     public CardOpenState? State { get; set; }
+    /// <summary>Snapshot of the mounted exFAT <c>GIZLETDATA</c> volume captured before the helper locked volumes on a 4-partition card.</summary>
+    public UserDataSnapshot? UserData { get; set; }
 
     /// <summary>The helper said the card was taken out, put back or swapped.</summary>
     public event EventHandler? DiskChanged;
@@ -88,8 +90,16 @@ sealed class ReaderCards : ICardSource
         }).ToList());
     }
 
-    public Task<OpenCard> OpenAsync(CardDisk disk, Action asking, CancellationToken cancellationToken) =>
-        FlashSession.OpenCardAsync(disk, asking, cancellationToken);
+    public async Task<OpenCard> OpenAsync(CardDisk disk, Action asking, CancellationToken cancellationToken)
+    {
+        var dataMount = disk.Disk.GizletDataVolume?.MountPoint;
+        var userData = dataMount is { Length: > 0 }
+            ? await Task.Run(() => UserDataVolume.TryRead(dataMount), cancellationToken)
+            : null;
+        var open = await FlashSession.OpenCardAsync(disk, asking, cancellationToken);
+        open.UserData = userData;
+        return open;
+    }
 
     public Task<BootLogReport> InspectBootLogsAsync(CardDisk disk, string clientApp) =>
         Task.Run(() => CardBootLogs.Inspect(disk.Disk, clientApp));

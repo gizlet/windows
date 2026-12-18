@@ -212,6 +212,10 @@ public sealed record CardProfile(string Id, string Name)
 public sealed record CardInfo
 {
     public long FreeBytes { get; init; }
+    /// <summary>Free bytes on the 4-partition <c>GIZLETDATA</c> (<c>/media/tf1</c>) exFAT user volume when mounted and read before locking, or <see langword="null"/> on legacy 3-partition cards.</summary>
+    public long? UserDataFreeBytes { get; init; }
+    /// <summary>Total bytes on the 4-partition <c>GIZLETDATA</c> (<c>/media/tf1</c>) exFAT user volume when known.</summary>
+    public long? UserDataTotalBytes { get; init; }
     public IReadOnlyList<CardPackage> Packages { get; init; } = [];
     public IReadOnlyDictionary<string, AppOrigin> Origins { get; init; } = new Dictionary<string, AppOrigin>();
     public DeviceInfo? Device { get; init; }
@@ -277,6 +281,27 @@ public sealed record CardInfo
     /// <summary>The inbox's packages and system folders: everything but the plan and the results.</summary>
     public IEnumerable<InboxEntry> Staged => Inbox.Where(e => e.Name is not ("plan.json" or "plan.json.new" or "results.json"));
 
+    /// <summary>
+    /// Returns a copy of this <see cref="CardInfo"/> enriched with free space and installed apps
+    /// read from a mounted 4-partition <c>GIZLETDATA</c> exFAT volume.
+    /// </summary>
+    public CardInfo WithUserData(UserDataSnapshot? snapshot)
+    {
+        if (snapshot is null) return this;
+        var merged = new List<CardPackage>(Packages);
+        var seen = merged.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var app in snapshot.Apps)
+        {
+            if (seen.Add(app.Id)) merged.Add(app);
+        }
+        return this with
+        {
+            UserDataFreeBytes = snapshot.FreeBytes,
+            UserDataTotalBytes = snapshot.TotalBytes,
+            Packages = merged.OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase).ToList(),
+        };
+    }
+
     public static CardInfo Parse(JsonNode? node)
     {
         var packages = new List<CardPackage>();
@@ -337,17 +362,8 @@ public sealed record CardInfo
     static CardPackage? Package(JsonObject item)
     {
         var manifest = item["manifest"] as JsonObject;
-        var id = Nodes.Text(item["id"]) ?? Nodes.Text(manifest?["id"]);
-        if (id is null || !Gizlet.Core.Packages.PackageManifest.IsValidId(id)) return null;
-        var names = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (manifest?["names"] is JsonObject languages)
-        {
-            foreach (var (language, value) in languages)
-            {
-                if (Nodes.Text(value) is { Length: > 0 } text) names[language] = text;
-            }
-        }
-        var kind = Nodes.Text(item["kind"]) ?? Nodes.Text(manifest?["kind"]) ?? "app";
+        var fallbackId = Nodes.Text(item["id"]);
+        var fallbackKind = Nodes.Text(item["kind"]);
         AppOrigin? origin = null;
         if (item["origin"] is JsonObject originNode)
         {
@@ -360,12 +376,35 @@ public sealed record CardInfo
             }
         }
         var dependents = item["dependents"] is JsonArray deps ? deps.Select(Nodes.Text).OfType<string>().ToList() : [];
-        var runtimes = manifest?["runtimes"] is JsonArray rtList ? rtList.Select(Nodes.Text).OfType<string>().ToList() : [];
-        var schema = (int)(Nodes.Number(manifest?["schema"]) ?? 2);
-        var assets = ParseAssets(manifest?["assets"], schema);
         IReadOnlyList<string>? installedAssets = item["installed_assets"] is JsonArray instList
             ? instList.Select(Nodes.Text).OfType<string>().Where(Gizlet.Core.Packages.PackageManifest.IsValidAssetName).Order(StringComparer.Ordinal).ToList()
             : null;
+        return ParseManifest(manifest, fallbackId, fallbackKind, Nodes.Number(item["bytes"]), installedAssets, origin, dependents);
+    }
+
+    internal static CardPackage? ParseManifest(
+        JsonObject? manifest,
+        string? fallbackId = null,
+        string? fallbackKind = null,
+        long? bytes = null,
+        IReadOnlyList<string>? installedAssets = null,
+        AppOrigin? origin = null,
+        IReadOnlyList<string>? dependents = null)
+    {
+        var id = fallbackId ?? Nodes.Text(manifest?["id"]);
+        if (id is null || !Gizlet.Core.Packages.PackageManifest.IsValidId(id)) return null;
+        var names = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (manifest?["names"] is JsonObject languages)
+        {
+            foreach (var (language, value) in languages)
+            {
+                if (Nodes.Text(value) is { Length: > 0 } text) names[language] = text;
+            }
+        }
+        var kind = fallbackKind ?? Nodes.Text(manifest?["kind"]) ?? "app";
+        var runtimes = manifest?["runtimes"] is JsonArray rtList ? rtList.Select(Nodes.Text).OfType<string>().ToList() : [];
+        var schema = (int)(Nodes.Number(manifest?["schema"]) ?? 2);
+        var assets = ParseAssets(manifest?["assets"], schema);
         return new CardPackage
         {
             Kind = kind is "service" or "runtime" ? kind : "app",
@@ -377,9 +416,9 @@ public sealed record CardInfo
             Color = Nodes.Text(manifest?["color"]),
             Target = Nodes.Text(manifest?["target"]),
             Tier = Nodes.Text(manifest?["tier"]),
-            Bytes = Nodes.Number(item["bytes"]),
+            Bytes = bytes,
             Origin = origin,
-            Dependents = dependents,
+            Dependents = dependents ?? [],
             Runner = Nodes.Text(manifest?["runner"]),
             Runtimes = runtimes,
             Schema = schema,
