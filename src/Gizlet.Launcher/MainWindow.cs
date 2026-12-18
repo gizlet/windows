@@ -3,6 +3,7 @@ using Gizlet.Core.Profiles;
 using Gizlet.Launcher.Pages;
 using Gizlet.Launcher.Services;
 using Microsoft.UI;
+using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -22,7 +23,8 @@ sealed partial class MainWindow : Window
 {
     readonly Services.Launcher launcher;
     readonly TrayIcon trayIcon;
-    readonly Grid root = new();
+    readonly Grid root;
+    readonly bool customTitleBar;
     readonly NavigationView navigation = new();
     readonly InfoBar updateBar = new() { IsClosable = true, Margin = new Thickness(16, 0, 16, 8) };
     readonly Dictionary<string, LauncherPage> pages = [];
@@ -38,9 +40,31 @@ sealed partial class MainWindow : Window
     public MainWindow(Services.Launcher launcher)
     {
         this.launcher = launcher;
-        SystemBackdrop = new MicaBackdrop();
-        ExtendsContentIntoTitleBar = true;
-        AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
+        if (MicaController.IsSupported())
+        {
+            root = new Grid();
+            SystemBackdrop = new MicaBackdrop();
+        }
+        else
+        {
+            // Mica requires Windows 11; paint the window surface with the matching Fluent theme brush on Windows 10.
+            root = Ui.Themed<Grid>("Grid", "Background=\"{ThemeResource SolidBackgroundFillColorBaseBrush}\"");
+        }
+        customTitleBar = AppWindowTitleBar.IsCustomizationSupported();
+        if (customTitleBar)
+        {
+            ExtendsContentIntoTitleBar = true;
+            try
+            {
+                AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
+            }
+            catch (COMException)
+            {
+            }
+            catch (NotImplementedException)
+            {
+            }
+        }
         var icon = Path.Combine(AppContext.BaseDirectory, "Assets", "gizlet.ico");
         if (File.Exists(icon)) AppWindow.SetIcon(icon);
         if (AppWindow.Presenter is OverlappedPresenter presenter)
@@ -49,17 +73,25 @@ sealed partial class MainWindow : Window
             presenter.PreferredMinimumHeight = 520;
         }
 
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(48) });
+        Grid? titleBar = null;
+        if (customTitleBar)
+        {
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(48) });
+            titleBar = TitleBar();
+            root.Children.Add(titleBar);
+        }
+        else
+        {
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(0) });
+        }
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        var titleBar = TitleBar();
-        root.Children.Add(titleBar);
         Grid.SetRow(updateBar, 1);
         root.Children.Add(updateBar);
         Grid.SetRow(navigation, 2);
         root.Children.Add(navigation);
         Content = root;
-        SetTitleBar(titleBar);
+        if (titleBar is not null) SetTitleBar(titleBar);
 
         navigation.PaneDisplayMode = NavigationViewPaneDisplayMode.Auto;
         navigation.IsBackButtonVisible = NavigationViewBackButtonVisible.Collapsed;
@@ -162,12 +194,24 @@ sealed partial class MainWindow : Window
             ThemeChoice.Dark => ElementTheme.Dark,
             _ => ElementTheme.Default,
         };
-        AppWindow.TitleBar.PreferredTheme = launcher.Settings.Theme switch
+        if (customTitleBar)
         {
-            ThemeChoice.Light => TitleBarTheme.Light,
-            ThemeChoice.Dark => TitleBarTheme.Dark,
-            _ => TitleBarTheme.UseDefaultAppMode,
-        };
+            try
+            {
+                AppWindow.TitleBar.PreferredTheme = launcher.Settings.Theme switch
+                {
+                    ThemeChoice.Light => TitleBarTheme.Light,
+                    ThemeChoice.Dark => TitleBarTheme.Dark,
+                    _ => TitleBarTheme.UseDefaultAppMode,
+                };
+            }
+            catch (COMException)
+            {
+            }
+            catch (NotImplementedException)
+            {
+            }
+        }
 
         navigation.MenuItems.Clear();
         navigation.MenuItems.Add(Item("discover", S.Discover, "\uE734"));

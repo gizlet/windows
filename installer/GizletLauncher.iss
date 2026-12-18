@@ -47,7 +47,8 @@ ArchitecturesInstallIn64BitMode=arm64
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 #endif
-MinVersion=10.0.19041
+; Windows 10 version 1809 (build 17763): the minimum OS supported by the Windows App SDK / WinUI 3.
+MinVersion=10.0.17763
 OutputDir={#Output}
 OutputBaseFilename=GizletSetup-{#AppVersion}-{#Arch}
 SetupIconFile=..\src\Gizlet.Launcher\Assets\gizlet.ico
