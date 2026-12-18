@@ -236,6 +236,22 @@ public sealed record CardInfo
     /// </summary>
     public string? BootProfile { get; init; }
 
+    /// <summary>
+    /// Local <c>schema: 2</c> <c>device/store/asset-rules.json</c> reconciled in memory against the card's
+    /// installed packages when read from a mounted 4-partition volume (never written back to a read-only card).
+    /// </summary>
+    public Store.AssetRulesCatalog? AssetRules { get; init; }
+
+    /// <summary>
+    /// Reconciles <see cref="AssetRules"/> (preserving <c>external</c> entries when valid <c>schema: 2</c>)
+    /// against <see cref="Packages"/> and <see cref="Origins"/> in memory without writing to the card.
+    /// </summary>
+    public Store.AssetRulesCatalog ReconciledAssetRules(DateTimeOffset? now = null) =>
+        Assets.AssetRulesStore.ReconcileInMemory(
+            AssetRules,
+            Packages.SelectMany(p => Assets.AssetRulesStore.EntriesForCardPackage(p, OriginFor(p.Id)?.Repo)),
+            now);
+
     /// <summary>User-facing packages installed on the card (apps and services), hiding shared runtimes.</summary>
     public IReadOnlyList<CardPackage> UserPackages => Packages.Where(p => !p.IsRuntime).ToList();
 
@@ -294,11 +310,19 @@ public sealed record CardInfo
         {
             if (seen.Add(app.Id)) merged.Add(app);
         }
+        var mergedList = merged.OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+        var baseRules = snapshot.AssetRules ?? AssetRules;
+        var reconciledRules = baseRules is not null
+            ? Assets.AssetRulesStore.ReconcileInMemory(
+                baseRules,
+                mergedList.SelectMany(p => Assets.AssetRulesStore.EntriesForCardPackage(p, Origins.TryGetValue(p.Id, out var o) ? o.Repo : p.Origin?.Repo)))
+            : null;
         return this with
         {
             UserDataFreeBytes = snapshot.FreeBytes,
             UserDataTotalBytes = snapshot.TotalBytes,
-            Packages = merged.OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase).ToList(),
+            Packages = mergedList,
+            AssetRules = reconciledRules,
         };
     }
 
@@ -468,6 +492,23 @@ public sealed record CardInfo
             {
                 continue;
             }
+            List<Gizlet.Core.Packages.AssetDetectRule> detect = [];
+            if (schema >= Gizlet.Core.Packages.PackageManifest.Schema5 && item["detect"] is JsonArray detectArray)
+            {
+                foreach (var rawRule in detectArray)
+                {
+                    if (detect.Count >= Gizlet.Core.Packages.AssetDetectRule.MaxRulesPerAsset) break;
+                    if (rawRule is not JsonObject) continue;
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(rawRule.ToJsonString());
+                        detect.Add(Gizlet.Core.Packages.AssetDetectRule.Parse(doc.RootElement, kind));
+                    }
+                    catch (Exception e) when (e is GizletException or JsonException)
+                    {
+                    }
+                }
+            }
             assets.Add(new Gizlet.Core.Packages.ManifestAsset(name, mount, size, sha)
             {
                 Kind = kind,
@@ -475,6 +516,7 @@ public sealed record CardInfo
                 Required = required,
                 Title = title,
                 Titles = titles,
+                Detect = detect,
             });
         }
         return assets;

@@ -33,6 +33,8 @@ sealed class SettingsPage : LauncherPage
     readonly TextBlock scanStatusText = Ui.Secondary("");
     readonly ProgressRing scanSpinner = new() { Width = 18, Height = 18, IsActive = false, Visibility = Visibility.Collapsed };
     readonly StackPanel scanRootsList = new() { Spacing = 4 };
+    readonly StackPanel matchedAssetsList = new() { Spacing = 6 };
+    StackPanel matchedAssetsSection = null!;
     Button scanAssetsButton = null!;
     List<SiteChoice> regionOptions = [];
     List<SiteChoice> mirrorOptions = [];
@@ -263,6 +265,8 @@ sealed class SettingsPage : LauncherPage
         var addFolder = Ui.Button(S.AddScanFolder, () => _ = AddScanFolderAsync(), "\uE8DA");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(addFolder, "SettingsAddScanFolder");
         var scanRow = Ui.Row(10, scanAssetsButton, scanSpinner, scanStatusText);
+        matchedAssetsSection = Ui.Stack(6, Ui.Strong(S.MatchedUninstalledAssetsLabel), matchedAssetsList);
+        matchedAssetsSection.Visibility = Visibility.Collapsed;
         return Ui.Stack(8,
             Ui.Subtitle(S.LocalAssetsTitle),
             Ui.Secondary(S.LocalAssetsHelp, "BodyTextBlockStyle"),
@@ -272,7 +276,8 @@ sealed class SettingsPage : LauncherPage
                 Ui.Strong(S.ScanRootsLabel),
                 Ui.Secondary(S.ScanRootsDefaultHint),
                 scanRootsList,
-                addFolder)));
+                addFolder,
+                matchedAssetsSection)));
     }
 
     void ShowLocalAssets()
@@ -301,22 +306,43 @@ sealed class SettingsPage : LauncherPage
         if (roots.Count == 0)
         {
             scanRootsList.Children.Add(Ui.Secondary(S.NoCustomScanFolders));
-            return;
         }
-        foreach (var root in roots)
+        else
+        {
+            foreach (var root in roots)
+            {
+                var row = new Grid { ColumnSpacing = 12 };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var label = Ui.Text(root);
+                label.VerticalAlignment = VerticalAlignment.Center;
+                label.TextWrapping = TextWrapping.Wrap;
+                row.Children.Add(label);
+                var remove = Ui.Button(S.Remove, () => svc.RemoveCustomRoot(root), "\uE74D");
+                remove.VerticalAlignment = VerticalAlignment.Center;
+                Grid.SetColumn(remove, 1);
+                row.Children.Add(remove);
+                scanRootsList.Children.Add(row);
+            }
+        }
+
+        matchedAssetsList.Children.Clear();
+        var matched = svc.MatchedUninstalled();
+        matchedAssetsSection.Visibility = matched.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var item in matched)
         {
             var row = new Grid { ColumnSpacing = 12 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var label = Ui.Text(root);
-            label.VerticalAlignment = VerticalAlignment.Center;
-            label.TextWrapping = TextWrapping.Wrap;
-            row.Children.Add(label);
-            var remove = Ui.Button(S.Remove, () => svc.RemoveCustomRoot(root), "\uE74D");
-            remove.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(remove, 1);
-            row.Children.Add(remove);
-            scanRootsList.Children.Add(row);
+            var info = Ui.Stack(2, Ui.Strong(item.NameIn(S.Language)), Ui.Secondary(item.Repo));
+            info.VerticalAlignment = VerticalAlignment.Center;
+            row.Children.Add(info);
+            var repo = item.Repo;
+            var open = Ui.Button(S.InstallFromStore, () => Window.Page<StorePage>("discover").OpenRepo(repo), "\uE719");
+            open.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(open, 1);
+            row.Children.Add(open);
+            matchedAssetsList.Children.Add(row);
         }
     }
 

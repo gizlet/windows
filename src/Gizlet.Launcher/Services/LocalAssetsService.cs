@@ -32,7 +32,7 @@ sealed class LocalAssetsService
         indexStore = new AssetIndexStore(launcher.Layout.AssetIndex);
         bindingsStore = new AssetBindingsStore(launcher.Layout.AssetBindings);
         settingsStore = new AssetScanSettingsStore(launcher.Layout.AssetScanSettings);
-        rulesStore = new AssetRulesStore(launcher.Layout.AssetRulesCache, launcher.Layout.AssetRulesMeta);
+        rulesStore = new AssetRulesStore(launcher.Layout.AssetRules);
     }
 
     public event EventHandler? Changed;
@@ -75,10 +75,40 @@ sealed class LocalAssetsService
     }
 
     /// <summary>
+    /// Reconciles local <c>device/store/asset-rules.json</c> (schema 2) against currently installed
+    /// apps (preserving <c>external</c> entries and removing legacy metadata files) and prunes stale
+    /// <c>asset-index.json</c> entries for apps that are neither installed nor present in the rules.
+    /// 100% offline; performs zero user-storage traversal.
+    /// </summary>
+    public AssetRulesSyncResult SyncRules()
+    {
+        var (sync, _, pruned) = ReconcileRulesCore();
+        if (sync.Written || sync.RemovedLegacyMetadata || pruned > 0)
+        {
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+        return sync;
+    }
+
+    /// <summary>
+    /// Returns uninstalled apps whose cached scan matches hit a <c>schema: 2</c> entry in
+    /// <c>asset-rules.json</c> with a non-empty <c>repo</c>. Zero network and zero disk traversal.
+    /// </summary>
+    public IReadOnlyList<MatchedUninstalledAsset> MatchedUninstalled()
+    {
+        var installedIds = launcher.Library.List().Select(a => a.Id).ToHashSet(StringComparer.Ordinal);
+        return AssetScanner.FindMatchedUninstalled(rulesStore.Read(), indexStore.Read(), installedIds);
+    }
+
+    /// <summary>Notifies listeners that installed apps or cached local-asset matches changed.</summary>
+    public void NotifyChanged() => Changed?.Invoke(this, EventArgs.Empty);
+
+    /// <summary>
     /// User-triggered manual scan across Steam libraries, ready removable drives (TF cards in a card
-    /// reader), and user-added custom folders. Refreshes <c>/api/v1/asset-rules.json</c> with ETag
-    /// caching and offline fallback, compiles <see cref="CompiledRuleTree"/> once, and binds new auto
-    /// matches without ever overwriting <c>manual</c> or <c>unpacked</c> bindings.
+    /// reader), and user-added custom folders. 100% offline: reconciles local <c>schema: 2</c>
+    /// <c>asset-rules.json</c> against installed apps first, prunes stale <c>asset-index.json</c>
+    /// entries, compiles <see cref="CompiledRuleTree"/> once, and binds new auto matches without ever
+    /// overwriting <c>manual</c> or <c>unpacked</c> bindings.
     /// </summary>
     public async Task<AssetScanResult> ScanManualAsync(IProgress<AssetScanProgress>? progress = null, CancellationToken cancellationToken = default)
     {
@@ -88,12 +118,10 @@ sealed class LocalAssetsService
         Changed?.Invoke(this, EventArgs.Empty);
         try
         {
-            var catalog = await rulesStore.RefreshAsync(launcher.Store, cancellationToken);
             var custom = settingsStore.Read().CustomRoots;
             var removable = WindowsVolumeResolver.EnumerateRemovableDriveRoots();
             var scanRoots = custom.Concat(removable).ToList();
             var steamRoots = WindowsSteamLocator.DiscoverSteamRoots();
-            var installedManifests = launcher.Library.List().Select(a => a.Manifest).ToList();
 
             var forward = new Progress<AssetScanProgress>(p =>
             {
@@ -102,16 +130,22 @@ sealed class LocalAssetsService
                 Changed?.Invoke(this, EventArgs.Empty);
             });
 
-            var result = await Task.Run(() => AssetScanner.ScanManual(
-                scanRoots,
-                steamRoots,
-                catalog,
-                installedManifests,
-                indexStore,
-                bindingsStore,
-                WindowsVolumeResolver.Instance,
-                forward,
-                cancellationToken), cancellationToken);
+            var result = await Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var (sync, installedApps, _) = ReconcileRulesCore();
+                var installedManifests = installedApps.Select(a => a.Manifest).ToList();
+                return AssetScanner.ScanManual(
+                    scanRoots,
+                    steamRoots,
+                    sync.Catalog,
+                    installedManifests,
+                    indexStore,
+                    bindingsStore,
+                    WindowsVolumeResolver.Instance,
+                    forward,
+                    cancellationToken);
+            }, cancellationToken);
 
             LastScan = result;
             return result;
@@ -123,6 +157,16 @@ sealed class LocalAssetsService
             launcher.RaiseAppsChanged();
             scanGate.Release();
         }
+    }
+
+    (AssetRulesSyncResult Sync, IReadOnlyList<InstalledApp> InstalledApps, int Pruned) ReconcileRulesCore()
+    {
+        var installedApps = launcher.Library.List();
+        var sync = rulesStore.SyncLocalRules(installedApps);
+        var installedIds = installedApps.Select(a => a.Id).ToHashSet(StringComparer.Ordinal);
+        var ruleIds = AssetRulesStore.AppIdsOf(sync.Catalog);
+        var pruned = indexStore.PruneStaleApps(installedIds, ruleIds);
+        return (sync, installedApps, pruned);
     }
 
     /// <summary>

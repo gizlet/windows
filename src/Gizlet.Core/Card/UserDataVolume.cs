@@ -13,7 +13,8 @@ public sealed record UserDataSnapshot(
     long TotalBytes,
     IReadOnlyList<CardPackage> Apps,
     bool HasAppsDirectory,
-    bool HasSharedDirectory);
+    bool HasSharedDirectory,
+    Store.AssetRulesCatalog? AssetRules = null);
 
 /// <summary>
 /// Reads free space and single-level installed apps (<c>apps/&lt;dir&gt;/manifest.json</c> and
@@ -22,6 +23,7 @@ public sealed record UserDataSnapshot(
 public static class UserDataVolume
 {
     const long MaxManifestBytes = 64L << 10;
+    const long MaxRulesBytes = 16L << 20;
     const int MaxAppEntries = 2048;
     const int MaxWalkFiles = 4096;
 
@@ -96,7 +98,41 @@ public static class UserDataVolume
         }
 
         apps.Sort((a, b) => StringComparer.CurrentCultureIgnoreCase.Compare(a.Name, b.Name));
-        return new UserDataSnapshot(Math.Max(0, freeBytes), Math.Max(0, totalBytes), apps, hasApps, hasShared);
+        var (rulesFound, diskRules) = TryReadAssetRules(rootPath);
+        var installedEntries = apps.SelectMany(a => Assets.AssetRulesStore.EntriesForCardPackage(a)).ToList();
+        var assetRules = rulesFound || installedEntries.Count > 0
+            ? Assets.AssetRulesStore.ReconcileInMemory(diskRules, installedEntries)
+            : null;
+        return new UserDataSnapshot(Math.Max(0, freeBytes), Math.Max(0, totalBytes), apps, hasApps, hasShared, assetRules);
+    }
+
+    static (bool Found, Store.AssetRulesCatalog? Catalog) TryReadAssetRules(string rootPath)
+    {
+        try
+        {
+            var deviceDir = Path.Combine(rootPath, "device");
+            if (!Directory.Exists(deviceDir) || File.GetAttributes(deviceDir).HasFlag(FileAttributes.ReparsePoint))
+                return (false, null);
+            var storeDir = Path.Combine(deviceDir, "store");
+            if (!Directory.Exists(storeDir) || File.GetAttributes(storeDir).HasFlag(FileAttributes.ReparsePoint))
+                return (false, null);
+            var rulesPath = Path.Combine(storeDir, "asset-rules.json");
+            var info = new FileInfo(rulesPath);
+            if (!info.Exists || info.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                return (false, null);
+            if (info.Length is <= 0 or > MaxRulesBytes)
+                return (true, null);
+            using var stream = new FileStream(rulesPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            using var buffer = new MemoryStream((int)info.Length);
+            stream.CopyTo(buffer);
+            return Assets.AssetRulesStore.TryParse(buffer.ToArray(), out var catalog)
+                ? (true, catalog)
+                : (true, null);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return (false, null);
+        }
     }
 
     static CardPackage? ReadExpandedApp(string dir)

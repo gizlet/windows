@@ -179,43 +179,6 @@ public sealed class StoreClient
     public async Task<StoreGizlet> GizletAsync(string repo, CancellationToken cancellationToken = default) =>
         Rewrite(await GetAsync<StoreGizlet>($"v1/gizlets/{RepoPath(repo)}?split=2", cancellationToken).ConfigureAwait(false));
 
-    /// <summary>
-    /// Fetches <c>GET /api/v1/asset-rules.json</c> with optional <c>If-None-Match</c> ETag validation.
-    /// Returns <see cref="AssetRulesFetchResult.NotModified"/> on HTTP 304 without downloading the payload.
-    /// </summary>
-    public async Task<AssetRulesFetchResult> AssetRulesAsync(string? etag = null, CancellationToken cancellationToken = default)
-    {
-        var requestUri = new Uri(api, "v1/asset-rules.json");
-        EnsureAllowed(requestUri);
-        using var request = new HttpRequestMessage(HttpMethod.Get, requestUri);
-        if (!string.IsNullOrWhiteSpace(etag))
-        {
-            request.Headers.TryAddWithoutValidation("If-None-Match", etag);
-        }
-        HttpResponseMessage response;
-        try
-        {
-            response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
-        }
-        catch (HttpRequestException e)
-        {
-            throw new GizletException(GizletError.StoreUnavailable, e.Message, e);
-        }
-        using (response)
-        {
-            EnsureAllowed(response.RequestMessage?.RequestUri);
-            var responseEtag = response.Headers.ETag?.ToString();
-            if (response.StatusCode == HttpStatusCode.NotModified)
-            {
-                return new AssetRulesFetchResult(NotModified: true, Catalog: null, ETag: responseEtag ?? etag);
-            }
-            await EnsureSuccess(response).ConfigureAwait(false);
-            var catalog = await response.Content.ReadFromJsonAsync<AssetRulesCatalog>(JsonFile.Options, cancellationToken).ConfigureAwait(false)
-                ?? throw new GizletException(GizletError.StoreUnavailable, "empty answer for v1/asset-rules.json");
-            return new AssetRulesFetchResult(NotModified: false, Catalog: catalog, ETag: responseEtag);
-        }
-    }
-
     /// <summary>Whether the gizlet has a package for this machine. Services never run on a PC.</summary>
     public bool Runs(StoreGizlet gizlet) => gizlet.Kind == "app" && gizlet.Targets.Any(target.Runs);
 

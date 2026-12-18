@@ -39,10 +39,8 @@ public sealed class DataLayout(string root)
     /// <summary>Each Virtual LAN's subnet number on this PC, kept from the first time it hosted the LAN.</summary>
     public string LanSettings => Path.Combine(Settings, "lan.json");
     public string Origins => Path.Combine(Store, "origins.json");
-    /// <summary>Cached <c>GET /api/v1/asset-rules.json</c> snapshot, stored outside every app directory.</summary>
-    public string AssetRulesCache => Path.Combine(Store, "asset-rules.json");
-    /// <summary>HTTP ETag metadata for <see cref="AssetRulesCache"/>.</summary>
-    public string AssetRulesMeta => Path.Combine(Store, "asset-rules.meta.json");
+    /// <summary>Local Schema 2 asset detection rules (<c>device/store/asset-rules.json</c>), maintained offline from installed apps and preserved external entries.</summary>
+    public string AssetRules => Path.Combine(Store, "asset-rules.json");
     /// <summary>Volume-keyed local asset index (<c>device/store/asset-index.json</c>), preserved across updates.</summary>
     public string AssetIndex => Path.Combine(Store, "asset-index.json");
     /// <summary>Persistent local asset slot bindings (<c>device/store/asset-bindings.json</c>), preserved across updates.</summary>

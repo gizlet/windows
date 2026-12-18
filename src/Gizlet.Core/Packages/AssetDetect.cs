@@ -108,6 +108,7 @@ public sealed record AssetCheck
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? HeadSha256 { get; init; }
 
+    [JsonIgnore]
     public int EffectiveHeadBytes => Math.Clamp(HeadBytes ?? DefaultHeadBytes, 1, MaxHeadBytes);
 
     public JsonObject ToJsonObject()

@@ -1,8 +1,8 @@
 using System.IO.Compression;
 using System.IO.Pipelines;
-using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Gizlet.Core.Assets;
 using Gizlet.Core.Card;
@@ -10,7 +10,6 @@ using Gizlet.Core.Lan;
 using Gizlet.Core.Library;
 using Gizlet.Core.Packages;
 using Gizlet.Core.Publish;
-using Gizlet.Core.Sites;
 using Gizlet.Core.Store;
 
 namespace Gizlet.Core.Tests;
@@ -475,6 +474,7 @@ public sealed class Schema5AssetSlotsTests : IDisposable
 
         var catalog = new AssetRulesCatalog
         {
+            Schema = AssetRulesCatalog.CurrentSchema,
             Entries = [
                 new AssetRuleEntry
                 {
@@ -629,51 +629,396 @@ public sealed class Schema5AssetSlotsTests : IDisposable
         Assert.Equal(AssetBindingMode.Unpacked, bindingsStore.ForApp(id)["game-data"].Mode);
     }
 
-    // --- 6. Store /api/v1/asset-rules.json ETag / 304 & Offline Fallback -----------------------
+    // --- 6. Local asset-rules.json v2 (schema: 2, offline, installed vs external, pruning) ------
 
     [Fact]
-    public async Task AssetRulesStoreCachesWithETag304AndFallsBackOffline()
+    public void AssetRulesCatalogMissingSchemaDecodesToZeroAndRejectsNonV2OrCorruptFiles()
     {
-        var hits = 0;
-        var offline = false;
-        var handler = new FakeHttp(req =>
+        // Missing `schema` MUST decode to 0 (NOT 2).
+        var missingSchema = JsonSerializer.Deserialize<AssetRulesCatalog>("""{"updated_at":"2026-12-19T00:00:00Z","entries":[]}""", JsonFile.Options)!;
+        Assert.Equal(0, missingSchema.Schema);
+        Assert.False(missingSchema.IsCurrentSchema);
+
+        // Omitted `source` in schema: 2 defaults to "external" and serializes explicitly.
+        var parsedOk = AssetRulesStore.TryParse(
+            """{"schema":2,"updated_at":"2026-12-19T00:00:00Z","entries":[{"repo":"gizlet.io/gizlet/foo","id":"io.gizlet.foo","name":"Foo","asset":"rom","kind":"file","mount":"rom/foo.gba","required":true,"download":false,"detect":[{"extensions":[".gba"],"checks":[{"min_bytes":16}]}]}]}"""u8,
+            out var parsed);
+        Assert.True(parsedOk);
+        Assert.Equal(2, parsed.Schema);
+        var entry = Assert.Single(parsed.Entries);
+        Assert.Equal(AssetRuleSource.External, entry.Source);
+
+        var serialized = JsonNode.Parse(JsonSerializer.Serialize(parsed, JsonFile.Options))!.AsObject();
+        Assert.Equal(2, serialized["schema"]!.GetValue<int>());
+        Assert.Equal("2026-12-19T00:00:00Z", serialized["updated_at"]!.GetValue<string>());
+        Assert.Null(serialized["generated_at"]);
+        var entryObj = serialized["entries"]!.AsArray()[0]!.AsObject();
+        Assert.Equal("external", entryObj["source"]!.GetValue<string>());
+        var checkObj = entryObj["detect"]!.AsArray()[0]!.AsObject()["checks"]!.AsArray()[0]!.AsObject();
+        Assert.Null(checkObj["effective_head_bytes"]);
+
+        // Invalid / corrupt / non-v2 payloads return empty catalog from Read() without mutating disk.
+        var layout = new DataLayout(temp.Combine("rules-invalid"));
+        var store = new AssetRulesStore(layout.AssetRules);
+        var metaPath = Path.Combine(layout.Store, AssetRulesStore.LegacyMetaFileName);
+        var etagPath = Path.Combine(layout.Store, AssetRulesStore.LegacyEtagFileName);
+        Assert.Empty(store.Read().Entries);
+        Assert.False(Directory.Exists(layout.Store));
+
+        string[] badPayloads =
+        [
+            "{not-json",
+            "null",
+            "[]",
+            """{"entries":[{"id":"io.gizlet.a","asset":"rom","detect":[{"extensions":[".gba"]}]}]}""",
+            """{"schema":0,"entries":[{"id":"io.gizlet.a","asset":"rom","detect":[{"extensions":[".gba"]}]}]}""",
+            """{"schema":1,"entries":[{"id":"io.gizlet.a","asset":"rom","detect":[{"extensions":[".gba"]}]}]}""",
+            """{"schema":3,"entries":[{"id":"io.gizlet.a","asset":"rom","detect":[{"extensions":[".gba"]}]}]}""",
+            """{"schema":"2","entries":[]}""",
+            """{"schema":2,"updated_at":123,"entries":[]}""",
+            """{"schema":2,"entries":null}""",
+            """{"schema":2,"entries":[null]}""",
+            """{"schema":2,"entries":[{"source":"bogus","id":"io.gizlet.a","asset":"rom"}]}""",
+            """{"schema":2,"entries":[{"source":null,"id":"io.gizlet.a","asset":"rom"}]}""",
+        ];
+        Directory.CreateDirectory(layout.Store);
+        File.WriteAllText(metaPath, """{"etag":"\"v1\""}""");
+        File.WriteAllText(etagPath, "\"v1\"");
+        foreach (var bad in badPayloads)
         {
-            hits++;
-            if (offline) throw new HttpRequestException("offline");
-            Assert.Equal("/api/v1/asset-rules.json", req.RequestUri!.AbsolutePath);
-            if (req.Headers.IfNoneMatch.ToString() == "\"v1\"")
+            File.WriteAllText(layout.AssetRules, bad);
+            var read = store.Read();
+            Assert.Equal(2, read.Schema);
+            Assert.Empty(read.Entries);
+            Assert.True(File.Exists(metaPath));
+            Assert.True(File.Exists(etagPath));
+        }
+
+        // SyncLocalRules migrates legacy/corrupt file to schema: 2 and deletes legacy sidecars.
+        var migrated = store.SyncLocalRules([], new DateTimeOffset(2026, 12, 19, 1, 2, 3, TimeSpan.Zero));
+        Assert.True(migrated.Written);
+        Assert.True(migrated.MigratedFromLegacySchema);
+        Assert.True(migrated.RemovedLegacyMetadata);
+        Assert.False(migrated.WasValidV2Before);
+        Assert.Equal("2026-12-19T01:02:03Z", migrated.Catalog.UpdatedAt);
+        Assert.Empty(migrated.Catalog.Entries);
+        Assert.False(File.Exists(metaPath));
+        Assert.False(File.Exists(etagPath));
+        Assert.Empty(Directory.GetFiles(layout.Store, "*.tmp"));
+
+        // Second sync with unchanged content is a strict no-op (no write, same updated_at & mtime).
+        var sentinelTime = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(layout.AssetRules, sentinelTime);
+        var noop = store.SyncLocalRules([], new DateTimeOffset(2026, 12, 20, 0, 0, 0, TimeSpan.Zero));
+        Assert.False(noop.Written);
+        Assert.False(noop.MigratedFromLegacySchema);
+        Assert.False(noop.RemovedLegacyMetadata);
+        Assert.True(noop.WasValidV2Before);
+        Assert.Equal("2026-12-19T01:02:03Z", noop.Catalog.UpdatedAt);
+        Assert.Equal(sentinelTime, File.GetLastWriteTimeUtc(layout.AssetRules));
+
+        // Leftover legacy .etag alongside valid schema: 2 is deleted without rewriting asset-rules.json.
+        File.WriteAllText(etagPath, "\"stale\"");
+        var cleaned = store.SyncLocalRules([], new DateTimeOffset(2026, 12, 21, 0, 0, 0, TimeSpan.Zero));
+        Assert.False(cleaned.Written);
+        Assert.True(cleaned.RemovedLegacyMetadata);
+        Assert.False(File.Exists(etagPath));
+        Assert.Equal(sentinelTime, File.GetLastWriteTimeUtc(layout.AssetRules));
+    }
+
+    [Fact]
+    public void AssetRulesStoreSyncUpsertRemovePreserveExternalSortDeterministicallyAndOverrideInstalled()
+    {
+        var layout = new DataLayout(temp.Combine("rules-sync"));
+        var store = new AssetRulesStore(layout.AssetRules);
+
+        static InstalledApp MakeApp(string id, string kind, int schema, string? repo, params ManifestAsset[] assets) =>
+            new(
+                new PackageManifest
+                {
+                    Schema = schema,
+                    Kind = kind,
+                    Id = id,
+                    Name = $"Name {id}",
+                    Names = new Dictionary<string, string>(StringComparer.Ordinal) { ["zh-CN"] = $"中文 {id}", ["en"] = $"EN {id}" },
+                    Version = "1.0.0",
+                    Target = "x86_64-pc-windows-msvc",
+                    Tier = "full",
+                    Entry = "app.exe",
+                    Assets = assets,
+                },
+                $"/virtual/{id}",
+                repo is null ? null : new AppOrigin(repo, 1, "v1.0.0"));
+
+        var gbaSlot = new ManifestAsset("rom", "rom/game.gba") { Kind = AssetKind.File, Download = false, Required = true, Detect = [new AssetDetectRule { Extensions = [".gba"] }] };
+        var noDetectSlot = new ManifestAsset("extra", "extra") { Kind = AssetKind.Dir, Download = false, Required = false, Detect = [] };
+        var dirSlot = new ManifestAsset("data", "data") { Kind = AssetKind.Dir, Download = false, Required = true, Detect = [new AssetDetectRule { Files = ["game.pak"] }] };
+
+        // Seed schema: 2 with external entries (including one colliding with (io.gizlet.b, rom) and one omitting `source`).
+        Directory.CreateDirectory(layout.Store);
+        File.WriteAllText(layout.AssetRules, """
+        {
+          "schema": 2,
+          "updated_at": "2026-12-18T00:00:00Z",
+          "entries": [
             {
-                var notMod = new HttpResponseMessage(HttpStatusCode.NotModified);
-                notMod.Headers.ETag = new System.Net.Http.Headers.EntityTagHeaderValue("\"v1\"");
-                return notMod;
+              "source": "external",
+              "repo": "gizlet.io/gizlet/b-ext",
+              "id": "io.gizlet.b",
+              "name": "B External",
+              "asset": "rom",
+              "kind": "file",
+              "mount": "rom/ext.gb",
+              "required": true,
+              "download": false,
+              "detect": [{ "extensions": [".gb"] }]
+            },
+            {
+              "repo": "gizlet.io/gizlet/z-ext",
+              "id": "io.gizlet.z",
+              "name": "Z External",
+              "asset": "rom",
+              "kind": "file",
+              "mount": "rom/z.nes",
+              "required": true,
+              "download": false,
+              "detect": [{ "extensions": [".nes"] }]
             }
-            var ok = new HttpResponseMessage(HttpStatusCode.OK)
+          ]
+        }
+        """);
+
+        var appB = MakeApp("io.gizlet.b", "app", 5, "gizlet.io/gizlet/b", gbaSlot, noDetectSlot);
+        var svcA = MakeApp("io.gizlet.a", "service", 5, "gizlet.io/gizlet/a", dirSlot);
+        var oldSchema4 = MakeApp("io.gizlet.old", "app", 4, "gizlet.io/gizlet/old", gbaSlot);
+        var runtimePkg = MakeApp("io.gizlet.rt", "runtime", 5, "gizlet.io/gizlet/rt", gbaSlot);
+
+        var t1 = new DateTimeOffset(2026, 12, 19, 2, 0, 0, TimeSpan.Zero);
+        var synced = store.SyncLocalRules([appB, svcA, oldSchema4, runtimePkg], t1);
+        Assert.True(synced.Written);
+        Assert.False(synced.MigratedFromLegacySchema);
+
+        // Expect exact deterministic order: (id, asset, source) Ordinal. Schema 4, runtime, and empty-detect excluded.
+        Assert.Equal(
+            [
+                ("io.gizlet.a", "data", "installed"),
+                ("io.gizlet.b", "rom", "external"),
+                ("io.gizlet.b", "rom", "installed"),
+                ("io.gizlet.z", "rom", "external"),
+            ],
+            synced.Catalog.Entries.Select(e => (e.Id, e.Asset, e.Source)).ToArray());
+
+        // Names are serialized in ordinal key order and every entry writes explicit `source`.
+        var rawJson = JsonNode.Parse(File.ReadAllText(layout.AssetRules))!.AsObject();
+        var rawEntries = rawJson["entries"]!.AsArray();
+        Assert.All(rawEntries, node => Assert.True(node!.AsObject().ContainsKey("source")));
+        Assert.Equal("external", rawEntries[3]!.AsObject()["source"]!.GetValue<string>());
+        Assert.Equal(["en", "zh-CN"], rawEntries[0]!.AsObject()["names"]!.AsObject().Select(kv => kv.Key).ToArray());
+
+        // `installed` MUST override `external` for the same (id, asset) even when sorted `external` first!
+        var sources = CompiledRuleTree.CollectSources(synced.Catalog, installedManifests: null);
+        var bSource = Assert.Single(sources, s => s.AppId == "io.gizlet.b" && s.SlotName == "rom");
+        Assert.Equal([".gba"], bSource.Detect.Single().Extensions);
+
+        // Non-v2 catalogs are ignored by CollectSources.
+        var staleCatalog = synced.Catalog with { Schema = 1 };
+        Assert.Empty(CompiledRuleTree.CollectSources(staleCatalog, installedManifests: null));
+
+        // Upsert replacing io.gizlet.b with no detect removes its installed entry while keeping external!
+        var appBNoDetect = MakeApp("io.gizlet.b", "app", 5, "gizlet.io/gizlet/b", noDetectSlot);
+        var updated = store.UpsertInstalledRules(appBNoDetect, now: t1.AddMinutes(1));
+        Assert.True(updated.Written);
+        Assert.Equal(
+            [
+                ("io.gizlet.a", "data", "installed"),
+                ("io.gizlet.b", "rom", "external"),
+                ("io.gizlet.z", "rom", "external"),
+            ],
+            updated.Catalog.Entries.Select(e => (e.Id, e.Asset, e.Source)).ToArray());
+
+        // Re-upsert with identical content is a no-op.
+        var same = store.UpsertInstalledRules(appBNoDetect, now: t1.AddMinutes(2));
+        Assert.False(same.Written);
+
+        // RemoveInstalledRules removes only `installed` entries; re-add appB first to verify collision behavior.
+        store.UpsertInstalledRules(appB, now: t1.AddMinutes(3));
+        var removedB = store.RemoveInstalledRules("io.gizlet.b", now: t1.AddMinutes(4));
+        Assert.True(removedB.Written);
+        var remainingB = Assert.Single(removedB.Catalog.Entries, e => e.Id == "io.gizlet.b");
+        Assert.Equal("external", remainingB.Source);
+        Assert.Equal([".gb"], CompiledRuleTree.CollectSources(removedB.Catalog, null).Single(s => s.AppId == "io.gizlet.b").Detect.Single().Extensions);
+    }
+
+    [Fact]
+    public void AppLibraryInstallUpdateUninstallSyncRulesMigrateLegacyAndPruneStaleIndex()
+    {
+        var layout = new DataLayout(temp.Combine("lib-rules"));
+        var library = new AppLibrary(layout, X64);
+        var rulesStore = new AssetRulesStore(layout.AssetRules);
+        var indexStore = new AssetIndexStore(layout.AssetIndex);
+
+        var romV1 = new ManifestAsset("rom", "rom/a.gba") { Kind = AssetKind.File, Download = false, Required = true, Detect = [new AssetDetectRule { Extensions = [".gba"] }] };
+        var romV2 = new ManifestAsset("rom", "rom/a.gba") { Kind = AssetKind.File, Download = false, Required = true, Detect = [] };
+        var romB = new ManifestAsset("rom", "rom/b.gba") { Kind = AssetKind.File, Download = false, Required = true, Detect = [new AssetDetectRule { Extensions = [".gba"] }] };
+
+        var pkgDir = temp.Combine("lib-pkgs");
+        var pkgAV1 = WriteSchema5Package(Path.Combine(pkgDir, "a1"), "io.gizlet.a", "1.0.0", "x86_64-pc-windows-msvc", [romV1]);
+        var pkgAV2 = WriteSchema5Package(Path.Combine(pkgDir, "a2"), "io.gizlet.a", "2.0.0", "x86_64-pc-windows-msvc", [romV2]);
+        var pkgB = WriteSchema5Package(Path.Combine(pkgDir, "b1"), "io.gizlet.b", "1.0.0", "x86_64-pc-windows-msvc", [romB]);
+
+        // Install A -> asset-rules.json created with schema: 2 and A's installed entry.
+        library.Install(pkgAV1, new AppOrigin("gizlet.io/gizlet/a", 1, "v1.0.0"), assets: [], _ => false);
+        var afterA = rulesStore.Read();
+        var entryA = Assert.Single(afterA.Entries);
+        Assert.Equal("installed", entryA.Source);
+        Assert.Equal("gizlet.io/gizlet/a", entryA.Repo);
+        Assert.Equal("io.gizlet.a", entryA.Id);
+
+        // Simulate legacy schema: 1 downgrade on disk + stale sidecars + stale index entry for uninstalled app C.
+        var metaPath = Path.Combine(layout.Store, AssetRulesStore.LegacyMetaFileName);
+        var etagPath = Path.Combine(layout.Store, AssetRulesStore.LegacyEtagFileName);
+        File.WriteAllText(layout.AssetRules, """{"schema":1,"entries":[{"id":"io.gizlet.c","asset":"rom","detect":[{"extensions":[".gba"]}]}]}""");
+        File.WriteAllText(metaPath, """{"etag":"\"old\""}""");
+        File.WriteAllText(etagPath, "\"old\"");
+        indexStore.Update(_ => new AssetIndexFile
+        {
+            Volumes = new Dictionary<string, AssetVolumeIndex>(StringComparer.Ordinal)
             {
-                Content = new StringContent("""{"schema":1,"entries":[{"id":"io.gizlet.a","asset":"rom","kind":"file","detect":[{"extensions":[".gba"]}]}]}""", Encoding.UTF8, "application/json"),
-            };
-            ok.Headers.ETag = new System.Net.Http.Headers.EntityTagHeaderValue("\"v1\"");
-            return ok;
+                ["path:/vol"] = new AssetVolumeIndex
+                {
+                    Label = "VOL",
+                    Root = "/vol",
+                    ScannedAt = 1,
+                    Matches = new Dictionary<string, Dictionary<string, List<AssetIndexMatch>>>(StringComparer.Ordinal)
+                    {
+                        ["io.gizlet.a"] = new() { ["rom"] = [new AssetIndexMatch { Path = "/vol/a.gba" }] },
+                        ["io.gizlet.b"] = new() { ["rom"] = [new AssetIndexMatch { Path = "/vol/b.gba" }] },
+                        ["io.gizlet.c"] = new() { ["rom"] = [new AssetIndexMatch { Path = "/vol/c.gba" }] },
+                    },
+                },
+            },
         });
 
-        var site = new GizletSite(new Uri("https://gizlet.example"), MirrorTable.Empty, isOverride: false);
-        var client = new StoreClient(new HttpClient(handler), X64, site);
-        var layout = new DataLayout(temp.Combine("rules-cache"));
-        var store = new AssetRulesStore(layout.AssetRulesCache, layout.AssetRulesMeta);
-        var ct = TestContext.Current.CancellationToken;
+        // Installing B migrates schema: 1 -> 2, retains already-installed A alongside B, removes legacy files, and prunes stale C.
+        library.Install(pkgB, new AppOrigin("gizlet.io/gizlet/b", 2, "v1.0.0"), assets: [], _ => false);
+        Assert.False(File.Exists(metaPath));
+        Assert.False(File.Exists(etagPath));
+        Assert.Equal(["io.gizlet.a", "io.gizlet.b"], rulesStore.Read().Entries.Select(e => e.Id).ToArray());
+        var idxAfterMigrate = indexStore.Read().Volumes["path:/vol"].Matches;
+        Assert.True(idxAfterMigrate.ContainsKey("io.gizlet.a"));
+        Assert.True(idxAfterMigrate.ContainsKey("io.gizlet.b"));
+        Assert.False(idxAfterMigrate.ContainsKey("io.gizlet.c"));
 
-        var first = await store.RefreshAsync(client, ct);
-        Assert.Single(first.Entries);
-        Assert.Equal("\"v1\"", store.ReadMeta().ETag);
+        // Add an external rule for B; update A to drop its detect rule.
+        var withExt = rulesStore.Read();
+        withExt.Entries.Add(new AssetRuleEntry
+        {
+            Source = AssetRuleSource.External,
+            Repo = "gizlet.io/gizlet/b",
+            Id = "io.gizlet.b",
+            Name = "B Game",
+            Names = new Dictionary<string, string>(StringComparer.Ordinal) { ["zh-CN"] = "B 游戏" },
+            Asset = "rom",
+            Kind = AssetKind.File,
+            Detect = [new AssetDetectRule { Extensions = [".gba"] }],
+        });
+        JsonFile.Write(layout.AssetRules, withExt);
 
-        // Second refresh sends If-None-Match -> 304 Not Modified and returns cached catalog.
-        var second = await store.RefreshAsync(client, ct);
-        Assert.Single(second.Entries);
-        Assert.Equal(2, hits);
+        library.Install(pkgAV2, new AppOrigin("gizlet.io/gizlet/a", 1, "v2.0.0"), assets: [], _ => false);
+        Assert.DoesNotContain(rulesStore.Read().Entries, e => e.Id == "io.gizlet.a");
 
-        // Offline refresh falls back gracefully to cached catalog.
-        offline = true;
-        var third = await store.RefreshAsync(client, ct);
-        Assert.Single(third.Entries);
+        // Uninstall A (no external rule) -> A is pruned from asset-index.json.
+        library.Uninstall("io.gizlet.a", _ => false);
+        Assert.False(indexStore.Read().Volumes["path:/vol"].Matches.ContainsKey("io.gizlet.a"));
+
+        // Uninstall B (has external rule) -> B's installed entry removed, external kept, asset-index.json entry KEPT.
+        library.Uninstall("io.gizlet.b", _ => false);
+        var afterUninstallB = Assert.Single(rulesStore.Read().Entries);
+        Assert.Equal("io.gizlet.b", afterUninstallB.Id);
+        Assert.Equal("external", afterUninstallB.Source);
+        Assert.True(indexStore.Read().Volumes["path:/vol"].Matches.ContainsKey("io.gizlet.b"));
+
+        // FindMatchedUninstalled surfaces B with localized name and non-empty repo.
+        var matched = AssetScanner.FindMatchedUninstalled(rulesStore.Read(), indexStore.Read(), new HashSet<string>(StringComparer.Ordinal));
+        var item = Assert.Single(matched);
+        Assert.Equal("io.gizlet.b", item.Id);
+        Assert.Equal("gizlet.io/gizlet/b", item.Repo);
+        Assert.Equal("B 游戏", item.NameIn("zh-CN"));
+        Assert.Equal(1, item.MatchedSlotCount);
+
+        // Installed apps and empty-repo entries are excluded.
+        Assert.Empty(AssetScanner.FindMatchedUninstalled(rulesStore.Read(), indexStore.Read(), new HashSet<string>(["io.gizlet.b"], StringComparer.Ordinal)));
+        var noRepoCatalog = rulesStore.Read() with { Entries = [afterUninstallB with { Repo = "" }] };
+        Assert.Empty(AssetScanner.FindMatchedUninstalled(noRepoCatalog, indexStore.Read(), new HashSet<string>(StringComparer.Ordinal)));
+    }
+
+    [Fact]
+    public void UserDataVolumeReconcilesAssetRulesInMemoryWithoutWriting()
+    {
+        var cardRoot = temp.Combine("card-p4");
+        var appDir = Path.Combine(cardRoot, "apps", "io.gizlet.oncard");
+        Directory.CreateDirectory(appDir);
+        File.WriteAllText(Path.Combine(appDir, "manifest.json"), """
+        {
+          "schema": 5,
+          "kind": "app",
+          "id": "io.gizlet.oncard",
+          "name": "On Card",
+          "version": "1.0.0",
+          "target": "aarch64-unknown-linux-gnu",
+          "tier": "lite",
+          "entry": "app.sh",
+          "assets": [
+            {
+              "name": "rom",
+              "mount": "rom/card.gba",
+              "kind": "file",
+              "download": false,
+              "required": true,
+              "detect": [{ "extensions": [".gba"] }]
+            }
+          ]
+        }
+        """);
+        var storeDir = Path.Combine(cardRoot, "device", "store");
+        Directory.CreateDirectory(storeDir);
+        var rulesPath = Path.Combine(storeDir, "asset-rules.json");
+        const string originalJson = """{"schema":2,"updated_at":"2026-12-10T00:00:00Z","entries":[{"source":"external","repo":"gizlet.io/gizlet/ext","id":"io.gizlet.ext","name":"Ext","asset":"rom","kind":"file","detect":[{"extensions":[".nes"]}]},{"source":"installed","id":"io.gizlet.ghost","asset":"rom","kind":"file","detect":[{"extensions":[".gba"]}]}]}""";
+        File.WriteAllText(rulesPath, originalJson);
+        var etagPath = Path.Combine(storeDir, AssetRulesStore.LegacyEtagFileName);
+        File.WriteAllText(etagPath, "\"keep-ro\"");
+
+        var snapshot = UserDataVolume.Read(cardRoot, freeBytes: 100, totalBytes: 200);
+        Assert.NotNull(snapshot.AssetRules);
+        Assert.Equal(2, snapshot.AssetRules!.Schema);
+        Assert.Equal(
+            [
+                ("io.gizlet.ext", "rom", "external"),
+                ("io.gizlet.oncard", "rom", "installed"),
+            ],
+            snapshot.AssetRules.Entries.Select(e => (e.Id, e.Asset, e.Source)).ToArray());
+
+        // Card volume MUST NOT be modified (read-only reconciliation).
+        Assert.Equal(originalJson, File.ReadAllText(rulesPath));
+        Assert.True(File.Exists(etagPath));
+        Assert.False(File.Exists(Path.Combine(storeDir, AssetRulesStore.LockFileName)));
+
+        // Merging into CardInfo enriches installed entry repo from Origins in memory.
+        var cardInfo = new CardInfo
+        {
+            Origins = new Dictionary<string, AppOrigin>(StringComparer.Ordinal)
+            {
+                ["io.gizlet.oncard"] = new AppOrigin("gizlet.io/gizlet/oncard", 9, "v1.0.0"),
+            },
+        }.WithUserData(snapshot);
+        Assert.Equal("gizlet.io/gizlet/oncard", cardInfo.AssetRules!.Entries.Single(e => e.Id == "io.gizlet.oncard").Repo);
+
+        // Legacy schema: 1 on card is discarded in memory without mutating the card file.
+        const string legacyJson = """{"schema":1,"entries":[{"id":"io.gizlet.legacy","asset":"rom","detect":[{"extensions":[".gb"]}]}]}""";
+        File.WriteAllText(rulesPath, legacyJson);
+        var legacySnap = UserDataVolume.Read(cardRoot, freeBytes: 100, totalBytes: 200);
+        Assert.Equal(["io.gizlet.oncard"], legacySnap.AssetRules!.Entries.Select(e => e.Id).ToArray());
+        Assert.Equal(legacyJson, File.ReadAllText(rulesPath));
     }
 
     // --- 7. card-tool v0.6.0 Protocol & Inbox v3 ------------------------------------------------
@@ -894,6 +1239,7 @@ public sealed class Schema5AssetSlotsTests : IDisposable
         var bindingsStore = new AssetBindingsStore(layout.AssetBindings);
         var catalog = new AssetRulesCatalog
         {
+            Schema = AssetRulesCatalog.CurrentSchema,
             Entries = [
                 new AssetRuleEntry
                 {
@@ -1242,6 +1588,7 @@ public sealed class Schema5AssetSlotsTests : IDisposable
         var bindingsStore = new AssetBindingsStore(layout.AssetBindings);
         var catalog = new AssetRulesCatalog
         {
+            Schema = AssetRulesCatalog.CurrentSchema,
             Entries = [
                 new AssetRuleEntry
                 {
@@ -1738,11 +2085,5 @@ public sealed class Schema5AssetSlotsTests : IDisposable
             proc?.WaitForExit();
             if (!Directory.Exists(linkPath)) throw;
         }
-    }
-
-    sealed class FakeHttp(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(responder(request));
     }
 }
