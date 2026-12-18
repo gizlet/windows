@@ -498,6 +498,29 @@ public sealed record CardInfo
     }
 }
 
+/// <summary>Result of the helper's <c>write</c> (Erase and write) operation.</summary>
+public sealed record CardWriteImageResult(long? UserDataFreeBytes = null, long? UserDataTotalBytes = null)
+{
+    public static CardWriteImageResult Parse(JsonNode? node)
+    {
+        if (node is not JsonObject obj) return new CardWriteImageResult();
+        var free = Nodes.Number(obj["user_data_free_bytes"]);
+        var total = Nodes.Number(obj["user_data_total_bytes"]);
+        return new CardWriteImageResult(
+            free is > 0 ? free : null,
+            total is > 0 ? total : null);
+    }
+
+    /// <summary>
+    /// Builds a fresh empty <see cref="UserDataSnapshot"/> for a newly formatted 4-partition
+    /// <c>GIZLETDATA</c> volume, or <see langword="null"/> when no partition 4 was formatted.
+    /// </summary>
+    public UserDataSnapshot? ToEmptyUserDataSnapshot() =>
+        UserDataFreeBytes is { } free
+            ? new UserDataSnapshot(free, UserDataTotalBytes ?? free, [], HasAppsDirectory: true, HasSharedDirectory: true)
+            : null;
+}
+
 /// <summary><c>ls</c>: one entry of a home folder.</summary>
 public sealed record CardEntry(string Name, bool IsDirectory, long Bytes, DateTimeOffset Modified);
 

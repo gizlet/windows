@@ -20,6 +20,10 @@ public sealed record CardPlan(long ImageBytes, byte[] Mbr, IReadOnlyList<CardLay
     public bool PartitionTableLast { get; init; }
     public Fat16SelectionPatch? SelectionPatch { get; init; }
     public IReadOnlyList<CardLayout.WriteExtent> Extents { get; init; } = [];
+    /// <summary>Free data bytes on the freshly formatted exFAT partition 4 (<c>GIZLETDATA</c>), or <see langword="null"/> when no partition 4 was formatted.</summary>
+    public long? UserDataFreeBytes { get; init; }
+    /// <summary>Total data bytes on the freshly formatted exFAT partition 4 (<c>GIZLETDATA</c>), or <see langword="null"/> when no partition 4 was formatted.</summary>
+    public long? UserDataTotalBytes { get; init; }
     public long TotalBytes => ImageBytes + Blocks.Count(b => b.Offset >= ImageBytes) * 4096L + Extents.Sum(e => e.Length);
 }
 
@@ -59,9 +63,13 @@ public static class CardWriter
         var p3Limit = userData is { } p4Limit ? p4Limit.StartBytes : diskBytes;
         if (blocks.Any(b => b.Offset % 4096 != 0 || b.Offset + 4096 > p3Limit))
             throw new GizletException(GizletError.ImageBadLayout, "grow block outside the card");
-        IReadOnlyList<CardLayout.WriteExtent> extents = userData is { } p4
-            ? ExFatFormat.FormatExtents(p4.StartSector, p4.SectorCount)
-            : [];
+        ExFatFormat.Parameters? exFatParams = null;
+        IReadOnlyList<CardLayout.WriteExtent> extents = [];
+        if (userData is { } p4)
+        {
+            exFatParams = ExFatFormat.Plan(p4.StartSector, p4.SectorCount);
+            extents = ExFatFormat.FormatExtents(exFatParams);
+        }
         if (extents.Any(e => e.Offset < image.Length || e.Offset % 4096 != 0 || e.Length <= 0 || e.Length % 4096 != 0
             || e.Offset + e.Length > diskBytes || (e.Data is not null && e.Data.Length != e.Length)))
         {
@@ -72,7 +80,13 @@ public static class CardWriter
         {
             selectionPatch = Fat16Boot.TryCreateSelectionPatch(image, boardSelection);
         }
-        return new CardPlan(image.Length, grown, blocks) { SelectionPatch = selectionPatch, Extents = extents };
+        return new CardPlan(image.Length, grown, blocks)
+        {
+            SelectionPatch = selectionPatch,
+            Extents = extents,
+            UserDataFreeBytes = exFatParams?.FreeDataBytes,
+            UserDataTotalBytes = exFatParams?.TotalDataBytes,
+        };
     }
 
     public static void CheckImage(Stream image, long expectedSize, string expectedSha256, long diskBytes, IProgress<(long Done, long Total)>? progress, CancellationToken cancellationToken)

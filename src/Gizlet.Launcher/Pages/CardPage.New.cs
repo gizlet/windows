@@ -393,12 +393,13 @@ sealed partial class CardPage
             card = open;
             Launcher.Flash.Card = open;
             EndReport();
-            await open.Client.WriteImageAsync(image, StepProgress(), selectedBoard, token);
-            open.UserData = null;
+            var writtenImage = await open.Client.WriteImageAsync(image, StepProgress(), selectedBoard, token);
+            open.UserData = writtenImage.ToEmptyUserDataSnapshot();
             StepTo(1);
             open.Disk = open.Disk with { Boot = open.Disk.Boot with { Features = await Task.Run(() => { using var stream = File.OpenRead(image.Path); return BootInfo.ImageFeatures(stream); }, CancellationToken.None) } };
             openState = open.State = await open.Client.OpenAsync(CancellationToken.None);
-            var fresh = await open.Client.InfoAsync(CancellationToken.None);
+            var rawFresh = await open.Client.InfoAsync(CancellationToken.None);
+            var fresh = open.UserData is { } freshUserData ? rawFresh.WithUserData(freshUserData) : rawFresh;
             var check = await open.Client.CheckAsync(CancellationToken.None);
             if (!check.Ok) throw new CardToolException(CardToolException.FsErrors, string.Join("; ", check.Problems));
             StepTo(2);

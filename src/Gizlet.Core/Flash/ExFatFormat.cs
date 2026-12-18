@@ -51,6 +51,8 @@ public static class ExFatFormat
     {
         public int SectorsPerCluster => 1 << SectorsPerClusterShift;
         public int ClusterBytes => SectorsPerCluster * SectorSize;
+        public long TotalDataBytes => (long)ClusterCount * ClusterBytes;
+        public long FreeDataBytes => (long)(ClusterCount - UsedClusters) * ClusterBytes;
         public long PartitionStartBytes => PartitionOffsetSectors * SectorSize;
         public long ClusterOffsetBytes(uint cluster) =>
             PartitionStartBytes + (ClusterHeapOffsetSectors + (long)(cluster - 2) * SectorsPerCluster) * SectorSize;
@@ -134,12 +136,22 @@ public static class ExFatFormat
         long volumeLengthSectors,
         string label = DefaultLabel,
         uint? volumeSerial = null,
+        DateTimeOffset? timestamp = null) =>
+        FormatExtents(Plan(partitionOffsetSectors, volumeLengthSectors, volumeSerial), label, timestamp);
+
+    /// <summary>
+    /// Builds all 4 KiB-aligned, strictly ascending <see cref="CardLayout.WriteExtent"/> spans
+    /// from precomputed <see cref="Parameters"/>.
+    /// </summary>
+    public static IReadOnlyList<CardLayout.WriteExtent> FormatExtents(
+        Parameters p,
+        string label = DefaultLabel,
         DateTimeOffset? timestamp = null)
     {
+        ArgumentNullException.ThrowIfNull(p);
         if (label is null || label.Length > 11)
             throw new ArgumentOutOfRangeException(nameof(label), "exFAT volume label must be 0 to 11 UTF-16 characters.");
 
-        var p = Plan(partitionOffsetSectors, volumeLengthSectors, volumeSerial);
         var now = timestamp ?? DateTimeOffset.UtcNow;
         var extents = new List<CardLayout.WriteExtent>(12);
 

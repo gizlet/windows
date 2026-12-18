@@ -48,6 +48,9 @@ public sealed class MemoryCard
     public bool Ejected { get; private set; }
     /// <summary>Eject fails as when Windows cannot lock a volume or the reader refuses.</summary>
     public bool EjectFails { get; set; }
+    /// <summary>Free and total bytes reported for a freshly formatted exFAT p4 (<c>GIZLETDATA</c>) on <c>write</c>, when simulating a <c>storage-v2</c> image.</summary>
+    public long? WrittenUserDataFreeBytes { get; set; }
+    public long? WrittenUserDataTotalBytes { get; set; }
     /// <summary>Eject fails this many more times, as when a volume is busy for a moment, then works.</summary>
     public int EjectFailures { get; set; }
     /// <summary>What each installed package's folder takes, by ID: <c>info</c>'s <c>bytes</c>, and taken from the free space.</summary>
@@ -314,7 +317,10 @@ public sealed class MemoryCard
                 homes.Clear();
                 BootProfile = null;
                 Plan = Results = Info = null;
-                return new JsonObject();
+                var writeResult = new JsonObject();
+                if (WrittenUserDataFreeBytes is { } userFree) writeResult["user_data_free_bytes"] = userFree;
+                if (WrittenUserDataTotalBytes is { } userTotal) writeResult["user_data_total_bytes"] = userTotal;
+                return writeResult;
             case "eject":
                 if (EjectFails || (EjectFailures > 0 && EjectFailures-- > 0)) throw new CardToolException(CardToolException.NotEjected, "Windows could not eject the card");
                 Ejected = true;

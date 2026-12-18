@@ -458,6 +458,8 @@ public class StorageV2Tests
         using var stream = new MemoryStream(legacyImage);
         var plan = CardWriter.Prepare(stream, legacyImage.Length, Sha(legacyImage), diskBytes);
         Assert.Empty(plan.Extents);
+        Assert.Null(plan.UserDataFreeBytes);
+        Assert.Null(plan.UserDataTotalBytes);
         Assert.False(plan.Mbr.AsSpan(CardLayout.Partition4, 16).ContainsAnyExcept((byte)0));
         var p3Start = BinaryPrimitives.ReadUInt32LittleEndian(plan.Mbr.AsSpan(CardLayout.Partition3 + 8));
         var p3Sectors = BinaryPrimitives.ReadUInt32LittleEndian(plan.Mbr.AsSpan(CardLayout.Partition3 + 12));
@@ -498,6 +500,9 @@ public class StorageV2Tests
         Assert.NotEmpty(plan.Blocks);
         Assert.All(plan.Blocks, b => Assert.True(b.Offset + 4096 <= p4.StartBytes));
         Assert.NotEmpty(plan.Extents);
+        var expectedExFat = ExFatFormat.Plan(p4.StartSector, p4.SectorCount);
+        Assert.Equal(expectedExFat.FreeDataBytes, plan.UserDataFreeBytes);
+        Assert.Equal(expectedExFat.TotalDataBytes, plan.UserDataTotalBytes);
 
         // Write and verify entire plan on the sparse disk.
         CardWriter.Write(plan, stream, disk);
@@ -527,6 +532,8 @@ public class StorageV2Tests
         Assert.False(layout.IsFourPartition);
         Assert.Equal((uint)(diskBytes / SectorSize - DataOffset / SectorSize), layout.Data.SectorCount);
         Assert.Empty(plan.Extents);
+        Assert.Null(plan.UserDataFreeBytes);
+        Assert.Null(plan.UserDataTotalBytes);
 
         CardWriter.Write(plan, stream, disk);
         CardWriter.Verify(plan, stream, disk);
@@ -810,6 +817,92 @@ public class StorageV2Tests
         var plan = freshV2.Plan("test", DateTimeOffset.UtcNow)!;
         var staged = freshV2.Stage(plan);
         Assert.Equal(2, staged.Files.Count);
+    }
+
+    [Fact]
+    public async Task FreshlyErasedStorageV2CardChecksFavoritesSpaceAgainstFormattedPartition4()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var temp = new TempDirectory();
+        // 8 GiB card flashed with a storage-v2 image: p3 is 1536 MiB (~1.3 GiB free), p4 GIZLETDATA is ~6.5 GiB free.
+        var v2Image = BuildImage("card-inbox\ncard-install\nstorage-v2\n");
+        const long diskBytes = 8L << 30;
+        using var stream = new MemoryStream(v2Image);
+        var imageFeatures = BootInfo.ImageFeatures(stream);
+        var plan = CardWriter.Prepare(stream, v2Image.Length, Sha(v2Image), diskBytes);
+        Assert.NotNull(plan.UserDataFreeBytes);
+        Assert.NotNull(plan.UserDataTotalBytes);
+        Assert.True(plan.UserDataFreeBytes > (6L << 30));
+
+        // Simulate CardPage.New.cs Erase & Write workflow over CardClient + MemoryCard:
+        // p3 capacity is 1536 MiB with 200 MiB baseline -> ~1336 MiB free on p3, ~6.5 GiB free on freshly formatted p4.
+        var memory = new MemoryCard
+        {
+            Capacity = 1536L << 20,
+            Baseline = 200L << 20,
+            VerifyHostFiles = false,
+            WrittenUserDataFreeBytes = plan.UserDataFreeBytes,
+            WrittenUserDataTotalBytes = plan.UserDataTotalBytes,
+        };
+        using var fake = new FakeCard(memory);
+        var cardImage = new CardImage(temp.Combine("fake-v2.img"), v2Image.Length, Sha(v2Image), Official: true, Tag: "v0.23.0");
+        var writtenImage = await fake.Client.WriteImageAsync(cardImage, cancellationToken: ct);
+        Assert.Equal(plan.UserDataFreeBytes, writtenImage.UserDataFreeBytes);
+        Assert.Equal(plan.UserDataTotalBytes, writtenImage.UserDataTotalBytes);
+
+        var userData = writtenImage.ToEmptyUserDataSnapshot();
+        Assert.NotNull(userData);
+        Assert.Equal(plan.UserDataFreeBytes, userData.FreeBytes);
+        Assert.Equal(plan.UserDataTotalBytes, userData.TotalBytes);
+
+        await fake.Client.OpenAsync(ct);
+        var rawFresh = await fake.Client.InfoAsync(ct);
+        Assert.Null(rawFresh.UserDataFreeBytes);
+        var fresh = rawFresh.WithUserData(userData);
+        Assert.Equal(plan.UserDataFreeBytes, fresh.UserDataFreeBytes);
+        Assert.Equal(plan.UserDataTotalBytes, fresh.UserDataTotalBytes);
+
+        // Favorite app: 400 MiB .gzl archive expanding to 1.5 GiB (> p3's 1336 MiB free, < p4's ~6.5 GiB free).
+        var bigApp = new PlanChange
+        {
+            Op = PlanChange.Install,
+            File = PlanChange.PackageFile("io.gizlet.biggame", "1.0.0", HandheldTarget.Gnu, "lite"),
+            Id = "io.gizlet.biggame",
+            Version = "1.0.0",
+            Kind = "app",
+            Size = 400L << 20,
+            Sha256 = new string('a', 64),
+            Favorite = true,
+        };
+        var edit = CardEditor.For(fresh, imageFeatures);
+        edit.Install(new InstallSource(bigApp, temp.Combine("biggame.gzl"), 1536L << 20, "Big Game"));
+        Assert.Empty(edit.Apps);
+        Assert.Single(edit.InboxChanges);
+        Assert.True(edit.Space().Fits);
+
+        // Staging into p3 inbox succeeds cleanly with the favorite marked for first-boot install onto p4.
+        var made = await CardWrite.RunAsync(fake.Client, edit, "test", null, null, new CardWriteState(), ct);
+        Assert.Empty(made);
+        Assert.True(fake.Card.Inbox.ContainsKey(bigApp.File));
+        Assert.NotNull(fake.Card.Plan);
+
+        // Oversized archive (> p3 inbox free space) is still rejected before staging.
+        var inboxTooBig = CardEditor.For(fresh, imageFeatures);
+        inboxTooBig.Install(new InstallSource(bigApp with { Size = 1400L << 20 }, temp.Combine("huge-archive.gzl"), 1536L << 20, "Huge Archive"));
+        Assert.False(inboxTooBig.Space().Fits);
+
+        // Oversized unpacked size (> p4 GIZLETDATA free space) is still rejected.
+        var p4TooBig = CardEditor.For(fresh, imageFeatures);
+        p4TooBig.Install(new InstallSource(bigApp, temp.Combine("huge-unpacked.gzl"), 7L << 30, "Huge Unpacked"));
+        Assert.False(p4TooBig.Space().Fits);
+
+        // Legacy 3-partition write result leaves ToEmptyUserDataSnapshot null.
+        var legacyMemory = new MemoryCard { Capacity = 8L << 30, Baseline = 200L << 20 };
+        using var legacyFake = new FakeCard(legacyMemory);
+        var legacyWritten = await legacyFake.Client.WriteImageAsync(cardImage, cancellationToken: ct);
+        Assert.Null(legacyWritten.UserDataFreeBytes);
+        Assert.Null(legacyWritten.UserDataTotalBytes);
+        Assert.Null(legacyWritten.ToEmptyUserDataSnapshot());
     }
 
     [Fact]
