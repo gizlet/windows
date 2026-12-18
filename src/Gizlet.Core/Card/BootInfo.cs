@@ -17,6 +17,11 @@ public sealed partial record BootInfo(string? Model, DateTimeOffset? LastBoot, I
     /// from Gizlet OS v0.5.2: without it, a new card's favourite apps go through the inbox to be starred.
     /// </summary>
     public const string CardInstall = "card-install";
+    /// <summary>
+    /// The system supports the TF1 4-partition storage-v2 layout (fixed-size ext4 p3 <c>GIZLETVAR</c>
+    /// at <c>/var/lib/gizlet</c> + exFAT p4 <c>GIZLETDATA</c> at <c>/media/tf1</c>).
+    /// </summary>
+    public const string StorageV2 = "storage-v2";
 
     public static BootInfo Unknown { get; } = new(null, null, new HashSet<string>());
 
@@ -28,6 +33,9 @@ public sealed partial record BootInfo(string? Model, DateTimeOffset? LastBoot, I
 
     /// <summary>Whether the desktop may change the card's apps and files.</summary>
     public bool Manageable => Features.Contains(CardInbox);
+
+    /// <summary>Whether the boot partition's <c>features</c> declares <see cref="StorageV2"/>.</summary>
+    public bool HasStorageV2 => Features.Contains(StorageV2);
 
     [GeneratedRegex(@"^\[\s*[0-9.]+\] Machine model: (.+?)\s*$", RegexOptions.Multiline)]
     private static partial Regex MachineModelLine();

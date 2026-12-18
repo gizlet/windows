@@ -37,9 +37,16 @@ public sealed record DiskInfo
     /// <summary>Holds Windows, the boot or EFI system partition, a page file, or the Launcher itself.</summary>
     public bool HoldsSystem { get; init; }
 
+    public const string GizletBootLabel = "GIZLETBOOT";
+    public const string GizletDataLabel = "GIZLETDATA";
+
     public string Reader => string.Join(' ', new[] { Vendor, Product }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
     public string VolumeNames => string.Join(", ", Volumes.Select(v => v.Label).Where(l => !string.IsNullOrWhiteSpace(l)));
-    public bool HasGizletOs => Volumes.Any(v => string.Equals(v.Label, "GIZLETBOOT", StringComparison.OrdinalIgnoreCase));
+    public bool HasGizletOs => Volumes.Any(v => string.Equals(v.Label, GizletBootLabel, StringComparison.OrdinalIgnoreCase));
+    /// <summary>The mounted exFAT <c>GIZLETDATA</c> user storage volume on a 4-partition <c>storage-v2</c> card, if present.</summary>
+    public DiskVolume? GizletDataVolume => Volumes.FirstOrDefault(v => string.Equals(v.Label, GizletDataLabel, StringComparison.OrdinalIgnoreCase));
+    /// <summary>Whether Windows sees a <c>GIZLETDATA</c> user storage volume on this card (4-partition layout).</summary>
+    public bool HasUserDataVolume => GizletDataVolume is not null;
     public bool LooksLikeStockCard => Volumes.Any(v => string.Equals(v.Label, "ROMS", StringComparison.OrdinalIgnoreCase)
         || string.Equals(v.Label, "EASYROMS", StringComparison.OrdinalIgnoreCase));
 }

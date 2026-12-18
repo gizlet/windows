@@ -12,7 +12,7 @@ namespace Gizlet.FlashHelper;
 /// </summary>
 static class ImageWrite
 {
-    public static void Run(DiskIdentity confirmed, FileStream image, long imageSize, string imageSha256, bool keepData,
+    public static CardPlan Run(DiskIdentity confirmed, FileStream image, long imageSize, string imageSha256, bool keepData,
         Action<FlashStage> stage, Func<FlashStage, IProgress<(long Done, long Total)>> progress, string? boardSelection = null, CancellationToken cancellationToken = default)
     {
         stage(FlashStage.Checking);
@@ -44,6 +44,7 @@ static class ImageWrite
         catch (System.ComponentModel.Win32Exception)
         {
         }
+        return plan;
     }
 
     /// <summary>The disk the user confirmed, read again here; anything different is refused.</summary>

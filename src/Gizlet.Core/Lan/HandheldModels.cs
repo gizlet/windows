@@ -11,7 +11,7 @@ public sealed record HandheldInfo
     public HandheldSystem System { get; init; } = new();
 }
 
-/// <summary>A place on the handheld: <c>home</c>, <c>tf2</c>, <c>profile</c>, <c>device</c> or <c>root</c>.</summary>
+/// <summary>A place on the handheld: <c>home</c>, <c>tf1</c>, <c>tf2</c>, <c>profile</c>, <c>device</c> or <c>root</c>.</summary>
 public sealed record HandheldPlace(string Id, string Path);
 
 public sealed record HandheldSystem
@@ -40,7 +40,7 @@ public sealed record HandheldBattery
     public int Shown => Math.Clamp(Percent, 0, 100);
 }
 
-/// <summary>A filesystem: <c>data</c>, or the second card <c>tf2</c>.</summary>
+/// <summary>A filesystem: <c>system</c>/<c>data</c> (<c>/var/lib/gizlet</c> or legacy <c>/data</c>), <c>tf1</c> (<c>/media/tf1</c>), or the second card <c>tf2</c> (<c>/media/tf2</c>).</summary>
 public sealed record HandheldStorage
 {
     public string Id { get; init; } = "";
@@ -48,6 +48,23 @@ public sealed record HandheldStorage
     public string? Fs { get; init; }
     public long Free { get; init; }
     public long Total { get; init; }
+
+    /// <summary>Whether this entry is the TF1 exFAT user storage partition (<c>/media/tf1</c>).</summary>
+    public bool IsTf1 => string.Equals(Id, "tf1", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(Path.TrimEnd('/'), "/media/tf1", StringComparison.Ordinal);
+
+    /// <summary>Whether this entry is the second TF2 card (<c>/media/tf2</c>).</summary>
+    public bool IsTf2 => string.Equals(Id, "tf2", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(Path.TrimEnd('/'), "/media/tf2", StringComparison.Ordinal);
+
+    /// <summary>
+    /// Whether this entry is the ext4 system state partition (<c>/var/lib/gizlet</c>, <c>id == "system"</c>,
+    /// or <c>id == "data"</c> on a 4-partition handheld where <c>tf1</c> is also present).
+    /// </summary>
+    public bool IsSystemPartition(bool hasTf1) =>
+        string.Equals(Id, "system", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(Path.TrimEnd('/'), "/var/lib/gizlet", StringComparison.Ordinal)
+        || (hasTf1 && string.Equals(Id, "data", StringComparison.OrdinalIgnoreCase));
 }
 
 /// <summary><c>GET /api/apps</c>: apps and games, then services.</summary>

@@ -265,9 +265,11 @@ sealed class HandheldPage : LauncherPage
         if (Client is not null)
         {
             var chips = Ui.Row(6, Pill(S.ConnectedEncrypted, Tone.Success));
-            foreach (var storage in this.info?.System.Storage ?? [])
+            var storages = this.info?.System.Storage ?? [];
+            var hasTf1 = storages.Any(s => s.IsTf1);
+            foreach (var storage in storages)
             {
-                chips.Children.Add(Pill(S.FreeOn(storage.Id == "tf2" ? "TF2" : S.DataStorage, S.Size(storage.Free)), Tone.Neutral));
+                chips.Children.Add(Pill(S.FreeOn(S.StorageLabel(storage, hasTf1), S.Size(storage.Free)), Tone.Neutral));
             }
             // Gizlet OS releases that report the battery; older ones say nothing, and no pill is shown.
             if (this.info?.System.Battery is { } battery)
@@ -1064,9 +1066,10 @@ sealed class HandheldPage : LauncherPage
         Fact(S.BaseSystem, system.Base);
         Fact(S.Kernel, system.Kernel);
         Fact(S.UpdateChannel, system.Channel switch { "dev" => S.ChannelDev, "stable" => S.ChannelStable, var other => other });
+        var hasTf1 = system.Storage.Any(s => s.IsTf1);
         foreach (var storage in system.Storage)
         {
-            Fact(storage.Id == "tf2" ? "TF2" : S.DataStorage, S.StorageLine(S.Size(storage.Free), S.Size(storage.Total), storage.Fs ?? ""));
+            Fact(S.StorageLabel(storage, hasTf1), S.StorageLine(S.Size(storage.Free), S.Size(storage.Total), storage.Fs ?? ""));
         }
         stack.Children.Add(Ui.Card(facts, 20));
 

@@ -567,6 +567,7 @@ sealed class CardHost : IDisposable
                 StopTool();
                 // The write locks the volumes itself, after reading the card's model from its boot partition.
                 lock (gate) ReleaseVolumes();
+                CardPlan writtenPlan;
                 using (var cancel = CancellationTokenSource.CreateLinkedTokenSource(stop))
                 {
                     lock (gate) imageWrite = cancel;
@@ -575,7 +576,7 @@ sealed class CardHost : IDisposable
                         var path = request.Text("image_path")!;
                         var size = request.Number("image_size")!.Value;
                         using var image = user.AsUser(() => Images.Open(path, size));
-                        ImageWrite.Run(confirmed, image, size, request.Text("image_sha256")!, keepData: request.Op == "system",
+                        writtenPlan = ImageWrite.Run(confirmed, image, size, request.Text("image_sha256")!, keepData: request.Op == "system",
                             _ => { },
                             stage => new Progress(output, request.Id, stage.ToString().ToLowerInvariant()),
                             request.Text("board_selection"), cancel.Token);
@@ -586,7 +587,10 @@ sealed class CardHost : IDisposable
                     }
                 }
                 Rebaseline();
-                output.Send(CardRelay.Ok(request.Id, new JsonObject()));
+                var writeResult = new JsonObject();
+                if (writtenPlan.UserDataFreeBytes is { } userFree) writeResult["user_data_free_bytes"] = userFree;
+                if (writtenPlan.UserDataTotalBytes is { } userTotal) writeResult["user_data_total_bytes"] = userTotal;
+                output.Send(CardRelay.Ok(request.Id, writeResult));
                 break;
             case "eject":
                 StopTool();

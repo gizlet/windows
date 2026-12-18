@@ -300,8 +300,8 @@ public sealed class CardClient : IDisposable
         RequestAsync("system", ImageArguments(image, boardSelection), progress, cancellationToken);
 
     /// <summary>The helper's: erases the card and writes <paramref name="image"/>, its data partition grown to the card.</summary>
-    public Task WriteImageAsync(Flash.CardImage image, IProgress<CardProgress>? progress = null, string? boardSelection = null, CancellationToken cancellationToken = default) =>
-        RequestAsync("write", ImageArguments(image, boardSelection), progress, cancellationToken);
+    public async Task<CardWriteImageResult> WriteImageAsync(Flash.CardImage image, IProgress<CardProgress>? progress = null, string? boardSelection = null, CancellationToken cancellationToken = default) =>
+        CardWriteImageResult.Parse(await RequestAsync("write", ImageArguments(image, boardSelection), progress, cancellationToken).ConfigureAwait(false));
 
     /// <summary>The helper's: takes the card's volumes offline and ejects it.</summary>
     public Task EjectAsync(CancellationToken cancellationToken = default) => RequestAsync("eject", cancellationToken: cancellationToken);

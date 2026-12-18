@@ -37,7 +37,8 @@ sealed partial class CardPage
 
     async Task LoadAsync(OpenCard open)
     {
-        info = await open.Client.InfoAsync();
+        var rawInfo = await open.Client.InfoAsync();
+        info = open.UserData is { } userData ? rawInfo.WithUserData(userData) : rawInfo;
         open.Session.Editor = CardEditor.For(info, open.Disk.Boot.Features);
         filesChecked = false;
         files = null;
@@ -51,7 +52,8 @@ sealed partial class CardPage
         if (card is not { } open) return;
         try
         {
-            info = await open.Client.InfoAsync();
+            var rawInfo = await open.Client.InfoAsync();
+            info = open.UserData is { } userData ? rawInfo.WithUserData(userData) : rawInfo;
             // Changes not written yet stay; the card's own pending ones come from it again otherwise.
             var keep = open.Session.Editor;
             var features = open.Disk.Boot.Features;
@@ -198,17 +200,20 @@ sealed partial class CardPage
     {
         var facts = new Grid { ColumnSpacing = 24 };
         var installed = info?.UserPackages.Count ?? 0;
+        var freeText = info is { UserDataFreeBytes: { } userFree } currentInfo
+            ? S.StorageV2FreeSummary(S.Size(userFree), S.Size(currentInfo.FreeBytes))
+            : S.Size(info?.FreeBytes ?? 0);
         (string Label, string Value)[] items =
         [
             (S.HandheldLabel, info?.Device?.Model ?? open.Disk.Boot.Model ?? S.NotKnown),
             (S.SystemLabel, info?.Device?.Base ?? S.NotKnown),
             (S.InstalledCount, S.Count(installed)),
-            (S.FreeSpace, S.Size(info?.FreeBytes ?? 0)),
+            (S.FreeSpace, freeText),
         ];
         for (var i = 0; i < items.Length; i++)
         {
             facts.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            var value = Ui.Strong(items[i].Value, wrap: false);
+            var value = Ui.Strong(items[i].Value, wrap: items[i].Label == S.FreeSpace && info?.UserDataFreeBytes is not null);
             if (items[i].Label == S.FreeSpace) Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(value, "CardFreeSpace");
             var cell = Ui.Stack(2, Ui.Secondary(items[i].Label), value);
             Grid.SetColumn(cell, i);
@@ -263,6 +268,7 @@ sealed partial class CardPage
         else if (!open.Disk.Boot.Manageable) Add(InfoBarSeverity.Informational, S.OldCard);
         // Services and the system wait on the card for the handheld; app changes an earlier write left there are offered in the changes bar.
         if (Manageable && Editor is { Existing: not null, Summary.OnCard: > 0 } && info?.Results?.Plan != Editor.Existing.Id) Add(InfoBarSeverity.Informational, S.PendingOnCard);
+        if (open.Disk.Boot.HasStorageV2 && open.Disk.Disk.HasUserDataVolume) Add(InfoBarSeverity.Informational, S.CardStorageV2Notice);
         return panel;
     }
 

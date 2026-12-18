@@ -667,6 +667,10 @@ sealed partial class CardPage : LauncherPage
         var facts = new StackPanel { Spacing = 8 };
         facts.Children.Add(Fact(S.ModelLabel, current.Boot.Model ?? S.NotKnown));
         facts.Children.Add(Fact(S.LastBoot, current.Boot.LastBoot is { } when ? S.DayTime(when) : S.NotKnown));
+        if (current.Disk.HasUserDataVolume || current.Boot.HasStorageV2)
+        {
+            facts.Children.Add(Fact(S.StorageLayoutLabel, current.Disk.HasUserDataVolume ? S.StorageV2Layout : S.StorageV1Upgradeable));
+        }
         if (current.Boot.BoardConfig is { SupportsSelection: true } boardConfig && BuildPickBoardSelector(current, boardConfig) is { } cardBoardSelector)
         {
             facts.Children.Add(cardBoardSelector);
@@ -688,8 +692,29 @@ sealed partial class CardPage : LauncherPage
         if (osContent.Children.Count == 0) osContent.Children.Add(Ui.Secondary(S.NoImageYet));
         panel.Children.Add(Ui.Stack(8, Ui.Subtitle(S.BoardName("")), Ui.Card(osContent)));
 
-        panel.Children.Add(PickActionBar(bootLogs, open, update, erase));
+        UIElement leftActions = bootLogs;
+        if (current.Disk.GizletDataVolume?.MountPoint is { Length: > 0 } dataMount)
+        {
+            var openData = Ui.Button(S.OpenGizletData, () => OpenUserDataFolder(dataMount), "\uE8B7");
+            openData.IsEnabled = running is null && !Launcher.Flash.Busy;
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(openData, "CardOpenUserData");
+            leftActions = Ui.Row(8, bootLogs, openData);
+        }
+        panel.Children.Add(PickActionBar(leftActions, open, update, erase));
         return panel;
+    }
+
+    void OpenUserDataFolder(string mountPoint)
+    {
+        try
+        {
+            Services.Launcher.OpenInExplorer(mountPoint);
+        }
+        catch (Exception e)
+        {
+            App.Log($"Card: failed to open {mountPoint}", e);
+            Show(InfoBarSeverity.Error, e.Message);
+        }
     }
 
     static Grid PickActionBar(UIElement left, params UIElement[] right)

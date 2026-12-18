@@ -14,12 +14,17 @@ public interface IBlockDevice
     void Flush();
 }
 
-/// <summary>What will be written over the card: the image with its grown MBR, optional board selection patch, then the grow blocks.</summary>
+/// <summary>What will be written over the card: the image with its grown MBR, optional board selection patch, ext4 grow blocks, and optional exFAT p4 extents.</summary>
 public sealed record CardPlan(long ImageBytes, byte[] Mbr, IReadOnlyList<CardLayout.Block> Blocks)
 {
     public bool PartitionTableLast { get; init; }
     public Fat16SelectionPatch? SelectionPatch { get; init; }
-    public long TotalBytes => ImageBytes + Blocks.Count(b => b.Offset >= ImageBytes) * 4096L;
+    public IReadOnlyList<CardLayout.WriteExtent> Extents { get; init; } = [];
+    /// <summary>Free data bytes on the freshly formatted exFAT partition 4 (<c>GIZLETDATA</c>), or <see langword="null"/> when no partition 4 was formatted.</summary>
+    public long? UserDataFreeBytes { get; init; }
+    /// <summary>Total data bytes on the freshly formatted exFAT partition 4 (<c>GIZLETDATA</c>), or <see langword="null"/> when no partition 4 was formatted.</summary>
+    public long? UserDataTotalBytes { get; init; }
+    public long TotalBytes => ImageBytes + Blocks.Count(b => b.Offset >= ImageBytes) * 4096L + Extents.Sum(e => e.Length);
 }
 
 /// <summary>Writes an R36S image over a whole card and reads it all back.</summary>
@@ -29,7 +34,11 @@ public static class CardWriter
 
     /// <summary>
     /// Checks the image against its expected size and SHA-256, reading the stream the write will use,
-    /// and plans the write for a card of <paramref name="diskBytes"/>.
+    /// and plans the write for a card of <paramref name="diskBytes"/>. Legacy images (without
+    /// <c>storage-v2</c> in <c>p1/features</c>) grow partition 3 across the whole disk;
+    /// <c>storage-v2</c> images grow partition 3 to <see cref="CardLayout.TargetP3MiB"/> and create
+    /// and format partition 4 as exFAT <c>GIZLETDATA</c> with <c>apps/</c> and <c>shared/</c>
+    /// when at least 512 MiB remains.
     /// </summary>
     public static CardPlan Prepare(Stream image, long expectedSize, string expectedSha256, long diskBytes, IProgress<(long Done, long Total)>? progress = null, string? boardSelection = null, CancellationToken cancellationToken = default)
     {
@@ -37,7 +46,11 @@ public static class CardWriter
         var mbr = new byte[512];
         image.Position = 0;
         image.ReadExactly(mbr);
-        var grown = CardLayout.GrowPartition(mbr, diskBytes);
+        var storageV2 = Card.BootInfo.ImageFeatures(image).Contains(Card.BootInfo.StorageV2);
+        CardLayout.MbrPartition? userData = null;
+        var grown = storageV2
+            ? CardLayout.GrowPartitionV2(mbr, diskBytes, out userData)
+            : CardLayout.GrowPartition(mbr, diskBytes);
         var head = new byte[8192];
         var start = CardLayout.DataStart(grown);
         IReadOnlyList<CardLayout.Block> blocks = [];
@@ -47,13 +60,33 @@ public static class CardWriter
             image.ReadExactly(head);
             blocks = CardLayout.GrowFilesystem(grown, head);
         }
-        if (blocks.Any(b => b.Offset % 4096 != 0 || b.Offset + 4096 > diskBytes)) throw new GizletException(GizletError.ImageBadLayout, "grow block outside the card");
+        var p3Limit = userData is { } p4Limit ? p4Limit.StartBytes : diskBytes;
+        if (blocks.Any(b => b.Offset % 4096 != 0 || b.Offset + 4096 > p3Limit))
+            throw new GizletException(GizletError.ImageBadLayout, "grow block outside the card");
+        ExFatFormat.Parameters? exFatParams = null;
+        IReadOnlyList<CardLayout.WriteExtent> extents = [];
+        if (userData is { } p4)
+        {
+            exFatParams = ExFatFormat.Plan(p4.StartSector, p4.SectorCount);
+            extents = ExFatFormat.FormatExtents(exFatParams);
+        }
+        if (extents.Any(e => e.Offset < image.Length || e.Offset % 4096 != 0 || e.Length <= 0 || e.Length % 4096 != 0
+            || e.Offset + e.Length > diskBytes || (e.Data is not null && e.Data.Length != e.Length)))
+        {
+            throw new GizletException(GizletError.ImageBadLayout, "exFAT extent outside the card");
+        }
         Fat16SelectionPatch? selectionPatch = null;
         if (!string.IsNullOrEmpty(boardSelection))
         {
             selectionPatch = Fat16Boot.TryCreateSelectionPatch(image, boardSelection);
         }
-        return new CardPlan(image.Length, grown, blocks) { SelectionPatch = selectionPatch };
+        return new CardPlan(image.Length, grown, blocks)
+        {
+            SelectionPatch = selectionPatch,
+            Extents = extents,
+            UserDataFreeBytes = exFatParams?.FreeDataBytes,
+            UserDataTotalBytes = exFatParams?.TotalDataBytes,
+        };
     }
 
     public static void CheckImage(Stream image, long expectedSize, string expectedSha256, long diskBytes, IProgress<(long Done, long Total)>? progress, CancellationToken cancellationToken)
@@ -99,6 +132,34 @@ public static class CardWriter
         {
             device.Write(block.Offset, block.Data);
             if (block.Offset >= plan.ImageBytes) progress?.Report((done += 4096, plan.TotalBytes));
+        }
+        foreach (var extent in plan.Extents)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (extent.Data is { } data)
+            {
+                for (var pos = 0; pos < data.Length;)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var len = Math.Min(Chunk, data.Length - pos);
+                    device.Write(extent.Offset + pos, data.AsSpan(pos, len));
+                    pos += len;
+                    progress?.Report((done += len, plan.TotalBytes));
+                }
+            }
+            else
+            {
+                var zeroLen = (int)Math.Min(Chunk, extent.Length);
+                Array.Clear(buffer, 0, zeroLen);
+                for (long pos = 0; pos < extent.Length;)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var len = (int)Math.Min(zeroLen, extent.Length - pos);
+                    device.Write(extent.Offset + pos, buffer.AsSpan(0, len));
+                    pos += len;
+                    progress?.Report((done += len, plan.TotalBytes));
+                }
+            }
         }
         if (plan.PartitionTableLast)
         {
@@ -149,6 +210,34 @@ public static class CardWriter
                 throw new GizletException(GizletError.DiskVerifyFailed, $"block at {blockOffset} differs") { Offset = blockOffset };
             }
             progress?.Report((done += 4096, plan.TotalBytes));
+        }
+        foreach (var extent in plan.Extents.OrderBy(e => e.Offset))
+        {
+            for (long pos = 0; pos < extent.Length;)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var len = (int)Math.Min(Chunk, extent.Length - pos);
+                device.Read(extent.Offset + pos, actual.AsSpan(0, len));
+                if (extent.Data is { } data)
+                {
+                    var expectedSlice = data.AsSpan((int)pos, len);
+                    if (!actual.AsSpan(0, len).SequenceEqual(expectedSlice))
+                    {
+                        var mismatch = FirstDifference(actual.AsSpan(0, len), expectedSlice);
+                        throw new GizletException(GizletError.DiskVerifyFailed, $"extent at {extent.Offset + pos} differs") { Offset = extent.Offset + pos + mismatch };
+                    }
+                }
+                else
+                {
+                    var mismatch = actual.AsSpan(0, len).IndexOfAnyExcept((byte)0);
+                    if (mismatch >= 0)
+                    {
+                        throw new GizletException(GizletError.DiskVerifyFailed, $"extent at {extent.Offset + pos} differs") { Offset = extent.Offset + pos + mismatch };
+                    }
+                }
+                pos += len;
+                progress?.Report((done += len, plan.TotalBytes));
+            }
         }
     }
 

@@ -184,19 +184,23 @@ public sealed class CardEditor
 
     /// <summary>
     /// The editor for <paramref name="card"/>, whose boot partition has <paramref name="features"/> (or, for a
-    /// card just written, its image's). Its apps are installed on it by this PC, a favourite starred in the
-    /// profile the handheld starts next, unless the card has no profile yet (<see cref="CardInfo.BootProfile"/>
-    /// null) and its system cannot take the stars of apps installed before its first start (no
-    /// <see cref="BootInfo.CardInstall"/>, Gizlet OS before v0.5.2): then they go through its inbox with the
-    /// services, to be installed and starred at that start (<see cref="AppsThroughInbox"/>). A card with a
-    /// profile takes direct installs on any card-inbox system, as its stars go to that profile's own
-    /// <c>inbox-stars</c>, which v0.5.0 reads.
+    /// card just written, its image's). On legacy 3-partition cards, apps are installed directly on p3 by
+    /// <c>gizlet-card</c> unless the card has no profile yet and lacks <see cref="BootInfo.CardInstall"/>.
+    /// On <c>storage-v2</c> cards (<see cref="BootInfo.StorageV2"/>), apps live on p4 (<c>GIZLETDATA</c> at
+    /// <c>/media/tf1/apps/</c> with <c>payload.sqfs</c> for native binaries), so app changes go through the
+    /// inbox (<see cref="AppsThroughInbox"/>) for the handheld to install onto <c>/media/tf1/apps/</c> at
+    /// its next start.
     /// </summary>
     public static CardEditor For(CardInfo card, IReadOnlySet<string> features)
     {
         ArgumentNullException.ThrowIfNull(card);
         ArgumentNullException.ThrowIfNull(features);
-        return new CardEditor(card) { AppsThroughInbox = card.BootProfile is null && !features.Contains(BootInfo.CardInstall) };
+        var storageV2 = features.Contains(BootInfo.StorageV2);
+        return new CardEditor(card)
+        {
+            StorageV2 = storageV2,
+            AppsThroughInbox = storageV2 || (card.BootProfile is null && !features.Contains(BootInfo.CardInstall)),
+        };
     }
 
     /// <summary>
@@ -266,14 +270,17 @@ public sealed class CardEditor
     /// <summary>The card's plan cannot be read whole (<see cref="CardInfo.PlanUnreadable"/>): nothing may be written over it.</summary>
     public bool Blocked => Card.PlanUnreadable;
 
+    bool CardSupportsSplitInbox => Card.SupportsSplitInbox || (StorageV2 && Card.Device is null);
+    bool CardSupportsInboxV3 => Card.SupportsInboxV3 || (StorageV2 && Card.Device is null);
+
     /// <summary>
     /// Whether any change going through <c>device/inbox/plan.json</c> requires an Inbox schema newer
     /// than what the card's Gizlet OS supports (<c>inbox &lt; 2</c> for split installs or <c>inbox &lt; 3</c>
     /// for <c>asset_add</c>/<c>asset_remove</c>).
     /// </summary>
     public bool NeedsInboxUpgrade =>
-        (!Card.SupportsSplitInbox && WritingChanges.Any(c => c.Op == PlanChange.Install && c.Assets.Count > 0))
-        || (!Card.SupportsInboxV3 && WritingChanges.Any(c => c.Op is PlanChange.AssetAdd or PlanChange.AssetRemove));
+        (!CardSupportsSplitInbox && WritingChanges.Any(c => c.Op == PlanChange.Install && c.Assets.Count > 0))
+        || (!CardSupportsInboxV3 && WritingChanges.Any(c => c.Op is PlanChange.AssetAdd or PlanChange.AssetRemove));
 
     public bool IsInstalled(string id) => Card.Packages.Any(p => p.Id == id);
 
@@ -286,11 +293,13 @@ public sealed class CardEditor
 
     static bool IsService(PlanChange change) => change.Kind == "service";
 
+    /// <summary>Whether the card's system declares <see cref="BootInfo.StorageV2"/> (TF1 4-partition storage layout).</summary>
+    public bool StorageV2 { get; init; }
+
     /// <summary>
     /// App changes go through the inbox, as services do, for the handheld to make at its next start, instead
-    /// of being made on the card by this PC: for a card without a profile whose system cannot take the stars
-    /// of apps installed before its first start (<see cref="For"/>), as every app change went before. They
-    /// show as on the card, like services, and are never offered to be installed now.
+    /// of being made on the card by this PC: for <c>storage-v2</c> cards (where apps live on p4
+    /// <c>GIZLETDATA</c>) or for a card without a profile whose system predates <see cref="BootInfo.CardInstall"/>.
     /// </summary>
     public bool AppsThroughInbox { get; init; }
 
@@ -546,9 +555,9 @@ public sealed class CardEditor
     /// </summary>
     public StageRequest Stage(InboxPlan? plan)
     {
-        if (plan is not null && plan.EffectiveSchema >= InboxPlan.AssetOpsSchema && !Card.SupportsInboxV3)
+        if (plan is not null && plan.EffectiveSchema >= InboxPlan.AssetOpsSchema && !CardSupportsInboxV3)
             throw new GizletException(GizletError.CardInboxUpgradeRequired, Card.Device?.Launcher ?? "");
-        if (plan is not null && plan.EffectiveSchema >= InboxPlan.SplitSchema && !Card.SupportsSplitInbox)
+        if (plan is not null && plan.EffectiveSchema >= InboxPlan.SplitSchema && !CardSupportsSplitInbox)
             throw new GizletException(GizletError.CardInboxUpgradeRequired, Card.Device?.Launcher ?? "");
         var changes = plan?.Changes ?? [];
         var files = new List<StageFile>();
@@ -663,7 +672,14 @@ public sealed class CardEditor
             free += FreedBytes(install) - tempNeeded;
         }
         if (DropsWaiting) free += staged.Where(e => !Named(InboxChanges).Contains(e.Name)).Sum(e => e.Bytes) - first;
-        foreach (var uninstall in uninstalls.Where(c => ThroughInbox(c) && !IsRuntime(c))) free += Card.InstalledBytes(uninstall.Id!);
+        var splitUserData = StorageV2 && Card.UserDataFreeBytes is not null;
+        var userFree = Card.UserDataFreeBytes ?? 0;
+        var lowestUser = userFree;
+        foreach (var uninstall in uninstalls.Where(c => ThroughInbox(c) && !IsRuntime(c)))
+        {
+            if (splitUserData && !IsService(uninstall)) userFree += Card.InstalledBytes(uninstall.Id!);
+            else free += Card.InstalledBytes(uninstall.Id!);
+        }
         foreach (var uninstall in uninstalls.Where(c => ThroughInbox(c) && IsRuntime(c))) free += Card.InstalledBytes(uninstall.Id!);
         foreach (var install in installs.Where(i => ThroughInbox(i) && IsRuntime(i)))
         {
@@ -674,21 +690,43 @@ public sealed class CardEditor
         foreach (var install in installs.Where(i => ThroughInbox(i) && !IsRuntime(i)))
         {
             var tempNeeded = install.NewUnpackedBytes;
-            lowest = Math.Min(lowest, free - tempNeeded);
-            free += install.InboxPackageBytes + FreedBytes(install) - tempNeeded;
+            if (splitUserData && !install.IsService)
+            {
+                // On 4-partition storage-v2 cards, the .gzl stays in p3 inbox while the app unpacks onto p4 GIZLETDATA.
+                lowestUser = Math.Min(lowestUser, userFree - tempNeeded);
+                userFree += FreedBytes(install) - tempNeeded;
+                free += install.InboxPackageBytes;
+            }
+            else
+            {
+                lowest = Math.Min(lowest, free - tempNeeded);
+                free += install.InboxPackageBytes + FreedBytes(install) - tempNeeded;
+            }
         }
         foreach (var op in ActiveAssetOps)
         {
             if (op.Op != PlanChange.AssetAdd || op.File is null) continue;
             var entry = Card.Inbox.FirstOrDefault(e => e.Name == op.File);
             var unpacked = Math.Max(entry?.UnpackedBytes ?? 0, op.Size);
-            lowest = Math.Min(lowest, free - unpacked);
-            free += op.Size - unpacked;
+            if (splitUserData)
+            {
+                lowestUser = Math.Min(lowestUser, userFree - unpacked);
+                userFree -= unpacked;
+                free += op.Size;
+            }
+            else
+            {
+                lowest = Math.Min(lowest, free - unpacked);
+                free += op.Size - unpacked;
+            }
         }
         if (System is { } system)
         {
             lowest = Math.Min(lowest, free - system.Bytes);
         }
-        return new SpaceCheck(Adding, Card.FreeBytes, Math.Max(0, Margin - lowest));
+        var missingSystem = Math.Max(0, Margin - lowest);
+        var missingUser = splitUserData ? Math.Max(0, Margin - lowestUser) : 0;
+        var reportedFree = splitUserData ? Math.Min(Card.FreeBytes, Card.UserDataFreeBytes!.Value) : Card.FreeBytes;
+        return new SpaceCheck(Adding, reportedFree, Math.Max(missingSystem, missingUser));
     }
 }
