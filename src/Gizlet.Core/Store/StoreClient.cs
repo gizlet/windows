@@ -85,7 +85,17 @@ public sealed class StoreClient
         {
             try
             {
-                return (await BrowseAsync(limit: 50, hero: true, cancellationToken: cancellationToken).ConfigureAwait(false)).Gizlets;
+                List<StoreGizlet> all = [];
+                string? cursor = null;
+                var visited = new HashSet<string>(StringComparer.Ordinal);
+                for (var page = 0; page < 10; page++)
+                {
+                    var batch = await BrowseAsync(cursor: cursor, limit: 100, hero: true, cancellationToken: cancellationToken).ConfigureAwait(false);
+                    all.AddRange(batch.Gizlets);
+                    if (batch.NextCursor is not { Length: > 0 } next || !visited.Add(next)) break;
+                    cursor = next;
+                }
+                return all;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -140,14 +150,7 @@ public sealed class StoreClient
             var fallbackSource = featured.Any(g => !g.IsRuntime)
                 ? featured.Where(g => !g.IsRuntime)
                 : cleanGames.Concat(cleanApps);
-            foreach (var item in fallbackSource)
-            {
-                if (seen.Add(item.Repo))
-                {
-                    hero.Add(item);
-                    if (hero.Count == 3) break;
-                }
-            }
+            hero.AddRange(fallbackSource.Where(item => seen.Add(item.Repo)).Take(3));
         }
 
         var sections = new List<StoreSection>();

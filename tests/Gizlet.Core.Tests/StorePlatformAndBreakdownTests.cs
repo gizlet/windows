@@ -146,12 +146,23 @@ public class StorePlatformAndBreakdownTests
             var q = request.RequestUri.Query;
             if (q.Contains("hero=1", StringComparison.Ordinal))
             {
+                if (q.Contains("cursor=p2", StringComparison.Ordinal))
+                {
+                    return Json("""
+                        {
+                          "gizlets":[
+                            {"repo":"github.com/gizlet/hero-two","id":"io.gizlet.hero-two","name":"Hero Two","kind":"app","category":"app","hero":true}
+                          ]
+                        }
+                        """);
+                }
                 return Json("""
                     {
                       "gizlets":[
                         {"repo":"github.com/gizlet/runtime-frt","id":"io.gizlet.runtime-frt","name":"FRT","kind":"runtime","hero":true},
                         {"repo":"github.com/gizlet/overeaten","id":"io.gizlet.overeaten","name":"Overeaten","kind":"app","category":"game","hero":true}
-                      ]
+                      ],
+                      "next_cursor":"p2"
                     }
                     """);
             }
@@ -187,17 +198,19 @@ public class StorePlatformAndBreakdownTests
         var store = new StoreClient(new HttpClient(handler), new WindowsTarget(Architecture.X64));
 
         var discover = await store.DiscoverAsync(Ct);
-        Assert.Equal(["Overeaten"], discover.Hero.Select(g => g.Name));
+        Assert.Equal(["Overeaten", "Hero Two"], discover.Hero.Select(g => g.Name));
         Assert.True(discover.Hero[0].Hero);
         Assert.Equal(["games", "apps"], discover.Sections.Select(s => s.Id));
         Assert.Equal(["Micro Mages"], discover.Sections[0].Gizlets.Select(g => g.Name));
         Assert.Equal(["Browser"], discover.Sections[1].Gizlets.Select(g => g.Name));
-        Assert.Equal(4, handler.Requests.Count);
+        Assert.Equal(5, handler.Requests.Count);
         Assert.All(handler.Requests, r => Assert.Equal("/api/v1/gizlets", r.AbsolutePath));
         Assert.All(handler.Requests, r => Assert.DoesNotContain("mark=", r.Query, StringComparison.Ordinal));
         Assert.All(handler.Requests, r => Assert.DoesNotContain("sort=", r.Query, StringComparison.Ordinal));
-        var heroReq = Assert.Single(handler.Requests, r => r.Query.Contains("hero=1", StringComparison.Ordinal));
-        Assert.Contains("limit=50", heroReq.Query, StringComparison.Ordinal);
+        var heroReqs = handler.Requests.Where(r => r.Query.Contains("hero=1", StringComparison.Ordinal)).ToList();
+        Assert.Equal(2, heroReqs.Count);
+        Assert.All(heroReqs, r => Assert.Contains("limit=100", r.Query, StringComparison.Ordinal));
+        Assert.Contains("cursor=p2", heroReqs[1].Query, StringComparison.Ordinal);
         var lead = Assert.Single(handler.Requests, r => !r.Query.Contains("category=", StringComparison.Ordinal) && !r.Query.Contains("hero=", StringComparison.Ordinal));
         Assert.Contains("limit=48", lead.Query, StringComparison.Ordinal);
         Assert.Contains("channel=dev", lead.Query, StringComparison.Ordinal);
@@ -217,6 +230,20 @@ public class StorePlatformAndBreakdownTests
             [],
             []);
         Assert.Equal(["H1", "H2", "H3", "H4"], curated.Hero.Select(g => g.Name));
+
+        // When no hero items are marked, Discover caps fallback hero slides at 3 from featured (or games + apps).
+        var featuredFallback = StoreClient.BuildDiscover(
+            [],
+            [
+                new StoreGizlet { Repo = "github.com/a/f1", Name = "F1", Kind = "app", Category = "game" },
+                new StoreGizlet { Repo = "github.com/a/f2", Name = "F2", Kind = "app", Category = "app" },
+                new StoreGizlet { Repo = "github.com/a/f3", Name = "F3", Kind = "app", Category = "game" },
+                new StoreGizlet { Repo = "github.com/a/f4", Name = "F4", Kind = "app", Category = "app" },
+                new StoreGizlet { Repo = "github.com/a/f5", Name = "F5", Kind = "app", Category = "game" },
+            ],
+            [],
+            []);
+        Assert.Equal(["F1", "F2", "F3"], featuredFallback.Hero.Select(g => g.Name));
 
         var fallback = StoreClient.BuildDiscover(
             [],
