@@ -55,7 +55,7 @@ static class AppAssetsSection
                     _ => (S.AssetStatusMissing, slot.Required ? Tone.Critical : Tone.Neutral),
                 };
 
-                var headerRow = Ui.Row(8,
+                var headerRow = Ui.InlineTitle(
                     Ui.Strong(title, wrap: false),
                     Pill(statusText, statusTone),
                     Pill(slot.Required ? S.AssetRequiredBadge : S.AssetOptionalBadge, Tone.Neutral));
@@ -70,7 +70,7 @@ static class AppAssetsSection
                 var detailText = Ui.Secondary(string.Join(" · ", detailParts));
                 detailText.TextWrapping = TextWrapping.Wrap;
 
-                var actions = Ui.Row(8);
+                var actions = Ui.Wrap(8);
                 var confirmingRemove = inlineConfirm
                     && !slotBusy
                     && !running
@@ -271,7 +271,7 @@ static class AppAssetsSection
         WindowId windowId,
         XamlRoot xamlRoot)
     {
-        var statusBar = new InfoBar { IsClosable = true, IsOpen = false };
+        var statusBar = Ui.InfoBar();
         var panel = BuildPanel(launcher, app, windowId, xamlRoot, (severity, message) =>
         {
             statusBar.Severity = severity;
@@ -282,11 +282,13 @@ static class AppAssetsSection
         var dialog = new ContentDialog
         {
             XamlRoot = xamlRoot,
+            RequestedTheme = Ui.ThemeOf(xamlRoot),
             Title = $"{app.Manifest.NameIn(S.Language)} — {S.AssetsAndExpansions}",
-            Content = Ui.Scroll(Ui.Stack(12, statusBar, panel)),
+            Content = Ui.Stack(12, statusBar, panel),
             CloseButtonText = S.Close,
             DefaultButton = ContentDialogButton.Close,
         };
+        dialog.Resources["ContentDialogMaxWidth"] = 640.0;
         AutomationProperties.SetAutomationId(dialog, $"AppAssetsDialog:{app.Id}");
         await dialog.ShowAsync();
     }
@@ -327,8 +329,9 @@ static class AppAssetsSection
         var dialog = new ContentDialog
         {
             XamlRoot = xamlRoot,
+            RequestedTheme = Ui.ThemeOf(xamlRoot),
             Title = S.SelectOptionalDlcsTitle(appName),
-            Content = Ui.Scroll(stack),
+            Content = stack,
             PrimaryButtonText = S.Continue,
             CloseButtonText = S.Cancel,
             DefaultButton = ContentDialogButton.Primary,

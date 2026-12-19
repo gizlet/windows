@@ -50,8 +50,6 @@ sealed class LogsPage : LauncherPage
 
         var root = new Grid
         {
-            Padding = new Thickness(32, 16, 32, 24),
-            MaxWidth = 1100,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             RowSpacing = 12,
         };
@@ -63,7 +61,7 @@ sealed class LogsPage : LauncherPage
 
         var title = Ui.Title(S.Logs);
         var intro = Ui.Secondary(S.LogsIntro, "BodyTextBlockStyle");
-        var actions = Ui.Row(8, Ui.Button(S.Refresh, Refresh), copy, clear, issue);
+        var actions = Ui.Wrap(8, Ui.Button(S.Refresh, Refresh), copy, clear, issue);
 
         Grid.SetRow(title, 0);
         Grid.SetRow(intro, 1);
@@ -76,7 +74,7 @@ sealed class LogsPage : LauncherPage
         root.Children.Add(actions);
         root.Children.Add(log);
         root.Children.Add(status);
-        Content = root;
+        Content = Ui.PageFrame(root, new Thickness(32, 16, 32, 24));
         UpdateButtons();
     }
 

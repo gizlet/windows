@@ -51,12 +51,15 @@ static class FavoriteOrderDialog
             });
         }
 
-        var error = new InfoBar { Severity = InfoBarSeverity.Error, Message = S.FavoriteOrderFailed };
+        var error = Ui.InfoBar(closable: false);
+        error.Severity = InfoBarSeverity.Error;
+        error.Message = S.FavoriteOrderFailed;
         var content = Ui.Stack(8, error, list);
         content.Width = Math.Clamp(root.Size.Width - 96, 260, 484);
         var dialog = new ContentDialog
         {
             XamlRoot = root,
+            RequestedTheme = Ui.ThemeOf(root),
             Title = S.ReorderFavorites,
             Content = content,
             PrimaryButtonText = S.Save,

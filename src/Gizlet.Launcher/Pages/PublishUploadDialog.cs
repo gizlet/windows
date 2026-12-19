@@ -38,7 +38,7 @@ sealed class PublishUploadDialog(Publishing publishing, RepoKey key, string name
         dialog.RequestedTheme = owner.ActualTheme;
         dialog.Title = Ui.Stack(3, Ui.Subtitle(name), Ui.Secondary(key.ToString()));
         AutomationProperties.SetAutomationId(dialog, "PublishUploadDialog");
-        dialog.Content = Ui.Scroll(body);
+        dialog.Content = body;
         dialog.Opened += (_, _) =>
         {
             if (publishing.Job is { Kind: PublishJobKind.Upload } job && job.Key == key) Watch(job);

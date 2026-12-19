@@ -135,24 +135,23 @@ static class Ui
         return border;
     }
 
-    /// <summary>
-    /// An icon or cover with the DEV marker in its top-left corner when the app follows the dev
-    /// update channel; as it was otherwise.
-    /// </summary>
+    /// <summary>An icon or cover with the DEV marker in its top-left corner when the app follows the dev
+    /// update channel; as it was otherwise. Scales down on compact icons so the badge never clips.</summary>
     public static FrameworkElement DevMarked(FrameworkElement art, bool dev)
     {
         if (!dev) return art;
+        var compact = !double.IsNaN(art.Width) && art.Width <= 40;
         var label = Themed<TextBlock>("TextBlock", "Foreground=\"{ThemeResource TextOnAccentFillColorPrimaryBrush}\"");
         label.Text = S.DevMarker;
-        label.FontSize = 10;
+        label.FontSize = compact ? 8 : 10;
         label.FontWeight = FontWeights.Bold;
-        label.CharacterSpacing = 40;
+        label.CharacterSpacing = compact ? 0 : 40;
         var marker = Themed<Border>("Border", "Background=\"{ThemeResource AccentFillColorDefaultBrush}\" BorderBrush=\"{ThemeResource CardBackgroundFillColorDefaultBrush}\"");
         marker.Child = label;
-        marker.Padding = new Thickness(5, 1, 5, 2);
+        marker.Padding = compact ? new Thickness(3, 0, 3, 1) : new Thickness(5, 1, 5, 2);
         marker.BorderThickness = new Thickness(1);
-        marker.CornerRadius = new CornerRadius(4);
-        marker.Margin = new Thickness(3);
+        marker.CornerRadius = new CornerRadius(compact ? 3 : 4);
+        marker.Margin = new Thickness(compact ? 2 : 3);
         marker.HorizontalAlignment = HorizontalAlignment.Left;
         marker.VerticalAlignment = VerticalAlignment.Top;
         AutomationName(marker, S.ChannelDev);
@@ -196,7 +195,7 @@ static class Ui
         label.FontSize = 12;
         label.TextWrapping = TextWrapping.WrapWholeWords;
         var badge = Themed<Border>("Border", "BorderBrush=\"{ThemeResource AccentFillColorDefaultBrush}\" Background=\"{ThemeResource SubtleFillColorTransparentBrush}\"");
-        badge.Child = Row(6, icon, label);
+        badge.Child = LeadingRow(6, icon, label);
         badge.BorderThickness = new Thickness(1);
         badge.Padding = new Thickness(8, 1, 8, 2);
         badge.CornerRadius = new CornerRadius(10);
@@ -206,26 +205,112 @@ static class Ui
         return badge;
     }
 
+    /// <summary>Maximum readable content width for pages, as Windows' own settings pages use.</summary>
+    public const double PageMaxWidth = 1100;
+
+    /// <summary>
+    /// A theme matching the <see cref="XamlRoot"/>'s content tree, so <see cref="ContentDialog"/>s
+    /// hosted in the sibling popup root follow an explicit Light or Dark setting.
+    /// </summary>
+    public static ElementTheme ThemeOf(XamlRoot? root) =>
+        root?.Content is FrameworkElement element ? element.ActualTheme : ElementTheme.Default;
+
+    /// <summary>
+    /// An <see cref="InfoBar"/> that collapses out of layout while closed so parent <see cref="StackPanel"/>
+    /// spacing and margins do not leave blank gaps.
+    /// </summary>
+    public static InfoBar InfoBar(bool closable = true)
+    {
+        var bar = new InfoBar { IsClosable = closable, Visibility = Visibility.Collapsed };
+        bar.RegisterPropertyChangedCallback(Microsoft.UI.Xaml.Controls.InfoBar.IsOpenProperty, static (sender, _) =>
+        {
+            var info = (InfoBar)sender;
+            info.Visibility = info.IsOpen ? Visibility.Visible : Visibility.Collapsed;
+        });
+        return bar;
+    }
+
+    /// <summary>
+    /// Places a fixed leading element (glyph, dot, spinner, badge or prefix) beside a star-sized
+    /// element so text wraps or trims within the remaining width instead of clipping in a horizontal StackPanel.
+    /// </summary>
+    public static Grid LeadingRow(double spacing, FrameworkElement leading, FrameworkElement content, VerticalAlignment leadingAlign = VerticalAlignment.Center)
+    {
+        var grid = new Grid { ColumnSpacing = spacing };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        leading.VerticalAlignment = leadingAlign;
+        grid.Children.Add(leading);
+        content.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(content, 1);
+        grid.Children.Add(content);
+        return grid;
+    }
+
+    /// <summary>
+    /// Places a primary title beside trailing badges/tags so the title trims or wraps when space is tight
+    /// instead of pushing the trailing badges out of view.
+    /// </summary>
+    public static Grid InlineTitle(FrameworkElement primary, params UIElement[] trailing)
+    {
+        var grid = new Grid { ColumnSpacing = 8, HorizontalAlignment = HorizontalAlignment.Left };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        primary.VerticalAlignment = VerticalAlignment.Center;
+        grid.Children.Add(primary);
+        if (trailing.Length > 0)
+        {
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var right = trailing.Length == 1 ? trailing[0] : Row(6, trailing);
+            if (right is FrameworkElement element) element.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(right, 1);
+            grid.Children.Add(right);
+        }
+        return grid;
+    }
+
+    /// <summary>A left-to-right wrapping panel for chips, pills and action buttons.</summary>
+    public static WrapPanel Wrap(double spacing, params UIElement[] children)
+    {
+        var panel = new WrapPanel(spacing);
+        foreach (var child in children)
+        {
+            if (child is FrameworkElement element && element.VerticalAlignment == VerticalAlignment.Stretch) element.VerticalAlignment = VerticalAlignment.Center;
+            panel.Children.Add(child);
+        }
+        return panel;
+    }
+
     public static ScrollViewer Scroll(UIElement content) => new()
     {
         Content = content,
         HorizontalScrollMode = ScrollMode.Disabled,
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
         VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
     };
 
-    /// <summary>A page's padding and maximum width, as Windows' own settings pages use.</summary>
-    public static FrameworkElement Page(UIElement content)
+    /// <summary>
+    /// Caps page content at <see cref="PageMaxWidth"/> (left-aligned against the NavigationView pane)
+    /// without setting <c>MaxWidth</c> on a stretched <see cref="Grid"/>, which triggers WinUI's
+    /// <c>ArrangeCore</c> offset bug on viewports wider than <see cref="PageMaxWidth"/>.
+    /// </summary>
+    public static Panel PageFrame(UIElement content, Thickness padding)
     {
-        var holder = new Grid { Padding = new Thickness(32, 16, 32, 32), MaxWidth = 1100, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var holder = new Grid { Padding = padding, HorizontalAlignment = HorizontalAlignment.Stretch };
         holder.Children.Add(content);
-        return Scroll(holder);
+        var host = new PageHost(PageMaxWidth);
+        host.Children.Add(holder);
+        return host;
     }
+
+    /// <summary>A page's padding and maximum width, as Windows' own settings pages use.</summary>
+    public static FrameworkElement Page(UIElement content) => Scroll(PageFrame(content, new Thickness(32, 16, 32, 32)));
 
     public static async Task<bool> ConfirmAsync(XamlRoot root, string title, string body, string primary, bool destructive = false)
     {
         var dialog = new ContentDialog
         {
             XamlRoot = root,
+            RequestedTheme = ThemeOf(root),
             Title = title,
             Content = Text(body),
             PrimaryButtonText = primary,
@@ -237,7 +322,15 @@ static class Ui
 
     public static async Task AlertAsync(XamlRoot root, string title, string body)
     {
-        var dialog = new ContentDialog { XamlRoot = root, Title = title, Content = Text(body), CloseButtonText = S.Close, DefaultButton = ContentDialogButton.Close };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = root,
+            RequestedTheme = ThemeOf(root),
+            Title = title,
+            Content = Text(body),
+            CloseButtonText = S.Close,
+            DefaultButton = ContentDialogButton.Close,
+        };
         await dialog.ShowAsync();
     }
 
@@ -249,6 +342,7 @@ static class Ui
         var dialog = new ContentDialog
         {
             XamlRoot = root,
+            RequestedTheme = ThemeOf(root),
             Title = title,
             Content = box,
             PrimaryButtonText = primary,
@@ -256,6 +350,102 @@ static class Ui
             DefaultButton = ContentDialogButton.Primary,
         };
         return await dialog.ShowAsync() == ContentDialogResult.Primary ? box.Text : null;
+    }
+
+    /// <summary>
+    /// Arranges a single page container left-aligned up to <paramref name="maxWidth"/> while stretching to
+    /// the full viewport width, avoiding WinUI's <c>MaxWidth</c> + <c>HorizontalAlignment.Stretch</c> offset bug.
+    /// </summary>
+    sealed class PageHost(double maxWidth) : Panel
+    {
+        protected override global::Windows.Foundation.Size MeasureOverride(global::Windows.Foundation.Size available)
+        {
+            var finite = !double.IsInfinity(available.Width) && !double.IsNaN(available.Width);
+            var width = finite ? Math.Min(available.Width, maxWidth) : maxWidth;
+            var height = 0.0;
+            foreach (var child in Children)
+            {
+                child.Measure(new global::Windows.Foundation.Size(width, available.Height));
+                height = Math.Max(height, child.DesiredSize.Height);
+            }
+            return new global::Windows.Foundation.Size(finite ? available.Width : width, height);
+        }
+
+        protected override global::Windows.Foundation.Size ArrangeOverride(global::Windows.Foundation.Size final)
+        {
+            var width = Math.Min(final.Width, maxWidth);
+            foreach (var child in Children)
+            {
+                child.Arrange(new global::Windows.Foundation.Rect(0, 0, width, final.Height));
+            }
+            return final;
+        }
+    }
+
+    /// <summary>
+    /// Lays its children out left to right, starting a new line when the next one does not fit. Each child gets
+    /// its line's height, so children of different heights line up by their own vertical alignment.
+    /// </summary>
+    public sealed class WrapPanel(double columnSpacing, double rowSpacing) : Panel
+    {
+        public WrapPanel(double spacing) : this(spacing, spacing)
+        {
+        }
+
+        protected override global::Windows.Foundation.Size MeasureOverride(global::Windows.Foundation.Size available)
+        {
+            double x = 0, y = 0, line = 0, width = 0;
+            foreach (var child in Children)
+            {
+                if (child.Visibility == Visibility.Collapsed) continue;
+                child.Measure(new global::Windows.Foundation.Size(available.Width, double.PositiveInfinity));
+                var size = child.DesiredSize;
+                if (x > 0 && x + size.Width > available.Width)
+                {
+                    y += line + rowSpacing;
+                    x = line = 0;
+                }
+                width = Math.Max(width, x + size.Width);
+                x += size.Width + columnSpacing;
+                line = Math.Max(line, size.Height);
+            }
+            return new global::Windows.Foundation.Size(width, y + line);
+        }
+
+        protected override global::Windows.Foundation.Size ArrangeOverride(global::Windows.Foundation.Size final)
+        {
+            var visible = new List<UIElement>(Children.Count);
+            foreach (var child in Children)
+            {
+                if (child.Visibility != Visibility.Collapsed) visible.Add(child);
+            }
+            var y = 0.0;
+            var start = 0;
+            while (start < visible.Count)
+            {
+                double width = 0, line = 0;
+                var end = start;
+                while (end < visible.Count)
+                {
+                    var size = visible[end].DesiredSize;
+                    if (end > start && width + size.Width > final.Width) break;
+                    width += size.Width + columnSpacing;
+                    line = Math.Max(line, size.Height);
+                    end++;
+                }
+                var x = 0.0;
+                for (var i = start; i < end; i++)
+                {
+                    var child = visible[i];
+                    var childWidth = Math.Min(child.DesiredSize.Width, Math.Max(0, final.Width - x));
+                    child.Arrange(new global::Windows.Foundation.Rect(x, y, childWidth, line));
+                    x += childWidth + columnSpacing;
+                }
+                y += line + rowSpacing;
+                start = end;
+            }
+            return final;
+        }
     }
 }
 

@@ -20,11 +20,13 @@ sealed class UpdatesPage : LauncherPage
 
     internal static Grid Row(string glyph, StackPanel text, params Button[] actions)
     {
-        var grid = new Grid { ColumnSpacing = 16, Height = 76 };
+        var grid = new Grid { ColumnSpacing = 16, MinHeight = 76, Padding = new Thickness(0, 12, 0, 12) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.Children.Add(Ui.Glyph(glyph, 24));
+        var icon = Ui.Glyph(glyph, 24);
+        icon.VerticalAlignment = VerticalAlignment.Center;
+        grid.Children.Add(icon);
         text.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(text, 1);
         grid.Children.Add(text);
@@ -132,6 +134,11 @@ sealed class LauncherUpdateCard : UserControl
             launcherDetail.MaxLines = 1;
             launcherDetail.TextTrimming = TextTrimming.CharacterEllipsis;
             ToolTipService.SetToolTip(launcherDetail, launcherDetail.Text);
+        }
+        else
+        {
+            launcherText.Visibility = string.IsNullOrWhiteSpace(launcherText.Text) ? Visibility.Collapsed : Visibility.Visible;
+            launcherDetail.Visibility = string.IsNullOrWhiteSpace(launcherDetail.Text) ? Visibility.Collapsed : Visibility.Visible;
         }
     }
 }

@@ -29,7 +29,7 @@ sealed class HandheldPage : LauncherPage
     readonly string id;
     readonly LanHandhelds lan;
     readonly StackPanel body = new() { Spacing = 16 };
-    readonly InfoBar message = new() { IsClosable = true, IsOpen = false };
+    readonly InfoBar message = Ui.InfoBar();
     readonly Dictionary<string, (string Version, ReleaseChannel Channel)> updates = new(StringComparer.Ordinal);
     /// <summary>The channel the handheld follows for each Store install, from its <c>origins.json</c>.</summary>
     Dictionary<string, ReleaseChannel> channels = new(StringComparer.Ordinal);
@@ -259,12 +259,12 @@ sealed class HandheldPage : LauncherPage
         var meta = Ui.Secondary(string.Join(" · ", new[] { HandheldsPage.Meta(device), lan.AddressOf(device)?.ToString() ?? "" }.Where(s => s.Length > 0)), wrap: false);
         meta.FontFamily = Mono();
         var titleRow = usb is not null
-            ? (UIElement)Ui.Row(8, Ui.Title(device.Shown), Pill("USB", Tone.Accent))
+            ? (UIElement)Ui.InlineTitle(Ui.Title(device.Shown), Pill("USB", Tone.Accent))
             : Ui.Title(device.Shown);
         var info = Ui.Stack(4, titleRow, meta);
         if (Client is not null)
         {
-            var chips = Ui.Row(6, Pill(S.ConnectedEncrypted, Tone.Success));
+            var chips = Ui.Wrap(6, Pill(S.ConnectedEncrypted, Tone.Success));
             var storages = this.info?.System.Storage ?? [];
             var hasTf1 = storages.Any(s => s.IsTf1);
             foreach (var storage in storages)
@@ -297,7 +297,7 @@ sealed class HandheldPage : LauncherPage
             var bar = new Grid { ColumnSpacing = 12 };
             bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            bar.Children.Add(Ui.Row(8, ToneGlyph("\uE88E", Tone.Accent), Ui.Text(lan.ShareInternetOverUsb ? S.UsbSharingOn : S.UsbSharingOff, wrap: false)));
+            bar.Children.Add(Ui.LeadingRow(8, ToneGlyph("\uE88E", Tone.Accent), Ui.Text(lan.ShareInternetOverUsb ? S.UsbSharingOn : S.UsbSharingOff)));
             var toggle = new ToggleSwitch
             {
                 IsOn = lan.ShareInternetOverUsb,
@@ -561,15 +561,18 @@ sealed class HandheldPage : LauncherPage
         var icon = Ui.DevMarked(Ui.AppIcon(null, program.Color, program.Shown, 36), GizletVersion.IsPrerelease(program.Version));
         icon.VerticalAlignment = VerticalAlignment.Center;
         grid.Children.Add(icon);
-        var name = Ui.Row(8, Ui.Strong(program.Shown, wrap: false));
-        if (program.IsService) name.Children.Add(Pill(S.Service, Tone.Neutral));
+        var badges = new List<UIElement>();
+        if (program.IsService) badges.Add(Pill(S.Service, Tone.Neutral));
         // The handheld follows the dev channel for it.
         if (HandheldOrigins.FollowsDev(channels, program.Id))
         {
             var dev = Pill(S.ChannelDev, Tone.Caution);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(dev.Child, $"HandheldDev:{program.Id}");
-            name.Children.Add(dev);
+            badges.Add(dev);
         }
+        UIElement name = badges.Count > 0
+            ? Ui.InlineTitle(Ui.Strong(program.Shown, wrap: false), [.. badges])
+            : Ui.Strong(program.Shown, wrap: false);
         var meta = Ui.Secondary(string.Join(" · ", new[]
         {
             program.Id,
@@ -766,7 +769,7 @@ sealed class HandheldPage : LauncherPage
 
     StackPanel FilesTab()
     {
-        var places = Ui.Row(6);
+        var places = Ui.Wrap(6);
         foreach (var place in info?.Places ?? [])
         {
             var chosen = folderPath is { } at && (at == place.Path || place.Path != "/" && at.StartsWith(place.Path + "/", StringComparison.Ordinal));
@@ -803,7 +806,7 @@ sealed class HandheldPage : LauncherPage
         download.IsEnabled = folder is not null;
         var delete = Ui.Button(S.Delete, () => _ = DeleteAsync(), "\uE74D");
         delete.IsEnabled = writable;
-        var tools = Ui.Row(8, upload, mkdir, download, delete);
+        var tools = Ui.Wrap(8, upload, mkdir, download, delete);
 
         var stack = Ui.Stack(12, places, location, tools);
         if (folderError is { } error)

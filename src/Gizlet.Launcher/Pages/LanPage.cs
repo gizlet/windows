@@ -24,11 +24,11 @@ sealed class LanPage : LauncherPage
 
     readonly VirtualLanService lan;
     readonly StackPanel body = new() { Spacing = 20 };
-    readonly InfoBar message = new() { IsClosable = true, IsOpen = false };
+    readonly InfoBar message = Ui.InfoBar();
     readonly TextBlock summary = Ui.Secondary("", "BodyTextBlockStyle");
     readonly TextBox joinCode = new() { MinWidth = 210, MaxLength = 32 };
     readonly Button request;
-    readonly StackPanel actions;
+    readonly Ui.WrapPanel actions;
     readonly Grid header = new() { ColumnSpacing = 16, RowSpacing = 12 };
     string? rendered;
     bool shown;
@@ -51,7 +51,7 @@ sealed class LanPage : LauncherPage
         AutomationProperties.SetAutomationId(request, "LanRequestToJoin");
         var create = Ui.Button(S.LanNew, () => _ = NewAsync(), "\uE710", accent: true);
         AutomationProperties.SetAutomationId(create, "LanNew");
-        actions = Ui.Row(8, joinCode, request, create);
+        actions = Ui.Wrap(8, joinCode, request, create);
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -276,8 +276,9 @@ sealed class LanPage : LauncherPage
     /// </summary>
     Grid OwnedRow(GatewaySummary gateway, LanRowState state)
     {
-        var title = Ui.Row(8, Ui.Strong(gateway.Name, wrap: false));
-        if (gateway.PendingCount > 0) title.Children.Add(Pill(S.LanRequestCount(gateway.PendingCount), Tone.Caution));
+        FrameworkElement title = gateway.PendingCount > 0
+            ? Ui.InlineTitle(Ui.Strong(gateway.Name, wrap: false), Pill(S.LanRequestCount(gateway.PendingCount), Tone.Caution))
+            : Ui.Strong(gateway.Name, wrap: false);
         var info = Ui.Stack(3, title, StateLine(gateway, state));
         FrameworkElement left = info;
         if (state.HostedHere)
@@ -296,20 +297,39 @@ sealed class LanPage : LauncherPage
         {
             info.Margin = new Thickness(9, 5, 9, 5);
         }
-        var buttons = Ui.Row(6);
+        var buttons = Ui.Wrap(6);
         if (state.HostedHere)
         {
-            var status = new HyperlinkButton { Content = $"{S.LanStatusPage} ↗" };
+            var status = new HyperlinkButton { Content = $"{S.LanStatusPage} ↗", VerticalAlignment = VerticalAlignment.Center };
             status.Click += (_, _) => OpenStatusPage(gateway);
             AutomationProperties.SetAutomationId(status, $"LanStatus:{gateway.Id}");
             buttons.Children.Add(status);
         }
         var members = Ui.Button(S.LanMembers, () => _ = MembersAsync(gateway));
+        members.VerticalAlignment = VerticalAlignment.Center;
         AutomationProperties.SetAutomationId(members, $"LanMembers:{gateway.Id}");
         buttons.Children.Add(members);
-        buttons.Children.Add(MoreButton(gateway));
+        var more = MoreButton(gateway);
+        more.VerticalAlignment = VerticalAlignment.Center;
+        buttons.Children.Add(more);
         buttons.Children.Add(HostSwitch(gateway, state));
-        return RowGrid(left, buttons, new Thickness(8, 8, 12, 8));
+        var grid = RowGrid(left, buttons, new Thickness(8, 8, 12, 8));
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        bool? stacked = null;
+        grid.SizeChanged += (_, args) =>
+        {
+            if (args.NewSize.Width <= 0) return;
+            var narrow = args.NewSize.Width < 600;
+            if (stacked == narrow) return;
+            stacked = narrow;
+            Grid.SetColumnSpan(left, narrow ? 2 : 1);
+            Grid.SetRow(buttons, narrow ? 1 : 0);
+            Grid.SetColumn(buttons, narrow ? 0 : 1);
+            Grid.SetColumnSpan(buttons, narrow ? 2 : 1);
+            buttons.Margin = narrow ? new Thickness(8, 6, 0, 2) : new Thickness(0);
+        };
+        return grid;
     }
 
     /// <summary>

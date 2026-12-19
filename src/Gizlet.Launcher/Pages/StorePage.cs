@@ -28,7 +28,7 @@ sealed class StorePage : LauncherPage
     readonly StoreMode mode;
     readonly AutoSuggestBox search = new() { QueryIcon = new SymbolIcon(Symbol.Find) };
     readonly Grid content = new();
-    readonly InfoBar status = new() { IsClosable = true };
+    readonly InfoBar status = Ui.InfoBar();
     CancellationTokenSource? loading;
     string query = "";
     string? selectedPlatform;
@@ -63,6 +63,7 @@ sealed class StorePage : LauncherPage
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MaxWidth = 320 });
         header.Children.Add(Ui.Title(PageTitle()));
+        search.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(search, 1);
         header.Children.Add(search);
         Content = Ui.Page(Ui.Stack(16, header, status, content));
@@ -384,11 +385,32 @@ sealed class StorePage : LauncherPage
 
         var stage = new Grid();
         var slides = items.Select(Hero).ToList();
+        double maxSlideHeight = 0;
+        bool? stageStacked = null;
         for (var i = 0; i < slides.Count; i++)
         {
             slides[i].Visibility = i == 0 ? Visibility.Visible : Visibility.Collapsed;
+            slides[i].SizeChanged += (_, args) =>
+            {
+                if (args.NewSize.Height > maxSlideHeight)
+                {
+                    maxSlideHeight = args.NewSize.Height;
+                    stage.MinHeight = maxSlideHeight;
+                }
+            };
             stage.Children.Add(slides[i]);
         }
+        stage.SizeChanged += (_, args) =>
+        {
+            if (args.NewSize.Width <= 0) return;
+            var stacked = args.NewSize.Width < 632;
+            if (stageStacked is not null && stageStacked != stacked)
+            {
+                maxSlideHeight = 0;
+                stage.MinHeight = 0;
+            }
+            stageStacked = stacked;
+        };
 
         var index = 0;
         var hovering = false;
@@ -490,11 +512,14 @@ sealed class StorePage : LauncherPage
     {
         var name = gizlet.NameIn(S.Language);
         var grid = new Grid { ColumnSpacing = 24 };
-        var headingRow = Ui.Row(8, Ui.Title(name));
-        if (gizlet.HasNonNativePlatform) headingRow.Children.Add(Ui.Badge(S.GamePlatform(gizlet.EffectiveGamePlatform!)));
-        if (gizlet.IsDevOnly()) headingRow.Children.Add(Ui.Badge(S.ChannelDev));
-        UIElement heading = headingRow.Children.Count > 1 ? headingRow : Ui.Title(name);
-        var text = Ui.Stack(8, heading, Ui.Text(gizlet.DescriptionIn(S.Language) ?? ""), Ui.Row(8, StateButton(gizlet), Marked(gizlet, g => Star(g))));
+        var headingBadges = new List<UIElement>();
+        if (gizlet.HasNonNativePlatform) headingBadges.Add(Ui.Badge(S.GamePlatform(gizlet.EffectiveGamePlatform!)));
+        if (gizlet.IsDevOnly()) headingBadges.Add(Ui.Badge(S.ChannelDev));
+        UIElement heading = headingBadges.Count > 0 ? Ui.InlineTitle(Ui.Title(name), [.. headingBadges]) : Ui.Title(name);
+        var description = Ui.Text(gizlet.DescriptionIn(S.Language) ?? "");
+        description.MaxLines = 3;
+        description.TextTrimming = TextTrimming.CharacterEllipsis;
+        var text = Ui.Stack(8, heading, description, Ui.Wrap(8, StateButton(gizlet), Marked(gizlet, g => Star(g))));
         text.VerticalAlignment = VerticalAlignment.Center;
         if (gizlet.CoverUrl is { } cover)
         {
@@ -509,9 +534,13 @@ sealed class StorePage : LauncherPage
             }, Following(g) == ReleaseChannel.Dev), stretch: true);
             grid.Children.Add(art);
             Grid.SetColumn(text, 1);
+            bool? wasStacked = null;
             grid.SizeChanged += (_, args) =>
             {
+                if (args.NewSize.Width <= 0) return;
                 var stacked = args.NewSize.Width < 600;
+                if (wasStacked == stacked) return;
+                wasStacked = stacked;
                 Grid.SetColumnSpan(art, stacked ? 2 : 1);
                 Grid.SetRow(text, stacked ? 1 : 0);
                 Grid.SetColumn(text, stacked ? 0 : 1);
@@ -529,17 +558,19 @@ sealed class StorePage : LauncherPage
         foreach (var gizlet in gizlets)
         {
             var name = gizlet.NameIn(S.Language);
-            var foot = new Grid();
+            var foot = new Grid { ColumnSpacing = 6 };
             foot.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             foot.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var kind = Ui.Secondary(string.Join(" · ", new[]
+            var kindText = string.Join(" · ", new[]
             {
                 Category(gizlet),
                 gizlet.HasNonNativePlatform ? S.GamePlatform(gizlet.EffectiveGamePlatform!) : null,
                 gizlet.IsDevOnly() ? S.ChannelDev : null,
                 source.Runs(gizlet) ? null : S.Handheld,
-            }.OfType<string>()), wrap: false);
+            }.OfType<string>());
+            var kind = Ui.Secondary(kindText, wrap: false);
             kind.VerticalAlignment = VerticalAlignment.Center;
+            ToolTipService.SetToolTip(kind, kindText);
             foot.Children.Add(kind);
             var star = Marked(gizlet, g => Star(g, small: true));
             Grid.SetColumn(star, 1);
@@ -548,7 +579,7 @@ sealed class StorePage : LauncherPage
                 Marked(gizlet, g => Icon(g, 96)),
                 Ui.Strong(name, wrap: false),
                 foot), 12);
-            card.Width = 132;
+            card.Width = 156;
             row.Children.Add(Clickable(card, gizlet));
         }
         return new ScrollViewer
@@ -577,7 +608,7 @@ sealed class StorePage : LauncherPage
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.Children.Add(Marked(gizlet, g => Icon(g, 48)));
-        var text = Ui.Stack(2, Ui.Row(8, Ui.Strong(name, wrap: false), Marked(gizlet, Badges)), Ui.Secondary($"{Category(gizlet)} · {gizlet.DescriptionIn(S.Language)}", wrap: false));
+        var text = Ui.Stack(2, Ui.InlineTitle(Ui.Strong(name, wrap: false), Marked(gizlet, Badges)), Ui.Secondary($"{Category(gizlet)} · {gizlet.DescriptionIn(S.Language)}", wrap: false));
         text.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(text, 1);
         grid.Children.Add(text);
@@ -950,7 +981,7 @@ sealed class StorePage : LauncherPage
         var facts = $"{Category(gizlet)}{platformPart} · {S.Version(gizlet.Version ?? "?")}" + (gizlet.IsDevOnly() ? $" · {S.DevOnly}" : "") + (source.Runs(gizlet) ? "" : $" · {S.Handheld}") + (installed is not null ? $" · {S.InstalledBadge} {installed}" : "");
         var title = Ui.Stack(6, Ui.Title(name), Ui.Secondary(facts, "BodyTextBlockStyle"), Ui.Text(gizlet.DescriptionIn(S.Language) ?? ""));
         if (ChannelRow(gizlet) is { } channelRow) title.Children.Add(channelRow);
-        title.Children.Add(Ui.Row(8, StateButton(gizlet), Marked(gizlet, g => Star(g))));
+        title.Children.Add(Ui.Wrap(8, StateButton(gizlet), Marked(gizlet, g => Star(g))));
         handheld = Ui.Secondary(HandheldText(gizlet), "BodyTextBlockStyle");
         if (handheld.Text.Length > 0) title.Children.Add(handheld);
         Grid.SetColumn(title, 1);
@@ -1017,22 +1048,22 @@ sealed class StorePage : LauncherPage
             foreach (var control in gizlet.Controls)
             {
                 var action = control.Actions.TryGetValue(S.Language, out var local) ? local : control.Action;
-                controls.Children.Add(Ui.Row(12, Ui.Badge(control.Button.ToUpperInvariant()), Ui.Text(action)));
+                controls.Children.Add(Ui.LeadingRow(12, Ui.Badge(control.Button.ToUpperInvariant()), Ui.Text(action)));
             }
             panel.Children.Add(Ui.Stack(8, Ui.Subtitle(S.Controls), Ui.Card(controls)));
         }
         var details = new StackPanel { Spacing = 6 };
         // A hosted gizlet's developer is the Gizlet account in its key, which has no GitHub owner.
         var owner = RepoKey.TryParse(gizlet.Repo, out var key) && key.IsHosted ? key.Owner : gizlet.Owner;
-        if (owner is not null) details.Children.Add(Ui.Row(8, Ui.Strong(S.Developer), Ui.Text(owner)));
-        if (gizlet.EffectiveGamePlatform is { } detailPlatform) details.Children.Add(Ui.Row(8, Ui.Strong(S.PlatformLabel), Ui.Text(S.GamePlatform(detailPlatform))));
+        if (owner is not null) details.Children.Add(Ui.LeadingRow(8, Ui.Strong(S.Developer, wrap: false), Ui.Text(owner)));
+        if (gizlet.EffectiveGamePlatform is { } detailPlatform) details.Children.Add(Ui.LeadingRow(8, Ui.Strong(S.PlatformLabel, wrap: false), Ui.Text(S.GamePlatform(detailPlatform))));
         if (gizlet.RuntimeDependencies is { Count: > 0 } runtimeDeps)
         {
-            var depRow = Ui.Row(6);
+            var depRow = Ui.Wrap(6);
             foreach (var dep in runtimeDeps) depRow.Children.Add(Ui.Badge(dep));
-            details.Children.Add(Ui.Row(8, Ui.Strong(S.RequiredRuntimes), depRow));
+            details.Children.Add(Ui.LeadingRow(8, Ui.Strong(S.RequiredRuntimes, wrap: false), depRow));
         }
-        if (gizlet.License is { } license) details.Children.Add(Ui.Row(8, Ui.Strong(S.License), Ui.Text(license)));
+        if (gizlet.License is { } license) details.Children.Add(Ui.LeadingRow(8, Ui.Strong(S.License, wrap: false), Ui.Text(license)));
         if (gizlet.ShareUrl is { } share) details.Children.Add(new HyperlinkButton { Content = S.ViewOnWeb, NavigateUri = share, Padding = new Thickness(0) });
         panel.Children.Add(Ui.Stack(8, Ui.Subtitle(S.Details), Ui.Card(details)));
         Set(panel);

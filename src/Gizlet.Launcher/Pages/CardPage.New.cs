@@ -117,7 +117,7 @@ sealed partial class CardPage
             ? (CachedImage is null && officialStatus.Children.Count == 0 ? S.NoImageYet : "")
             : localImage is null ? S.NoFileChosen : Path.GetFileName(localImage));
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(localLabel, "CardLocalImage");
-        var content = Ui.Stack(8, choice, cachedCombo, officialStatus, Ui.Row(12, browse, localLabel));
+        var content = Ui.Stack(8, choice, cachedCombo, officialStatus, Ui.LeadingRow(12, browse, localLabel));
         if (BuildImageStartBoardPanel(enabled: running is null, automationId: "CardEraseStartBoard") is { } startBoard)
         {
             content.Children.Add(startBoard);
@@ -519,6 +519,7 @@ sealed partial class CardPage
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
+            RequestedTheme = ActualTheme,
             Title = keepData ? S.UpdateCard : S.EraseTitle,
             Content = body,
             PrimaryButtonText = keepData ? S.Update : S.Erase,

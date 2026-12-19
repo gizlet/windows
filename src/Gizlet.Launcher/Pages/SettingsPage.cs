@@ -17,19 +17,19 @@ namespace Gizlet.Launcher.Pages;
 sealed class SettingsPage : LauncherPage
 {
     readonly StackPanel profiles = new() { Spacing = 4 };
-    readonly InfoBar profileStatus = new() { IsClosable = true };
+    readonly InfoBar profileStatus = Ui.InfoBar();
     readonly LauncherUpdateCard launcherCard;
-    readonly ComboBox regionChoice = new() { MinWidth = 240, MaxWidth = 360 };
+    readonly ComboBox regionChoice = new() { MinWidth = 180, MaxWidth = 360 };
     readonly TextBlock effectiveRegion = Ui.Text("");
-    readonly ComboBox mirrorChoice = new() { MinWidth = 240, MaxWidth = 360 };
+    readonly ComboBox mirrorChoice = new() { MinWidth = 180, MaxWidth = 360 };
     readonly TextBlock effectiveSite = Ui.Strong("");
-    readonly InfoBar siteStatus = new() { IsClosable = true };
+    readonly InfoBar siteStatus = Ui.InfoBar();
     readonly StackPanel downloadList = new() { Spacing = 8 };
     readonly Dictionary<string, DownloadRow> downloadRows = new(StringComparer.Ordinal);
     readonly TextBlock emptyDownloads = Ui.Secondary(S.NoDownloads);
     readonly TextBlock controlsStatus = Ui.Secondary("");
     readonly StackPanel account = new() { Spacing = 8 };
-    readonly InfoBar localAssetsStatus = new() { IsClosable = true };
+    readonly InfoBar localAssetsStatus = Ui.InfoBar();
     readonly TextBlock scanStatusText = Ui.Secondary("");
     readonly ProgressRing scanSpinner = new() { Width = 18, Height = 18, IsActive = false, Visibility = Visibility.Collapsed };
     readonly StackPanel scanRootsList = new() { Spacing = 4 };
@@ -175,7 +175,7 @@ sealed class SettingsPage : LauncherPage
         };
 
         var grid = new Grid { ColumnSpacing = 16, RowSpacing = 12 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MinWidth = 140 });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MinWidth = 110 });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         for (var row = 0; row < 4; row++) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
@@ -264,7 +264,18 @@ sealed class SettingsPage : LauncherPage
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(scanAssetsButton, "SettingsScanAssets");
         var addFolder = Ui.Button(S.AddScanFolder, () => _ = AddScanFolderAsync(), "\uE8DA");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(addFolder, "SettingsAddScanFolder");
-        var scanRow = Ui.Row(10, scanAssetsButton, scanSpinner, scanStatusText);
+        var scanRow = new Grid { ColumnSpacing = 10 };
+        scanRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        scanRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        scanRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        scanAssetsButton.VerticalAlignment = VerticalAlignment.Center;
+        scanRow.Children.Add(scanAssetsButton);
+        scanSpinner.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(scanSpinner, 1);
+        scanRow.Children.Add(scanSpinner);
+        scanStatusText.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(scanStatusText, 2);
+        scanRow.Children.Add(scanStatusText);
         matchedAssetsSection = Ui.Stack(6, Ui.Strong(S.MatchedUninstalledAssetsLabel), matchedAssetsList);
         matchedAssetsSection.Visibility = Visibility.Collapsed;
         return Ui.Stack(8,
@@ -423,18 +434,21 @@ sealed class SettingsPage : LauncherPage
         foreach (var profile in Launcher.Profiles.List())
         {
             var isCurrent = profile.Id == current;
-            var name = Ui.Row(8, Ui.Glyph("\uE77B"), Ui.Strong(profile.Name, wrap: false));
-            if (isCurrent) name.Children.Add(Ui.Badge(S.CurrentProfile, accent: true));
+            FrameworkElement label = isCurrent
+                ? Ui.InlineTitle(Ui.Strong(profile.Name, wrap: false), Ui.Badge(S.CurrentProfile, accent: true))
+                : Ui.Strong(profile.Name, wrap: false);
+            var name = Ui.LeadingRow(8, Ui.Glyph("\uE77B"), label);
             var actions = Ui.Row(8);
             if (!isCurrent) actions.Children.Add(Ui.Button(S.SwitchTo, () => Switch(profile)));
             var rename = Ui.Button(S.Rename, () => _ = RenameAsync(profile), "\uE8AC");
             actions.Children.Add(rename);
             if (!isCurrent) actions.Children.Add(Ui.Button(S.Delete, () => _ = DeleteAsync(profile), "\uE74D"));
-            var grid = new Grid();
+            var grid = new Grid { ColumnSpacing = 12 };
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             name.VerticalAlignment = VerticalAlignment.Center;
             grid.Children.Add(name);
+            actions.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(actions, 1);
             grid.Children.Add(actions);
             profiles.Children.Add(Ui.Card(grid, 12));
@@ -573,7 +587,9 @@ sealed class SettingsPage : LauncherPage
         var folder = new Grid { ColumnSpacing = 16 };
         folder.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         folder.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var text = Ui.Stack(2, Ui.Strong(S.DataFolder), Ui.Secondary(Launcher.Layout.Root, wrap: false));
+        var pathText = Ui.Secondary(Launcher.Layout.Root, wrap: false);
+        ToolTipService.SetToolTip(pathText, Launcher.Layout.Root);
+        var text = Ui.Stack(2, Ui.Strong(S.DataFolder), pathText);
         folder.Children.Add(text);
         var open = Ui.Button(S.OpenFolder, () => Services.Launcher.OpenInExplorer(Launcher.Layout.Root), "\uE838");
         open.VerticalAlignment = VerticalAlignment.Center;

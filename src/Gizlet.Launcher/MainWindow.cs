@@ -26,13 +26,15 @@ sealed partial class MainWindow : Window
     readonly Grid root;
     readonly bool customTitleBar;
     readonly NavigationView navigation = new();
-    readonly InfoBar updateBar = new() { IsClosable = true, Margin = new Thickness(16, 0, 16, 8) };
+    readonly InfoBar updateBar = Ui.InfoBar();
     readonly Dictionary<string, LauncherPage> pages = [];
     readonly List<object> handheldItems = [];
     string? handheldsShown;
     NavigationViewItem? lanItem;
     int lanBadge = -1;
     readonly TextBlock titleText = new();
+    Grid? titleBarGrid;
+    bool dpiSubscribed;
     string current = "apps";
     Core.SemVersion? dismissedUpdate;
     bool quitting;
@@ -51,12 +53,14 @@ sealed partial class MainWindow : Window
             root = Ui.Themed<Grid>("Grid", "Background=\"{ThemeResource SolidBackgroundFillColorBaseBrush}\"");
         }
         customTitleBar = AppWindowTitleBar.IsCustomizationSupported();
+        var tallTitleBar = false;
         if (customTitleBar)
         {
             ExtendsContentIntoTitleBar = true;
             try
             {
                 AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
+                tallTitleBar = true;
             }
             catch (COMException)
             {
@@ -67,17 +71,14 @@ sealed partial class MainWindow : Window
         }
         var icon = Path.Combine(AppContext.BaseDirectory, "Assets", "gizlet.ico");
         if (File.Exists(icon)) AppWindow.SetIcon(icon);
-        if (AppWindow.Presenter is OverlappedPresenter presenter)
-        {
-            presenter.PreferredMinimumWidth = 720;
-            presenter.PreferredMinimumHeight = 520;
-        }
+        ApplyMinimumSize();
 
         Grid? titleBar = null;
         if (customTitleBar)
         {
-            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(48) });
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(tallTitleBar ? 48 : 32) });
             titleBar = TitleBar();
+            titleBarGrid = titleBar;
             root.Children.Add(titleBar);
         }
         else
@@ -86,14 +87,31 @@ sealed partial class MainWindow : Window
         }
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        updateBar.Margin = new Thickness(16, 0, 16, 8);
         Grid.SetRow(updateBar, 1);
         root.Children.Add(updateBar);
         Grid.SetRow(navigation, 2);
         root.Children.Add(navigation);
+        root.Loaded += (_, _) =>
+        {
+            ApplyMinimumSize();
+            UpdateTitleBarInsets();
+            if (!dpiSubscribed && root.XamlRoot is { } xamlRoot)
+            {
+                dpiSubscribed = true;
+                xamlRoot.Changed += (_, _) =>
+                {
+                    ApplyMinimumSize();
+                    UpdateTitleBarInsets();
+                };
+            }
+        };
         Content = root;
         if (titleBar is not null) SetTitleBar(titleBar);
 
         navigation.PaneDisplayMode = NavigationViewPaneDisplayMode.Auto;
+        // Stay in the 48px Compact icon rail instead of Minimal mode so the floating hamburger never overlaps page titles.
+        navigation.CompactModeThresholdWidth = 0;
         navigation.IsBackButtonVisible = NavigationViewBackButtonVisible.Collapsed;
         navigation.IsSettingsVisible = false;
         navigation.OpenPaneLength = 260;
@@ -169,6 +187,38 @@ sealed partial class MainWindow : Window
             else if (presenter.State == OverlappedPresenterState.Minimized) presenter.Restore();
         }
         if (!minimized) Services.Native.Focus(Handle);
+    }
+
+    void ApplyMinimumSize()
+    {
+        if (AppWindow.Presenter is not OverlappedPresenter presenter) return;
+        var scale = WindowScale();
+        presenter.PreferredMinimumWidth = (int)Math.Ceiling(720 * scale);
+        presenter.PreferredMinimumHeight = (int)Math.Ceiling(520 * scale);
+    }
+
+    double WindowScale()
+    {
+        var dpi = GetDpiForWindow(Handle);
+        return dpi > 0 ? dpi / 96.0 : 1.0;
+    }
+
+    void UpdateTitleBarInsets()
+    {
+        if (!customTitleBar || titleBarGrid is null) return;
+        try
+        {
+            var scale = WindowScale();
+            var left = Math.Max(16, AppWindow.TitleBar.LeftInset / scale);
+            var right = AppWindow.TitleBar.RightInset > 0 ? AppWindow.TitleBar.RightInset / scale : 140;
+            titleBarGrid.Padding = new Thickness(left, 0, right, 0);
+        }
+        catch (COMException)
+        {
+        }
+        catch (NotImplementedException)
+        {
+        }
     }
 
     Grid TitleBar()
