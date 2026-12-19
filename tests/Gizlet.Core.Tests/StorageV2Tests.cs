@@ -700,9 +700,9 @@ public class StorageV2Tests
         Assert.Equal(upChecksum, ExFatFormat.Checksum32(upBytes));
 
         // Entry sets 3..5 ("apps") and 6..8 ("shared").
-        uint AssertDirEntry(int offset, string expectedName, ushort expectedHash)
+        uint AssertDirEntry(byte[] dirBytes, int offset, string expectedName, ushort expectedHash, bool expectEmpty)
         {
-            var set = root.AsSpan(offset, 96);
+            var set = dirBytes.AsSpan(offset, 96);
             Assert.Equal(0x85, set[0]);
             Assert.Equal(2, set[1]);
             Assert.Equal(ExFatFormat.EntrySetChecksum(set), BinaryPrimitives.ReadUInt16LittleEndian(set[2..]));
@@ -722,16 +722,43 @@ public class StorageV2Tests
             Assert.Equal(0x00, set[65]);
             Assert.Equal(expectedName, Encoding.Unicode.GetString(set.Slice(66, expectedName.Length * 2)));
 
-            // Subdirectory cluster must be completely zeroed (no junk left over).
-            var dirCluster = disk.ReadBytes(ClusterOffset(firstCluster), clusterBytes);
-            Assert.False(dirCluster.AsSpan().ContainsAnyExcept((byte)0));
+            if (expectEmpty)
+            {
+                var dirCluster = disk.ReadBytes(ClusterOffset(firstCluster), clusterBytes);
+                Assert.False(dirCluster.AsSpan().ContainsAnyExcept((byte)0));
+            }
             return firstCluster;
         }
 
-        var appsCluster = AssertDirEntry(96, "apps", 0x8236);
-        var sharedCluster = AssertDirEntry(192, "shared", 0xE08D);
+        var appsCluster = AssertDirEntry(root, 96, "apps", 0x8236, expectEmpty: true);
+        var sharedCluster = AssertDirEntry(root, 192, "shared", 0xE08D, expectEmpty: false);
         // Remaining bytes in root directory cluster are zeroed.
         Assert.False(root.AsSpan(288).ContainsAnyExcept((byte)0));
+
+        // shared/ contains launcher/ -> README.md.
+        var sharedDir = disk.ReadBytes(ClusterOffset(sharedCluster), clusterBytes);
+        var launcherCluster = AssertDirEntry(sharedDir, 0, "launcher", ExFatFormat.NameHash("launcher"), expectEmpty: false);
+        Assert.False(sharedDir.AsSpan(96).ContainsAnyExcept((byte)0));
+
+        var launcherDir = disk.ReadBytes(ClusterOffset(launcherCluster), clusterBytes);
+        var readmeSet = launcherDir.AsSpan(0, 96);
+        Assert.Equal(0x85, readmeSet[0]);
+        Assert.Equal(2, readmeSet[1]);
+        Assert.Equal(ExFatFormat.EntrySetChecksum(readmeSet), BinaryPrimitives.ReadUInt16LittleEndian(readmeSet[2..]));
+        Assert.Equal((ushort)0x0020, BinaryPrimitives.ReadUInt16LittleEndian(readmeSet[4..]));
+        Assert.Equal(0xC0, readmeSet[32]);
+        Assert.Equal(0x01, readmeSet[33]);
+        Assert.Equal("README.md".Length, readmeSet[35]);
+        Assert.Equal(ExFatFormat.NameHash("README.md"), BinaryPrimitives.ReadUInt16LittleEndian(readmeSet[36..]));
+        Assert.Equal((ulong)ExFatFormat.LauncherReadmeUtf8.Length, BinaryPrimitives.ReadUInt64LittleEndian(readmeSet[40..]));
+        var readmeCluster = BinaryPrimitives.ReadUInt32LittleEndian(readmeSet[52..]);
+        Assert.Equal((ulong)ExFatFormat.LauncherReadmeUtf8.Length, BinaryPrimitives.ReadUInt64LittleEndian(readmeSet[56..]));
+        Assert.Equal("README.md", Encoding.Unicode.GetString(readmeSet.Slice(66, "README.md".Length * 2)));
+        Assert.False(launcherDir.AsSpan(96).ContainsAnyExcept((byte)0));
+
+        var readmeBytes = disk.ReadBytes(ClusterOffset(readmeCluster), clusterBytes);
+        Assert.Equal(ExFatFormat.LauncherReadmeUtf8, readmeBytes[..ExFatFormat.LauncherReadmeUtf8.Length]);
+        Assert.False(readmeBytes.AsSpan(ExFatFormat.LauncherReadmeUtf8.Length).ContainsAnyExcept((byte)0));
 
         // Verify FAT entries and zeroed FAT tail (sample last sector of FAT too!).
         var fatHead = disk.ReadBytes(partStart + (long)fatOffset * SectorSize, 4096);
@@ -740,12 +767,14 @@ public class StorageV2Tests
         Assert.Equal(0xFFFFFFFFu, BinaryPrimitives.ReadUInt32LittleEndian(fatHead.AsSpan((int)(rootCluster * 4))));
         Assert.Equal(0xFFFFFFFFu, BinaryPrimitives.ReadUInt32LittleEndian(fatHead.AsSpan((int)(appsCluster * 4))));
         Assert.Equal(0xFFFFFFFFu, BinaryPrimitives.ReadUInt32LittleEndian(fatHead.AsSpan((int)(sharedCluster * 4))));
-        Assert.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(fatHead.AsSpan((int)((sharedCluster + 1) * 4))));
+        Assert.Equal(0xFFFFFFFFu, BinaryPrimitives.ReadUInt32LittleEndian(fatHead.AsSpan((int)(launcherCluster * 4))));
+        Assert.Equal(0xFFFFFFFFu, BinaryPrimitives.ReadUInt32LittleEndian(fatHead.AsSpan((int)(readmeCluster * 4))));
+        Assert.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(fatHead.AsSpan((int)((readmeCluster + 1) * 4))));
         var fatLastSector = disk.ReadBytes(partStart + ((long)fatOffset + fatLength - 1) * SectorSize, SectorSize);
         Assert.False(fatLastSector.AsSpan().ContainsAnyExcept((byte)0));
 
-        // Verify Allocation Bitmap marks exactly clusters 2..sharedCluster as allocated.
-        var usedClusters = (int)(sharedCluster - 2 + 1);
+        // Verify Allocation Bitmap marks exactly clusters 2..readmeCluster as allocated.
+        var usedClusters = (int)(readmeCluster - 2 + 1);
         var bmpHead = disk.ReadBytes(ClusterOffset(bmpCluster), Math.Min(clusterBytes, 4096));
         for (var i = 0; i < usedClusters + 16; i++)
         {

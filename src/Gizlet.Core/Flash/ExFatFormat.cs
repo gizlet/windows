@@ -17,6 +17,76 @@ public static class ExFatFormat
     public const uint CanonicalUpcaseChecksum = 0xE619D30Du;
     public const int CanonicalUpcaseBytes = 5836;
 
+    /// <summary>
+    /// Canonical <c>shared/launcher/README.md</c> written into fresh <c>GIZLETDATA</c> volumes
+    /// (must stay under 4,096 bytes so it always fits in a single exFAT cluster).
+    /// </summary>
+    public static readonly byte[] LauncherReadmeUtf8 = System.Text.Encoding.UTF8.GetBytes(
+        """
+        # Gizlet Launcher Custom Audio / 质子 OS 启动器自定义音乐与音效
+
+        Place your own audio files in this folder (`GIZLETDATA/shared/launcher/`) to customize the Gizlet OS Launcher's background music (BGM) and UI sound effects (SFX).
+
+        把自己的音频文件放到这个目录（`GIZLETDATA/shared/launcher/`）即可自定义质子 OS 启动器的背景音乐（BGM）与界面音效（SFX）。
+
+        > This `README.md` is created and updated automatically by Gizlet OS. Your other files in this folder are never modified or removed.
+        > 本 `README.md` 会在刷机或系统更新后自动创建并更新，目录中你的其他文件不会被修改或删除。
+
+        ## Directory Layout / 目录结构
+
+        ```text
+        shared/launcher/
+          README.md          (managed by Gizlet OS / 系统自动维护)
+          bgm.mp3            (optional single BGM: .mp3, .ogg, or .wav / 单曲背景音乐)
+          bgm/               (optional playlist folder; plays in alphabetical order / 多曲循环目录)
+            01-shop.mp3
+            02-plaza.ogg
+          sfx/               (optional UI sound overrides: .wav, .ogg, or .mp3 / 界面音效目录)
+            move.wav
+            confirm.wav
+            back.wav
+            open.wav
+            close.wav
+            on.wav
+            off.wav
+            edge.wav
+            tab.wav
+            volume.wav
+            launch.wav
+        ```
+
+        ## Background Music (BGM) / 背景音乐
+
+        - **Single track / 单曲循环**: Put `bgm.mp3`, `bgm.ogg`, or `bgm.wav` directly in `shared/launcher/` (priority: `.mp3` > `.ogg` > `.wav`).
+        - **Playlist / 多曲轮播**: Put `.mp3`, `.ogg`, or `.wav` files in `shared/launcher/bgm/` (used when no root `bgm.*` file is present; played in alphabetical order, up to 64 tracks).
+        - **Limit / 限制**: Max 24 MB per file. Unreadable files are skipped; if none can play, the built-in BGM plays instead.
+
+        ## UI Sound Effects (SFX) / 界面音效
+
+        Place matching files in `shared/launcher/sfx/` (or directly in `shared/launcher/`). Priority per cue: `.wav` > `.ogg` > `.mp3`.
+
+        | File / 文件名 | Trigger / 触发场景 |
+        | --- | --- |
+        | `move` | Move focus / 移动焦点 |
+        | `confirm` | Confirm (`A`) / 确认（A 键） |
+        | `back` | Go back (`B`) / 返回（B 键） |
+        | `open` | Open drawer or menu / 打开抽屉或菜单 |
+        | `close` | Close drawer or menu / 关闭抽屉或菜单 |
+        | `on` | Toggle on / 开关打开 |
+        | `off` | Toggle off / 开关关闭 |
+        | `edge` | Hit list edge / 到达列表边缘 |
+        | `tab` | Switch tab (`L1` / `R1`) / 切换标签页（L1 / R1） |
+        | `volume` | Volume feedback / 音量调节反馈 |
+        | `launch` | Launch app or game / 启动游戏或应用 |
+
+        - **Limits / 限制**: Max 1 MB and 3 seconds per file. `.wav` gives the lowest latency.
+        - **Formats / 支持格式**: `.wav`, `.ogg`, `.mp3` (case-insensitive; `.flac` and `.m4a` are not supported).
+        - **Reset / 恢复默认**: Delete any custom file and restart the launcher (or open and close an app) to restore the built-in sound.
+
+        Full guide / 完整教程: https://gizlet.io/blog/custom-launcher-audio
+
+        """.Replace("\r\n", "\n"));
+
     const int SectorSize = 512;
     const int BytesPerSectorShift = 9;
     const int BlockAlign = 4096;
@@ -46,6 +116,8 @@ public static class ExFatFormat
         uint RootCluster,
         uint AppsCluster,
         uint SharedCluster,
+        uint LauncherCluster,
+        uint LauncherReadmeCluster,
         uint UsedClusters,
         uint VolumeSerial)
     {
@@ -91,7 +163,7 @@ public static class ExFatFormat
         var bitmapClusters = (bitmapBytes + clusterBytes - 1) / clusterBytes;
         var upcaseBytes = CanonicalUpcase.Length;
         var upcaseClusters = (upcaseBytes + clusterBytes - 1) / clusterBytes;
-        var usedClusters = bitmapClusters + upcaseClusters + 3; // bitmap + upcase + root + apps + shared
+        var usedClusters = bitmapClusters + upcaseClusters + 5; // bitmap + upcase + root + apps + shared + shared/launcher + README.md
 
         if (clusterCount < Math.Max(16, usedClusters))
             throw new ArgumentOutOfRangeException(nameof(volumeLengthSectors), "Partition has too few clusters for exFAT.");
@@ -101,6 +173,8 @@ public static class ExFatFormat
         var rootCluster = (uint)(upcaseFirst + upcaseClusters);
         var appsCluster = rootCluster + 1;
         var sharedCluster = appsCluster + 1;
+        var launcherCluster = sharedCluster + 1;
+        var launcherReadmeCluster = launcherCluster + 1;
         var serial = volumeSerial ?? RandomSerial();
 
         return new Parameters(
@@ -122,6 +196,8 @@ public static class ExFatFormat
             rootCluster,
             appsCluster,
             sharedCluster,
+            launcherCluster,
+            launcherReadmeCluster,
             (uint)usedClusters,
             serial);
     }
@@ -164,7 +240,7 @@ public static class ExFatFormat
         // 2. FAT Region (starting at FatOffsetSectors, length FatLengthSectors * 512).
         var fatStartBytes = p.PartitionStartBytes + (long)p.FatOffsetSectors * SectorSize;
         var fatTotalBytes = (long)p.FatLengthSectors * SectorSize;
-        var fatHeadBytes = (int)Math.Min(fatTotalBytes, AlignUp((p.SharedCluster + 1L) * 4L, BlockAlign));
+        var fatHeadBytes = (int)Math.Min(fatTotalBytes, AlignUp((p.LauncherReadmeCluster + 1L) * 4L, BlockAlign));
         var fatHead = new byte[fatHeadBytes];
         WriteFatEntry(fatHead, 0, FatMedia);
         WriteFatEntry(fatHead, 1, FatEndOfChain);
@@ -173,6 +249,8 @@ public static class ExFatFormat
         WriteFatEntry(fatHead, p.RootCluster, FatEndOfChain);
         WriteFatEntry(fatHead, p.AppsCluster, FatEndOfChain);
         WriteFatEntry(fatHead, p.SharedCluster, FatEndOfChain);
+        WriteFatEntry(fatHead, p.LauncherCluster, FatEndOfChain);
+        WriteFatEntry(fatHead, p.LauncherReadmeCluster, FatEndOfChain);
         extents.Add(new CardLayout.WriteExtent(fatStartBytes, fatHead.Length, fatHead));
         if (fatTotalBytes > fatHead.Length)
             extents.Add(new CardLayout.WriteExtent(fatStartBytes + fatHead.Length, fatTotalBytes - fatHead.Length));
@@ -210,9 +288,32 @@ public static class ExFatFormat
         if (p.ClusterBytes > rootHead.Length)
             extents.Add(new CardLayout.WriteExtent(rootOffset + rootHead.Length, p.ClusterBytes - rootHead.Length));
 
-        // 6. Empty apps/ and shared/ directory clusters (zeroed; exFAT subdirectories have no '.' or '..').
+        // 6. Empty apps/ cluster, plus shared/ -> launcher/ -> README.md.
+        if (LauncherReadmeUtf8.Length > BlockAlign || LauncherReadmeUtf8.Length > p.ClusterBytes)
+            throw new InvalidOperationException("Launcher README exceeds single 4 KiB exFAT cluster.");
         var appsOffset = p.ClusterOffsetBytes(p.AppsCluster);
-        extents.Add(new CardLayout.WriteExtent(appsOffset, 2L * p.ClusterBytes));
+        extents.Add(new CardLayout.WriteExtent(appsOffset, p.ClusterBytes));
+
+        var sharedOffset = p.ClusterOffsetBytes(p.SharedCluster);
+        var sharedHead = new byte[BlockAlign];
+        WriteDirectoryEntrySet(sharedHead.AsSpan(0, 96), "launcher", p.LauncherCluster, (ulong)p.ClusterBytes, now);
+        extents.Add(new CardLayout.WriteExtent(sharedOffset, sharedHead.Length, sharedHead));
+        if (p.ClusterBytes > sharedHead.Length)
+            extents.Add(new CardLayout.WriteExtent(sharedOffset + sharedHead.Length, p.ClusterBytes - sharedHead.Length));
+
+        var launcherOffset = p.ClusterOffsetBytes(p.LauncherCluster);
+        var launcherHead = new byte[BlockAlign];
+        WriteFileEntrySet(launcherHead.AsSpan(0, 96), "README.md", p.LauncherReadmeCluster, (ulong)LauncherReadmeUtf8.Length, now);
+        extents.Add(new CardLayout.WriteExtent(launcherOffset, launcherHead.Length, launcherHead));
+        if (p.ClusterBytes > launcherHead.Length)
+            extents.Add(new CardLayout.WriteExtent(launcherOffset + launcherHead.Length, p.ClusterBytes - launcherHead.Length));
+
+        var readmeOffset = p.ClusterOffsetBytes(p.LauncherReadmeCluster);
+        var readmeHead = new byte[BlockAlign];
+        LauncherReadmeUtf8.CopyTo(readmeHead, 0);
+        extents.Add(new CardLayout.WriteExtent(readmeOffset, readmeHead.Length, readmeHead));
+        if (p.ClusterBytes > readmeHead.Length)
+            extents.Add(new CardLayout.WriteExtent(readmeOffset + readmeHead.Length, p.ClusterBytes - readmeHead.Length));
 
         return extents;
     }
@@ -341,7 +442,13 @@ public static class ExFatFormat
         BinaryPrimitives.WriteUInt64LittleEndian(entry[24..], dataLength);
     }
 
-    static void WriteDirectoryEntrySet(Span<byte> set, string name, uint firstCluster, ulong clusterBytes, DateTimeOffset timestamp)
+    static void WriteDirectoryEntrySet(Span<byte> set, string name, uint firstCluster, ulong clusterBytes, DateTimeOffset timestamp) =>
+        WriteEntrySet(set, name, fileAttributes: 0x0010, firstCluster, clusterBytes, timestamp);
+
+    static void WriteFileEntrySet(Span<byte> set, string name, uint firstCluster, ulong dataLength, DateTimeOffset timestamp) =>
+        WriteEntrySet(set, name, fileAttributes: 0x0020, firstCluster, dataLength, timestamp);
+
+    static void WriteEntrySet(Span<byte> set, string name, ushort fileAttributes, uint firstCluster, ulong dataLength, DateTimeOffset timestamp)
     {
         // Supports single File Name entry (up to 15 UTF-16 code units).
         if (name.Length is 0 or > 15)
@@ -353,7 +460,7 @@ public static class ExFatFormat
         var file = set[..32];
         file[0] = 0x85;
         file[1] = 2; // SecondaryCount: Stream Extension + 1 File Name entry
-        BinaryPrimitives.WriteUInt16LittleEndian(file[4..], 0x0010); // FileAttributes: Directory
+        BinaryPrimitives.WriteUInt16LittleEndian(file[4..], fileAttributes);
         BinaryPrimitives.WriteUInt32LittleEndian(file[8..], dosTime);  // CreateTimestamp
         BinaryPrimitives.WriteUInt32LittleEndian(file[12..], dosTime); // LastModifiedTimestamp
         BinaryPrimitives.WriteUInt32LittleEndian(file[16..], dosTime); // LastAccessedTimestamp
@@ -369,9 +476,9 @@ public static class ExFatFormat
         stream[1] = 0x01; // GeneralSecondaryFlags: AllocationPossible = 1, NoFatChain = 0 (FAT chain valid)
         stream[3] = (byte)name.Length;
         BinaryPrimitives.WriteUInt16LittleEndian(stream[4..], NameHash(name));
-        BinaryPrimitives.WriteUInt64LittleEndian(stream[8..], clusterBytes);  // ValidDataLength == DataLength for directories
+        BinaryPrimitives.WriteUInt64LittleEndian(stream[8..], dataLength);  // ValidDataLength
         BinaryPrimitives.WriteUInt32LittleEndian(stream[20..], firstCluster);
-        BinaryPrimitives.WriteUInt64LittleEndian(stream[24..], clusterBytes); // DataLength
+        BinaryPrimitives.WriteUInt64LittleEndian(stream[24..], dataLength); // DataLength
 
         // Entry 2: File Name Directory Entry (0xC1).
         var fileName = set.Slice(64, 32);
