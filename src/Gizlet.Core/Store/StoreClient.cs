@@ -75,47 +75,82 @@ public sealed class StoreClient
     }
 
     /// <summary>
-    /// Loads the Discover page from Store-listed gizlets plus the top Games and Apps shelves,
-    /// all in the Store's unified <c>default</c> order without calling <c>/v1/featured</c>.
+    /// Loads the Discover page from curated <c>hero=1</c> gizlets (falling back to Store-listed
+    /// gizlets when none are marked hero) plus the top Games and Apps shelves, all in the Store's
+    /// unified <c>default</c> order without calling <c>/v1/featured</c>.
     /// </summary>
     public async Task<StoreFeatured> DiscoverAsync(CancellationToken cancellationToken = default)
     {
+        async Task<IReadOnlyList<StoreGizlet>> LoadHeroAsync()
+        {
+            try
+            {
+                List<StoreGizlet> all = [];
+                string? cursor = null;
+                var visited = new HashSet<string>(StringComparer.Ordinal);
+                for (var page = 0; page < 10; page++)
+                {
+                    var batch = await BrowseAsync(cursor: cursor, limit: 100, hero: true, cancellationToken: cancellationToken).ConfigureAwait(false);
+                    all.AddRange(batch.Gizlets);
+                    if (batch.NextCursor is not { Length: > 0 } next || !visited.Add(next)) break;
+                    cursor = next;
+                }
+                return all;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                return [];
+            }
+        }
+
+        var heroTask = LoadHeroAsync();
         var featuredTask = BrowseAsync(limit: 48, cancellationToken: cancellationToken);
         var gamesTask = BrowseAsync(category: "game", limit: 12, cancellationToken: cancellationToken);
         var appsTask = BrowseAsync(category: "app", limit: 12, cancellationToken: cancellationToken);
-        var results = await Task.WhenAll(featuredTask, gamesTask, appsTask).ConfigureAwait(false);
-        return BuildDiscover(results[0].Gizlets, results[1].Gizlets, results[2].Gizlets);
+        await Task.WhenAll(heroTask, featuredTask, gamesTask, appsTask).ConfigureAwait(false);
+        return BuildDiscover(heroTask.Result, featuredTask.Result.Gizlets, gamesTask.Result.Gizlets, appsTask.Result.Gizlets);
     }
 
     /// <summary>
     /// Composes the Discover hero and sections from listed gizlets plus <c>game</c> and <c>app</c> shelves.
     /// </summary>
-    public static StoreFeatured BuildDiscover(IReadOnlyList<StoreGizlet> featured, IReadOnlyList<StoreGizlet> games, IReadOnlyList<StoreGizlet> apps)
+    public static StoreFeatured BuildDiscover(IReadOnlyList<StoreGizlet> featured, IReadOnlyList<StoreGizlet> games, IReadOnlyList<StoreGizlet> apps) =>
+        BuildDiscover([], featured, games, apps);
+
+    /// <summary>
+    /// Composes the Discover hero and sections, keeping every curated <paramref name="explicitHero"/>
+    /// slide (no 3-item cap) and falling back to the top 3 <paramref name="featured"/> (or <c>game</c>
+    /// + <c>app</c>) items when no hero gizlets are marked.
+    /// </summary>
+    public static StoreFeatured BuildDiscover(
+        IReadOnlyList<StoreGizlet> explicitHero,
+        IReadOnlyList<StoreGizlet> featured,
+        IReadOnlyList<StoreGizlet> games,
+        IReadOnlyList<StoreGizlet> apps)
     {
+        ArgumentNullException.ThrowIfNull(explicitHero);
         ArgumentNullException.ThrowIfNull(featured);
         ArgumentNullException.ThrowIfNull(games);
         ArgumentNullException.ThrowIfNull(apps);
-        var cleanFeatured = featured.Where(g => !g.IsRuntime).ToList();
         var cleanGames = games.Where(g => !g.IsRuntime).ToList();
         var cleanApps = apps.Where(g => !g.IsRuntime).ToList();
 
-        List<StoreGizlet> hero;
-        if (cleanFeatured.Count > 0)
+        List<StoreGizlet> hero = [];
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in explicitHero.Where(g => !g.IsRuntime))
         {
-            hero = cleanFeatured;
+            if (seen.Add(item.Repo)) hero.Add(item);
         }
-        else
+        if (hero.Count == 0)
         {
-            hero = [];
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var item in cleanGames.Concat(cleanApps))
-            {
-                if (seen.Add(item.Repo))
-                {
-                    hero.Add(item);
-                    if (hero.Count == 3) break;
-                }
-            }
+            var fallbackSource = featured.Any(g => !g.IsRuntime)
+                ? featured.Where(g => !g.IsRuntime)
+                : cleanGames.Concat(cleanApps);
+            hero.AddRange(fallbackSource.Where(item => seen.Add(item.Repo)).Take(3));
         }
 
         var sections = new List<StoreSection>();
@@ -162,15 +197,16 @@ public sealed class StoreClient
 
     /// <summary>
     /// Browses listed Store gizlets (optionally filtered by <paramref name="category"/>, game
-    /// <paramref name="platform"/>, or <paramref name="mark"/> such as <c>scanned</c>) in the Store's
-    /// unified <c>default</c> order, hiding shared runtime entries defensively.
+    /// <paramref name="platform"/>, <paramref name="mark"/> such as <c>scanned</c>, or <paramref name="hero"/>)
+    /// in the Store's unified <c>default</c> order, hiding shared runtime entries defensively.
     /// </summary>
-    public async Task<StoreSearch> BrowseAsync(string? category = null, string? platform = null, string? cursor = null, int limit = 48, string? mark = null, CancellationToken cancellationToken = default)
+    public async Task<StoreSearch> BrowseAsync(string? category = null, string? platform = null, string? cursor = null, int limit = 48, string? mark = null, bool? hero = null, CancellationToken cancellationToken = default)
     {
         var parts = new List<string> { $"limit={limit}", ListChannel };
         if (category is { Length: > 0 }) parts.Add($"category={Uri.EscapeDataString(category)}");
         if (StoreGamePlatforms.Normalize(platform) is { } normalizedPlatform) parts.Add($"platform={Uri.EscapeDataString(normalizedPlatform)}");
         if (mark is { Length: > 0 }) parts.Add($"mark={Uri.EscapeDataString(mark)}");
+        if (hero is { } h) parts.Add(h ? "hero=1" : "hero=0");
         if (cursor is not null) parts.Add($"cursor={Uri.EscapeDataString(cursor)}");
         var search = await GetAsync<StoreSearch>($"v1/gizlets?{string.Join('&', parts)}", cancellationToken).ConfigureAwait(false);
         return search with { Gizlets = search.Gizlets.Where(g => !g.IsRuntime).Select(Rewrite).ToList() };

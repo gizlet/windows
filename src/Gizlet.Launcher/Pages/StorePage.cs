@@ -2,6 +2,7 @@ using Gizlet.Core;
 using Gizlet.Core.Card;
 using Gizlet.Core.Library;
 using Gizlet.Core.Store;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -41,6 +42,8 @@ sealed class StorePage : LauncherPage
     readonly List<(StoreGizlet Gizlet, ContentControl Holder)> holders = [];
     /// <summary>Icons and badges that show how an app is installed, built again when apps change.</summary>
     readonly List<(StoreGizlet Gizlet, ContentControl Holder, Func<StoreGizlet, UIElement> Build)> marks = [];
+    DispatcherQueueTimer? heroTimer;
+    bool visible = true;
 
     public StorePage(Services.Launcher launcher, StoreMode mode = StoreMode.Discover) : base(launcher)
     {
@@ -119,6 +122,8 @@ sealed class StorePage : LauncherPage
 
     public override void Hidden()
     {
+        visible = false;
+        heroTimer?.Stop();
         Launcher.Handhelds.Changed -= OnHandheldsChanged;
         Launcher.AppsChanged -= OnAppsChanged;
         Launcher.StoreDownloadsChanged -= OnDownloadsChanged;
@@ -127,6 +132,7 @@ sealed class StorePage : LauncherPage
 
     public override void Shown()
     {
+        visible = true;
         Launcher.Handhelds.Changed -= OnHandheldsChanged;
         Launcher.Handhelds.Changed += OnHandheldsChanged;
         Launcher.AppsChanged -= OnAppsChanged;
@@ -142,7 +148,11 @@ sealed class StorePage : LauncherPage
             Refresh();
         }
         // Apps may have changed, or changed channel, while this page was hidden.
-        else Rebuild();
+        else
+        {
+            Rebuild();
+            if (detail is null) heroTimer?.Start();
+        }
     }
 
     public override bool FocusSearch() => search.Focus(FocusState.Keyboard);
@@ -174,6 +184,8 @@ sealed class StorePage : LauncherPage
 
     void Fresh()
     {
+        heroTimer?.Stop();
+        heroTimer = null;
         holders.Clear();
         marks.Clear();
     }
@@ -209,8 +221,7 @@ sealed class StorePage : LauncherPage
             var discover = await source.DiscoverAsync(token);
             Fresh();
             var panel = new StackPanel { Spacing = 24 };
-            if (discover.Hero.Count > 0) panel.Children.Add(Hero(discover.Hero[0]));
-            if (discover.Hero.Count > 1) panel.Children.Add(Shelf(discover.Hero.Skip(1)));
+            if (discover.Hero.Count > 0) panel.Children.Add(HeroCarousel(discover.Hero));
             foreach (var section in discover.Sections) panel.Children.Add(Ui.Stack(8, Ui.Subtitle(section.TitleIn(S.Language)), Shelf(section.Gizlets)));
             if (panel.Children.Count == 0)
             {
@@ -365,6 +376,114 @@ sealed class StorePage : LauncherPage
         status.ActionButton = Ui.Button(S.Retry, retry);
         status.IsOpen = true;
         if (content.Children.FirstOrDefault() is ProgressRing) content.Children.Clear();
+    }
+
+    UIElement HeroCarousel(List<StoreGizlet> items)
+    {
+        if (items.Count == 1) return Hero(items[0]);
+
+        var stage = new Grid();
+        var slides = items.Select(Hero).ToList();
+        for (var i = 0; i < slides.Count; i++)
+        {
+            slides[i].Visibility = i == 0 ? Visibility.Visible : Visibility.Collapsed;
+            stage.Children.Add(slides[i]);
+        }
+
+        var index = 0;
+        var hovering = false;
+        var dotHost = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        TextBlock? counterText = null;
+        var dots = new List<Border>();
+
+        void RenderIndicators()
+        {
+            if (counterText is not null)
+            {
+                counterText.Text = $"{index + 1} / {slides.Count}";
+                return;
+            }
+            for (var i = 0; i < dots.Count; i++)
+            {
+                var active = i == index;
+                dots[i].Width = active ? 20 : 8;
+                dots[i].Opacity = active ? 1.0 : 0.35;
+            }
+        }
+
+        void Select(int next)
+        {
+            var wrapped = ((next % slides.Count) + slides.Count) % slides.Count;
+            if (wrapped == index) return;
+            slides[index].Visibility = Visibility.Collapsed;
+            index = wrapped;
+            slides[index].Visibility = Visibility.Visible;
+            RenderIndicators();
+        }
+
+        if (slides.Count <= 8)
+        {
+            for (var i = 0; i < slides.Count; i++)
+            {
+                var targetIndex = i;
+                var pill = Ui.Themed<Border>("Border", "Background=\"{ThemeResource AccentFillColorDefaultBrush}\"");
+                pill.Height = 8;
+                pill.CornerRadius = new CornerRadius(4);
+                var dotBtn = new Button
+                {
+                    Content = pill,
+                    Padding = new Thickness(2),
+                    MinWidth = 0,
+                    MinHeight = 0,
+                    Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                    BorderThickness = new Thickness(0),
+                };
+                Ui.AutomationName(dotBtn, items[i].NameIn(S.Language));
+                dotBtn.Click += (_, _) => Select(targetIndex);
+                dots.Add(pill);
+                dotHost.Children.Add(dotBtn);
+            }
+        }
+        else
+        {
+            counterText = Ui.Secondary($"1 / {slides.Count}", wrap: false);
+            counterText.VerticalAlignment = VerticalAlignment.Center;
+            dotHost.Children.Add(counterText);
+        }
+        RenderIndicators();
+
+        var prevBtn = new Button { Content = new FontIcon { Glyph = "\uE76B", FontSize = 12 }, Padding = new Thickness(8, 4, 8, 4) };
+        Ui.AutomationName(prevBtn, S.PreviousSlide);
+        prevBtn.Click += (_, _) => Select(index - 1);
+
+        var nextBtn = new Button { Content = new FontIcon { Glyph = "\uE76C", FontSize = 12 }, Padding = new Thickness(8, 4, 8, 4) };
+        Ui.AutomationName(nextBtn, S.NextSlide);
+        nextBtn.Click += (_, _) => Select(index + 1);
+
+        var controls = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 10,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        controls.Children.Add(prevBtn);
+        controls.Children.Add(dotHost);
+        controls.Children.Add(nextBtn);
+
+        var container = Ui.Stack(8, stage, controls);
+        container.PointerEntered += (_, _) => hovering = true;
+        container.PointerExited += (_, _) => hovering = false;
+
+        var timer = DispatcherQueue.CreateTimer();
+        timer.Interval = TimeSpan.FromSeconds(7);
+        timer.Tick += (_, _) =>
+        {
+            if (!hovering && visible && detail is null) Select(index + 1);
+        };
+        heroTimer = timer;
+        if (visible) timer.Start();
+        return container;
     }
 
     Border Hero(StoreGizlet gizlet)
