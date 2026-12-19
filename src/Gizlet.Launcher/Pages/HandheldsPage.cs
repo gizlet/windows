@@ -16,7 +16,7 @@ sealed class HandheldsPage : LauncherPage
 {
     readonly LanHandhelds lan;
     readonly StackPanel body = new() { Spacing = 16 };
-    readonly InfoBar message = new() { IsClosable = true, IsOpen = false };
+    readonly InfoBar message = Ui.InfoBar();
     readonly StackPanel actions;
 
     public HandheldsPage(Services.Launcher launcher) : base(launcher)
@@ -83,9 +83,10 @@ sealed class HandheldsPage : LauncherPage
             body.Children.Add(NoneYet());
             return;
         }
-        var summary = Ui.Row(8);
-        if (lan.Searching) summary.Children.Add(new ProgressRing { IsActive = true, Width = 14, Height = 14 });
-        summary.Children.Add(Ui.Secondary(lan.Searching ? $"{S.HandheldsOnAccount(devices.Count)} · {S.SearchingNetwork}" : S.HandheldsOnAccount(devices.Count), "BodyTextBlockStyle"));
+        var summaryText = Ui.Secondary(lan.Searching ? $"{S.HandheldsOnAccount(devices.Count)} · {S.SearchingNetwork}" : S.HandheldsOnAccount(devices.Count), "BodyTextBlockStyle");
+        UIElement summary = lan.Searching
+            ? Ui.LeadingRow(8, new ProgressRing { IsActive = true, Width = 14, Height = 14 }, summaryText)
+            : summaryText;
         body.Children.Add(summary);
         if (lan.Error is { } failed) body.Children.Add(Notice(failed, Tone.Critical, "\uE783"));
         if (unmatchedUsb.Count > 0) body.Children.Add(UsbSection(unmatchedUsb));
@@ -98,7 +99,7 @@ sealed class HandheldsPage : LauncherPage
         body.Children.Add(Ui.Card(rows, 0));
         if (lan.Found.Others > 0)
         {
-            var others = Ui.Row(8, ToneGlyph("\uE946", Tone.Neutral), Ui.Secondary(S.OtherHandhelds(lan.Found.Others)));
+            var others = Ui.LeadingRow(8, ToneGlyph("\uE946", Tone.Neutral), Ui.Secondary(S.OtherHandhelds(lan.Found.Others)));
             others.Margin = new Thickness(4, 0, 0, 0);
             body.Children.Add(others);
         }
@@ -130,7 +131,7 @@ sealed class HandheldsPage : LauncherPage
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Place(grid, Tile("\uE7FC", Tone.Accent, 40), 0);
-        var titleRow = Ui.Row(6, Ui.Strong(usb.DisplayName, wrap: false), Pill("USB", Tone.Accent));
+        var titleRow = Ui.InlineTitle(Ui.Strong(usb.DisplayName, wrap: false), Pill("USB", Tone.Accent));
         var info = Ui.Stack(3, titleRow);
         if (usb.Model.Length > 0 && !string.Equals(usb.Model, usb.DisplayName, StringComparison.Ordinal))
         {
@@ -172,7 +173,7 @@ sealed class HandheldsPage : LauncherPage
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Place(grid, Tile("\uE7FC", Tone.Neutral, 40), 0);
         var titleRow = usb is not null
-            ? (UIElement)Ui.Row(6, Ui.Strong(device.Shown, wrap: false), Pill("USB", Tone.Accent))
+            ? (UIElement)Ui.InlineTitle(Ui.Strong(device.Shown, wrap: false), Pill("USB", Tone.Accent))
             : Ui.Strong(device.Shown, wrap: false);
         var info = Ui.Stack(2, titleRow, Ui.Secondary(Meta(device), wrap: false));
         if (Hint(state) is { } hint)
@@ -292,7 +293,7 @@ sealed class HandheldsPage : LauncherPage
         var n = 1;
         foreach (var step in S.NoHandheldsSteps)
         {
-            steps.Children.Add(Ui.Row(10, Pill($"{n++}", Tone.Neutral), Ui.Text(step)));
+            steps.Children.Add(Ui.LeadingRow(10, Pill($"{n++}", Tone.Neutral), Ui.Text(step)));
         }
         steps.HorizontalAlignment = HorizontalAlignment.Left;
         return Centered(Tile("\uE7FC", Tone.Neutral, 64), Ui.Subtitle(S.NoHandheldsTitle), Ui.Secondary(S.NoHandheldsBody, "BodyTextBlockStyle"), steps);

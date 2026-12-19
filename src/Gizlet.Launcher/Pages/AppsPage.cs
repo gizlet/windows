@@ -15,7 +15,7 @@ namespace Gizlet.Launcher.Pages;
 sealed class AppsPage : LauncherPage
 {
     readonly StackPanel body = new() { Spacing = 24 };
-    readonly InfoBar status = new() { IsClosable = true };
+    readonly InfoBar status = Ui.InfoBar();
     readonly HashSet<string> busy = new(StringComparer.Ordinal);
     bool checking;
 
@@ -103,7 +103,10 @@ sealed class AppsPage : LauncherPage
             badges.Children.Add(Ui.Badge(S.AssetNeedsAttention));
         }
         var details = S.Version(manifest.Version) + (app.Origin is { } origin ? $" · {origin.Repo}" : $" · {S.LocalPackage}");
-        var text = Ui.Stack(2, Ui.Row(8, Ui.Strong(name, wrap: false), badges), Ui.Secondary(details, wrap: false));
+        UIElement heading = badges.Children.Count > 0
+            ? Ui.InlineTitle(Ui.Strong(name, wrap: false), badges)
+            : Ui.Strong(name, wrap: false);
+        var text = Ui.Stack(2, heading, Ui.Secondary(details, wrap: false));
         text.VerticalAlignment = VerticalAlignment.Center;
 
         var open = Ui.Button(running ? S.Running : S.Open, () => _ = StartAsync(app), "\uE768", accent: true);
@@ -149,7 +152,8 @@ sealed class AppsPage : LauncherPage
         Ui.AutomationName(more, S.Details);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(more, $"AppActions:{app.Id}");
 
-        var actions = Ui.Row(8);
+        var actions = Ui.Wrap(8);
+        if (working) actions.Children.Add(new ProgressRing { IsActive = true, Width = 20, Height = 20, VerticalAlignment = VerticalAlignment.Center });
         if (update is not null)
         {
             var updateButton = Ui.Button(update.Downgrade ? S.SwitchBackToStable : S.Update, () => _ = UpdateAsync(app), "\uE896");
@@ -167,18 +171,37 @@ sealed class AppsPage : LauncherPage
         actions.Children.Add(open);
         actions.Children.Add(favorite);
         actions.Children.Add(more);
-        if (working) actions.Children.Insert(0, new ProgressRing { IsActive = true, Width = 20, Height = 20 });
 
         var grid = new Grid { ColumnSpacing = 16 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        icon.VerticalAlignment = VerticalAlignment.Center;
         grid.Children.Add(icon);
         Grid.SetColumn(text, 1);
         grid.Children.Add(text);
         Grid.SetColumn(actions, 2);
         actions.VerticalAlignment = VerticalAlignment.Center;
         grid.Children.Add(actions);
+        if (actions.Children.Count > 3)
+        {
+            bool? stacked = null;
+            grid.SizeChanged += (_, args) =>
+            {
+                if (args.NewSize.Width <= 0) return;
+                var narrow = args.NewSize.Width < 680;
+                if (stacked == narrow) return;
+                stacked = narrow;
+                Grid.SetColumnSpan(text, narrow ? 2 : 1);
+                Grid.SetRow(actions, narrow ? 1 : 0);
+                Grid.SetColumn(actions, narrow ? 1 : 2);
+                Grid.SetColumnSpan(actions, narrow ? 2 : 1);
+                actions.HorizontalAlignment = narrow ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+                grid.RowSpacing = narrow ? 10 : 0;
+            };
+        }
         grid.DoubleTapped += (_, _) => _ = StartAsync(app);
         return Ui.Card(grid, 12);
     }

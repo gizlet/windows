@@ -62,7 +62,7 @@ sealed partial class CardPage
 
         var stageBadgeHost = new ContentControl { VerticalAlignment = VerticalAlignment.Center, IsTabStop = false };
         var stageHint = Ui.Secondary("", "BodyTextBlockStyle");
-        var dialogNotice = new InfoBar { IsClosable = true, IsOpen = false };
+        var dialogNotice = Ui.InfoBar();
         var fileListPanel = new StackPanel { Spacing = 0 };
         var filesLabel = Ui.Strong(S.BootLogsFilesHeader);
         filesLabel.VerticalAlignment = VerticalAlignment.Center;
@@ -341,7 +341,7 @@ sealed partial class CardPage
         Grid.SetColumn(copyButton, 2);
         actionRow.Children.Add(copyButton);
 
-        var bodyStack = new StackPanel { Spacing = 12, MinWidth = 500 };
+        var bodyStack = new StackPanel { Spacing = 12, MinWidth = 360 };
         bodyStack.Children.Add(stageHint);
         bodyStack.Children.Add(dialogNotice);
         bodyStack.Children.Add(Ui.Stack(6, filesHeader, filesBox));
@@ -368,7 +368,7 @@ sealed partial class CardPage
             }), "\uE74D");
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(clearLogsButton, "BootLogsClearLogs");
 
-            var diagActions = Ui.Row(8, resetFreqButton, clearLogsButton);
+            var diagActions = Ui.Wrap(8, resetFreqButton, clearLogsButton);
             var diagContent = Ui.Stack(10, freqStatusText, diagActions);
 
             var expander = new Expander
@@ -385,19 +385,12 @@ sealed partial class CardPage
 
         RenderReport();
 
-        var scroller = new ScrollViewer
-        {
-            Content = bodyStack,
-            MaxHeight = 520,
-            HorizontalScrollMode = ScrollMode.Disabled,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-        };
-
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
+            RequestedTheme = ActualTheme,
             Title = titleGrid,
-            Content = scroller,
+            Content = bodyStack,
             CloseButtonText = S.Close,
             DefaultButton = ContentDialogButton.Close,
         };

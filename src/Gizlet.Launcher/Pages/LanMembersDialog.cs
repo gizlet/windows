@@ -71,7 +71,7 @@ sealed class LanMembersDialog
         dialog.Title = Ui.Stack(2, Ui.Subtitle(S.LanMembersTitle(current.Name)), subtitle);
         dialog.Resources["ContentDialogMaxWidth"] = 640.0;
         AutomationProperties.SetAutomationId(dialog, "LanMembersDialog");
-        dialog.Content = Ui.Scroll(Ui.Stack(14, code, inviteRow, problems, Ui.Card(list, 0), Ui.Secondary(S.LanKickNote)));
+        dialog.Content = Ui.Stack(14, code, inviteRow, problems, Ui.Card(list, 0), Ui.Secondary(S.LanKickNote));
         dialog.Opened += (_, _) => _ = LoadAsync();
         lan.Changed += OnChanged;
         // Read again with every list from now on, until it closes.
@@ -181,7 +181,7 @@ sealed class LanMembersDialog
         {
             if (applies.IsOn != accepting) _ = ChangeAsync(new GatewayChange { AcceptApplies = applies.IsOn });
         };
-        return Ui.Stack(10, top, Ui.Row(10, applies, Ui.Text(S.LanAcceptApplies, wrap: false)));
+        return Ui.Stack(10, top, Ui.LeadingRow(10, applies, Ui.Text(S.LanAcceptApplies)));
     }
 
     Grid MemberRow(GatewayMember member, LanHostStatus? status)

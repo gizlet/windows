@@ -143,7 +143,7 @@ sealed partial class CardPage
             filesEject = eject;
             var foot = WithHint(eject, S.EjectHint);
             // The card's profiles are read again (a page built again before it): said, never an empty pane.
-            if (info is null) return Ui.Stack(16, tabs, Ui.Card(Ui.Row(12, new ProgressRing { IsActive = true, Width = 20, Height = 20 }, Ui.Secondary(S.Loading, "BodyTextBlockStyle")), 20), foot);
+            if (info is null) return Ui.Stack(16, tabs, Ui.Card(Ui.LeadingRow(12, new ProgressRing { IsActive = true, Width = 20, Height = 20 }, Ui.Secondary(S.Loading, "BodyTextBlockStyle")), 20), foot);
             files ??= new CardFiles(open.Session, info.Profiles, info.FreeBytes, Writable && open.Disk.Boot.Manageable, FilesNotice(open), CheckBeforeWriteAsync, FilesChangedAsync);
             files.Locked = running is not null;
             // The same browser, where it was, when the page is built again: an element has one parent.
@@ -198,7 +198,7 @@ sealed partial class CardPage
 
     Border Summary(OpenCard open)
     {
-        var facts = new Grid { ColumnSpacing = 24 };
+        var facts = new Grid { ColumnSpacing = 24, RowSpacing = 12 };
         var installed = info?.UserPackages.Count ?? 0;
         var freeText = info is { UserDataFreeBytes: { } userFree } currentInfo
             ? S.StorageV2FreeSummary(S.Size(userFree), S.Size(currentInfo.FreeBytes))
@@ -210,15 +210,35 @@ sealed partial class CardPage
             (S.InstalledCount, S.Count(installed)),
             (S.FreeSpace, freeText),
         ];
+        for (var i = 0; i < items.Length; i++) facts.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        facts.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        facts.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var cells = new List<StackPanel>(items.Length);
         for (var i = 0; i < items.Length; i++)
         {
-            facts.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             var value = Ui.Strong(items[i].Value, wrap: items[i].Label == S.FreeSpace && info?.UserDataFreeBytes is not null);
             if (items[i].Label == S.FreeSpace) Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(value, "CardFreeSpace");
             var cell = Ui.Stack(2, Ui.Secondary(items[i].Label), value);
             Grid.SetColumn(cell, i);
             facts.Children.Add(cell);
+            cells.Add(cell);
         }
+        bool? twoByTwo = null;
+        facts.SizeChanged += (_, args) =>
+        {
+            if (args.NewSize.Width <= 0) return;
+            var narrow = args.NewSize.Width < 560;
+            if (twoByTwo == narrow) return;
+            twoByTwo = narrow;
+            var cols = narrow ? 2 : items.Length;
+            facts.ColumnDefinitions.Clear();
+            for (var i = 0; i < cols; i++) facts.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            for (var i = 0; i < cells.Count; i++)
+            {
+                Grid.SetRow(cells[i], narrow ? i / 2 : 0);
+                Grid.SetColumn(cells[i], narrow ? i % 2 : i);
+            }
+        };
         var panel = Ui.Stack(12, Ui.Strong(open.Disk.Title), facts);
         if (Results() is { } results) panel.Children.Add(results);
         return Ui.Card(panel);
@@ -255,7 +275,7 @@ sealed partial class CardPage
     string NameOf(string? id) => info?.Packages.FirstOrDefault(p => p.Id == id)?.NameIn(S.Language)
         ?? Launcher.Settings.StoreFavorites.GetValueOrDefault(id ?? "")?.NameIn(S.Language) ?? id ?? "";
 
-    StackPanel Notices(OpenCard open)
+    StackPanel? Notices(OpenCard open)
     {
         var panel = new StackPanel { Spacing = 8 };
         void Add(InfoBarSeverity severity, string message) =>
@@ -269,7 +289,7 @@ sealed partial class CardPage
         // Services and the system wait on the card for the handheld; app changes an earlier write left there are offered in the changes bar.
         if (Manageable && Editor is { Existing: not null, Summary.OnCard: > 0 } && info?.Results?.Plan != Editor.Existing.Id) Add(InfoBarSeverity.Informational, S.PendingOnCard);
         if (open.Disk.Boot.HasStorageV2 && open.Disk.Disk.HasUserDataVolume) Add(InfoBarSeverity.Informational, S.CardStorageV2Notice);
-        return panel;
+        return panel.Children.Count > 0 ? panel : null;
     }
 
     StackPanel SystemSection(OpenCard open)
@@ -410,8 +430,7 @@ sealed partial class CardPage
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         icon.VerticalAlignment = VerticalAlignment.Center;
         grid.Children.Add(icon);
-        var name = Ui.Row(8, Ui.Strong(title, wrap: false));
-        if (tag is not null) name.Children.Add(tag);
+        UIElement name = tag is not null ? Ui.InlineTitle(Ui.Strong(title, wrap: false), tag) : Ui.Strong(title, wrap: false);
         var text = Ui.Stack(2, name, Ui.Secondary(detail, wrap: false));
         if (onCard is not null)
         {
@@ -755,6 +774,7 @@ sealed partial class CardPage
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
+            RequestedTheme = ActualTheme,
             Title = S.ServiceTitle(name),
             Content = Ui.Stack(12, Ui.Text(S.ServiceBody(unprivileged, capabilities)), Ui.Secondary(S.ServiceNote, "BodyTextBlockStyle")),
             PrimaryButtonText = S.AddToChanges,
@@ -1120,6 +1140,8 @@ sealed partial class CardPage
         var bar = new Grid { ColumnSpacing = 12 };
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        bar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        bar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         string summary, space;
         // Nothing changed here, only app changes an earlier write left on the card: writing installs them now.
         var write = Ui.Button(Editor is { Changed: true, Summary.OnlyWaiting: true } && Manageable ? S.InstallNow : S.WriteChanges, () => _ = WriteAsync(), accent: true);
@@ -1150,9 +1172,22 @@ sealed partial class CardPage
         var text = Ui.Stack(2, summaryText, Ui.Secondary(space));
         text.VerticalAlignment = VerticalAlignment.Center;
         bar.Children.Add(text);
-        var buttons = Ui.Row(8, write, eject);
+        var buttons = Ui.Wrap(8, write, eject);
         Grid.SetColumn(buttons, 1);
         bar.Children.Add(buttons);
+        bool? stacked = null;
+        bar.SizeChanged += (_, args) =>
+        {
+            if (args.NewSize.Width <= 0) return;
+            var narrow = args.NewSize.Width < 520;
+            if (stacked == narrow) return;
+            stacked = narrow;
+            Grid.SetColumnSpan(text, narrow ? 2 : 1);
+            Grid.SetRow(buttons, narrow ? 1 : 0);
+            Grid.SetColumn(buttons, narrow ? 0 : 1);
+            Grid.SetColumnSpan(buttons, narrow ? 2 : 1);
+            bar.RowSpacing = narrow ? 10 : 0;
+        };
         return Ui.Card(bar, 12);
     }
 }

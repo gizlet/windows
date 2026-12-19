@@ -87,7 +87,7 @@ sealed partial class CardPage
                 ? Ui.Glyph("\uE73E", 16)
                 : i == stepAt ? new ProgressRing { IsActive = true, Width = 16, Height = 16 } : Ui.Glyph("\uECCA", 16);
             var text = i == stepAt ? Ui.Strong(steps[i]) : i < stepAt ? Ui.Text(steps[i]) : Ui.Secondary(steps[i], "BodyTextBlockStyle");
-            stepList.Children.Add(Ui.Row(10, mark, text));
+            stepList.Children.Add(Ui.LeadingRow(10, mark, text));
         }
     }
 
@@ -126,7 +126,7 @@ sealed partial class CardPage
                 var said = Ui.Text(line);
                 // On the text, which UI Automation lists; a panel it may not.
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(said, $"CardDoneApp:{id}");
-                apps.Children.Add(Ui.Row(8, Ui.Glyph("\uE73E", 14), said));
+                apps.Children.Add(Ui.LeadingRow(8, Ui.Glyph("\uE73E", 14), said));
             }
             panel.Children.Add(apps);
         }

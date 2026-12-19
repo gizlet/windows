@@ -30,7 +30,7 @@ sealed class CardFiles : UserControl
     readonly Button retry;
     readonly TextBlock free = Ui.Secondary("");
     readonly TextBlock empty = Ui.Secondary(S.EmptyFolder, "BodyTextBlockStyle");
-    readonly InfoBar result = new() { IsClosable = true };
+    readonly InfoBar result = Ui.InfoBar();
     readonly ProgressBar progress = new() { Visibility = Visibility.Collapsed, Maximum = 100 };
     readonly TextBlock progressText = Ui.Secondary("");
     readonly Button up;
@@ -115,24 +115,48 @@ sealed class CardFiles : UserControl
             if ((profileList.SelectedItem as ListViewItem)?.Tag is CardProfile chosen && chosen != where.Profile) Go(chosen, []);
         };
 
-        var header = new Grid { ColumnSpacing = 12, Padding = new Thickness(12, 0, 12, 0) };
+        var header = new Grid { ColumnSpacing = 12, Padding = new Thickness(16, 0, 16, 0) };
         Columns(header);
         AddCell(header, Ui.Secondary(S.NameColumn), 0);
         AddCell(header, Ui.Secondary(S.SizeColumn), 1);
         AddCell(header, Ui.Secondary(S.ModifiedColumn), 2);
 
+        var crumbsScroll = new ScrollViewer
+        {
+            Content = crumbs,
+            HorizontalScrollMode = ScrollMode.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollMode = ScrollMode.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
         var toolbar = new Grid { ColumnSpacing = 8 };
         toolbar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         toolbar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         toolbar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        toolbar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        toolbar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         toolbar.Children.Add(up);
-        Grid.SetColumn(crumbs, 1);
-        toolbar.Children.Add(crumbs);
-        var actions = Ui.Row(8, add, export, delete);
+        Grid.SetColumn(crumbsScroll, 1);
+        toolbar.Children.Add(crumbsScroll);
+        var actions = Ui.Wrap(8, add, export, delete);
         Grid.SetColumn(actions, 2);
         toolbar.Children.Add(actions);
+        bool? toolbarStacked = null;
+        toolbar.SizeChanged += (_, args) =>
+        {
+            if (args.NewSize.Width <= 0) return;
+            var narrow = args.NewSize.Width < 560;
+            if (toolbarStacked == narrow) return;
+            toolbarStacked = narrow;
+            Grid.SetColumnSpan(crumbsScroll, narrow ? 2 : 1);
+            Grid.SetRow(actions, narrow ? 1 : 0);
+            Grid.SetColumn(actions, narrow ? 0 : 2);
+            Grid.SetColumnSpan(actions, narrow ? 3 : 1);
+            toolbar.RowSpacing = narrow ? 8 : 0;
+        };
 
-        var foot = new Grid();
+        var foot = new Grid { ColumnSpacing = 12 };
         foot.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         foot.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         foot.Children.Add(Ui.Secondary(S.DoubleClickHint));
@@ -140,15 +164,33 @@ sealed class CardFiles : UserControl
         foot.Children.Add(free);
 
         entries.MinHeight = 240;
+        entries.MaxHeight = 460;
         empty.VerticalAlignment = VerticalAlignment.Center;
         var main = Ui.Stack(8, toolbar, header, entries, Ui.Row(12, empty, retry), Ui.Stack(4, progressText, progress), foot);
         var side = Ui.Stack(8, Ui.Strong(S.Profiles_), profileList);
         var layout = new Grid { ColumnSpacing = 16 };
         layout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.Children.Add(side);
         Grid.SetColumn(main, 1);
         layout.Children.Add(main);
+        bool? layoutStacked = null;
+        layout.SizeChanged += (_, args) =>
+        {
+            if (args.NewSize.Width <= 0) return;
+            var narrow = args.NewSize.Width < 620;
+            if (layoutStacked == narrow) return;
+            layoutStacked = narrow;
+            layout.ColumnDefinitions[0].Width = narrow ? new GridLength(0) : GridLength.Auto;
+            Grid.SetColumnSpan(side, narrow ? 2 : 1);
+            Grid.SetRow(main, narrow ? 1 : 0);
+            Grid.SetColumn(main, narrow ? 0 : 1);
+            Grid.SetColumnSpan(main, narrow ? 2 : 1);
+            layout.ColumnSpacing = narrow ? 0 : 16;
+            layout.RowSpacing = narrow ? 12 : 0;
+        };
         var bar = NoticeBar(notice) ?? (writable ? null : new InfoBar { Severity = InfoBarSeverity.Informational, Message = S.FilesReadOnly, IsOpen = true, IsClosable = false });
         if (profiles.Count == 0)
         {
@@ -258,7 +300,7 @@ sealed class CardFiles : UserControl
         {
             var row = new Grid { ColumnSpacing = 12 };
             Columns(row);
-            AddCell(row, Ui.Row(8, Ui.Glyph(entry.IsDirectory ? "\uE8B7" : "\uE8A5", 16), Ui.Text(entry.Name, wrap: false)), 0);
+            AddCell(row, Ui.LeadingRow(8, Ui.Glyph(entry.IsDirectory ? "\uE8B7" : "\uE8A5", 16), Ui.Text(entry.Name, wrap: false)), 0);
             AddCell(row, Ui.Secondary(entry.IsDirectory ? "—" : S.FileSize(entry.Bytes)), 1);
             AddCell(row, Ui.Secondary(S.Day(entry.Modified)), 2);
             var item = new ListViewItem { Content = row, Tag = entry, HorizontalContentAlignment = HorizontalAlignment.Stretch };

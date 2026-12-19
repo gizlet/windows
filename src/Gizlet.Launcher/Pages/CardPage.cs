@@ -25,7 +25,7 @@ sealed partial class CardPage : LauncherPage
 
     readonly ICardSource source;
     readonly ContentControl body = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
-    readonly InfoBar status = new() { IsClosable = true };
+    readonly InfoBar status = Ui.InfoBar();
     readonly ProgressBar progress = new() { Visibility = Visibility.Collapsed };
     readonly TextBlock progressText = Ui.Text("");
     readonly StackPanel progressPanel = new() { Spacing = 8, Visibility = Visibility.Collapsed };
@@ -255,7 +255,7 @@ sealed partial class CardPage : LauncherPage
         switch (status.State)
         {
             case CardImageState.Checking:
-                view = Ui.Row(8, new ProgressRing { IsActive = true, Width = 16, Height = 16 }, Ui.Secondary(S.ImageChecking));
+                view = Ui.LeadingRow(8, new ProgressRing { IsActive = true, Width = 16, Height = 16 }, Ui.Secondary(S.ImageChecking));
                 break;
             case CardImageState.Downloading:
                 var transfer = status.Transfer!;
@@ -264,7 +264,7 @@ sealed partial class CardPage : LauncherPage
                 view = Ui.Stack(4, imageText, imageBar);
                 break;
             case CardImageState.Current:
-                view = Ui.Row(8, Ui.Glyph("\uE73E", 14), Ui.Secondary(S.ImageCurrent(status.Cached!, board)));
+                view = Ui.LeadingRow(8, Ui.Glyph("\uE73E", 14), Ui.Secondary(S.ImageCurrent(status.Cached!, board)));
                 break;
             default:
                 // The newest image here, its Runtime and Launcher not: those are what failed.
@@ -515,7 +515,7 @@ sealed partial class CardPage : LauncherPage
             View.Writing => writingPanel,
             View.Done => BuildDone(),
             View.New => BuildNew(),
-            View.Busy => Ui.Card(Ui.Row(12, new ProgressRing { IsActive = true, Width = 20, Height = 20 }, Ui.Text(S.CardBusy)), 20),
+            View.Busy => Ui.Card(Ui.LeadingRow(12, new ProgressRing { IsActive = true, Width = 20, Height = 20 }, Ui.Text(S.CardBusy)), 20),
             _ => BuildPick(),
         };
     }
@@ -598,7 +598,7 @@ sealed partial class CardPage : LauncherPage
         var list = new StackPanel { Spacing = 4 };
         if (disks.Count == 0)
         {
-            list.Children.Add(Ui.Card(Ui.Row(12, Ui.Glyph("\uE88E", 20), Ui.Text(S.NoCards)), 20));
+            list.Children.Add(Ui.Card(Ui.LeadingRow(12, Ui.Glyph("\uE88E", 20), Ui.Text(S.NoCards)), 20));
             return list;
         }
         foreach (var disk in disks)
@@ -632,10 +632,10 @@ sealed partial class CardPage : LauncherPage
 
     static StackPanel Describe(CardDisk disk)
     {
-        var title = Ui.Row(8, Ui.Strong(disk.Title, wrap: false), Ui.Badge(disk.IsGizlet ? S.GizletCard : S.OtherCard, accent: disk.IsGizlet));
+        var title = Ui.InlineTitle(Ui.Strong(disk.Title, wrap: false), Ui.Badge(disk.IsGizlet ? S.GizletCard : S.OtherCard, accent: disk.IsGizlet));
         var names = disk.Disk.VolumeNames is { Length: > 0 } v ? v : S.NoVolumeName;
         var panel = Ui.Stack(4, title, Ui.Secondary($"{S.Disk(disk.Disk.Number)} · {names}", wrap: false));
-        var badges = Ui.Row(6);
+        var badges = Ui.Wrap(6);
         if (disk.Disk.LooksLikeStockCard) badges.Children.Add(Ui.Badge(S.StockCard));
         if (disk.Disk.Size > DiskRules.LargeCard) badges.Children.Add(Ui.Badge(S.LargeDisk, accent: true));
         if (badges.Children.Count > 0) panel.Children.Add(badges);
@@ -698,7 +698,7 @@ sealed partial class CardPage : LauncherPage
             var openData = Ui.Button(S.OpenGizletData, () => OpenUserDataFolder(dataMount), "\uE8B7");
             openData.IsEnabled = running is null && !Launcher.Flash.Busy;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(openData, "CardOpenUserData");
-            leftActions = Ui.Row(8, bootLogs, openData);
+            leftActions = Ui.Wrap(8, bootLogs, openData);
         }
         panel.Children.Add(PickActionBar(leftActions, open, update, erase));
         return panel;
@@ -723,10 +723,25 @@ sealed partial class CardPage : LauncherPage
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        bar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        bar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         bar.Children.Add(left);
-        var actions = Ui.Row(8, right);
+        var actions = Ui.Wrap(8, right);
         Grid.SetColumn(actions, 2);
         bar.Children.Add(actions);
+        bool? stacked = null;
+        bar.SizeChanged += (_, args) =>
+        {
+            if (args.NewSize.Width <= 0) return;
+            var narrow = args.NewSize.Width < 740;
+            if (stacked == narrow) return;
+            stacked = narrow;
+            if (left is FrameworkElement leftFe) Grid.SetColumnSpan(leftFe, narrow ? 3 : 1);
+            Grid.SetRow(actions, narrow ? 1 : 0);
+            Grid.SetColumn(actions, narrow ? 0 : 2);
+            Grid.SetColumnSpan(actions, narrow ? 3 : 1);
+            bar.RowSpacing = narrow ? 8 : 0;
+        };
         return bar;
     }
 

@@ -30,14 +30,15 @@ sealed class ControllersPage : LauncherPage
     readonly TextBlock devices = Ui.Text("");
     readonly ToggleButton testKeys = new() { Content = S.TestKeyboard };
     readonly TextBlock testKeysHelp = Ui.Secondary(S.TestKeyboardHelp);
-    readonly InfoBar status = new() { IsClosable = true, Severity = InfoBarSeverity.Error };
+    readonly InfoBar status = Ui.InfoBar();
     readonly Button restore;
     readonly List<BindingRow> bindingRows = [];
     readonly StickTest[] sticks;
     readonly TriggerTest[] triggers;
     readonly Grid body = new();
     readonly Border bindings;
-    readonly WrapPanel tests = new(20);
+    readonly Ui.WrapPanel tests = new(20);
+    bool? bodyNarrow;
     IReadOnlyList<Gamepads.Connected> pads = [];
     (bool Key, int Target)? capture;
     HashSet<string> positionsAtCapture = new(StringComparer.Ordinal);
@@ -47,6 +48,7 @@ sealed class ControllersPage : LauncherPage
     {
         keyDown = OnKeyDown;
         keyUp = OnKeyUp;
+        status.Severity = InfoBarSeverity.Error;
         restore = Ui.Button(S.RestoreDefaults, () => Change(mapping => mapping.Reset()), "\uE777");
         var back = Ui.Button(S.Back, () => Window.Navigate("settings"), "\uE72B");
         var header = new Grid();
@@ -84,7 +86,13 @@ sealed class ControllersPage : LauncherPage
         bindings = Ui.Card(Ui.Stack(0, columns, rows), 8);
         body.Children.Add(bindings);
         body.Children.Add(tests);
-        body.SizeChanged += (_, e) => Arrange(e.NewSize.Width < Narrow);
+        body.SizeChanged += (_, e) =>
+        {
+            if (e.NewSize.Width <= 0) return;
+            var narrow = e.NewSize.Width < Narrow;
+            if (bodyNarrow == narrow) return;
+            Arrange(narrow);
+        };
         Arrange(false);
 
         Content = Ui.Page(Ui.Stack(16, header, Ui.Secondary(S.ControllersHelp, "BodyTextBlockStyle"), devices, keyTest, status, body));
@@ -120,6 +128,7 @@ sealed class ControllersPage : LauncherPage
     /// <summary>Puts the stick and trigger tests beside the bindings, or below them when the page is narrow.</summary>
     void Arrange(bool narrow)
     {
+        bodyNarrow = narrow;
         body.ColumnSpacing = narrow ? 0 : 24;
         body.RowSpacing = narrow ? 24 : 0;
         body.ColumnDefinitions[1].Width = narrow ? new GridLength(0) : GridLength.Auto;
@@ -361,14 +370,14 @@ sealed class ControllersPage : LauncherPage
             Target = target;
             dot.Width = dot.Height = 8;
             var grid = new Grid { ColumnSpacing = 8, Padding = new Thickness(8, 4, 8, 4) };
-            var keys = new WrapPanel(4);
+            var keys = new Ui.WrapPanel(4);
             foreach (var key in mapping.KeysFor(target)) keys.Children.Add(Chip(KeyName(key), () => unbindKey(key), keyLights, key));
             addKey = AddButton(() => toggleCapture(true, target));
             keys.Children.Add(addKey);
             UIElement controller;
             if (target < InputMapping.ButtonCount)
             {
-                var positions = new WrapPanel(4);
+                var positions = new Ui.WrapPanel(4);
                 foreach (var position in mapping.PositionsFor(target)) positions.Children.Add(Chip(PositionName(position), () => unbindPosition(position), positionLights, position));
                 addPosition = AddButton(() => toggleCapture(false, target));
                 positions.Children.Add(addPosition);
@@ -378,7 +387,7 @@ sealed class ControllersPage : LauncherPage
             {
                 controller = Ui.Secondary(S.Stick, "BodyTextBlockStyle");
             }
-            var name = Ui.Row(8, dot, Ui.Text(label));
+            var name = Ui.LeadingRow(8, dot, Ui.Text(label));
             name.VerticalAlignment = VerticalAlignment.Center;
             AddColumns(grid, name, keys, controller);
             highlight.CornerRadius = new CornerRadius(6);
@@ -518,61 +527,6 @@ sealed class ControllersPage : LauncherPage
         {
             bar.Value = Math.Clamp(pulled, 0, 1);
             value.Text = pulled.ToString("0.00", CultureInfo.InvariantCulture);
-        }
-    }
-
-    /// <summary>
-    /// Lays its children out left to right, starting a new line when the next one does not fit. Each child gets
-    /// its line's height, so children of different heights line up by their own vertical alignment.
-    /// </summary>
-    sealed class WrapPanel(double spacing) : Panel
-    {
-        protected override global::Windows.Foundation.Size MeasureOverride(global::Windows.Foundation.Size available)
-        {
-            double x = 0, y = 0, line = 0, width = 0;
-            foreach (var child in Children)
-            {
-                child.Measure(new global::Windows.Foundation.Size(available.Width, double.PositiveInfinity));
-                var size = child.DesiredSize;
-                if (x > 0 && x + size.Width > available.Width)
-                {
-                    y += line + spacing;
-                    x = line = 0;
-                }
-                width = Math.Max(width, x + size.Width);
-                x += size.Width + spacing;
-                line = Math.Max(line, size.Height);
-            }
-            return new global::Windows.Foundation.Size(width, y + line);
-        }
-
-        protected override global::Windows.Foundation.Size ArrangeOverride(global::Windows.Foundation.Size final)
-        {
-            var y = 0.0;
-            var start = 0;
-            while (start < Children.Count)
-            {
-                double width = 0, line = 0;
-                var end = start;
-                while (end < Children.Count)
-                {
-                    var size = Children[end].DesiredSize;
-                    if (end > start && width + size.Width > final.Width) break;
-                    width += size.Width + spacing;
-                    line = Math.Max(line, size.Height);
-                    end++;
-                }
-                var x = 0.0;
-                for (var i = start; i < end; i++)
-                {
-                    var child = Children[i];
-                    child.Arrange(new global::Windows.Foundation.Rect(x, y, child.DesiredSize.Width, line));
-                    x += child.DesiredSize.Width + spacing;
-                }
-                y += line + spacing;
-                start = end;
-            }
-            return final;
         }
     }
 }

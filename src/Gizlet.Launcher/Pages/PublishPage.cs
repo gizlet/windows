@@ -20,7 +20,7 @@ sealed class PublishPage : LauncherPage
 
     readonly Publishing publishing;
     readonly StackPanel body = new() { Spacing = 12 };
-    readonly InfoBar message = new() { IsClosable = true };
+    readonly InfoBar message = Ui.InfoBar();
     readonly TextBlock accountLine = Ui.Secondary("", "BodyTextBlockStyle", wrap: false);
     readonly DropDownButton accountButton;
     readonly TextBox search = new() { PlaceholderText = S.SearchProjects };
@@ -430,13 +430,13 @@ sealed class PublishPage : LauncherPage
         else if (publishing.State is not { } state) section.Children.Add(Spinner());
         else
         {
-            var actions = Ui.Row(8);
+            var actions = Ui.Wrap(8);
             if (state.HasRelease)
             {
                 if (state.ShareUrl is { } share) actions.Children.Add(Ui.Button(S.OpenPage, () => publishing.OpenSiteUrl(share), "\uE8A7"));
                 if (publishing.ShortLinkText(state) is { } link) actions.Children.Add(Ui.Button(S.CopyShortLink, () => Copy(link), "\uE71B"));
             }
-            var meta = Ui.Row(8, Dot(VisibilityTone(state)), Ui.Secondary(VisibilityText(state)),
+            var meta = Ui.Wrap(8, Dot(VisibilityTone(state)), Ui.Secondary(VisibilityText(state)),
                 Pill(S.GizletSourceBadge(state.IsHosted, state.Github is not null), Tone.Neutral));
             if (S.GizletTypeBadge(state.GizletKind, state.Category, state.EffectiveGamePlatform) is { Length: > 0 } type)
                 meta.Children.Add(Pill(type, state.IsRuntime ? Tone.Accent : Tone.Neutral));
@@ -532,20 +532,20 @@ sealed class PublishPage : LauncherPage
             block.IsTextSelectionEnabled = true;
             return block;
         }
-        StackPanel BadgeList(IEnumerable<string> items)
+        Ui.WrapPanel BadgeList(IEnumerable<string> items)
         {
-            var row = Ui.Row(6);
+            var row = Ui.Wrap(6);
             foreach (var item in items) row.Children.Add(Pill(item, Tone.Neutral));
             return row;
         }
 
-        var heading = Ui.Row(10,
+        var titleText = Ui.Strong(S.TypeConfigTitle(state.IsRuntime, state.IsService));
+        FrameworkElement titleElement = S.GizletTypeBadge(state.GizletKind, state.Category, state.EffectiveGamePlatform) is { Length: > 0 } badge
+            ? Ui.InlineTitle(titleText, Pill(badge, state.IsRuntime ? Tone.Accent : Tone.Neutral))
+            : titleText;
+        var heading = Ui.LeadingRow(10,
             Tile(state.IsRuntime ? "\uE950" : state.IsService ? "\uE968" : "\uE7FC", state.IsRuntime ? Tone.Accent : Tone.Neutral, 32),
-            Ui.Strong(S.TypeConfigTitle(state.IsRuntime, state.IsService)));
-        if (S.GizletTypeBadge(state.GizletKind, state.Category, state.EffectiveGamePlatform) is { Length: > 0 } badge)
-        {
-            heading.Children.Add(Pill(badge, state.IsRuntime ? Tone.Accent : Tone.Neutral));
-        }
+            titleElement);
 
         if (state.IsRuntime)
         {
@@ -647,7 +647,7 @@ sealed class PublishPage : LauncherPage
             if (compact) info.Children.Add(Ui.Secondary(string.Join(", ", build.Platforms.Select(S.Platform))));
             else
             {
-                var chips = Ui.Row(6);
+                var chips = Ui.Wrap(6);
                 foreach (var platform in HostedPlatforms.All.Where(build.Platforms.Contains)) chips.Children.Add(Chip(platform));
                 if (chips.Children.Count > 0) info.Children.Add(chips);
             }
@@ -813,13 +813,18 @@ sealed class PublishPage : LauncherPage
 
         var folderText = Ui.Secondary("", "BodyTextBlockStyle", wrap: false);
         var change = Ui.Button(S.ChangeEllipsis, () => { });
+        var folderRow = new Grid { ColumnSpacing = 8 };
+        folderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        folderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Place(folderRow, folderText, 0);
+        Place(folderRow, change, 1);
         var tomlText = Ui.Text("");
-        var slug = new TextBox { MinWidth = 220 };
+        var slug = new TextBox { MinWidth = 140, HorizontalAlignment = HorizontalAlignment.Stretch };
         Ui.AutomationName(slug, S.Address);
         AutomationProperties.SetAutomationId(slug, "PublishSlug");
         var slugNote = Ui.Secondary("", "BodyTextBlockStyle");
         var write = new CheckBox { IsChecked = true };
-        var formPanel = Ui.Stack(12, Ui.Row(8, folderText, change), tomlText, Ui.Strong(S.Address), Ui.Row(4, Ui.Secondary(prefix, "BodyTextBlockStyle", wrap: false), slug), slugNote, write);
+        var formPanel = Ui.Stack(12, folderRow, tomlText, Ui.Strong(S.Address), Ui.LeadingRow(4, Ui.Secondary(prefix, "BodyTextBlockStyle", wrap: false), slug), slugNote, write);
         formPanel.Visibility = Visibility.Collapsed;
 
         var dialog = new ContentDialog
@@ -954,7 +959,7 @@ sealed class PublishPage : LauncherPage
             Ui.AutomationName(yaml, S.WorkflowHelp);
             var ci = state.Builds.FirstOrDefault(b => b.Source?.Kind == "github-actions");
             stack.Children.Add(Ui.Card(Ui.Stack(14, bound, Divider(), Ui.Text(S.WorkflowHelp), yaml,
-                Ui.Row(12, Ui.Button(S.Copy, () => Copy(Workflow()), "\uE8C8"), Ui.Secondary(ci is null ? S.NoCiBuild : S.LastCiBuild(ci.Build, ci.Tag), "BodyTextBlockStyle"))), 20));
+                Ui.LeadingRow(12, Ui.Button(S.Copy, () => Copy(Workflow()), "\uE8C8"), Ui.Secondary(ci is null ? S.NoCiBuild : S.LastCiBuild(ci.Build, ci.Tag), "BodyTextBlockStyle"))), 20));
             return stack;
         }
 
@@ -1167,7 +1172,6 @@ sealed class PublishPage : LauncherPage
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(120) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Place(grid, Tile("\uE71B", Tone.Neutral, 36), 0);
         Place(grid, Ui.Secondary(S.GizletIdLabel, "BodyTextBlockStyle", wrap: false), 1);
 
@@ -1176,7 +1180,8 @@ sealed class PublishPage : LauncherPage
             Text = linkDraft ?? currentId,
             PlaceholderText = S.GizletIdPlaceholder,
             FontFamily = Mono(),
-            MinWidth = 180,
+            MinWidth = 120,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             MaxLength = GizletLinkValidation.MaxLength,
             IsReadOnly = !state.CanManage || busy,
         };
@@ -1202,7 +1207,7 @@ sealed class PublishPage : LauncherPage
             saveBtn.IsEnabled = state.CanManage && !isBusy && changed && localProblem is null && !(checkedValue == normalized && blocked);
         }
 
-        var actions = Ui.Row(8);
+        var actions = Ui.Wrap(8);
         if (state.CanManage) actions.Children.Add(saveBtn);
         if (currentId.Length > 0 && publishing.ShortLinkText(state) is { Length: > 0 } shareLink)
         {
@@ -1337,7 +1342,7 @@ sealed class PublishPage : LauncherPage
         UpdateButtons();
         var prefixText = Ui.Secondary($"{publishing.Host}/", "BodyTextBlockStyle", wrap: false);
         prefixText.FontFamily = Mono();
-        var edit = Ui.Stack(4, Ui.Row(4, prefixText, input), statusNote, actions);
+        var edit = Ui.Stack(4, Ui.LeadingRow(4, prefixText, input), statusNote, actions);
         Place(grid, edit, 2);
         return grid;
     }
