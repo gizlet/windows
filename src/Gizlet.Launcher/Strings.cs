@@ -312,6 +312,8 @@ static class S
     // Store
     public static string SearchStore => T("Search the Store", "搜索商店", "ストアを検索", "搜尋商店");
     public static string Featured => T("Featured", "精选", "注目", "精選");
+    public static string PreviousSlide => T("Previous", "上一张", "前へ", "上一張");
+    public static string NextSlide => T("Next", "下一张", "次へ", "下一張");
     public static string Results(string query) => T($"Results for “{query}”", $"“{query}”的搜索结果", $"「{query}」の検索結果", $"“{query}”的搜尋結果");
     public static string NothingFound => T("Nothing found.", "没有找到。", "見つかりませんでした。", "沒有找到。");
     public static string NothingForWindows => T("The Store has nothing yet.", "商店里暂时还没有作品。", "ストアにはまだ何もありません。", "商店裡暫時還沒有作品。");

@@ -147,6 +147,7 @@ public sealed record StoreGizlet
     public List<StorePackage> Packages { get; init; } = [];
     public string? License { get; init; }
     public string? Owner { get; init; }
+    public bool Hero { get; init; }
     public Uri? ShareUrl { get; init; }
     public Uri? GithubUrl { get; init; }
 

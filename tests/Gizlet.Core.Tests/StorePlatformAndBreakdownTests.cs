@@ -144,13 +144,24 @@ public class StorePlatformAndBreakdownTests
                 return new HttpResponseMessage(HttpStatusCode.NotFound);
             }
             var q = request.RequestUri.Query;
+            if (q.Contains("hero=1", StringComparison.Ordinal))
+            {
+                return Json("""
+                    {
+                      "gizlets":[
+                        {"repo":"github.com/gizlet/runtime-frt","id":"io.gizlet.runtime-frt","name":"FRT","kind":"runtime","hero":true},
+                        {"repo":"github.com/gizlet/overeaten","id":"io.gizlet.overeaten","name":"Overeaten","kind":"app","category":"game","hero":true}
+                      ]
+                    }
+                    """);
+            }
             if (!q.Contains("category=", StringComparison.Ordinal))
             {
                 return Json("""
                     {
                       "gizlets":[
                         {"repo":"github.com/gizlet/runtime-frt","id":"io.gizlet.runtime-frt","name":"FRT","kind":"runtime"},
-                        {"repo":"github.com/gizlet/overeaten","id":"io.gizlet.overeaten","name":"Overeaten","kind":"app","category":"game"}
+                        {"repo":"github.com/gizlet/fallback-top","id":"io.gizlet.fallback-top","name":"Fallback Top","kind":"app","category":"game"}
                       ]
                     }
                     """);
@@ -177,17 +188,35 @@ public class StorePlatformAndBreakdownTests
 
         var discover = await store.DiscoverAsync(Ct);
         Assert.Equal(["Overeaten"], discover.Hero.Select(g => g.Name));
+        Assert.True(discover.Hero[0].Hero);
         Assert.Equal(["games", "apps"], discover.Sections.Select(s => s.Id));
         Assert.Equal(["Micro Mages"], discover.Sections[0].Gizlets.Select(g => g.Name));
         Assert.Equal(["Browser"], discover.Sections[1].Gizlets.Select(g => g.Name));
-        Assert.Equal(3, handler.Requests.Count);
+        Assert.Equal(4, handler.Requests.Count);
         Assert.All(handler.Requests, r => Assert.Equal("/api/v1/gizlets", r.AbsolutePath));
         Assert.All(handler.Requests, r => Assert.DoesNotContain("mark=", r.Query, StringComparison.Ordinal));
         Assert.All(handler.Requests, r => Assert.DoesNotContain("sort=", r.Query, StringComparison.Ordinal));
-        var lead = Assert.Single(handler.Requests, r => !r.Query.Contains("category=", StringComparison.Ordinal));
+        var heroReq = Assert.Single(handler.Requests, r => r.Query.Contains("hero=1", StringComparison.Ordinal));
+        Assert.Contains("limit=50", heroReq.Query, StringComparison.Ordinal);
+        var lead = Assert.Single(handler.Requests, r => !r.Query.Contains("category=", StringComparison.Ordinal) && !r.Query.Contains("hero=", StringComparison.Ordinal));
         Assert.Contains("limit=48", lead.Query, StringComparison.Ordinal);
         Assert.Contains("channel=dev", lead.Query, StringComparison.Ordinal);
         Assert.Contains("hosted=1", lead.Query, StringComparison.Ordinal);
+
+        // Curated hero keeps all deduplicated non-runtime slides with no 3-item cap.
+        var curated = StoreClient.BuildDiscover(
+            [
+                new StoreGizlet { Repo = "github.com/a/h1", Name = "H1", Kind = "app", Category = "game", Hero = true },
+                new StoreGizlet { Repo = "github.com/a/rt", Name = "RT", Kind = "runtime", Hero = true },
+                new StoreGizlet { Repo = "github.com/a/h2", Name = "H2", Kind = "app", Category = "app", Hero = true },
+                new StoreGizlet { Repo = "github.com/a/h3", Name = "H3", Kind = "app", Category = "game", Hero = true },
+                new StoreGizlet { Repo = "github.com/a/h4", Name = "H4", Kind = "app", Category = "app", Hero = true },
+                new StoreGizlet { Repo = "github.com/a/H2", Name = "H2 dup", Kind = "app", Category = "app", Hero = true },
+            ],
+            [new StoreGizlet { Repo = "github.com/a/f1", Name = "F1", Kind = "app", Category = "game" }],
+            [],
+            []);
+        Assert.Equal(["H1", "H2", "H3", "H4"], curated.Hero.Select(g => g.Name));
 
         var fallback = StoreClient.BuildDiscover(
             [],
