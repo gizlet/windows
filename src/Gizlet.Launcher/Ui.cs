@@ -260,8 +260,10 @@ static class Ui
         if (trailing.Length > 0)
         {
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var right = trailing.Length == 1 ? trailing[0] : Row(6, trailing);
-            if (right is FrameworkElement element) element.VerticalAlignment = VerticalAlignment.Center;
+            FrameworkElement right = trailing.Length == 1 && trailing[0] is FrameworkElement single
+                ? single
+                : Row(6, trailing);
+            right.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(right, 1);
             grid.Children.Add(right);
         }
