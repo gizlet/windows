@@ -378,7 +378,7 @@ sealed class StorePage : LauncherPage
         if (content.Children.FirstOrDefault() is ProgressRing) content.Children.Clear();
     }
 
-    UIElement HeroCarousel(IReadOnlyList<StoreGizlet> items)
+    UIElement HeroCarousel(List<StoreGizlet> items)
     {
         if (items.Count == 1) return Hero(items[0]);
 
