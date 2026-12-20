@@ -83,28 +83,29 @@ public sealed class StoreClient
     {
         async Task<IReadOnlyList<StoreGizlet>> LoadHeroAsync()
         {
-            try
+            List<StoreGizlet> all = [];
+            string? cursor = null;
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+            while (true)
             {
-                List<StoreGizlet> all = [];
-                string? cursor = null;
-                var visited = new HashSet<string>(StringComparer.Ordinal);
-                for (var page = 0; page < 10; page++)
+                cancellationToken.ThrowIfCancellationRequested();
+                StoreSearch batch;
+                try
                 {
-                    var batch = await BrowseAsync(cursor: cursor, limit: 100, hero: true, cancellationToken: cancellationToken).ConfigureAwait(false);
-                    all.AddRange(batch.Gizlets);
-                    if (batch.NextCursor is not { Length: > 0 } next || !visited.Add(next)) break;
-                    cursor = next;
+                    batch = await BrowseAsync(cursor: cursor, limit: 100, hero: true, cancellationToken: cancellationToken).ConfigureAwait(false);
                 }
-                return all;
+                catch (Exception e) when (e is GizletException or JsonException or IOException or OperationCanceledException)
+                {
+                    // Keep any earlier pages on a network error, timeout or unreadable response.
+                    cancellationToken.ThrowIfCancellationRequested();
+                    break;
+                }
+                // Older sites may ignore the hero filter and return the whole catalogue.
+                all.AddRange(batch.Gizlets.Where(g => g.Hero));
+                if (batch.NextCursor is not { Length: > 0 } next || !visited.Add(next)) break;
+                cursor = next;
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch
-            {
-                return [];
-            }
+            return all;
         }
 
         var heroTask = LoadHeroAsync();
@@ -112,6 +113,7 @@ public sealed class StoreClient
         var gamesTask = BrowseAsync(category: "game", limit: 12, cancellationToken: cancellationToken);
         var appsTask = BrowseAsync(category: "app", limit: 12, cancellationToken: cancellationToken);
         await Task.WhenAll(heroTask, featuredTask, gamesTask, appsTask).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
         return BuildDiscover(heroTask.Result, featuredTask.Result.Gizlets, gamesTask.Result.Gizlets, appsTask.Result.Gizlets);
     }
 

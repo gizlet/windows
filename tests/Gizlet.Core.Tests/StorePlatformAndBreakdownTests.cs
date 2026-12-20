@@ -260,6 +260,95 @@ public class StorePlatformAndBreakdownTests
     }
 
     [Fact]
+    public async Task DiscoverFollowsEveryHeroPageAndStopsOnRepeatedCursor()
+    {
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        var handler = new Server(request =>
+        {
+            var q = System.Web.HttpUtility.ParseQueryString(request.RequestUri!.Query);
+            if (q["hero"] != "1") return Json("""{"gizlets":[],"next_cursor":"unused"}""");
+            Assert.True(visited.Add(q["cursor"] ?? ""), "Repeated hero cursor");
+            var page = q["cursor"] switch
+            {
+                null => 0,
+                "last+/=&" => 10,
+                var cursor => int.Parse(cursor, System.Globalization.CultureInfo.InvariantCulture),
+            };
+            if (page == 10)
+            {
+                return Json("""
+                    {"gizlets":[
+                      {"repo":"github.com/dev/ITEM-0","id":"dev.item-0","name":"Duplicate","hero":true},
+                      {"repo":"github.com/dev/other","id":"dev.other","name":"Other","hero":false,"awesome":true},
+                      {"repo":"github.com/dev/legacy","id":"dev.legacy","name":"Legacy"},
+                      {"repo":"gizlet.io/dev/last","id":"dev.last","name":"Last","kind":"service","hero":true}
+                    ],"next_cursor":"9"}
+                    """);
+            }
+            var items = Enumerable.Range(100 * page, 100).Select(n => new
+            {
+                repo = $"github.com/dev/item-{n}", id = $"dev.item-{n}", name = $"Item {n}", hero = true, awesome = false,
+            });
+            var next = page == 9 ? "last+/=&" : (page + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return Json(System.Text.Json.JsonSerializer.Serialize(new { gizlets = items, next_cursor = next }));
+        });
+        var store = new StoreClient(new HttpClient(handler), new WindowsTarget(Architecture.X64));
+        var discover = await store.DiscoverAsync(Ct);
+        Assert.Equal(Enumerable.Range(0, 1000).Select(n => $"Item {n}").Append("Last"), discover.Hero.Select(g => g.Name));
+        Assert.Equal(14, handler.Requests.Count); // Eleven hero pages plus three single-page lists.
+        Assert.All(handler.Requests, uri =>
+        {
+            Assert.DoesNotContain("mark=", uri.Query, StringComparison.Ordinal);
+            Assert.DoesNotContain("sort=", uri.Query, StringComparison.Ordinal);
+            Assert.Contains("channel=dev", uri.Query, StringComparison.Ordinal);
+            Assert.Contains("hosted=1", uri.Query, StringComparison.Ordinal);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DiscoverKeepsLoadedHeroesOrFallsBackOnlyWhenEmpty(bool partial)
+    {
+        var handler = new Server(request =>
+        {
+            var q = System.Web.HttpUtility.ParseQueryString(request.RequestUri!.Query);
+            if (q["category"] is not null) return Json("""{"gizlets":[]}""");
+            if (q["hero"] is null) return Json("""
+                {"gizlets":[{"repo":"github.com/a/top1","name":"One"},{"repo":"github.com/a/top2","name":"Two"},
+                            {"repo":"github.com/a/top3","name":"Three"},{"repo":"github.com/a/top4","name":"Four"}]}
+                """);
+            if (q["cursor"] is null) return Json("""
+                {"gizlets":[{"repo":"github.com/a/legacy","name":"Legacy"},{"repo":"github.com/a/rt","kind":"runtime","hero":true}],"next_cursor":"second"}
+                """);
+            if (!partial) return Json("""{"gizlets":[]}""");
+            if (q["cursor"] == "second") return Json("""
+                {"gizlets":[{"repo":"github.com/a/pick","name":"Pick","hero":true}],"next_cursor":"failed"}
+                """);
+            return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+        });
+        var store = new StoreClient(new HttpClient(handler), new WindowsTarget(Architecture.X64));
+        var discover = await store.DiscoverAsync(Ct);
+        string[] expected = partial ? ["Pick"] : ["One", "Two", "Three"];
+        Assert.Equal(expected, discover.Hero.Select(g => g.Name));
+        Assert.Equal(partial ? 6 : 5, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task DiscoverPropagatesCancellationDuringHeroPagination()
+    {
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var handler = new Server(request =>
+        {
+            if (request.RequestUri!.Query.Contains("cursor=next", StringComparison.Ordinal)) cancel.Cancel();
+            return Json("""{"gizlets":[],"next_cursor":"next"}""");
+        });
+        var store = new StoreClient(new HttpClient(handler), new WindowsTarget(Architecture.X64));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => store.DiscoverAsync(cancel.Token));
+        Assert.Contains(handler.Requests, uri => uri.Query.Contains("cursor=next", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void DetailCollectsDistinctRuntimeDependenciesFromPackages()
     {
         var gizlet = new StoreGizlet

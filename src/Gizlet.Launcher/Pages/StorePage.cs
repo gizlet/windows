@@ -220,6 +220,7 @@ sealed class StorePage : LauncherPage
             await Launcher.Ready.WaitAsync(token);
             source = Launcher.Store;
             var discover = await source.DiscoverAsync(token);
+            token.ThrowIfCancellationRequested();
             Fresh();
             var panel = new StackPanel { Spacing = 24 };
             if (discover.Hero.Count > 0) panel.Children.Add(HeroCarousel(discover.Hero));
@@ -383,14 +384,26 @@ sealed class StorePage : LauncherPage
     {
         if (items.Count == 1) return Hero(items[0]);
 
-        var stage = new Grid();
-        var slides = items.Select(Hero).ToList();
+        var stage = new Border();
         double maxSlideHeight = 0;
         bool? stageStacked = null;
-        for (var i = 0; i < slides.Count; i++)
+        Action? unregister = null;
+        void ShowSlide(int i)
         {
-            slides[i].Visibility = i == 0 ? Visibility.Visible : Visibility.Collapsed;
-            slides[i].SizeChanged += (_, args) =>
+            // Build only the visible cover. Release the previous slide's live controls
+            // without removing the shelf controls registered on the same page.
+            unregister?.Invoke();
+            var firstButton = holders.Count;
+            var firstMark = marks.Count;
+            var slide = Hero(items[i]);
+            var buttonCount = holders.Count - firstButton;
+            var markCount = marks.Count - firstMark;
+            unregister = () =>
+            {
+                holders.RemoveRange(firstButton, buttonCount);
+                marks.RemoveRange(firstMark, markCount);
+            };
+            slide.SizeChanged += (_, args) =>
             {
                 if (args.NewSize.Height > maxSlideHeight)
                 {
@@ -398,8 +411,9 @@ sealed class StorePage : LauncherPage
                     stage.MinHeight = maxSlideHeight;
                 }
             };
-            stage.Children.Add(slides[i]);
+            stage.Child = slide;
         }
+        ShowSlide(0);
         stage.SizeChanged += (_, args) =>
         {
             if (args.NewSize.Width <= 0) return;
@@ -412,6 +426,7 @@ sealed class StorePage : LauncherPage
             stageStacked = stacked;
         };
 
+        var timer = DispatcherQueue.CreateTimer();
         var index = 0;
         var hovering = false;
         var dotHost = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
@@ -422,7 +437,7 @@ sealed class StorePage : LauncherPage
         {
             if (counterText is not null)
             {
-                counterText.Text = $"{index + 1} / {slides.Count}";
+                counterText.Text = $"{index + 1} / {items.Count}";
                 return;
             }
             for (var i = 0; i < dots.Count; i++)
@@ -435,17 +450,16 @@ sealed class StorePage : LauncherPage
 
         void Select(int next)
         {
-            var wrapped = ((next % slides.Count) + slides.Count) % slides.Count;
-            if (wrapped == index) return;
-            slides[index].Visibility = Visibility.Collapsed;
+            var wrapped = ((next % items.Count) + items.Count) % items.Count;
+            if (heroTimer != timer || wrapped == index) return;
             index = wrapped;
-            slides[index].Visibility = Visibility.Visible;
+            ShowSlide(index);
             RenderIndicators();
         }
 
-        if (slides.Count <= 8)
+        if (items.Count <= 8)
         {
-            for (var i = 0; i < slides.Count; i++)
+            for (var i = 0; i < items.Count; i++)
             {
                 var targetIndex = i;
                 var pill = Ui.Themed<Border>("Border", "Background=\"{ThemeResource AccentFillColorDefaultBrush}\"");
@@ -468,7 +482,7 @@ sealed class StorePage : LauncherPage
         }
         else
         {
-            counterText = Ui.Secondary($"1 / {slides.Count}", wrap: false);
+            counterText = Ui.Secondary($"1 / {items.Count}", wrap: false);
             counterText.VerticalAlignment = VerticalAlignment.Center;
             dotHost.Children.Add(counterText);
         }
@@ -497,7 +511,6 @@ sealed class StorePage : LauncherPage
         container.PointerEntered += (_, _) => hovering = true;
         container.PointerExited += (_, _) => hovering = false;
 
-        var timer = DispatcherQueue.CreateTimer();
         timer.Interval = TimeSpan.FromSeconds(7);
         timer.Tick += (_, _) =>
         {
