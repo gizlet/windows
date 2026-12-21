@@ -312,7 +312,7 @@ sealed class HandheldPage : LauncherPage
             Ui.AutomationName(shareToggle, S.SharePcInternet);
             shareToggle.Toggled += (_, _) => lan.SetShareInternetOverUsb(shareToggle.IsOn);
             var shareRow = Ui.Row(8, Ui.Secondary(S.SharePcInternet, wrap: false), shareToggle);
-            UIElement rightControls;
+            FrameworkElement rightControls;
             if (usb.GamepadAvailable)
             {
                 var gpToggle = new ToggleSwitch
