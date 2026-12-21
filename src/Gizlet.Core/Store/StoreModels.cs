@@ -5,7 +5,11 @@ using Gizlet.Core.Packages;
 
 namespace Gizlet.Core.Store;
 
-/// <summary>Known Store game platforms, matching gizlet.io's Explore filter bar.</summary>
+/// <summary>
+/// Known Store game platforms. <see cref="All"/> retains legacy <see cref="PortMaster"/> so existing
+/// packages continue to decode and launch, while <see cref="Filterable"/> lists the platforms shown in
+/// Store UI filter bars and pickers.
+/// </summary>
 public static class StoreGamePlatforms
 {
     public const string Native = "native";
@@ -22,14 +26,129 @@ public static class StoreGamePlatforms
     public const string Naomi = "naomi";
     public const string Atomiswave = "atomiswave";
 
+    /// <summary>All known platform IDs in the Store schema, including legacy <see cref="PortMaster"/>.</summary>
     public static IReadOnlyList<string> All { get; } =
         [Native, Port, PortMaster, Nes, Snes, Gb, Gba, Pce, WSwan, Psp, Dc, Naomi, Atomiswave];
+
+    /// <summary>Platforms shown in Store UI filter bars and pickers (excludes legacy <see cref="PortMaster"/>).</summary>
+    public static IReadOnlyList<string> Filterable { get; } =
+        [Native, Port, Nes, Snes, Gb, Gba, Pce, WSwan, Psp, Dc, Naomi, Atomiswave];
 
     public static bool IsKnown(string? value) =>
         value is not null && All.Contains(value.Trim(), StringComparer.OrdinalIgnoreCase);
 
     public static string? Normalize(string? value) =>
         value?.Trim() is { Length: > 0 } trimmed ? trimmed.ToLowerInvariant() : null;
+}
+
+/// <summary>Known Gizlet OS app permission IDs declared in <c>gizlet.toml</c> and <c>manifest.json</c>.</summary>
+public static class StorePermissions
+{
+    public const string AppsRead = "apps.read";
+    public const string AppsLaunch = "apps.launch";
+    public const string StatusRead = "status.read";
+    public const string SystemOpen = "system.open";
+    public const string DeviceControl = "device.control";
+    public const string FsExternal = "fs.external";
+    public const string SavesManage = "saves.manage";
+    public const string PackagesManage = "packages.manage";
+    public const string AssetsScan = "assets.scan";
+    public const string StoreInstall = "store.install";
+
+    public static IReadOnlyList<string> All { get; } =
+    [
+        AppsRead,
+        AppsLaunch,
+        StatusRead,
+        SystemOpen,
+        DeviceControl,
+        FsExternal,
+        SavesManage,
+        PackagesManage,
+        AssetsScan,
+        StoreInstall,
+    ];
+
+    public static bool IsKnown(string? value) =>
+        value is not null && All.Contains(value.Trim(), StringComparer.OrdinalIgnoreCase);
+
+    public static string? Normalize(string? value) =>
+        value?.Trim() is { Length: > 0 } trimmed ? trimmed.ToLowerInvariant() : null;
+
+    public static IReadOnlyList<string> Collect(IEnumerable<string?>? permissions)
+    {
+        if (permissions is null) return [];
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var list = new List<string>();
+        foreach (var raw in permissions)
+        {
+            if (Normalize(raw) is { } id && seen.Add(id)) list.Add(id);
+        }
+        return list;
+    }
+}
+
+/// <summary>Known Store subcategory IDs (carried in <c>tags</c> / <c>subcategories</c>).</summary>
+public static class StoreSubcategories
+{
+    public const string Action = "action";
+    public const string Adventure = "adventure";
+    public const string Arcade = "arcade";
+    public const string Puzzle = "puzzle";
+    public const string Platformer = "platformer";
+    public const string Rpg = "rpg";
+    public const string Racing = "racing";
+    public const string Shooter = "shooter";
+    public const string Strategy = "strategy";
+    public const string Sports = "sports";
+    public const string Simulation = "simulation";
+    public const string Casual = "casual";
+    public const string Emulator = "emulator";
+    public const string Media = "media";
+    public const string Reading = "reading";
+    public const string Productivity = "productivity";
+    public const string Learning = "learning";
+    public const string Utility = "utility";
+    public const string Developer = "developer";
+    public const string Launcher = "launcher";
+    public const string Installer = "installer";
+    public const string Network = "network";
+    public const string Sync = "sync";
+    public const string Server = "server";
+
+    public static IReadOnlyList<string> All { get; } =
+    [
+        Action, Adventure, Arcade, Puzzle, Platformer, Rpg, Racing, Shooter, Strategy, Sports, Simulation, Casual, Emulator,
+        Media, Reading, Productivity, Learning, Utility, Developer, Launcher, Installer,
+        Network, Sync, Server,
+    ];
+
+    public static bool IsKnown(string? value) =>
+        value is not null && All.Contains(value.Trim(), StringComparer.OrdinalIgnoreCase);
+
+    public static string? Normalize(string? value) =>
+        value?.Trim() is { Length: > 0 } trimmed ? trimmed.ToLowerInvariant() : null;
+
+    public static IReadOnlyList<string> Collect(IEnumerable<string?>? subcategories, IEnumerable<string?>? tags = null)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var list = new List<string>();
+        if (subcategories is not null)
+        {
+            foreach (var raw in subcategories)
+            {
+                if (Normalize(raw) is { } id && seen.Add(id)) list.Add(id);
+            }
+        }
+        if (tags is not null)
+        {
+            foreach (var raw in tags)
+            {
+                if (Normalize(raw) is { } id && seen.Add(id)) list.Add(id);
+            }
+        }
+        return list;
+    }
 }
 
 /// <summary>One asset slot attached to a Schema 4 or Schema 5 <see cref="StorePackage"/>.</summary>
@@ -125,6 +244,10 @@ public sealed record StoreControl
 /// <summary>A gizlet as the Store API describes it.</summary>
 public sealed record StoreGizlet
 {
+    readonly List<string> tags = [];
+    readonly List<string> subcategories = [];
+    readonly List<string> permissions = [];
+
     public string Repo { get; init; } = "";
     public string Id { get; init; } = "";
     public string Name { get; init; } = "";
@@ -134,6 +257,9 @@ public sealed record StoreGizlet
     public string Kind { get; init; } = "app";
     public string? Category { get; init; }
     public string? Platform { get; init; }
+    public List<string> Tags { get => tags; init => tags = value ?? []; }
+    public List<string> Subcategories { get => subcategories; init => subcategories = value ?? []; }
+    public List<string> Permissions { get => permissions; init => permissions = value ?? []; }
     public string? Color { get; init; }
     public Uri? IconUrl { get; init; }
     public Uri? CoverUrl { get; init; }
@@ -176,10 +302,30 @@ public sealed record StoreGizlet
         ? StoreGamePlatforms.Normalize(Platform) ?? StoreGamePlatforms.Native
         : null;
 
-    /// <summary>Whether this foreground app runs through a non-native platform (e.g. PortMaster, NES, PSP).</summary>
+    /// <summary>Whether this foreground app runs through a non-native platform (e.g. Port, NES, PSP, or legacy PortMaster).</summary>
     [JsonIgnore]
     public bool HasNonNativePlatform => EffectiveGamePlatform is { } p
         && !string.Equals(p, StoreGamePlatforms.Native, StringComparison.Ordinal);
+
+    /// <summary>Distinct normalized subcategory IDs from <see cref="Subcategories"/> and <see cref="Tags"/>; runtimes have none.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<string> EffectiveSubcategories => IsRuntime ? [] : StoreSubcategories.Collect(Subcategories, Tags);
+
+    /// <summary>Whether this foreground app carries the <c>installer</c> subcategory (handheld-only Store shelf).</summary>
+    [JsonIgnore]
+    public bool IsInstaller => string.Equals(Kind, "app", StringComparison.OrdinalIgnoreCase)
+        && EffectiveSubcategories.Contains(StoreSubcategories.Installer, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Whether this foreground app carries the <c>launcher</c> subcategory.</summary>
+    [JsonIgnore]
+    public bool IsLauncher => string.Equals(Kind, "app", StringComparison.OrdinalIgnoreCase)
+        && EffectiveSubcategories.Contains(StoreSubcategories.Launcher, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Distinct normalized Gizlet OS app permissions declared by this gizlet; only apps declare permissions.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<string> EffectivePermissions => string.Equals(Kind, "app", StringComparison.OrdinalIgnoreCase)
+        ? StorePermissions.Collect(Permissions)
+        : [];
 
     /// <summary>Distinct shared-runtime dependencies declared across this gizlet's packages.</summary>
     [JsonIgnore]

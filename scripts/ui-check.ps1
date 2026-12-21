@@ -746,9 +746,13 @@ try {
     if (-not [Gizlet.Win]::MoveWindow($storeWindow, $storeRect.Left, $storeRect.Top, ($storeRect.Right - $storeRect.Left), $storeHeight, $true)) { throw 'Cannot restore the Store window' }
     Use-Element $running 'Nav:games' 8
     $null = Wait-Element $running 'StorePlatform:all' 15
+    $null = Wait-Element $running 'StorePlatform:port' 5
+    if (Find-Element $running 'StorePlatform:portmaster') { throw 'Store Games filter bar still shows StorePlatform:portmaster' }
     Snap $running '2-games'
     Use-Element $running 'Nav:store-apps' 8
     $null = Wait-Element $running 'StorePlatform:all' 15
+    $null = Wait-Element $running 'StorePlatform:port' 5
+    if (Find-Element $running 'StorePlatform:portmaster') { throw 'Store Apps filter bar still shows StorePlatform:portmaster' }
     Snap $running '2-store-apps'
     Walk-Card $running '' @('Dark', 'Light')
     Press $running '^4' 4; Snap $running '4-logs'

@@ -438,7 +438,7 @@ sealed class PublishPage : LauncherPage
             }
             var meta = Ui.Wrap(8, Dot(VisibilityTone(state)), Ui.Secondary(VisibilityText(state)),
                 Pill(S.GizletSourceBadge(state.IsHosted, state.Github is not null), Tone.Neutral));
-            if (S.GizletTypeBadge(state.GizletKind, state.Category, state.EffectiveGamePlatform) is { Length: > 0 } type)
+            if (S.GizletTypeBadge(state.GizletKind, state.Category, state.EffectiveGamePlatform, state.EffectiveSubcategories) is { Length: > 0 } type)
                 meta.Children.Add(Pill(type, state.IsRuntime ? Tone.Accent : Tone.Neutral));
             if (state.VisibilityReason is { Length: > 0 } reason) ToolTipService.SetToolTip(meta, reason);
             if (compact) section.Children.Add(meta);
@@ -540,7 +540,7 @@ sealed class PublishPage : LauncherPage
         }
 
         var titleText = Ui.Strong(S.TypeConfigTitle(state.IsRuntime, state.IsService));
-        FrameworkElement titleElement = S.GizletTypeBadge(state.GizletKind, state.Category, state.EffectiveGamePlatform) is { Length: > 0 } badge
+        FrameworkElement titleElement = S.GizletTypeBadge(state.GizletKind, state.Category, state.EffectiveGamePlatform, state.EffectiveSubcategories) is { Length: > 0 } badge
             ? Ui.InlineTitle(titleText, Pill(badge, state.IsRuntime ? Tone.Accent : Tone.Neutral))
             : titleText;
         var heading = Ui.LeadingRow(10,
@@ -556,6 +556,7 @@ sealed class PublishPage : LauncherPage
         else
         {
             if (state.EffectiveGamePlatform is { } plat) AddFact(S.PlatformLabel, Ui.Text(S.GamePlatform(plat)));
+            if (state.EffectivePermissions is { Count: > 0 } perms) AddFact(S.PermissionsLabel, BadgeList(perms.Select(S.Permission)));
             if (state.Runner is { Length: > 0 } runner) AddFact(S.RunnerLabel, MonoValue(runner));
             if (state.Runtimes.Count > 0) AddFact(S.RuntimesLabel, BadgeList(state.Runtimes));
             if (state.Payload is { Length: > 0 } payload) AddFact(S.PayloadLabel, MonoValue(payload));
@@ -870,7 +871,7 @@ sealed class PublishPage : LauncherPage
                 folder = path;
                 toml = read;
                 folderText.Text = path;
-                var typeTag = S.GizletTypeBadge(read.Kind, read.Category, read.EffectiveGamePlatform);
+                var typeTag = S.GizletTypeBadge(read.Kind, read.Category, read.EffectiveGamePlatform, read.EffectiveSubcategories);
                 var readLine = S.TomlRead(read.Name, read.Id, read.Version, read.Packages.Select(p => p.Platform).Distinct().Count());
                 tomlText.Text = string.IsNullOrEmpty(typeTag) ? readLine : $"{readLine} · {typeTag}";
                 slug.Text = DefaultSlug(read, path, handle);

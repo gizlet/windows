@@ -260,7 +260,7 @@ sealed class StorePage : LauncherPage
             row.Children.Add(button);
         }
         AddPill(null, S.AllPlatforms);
-        foreach (var platform in StoreGamePlatforms.All) AddPill(platform, S.GamePlatform(platform));
+        foreach (var platform in StoreGamePlatforms.Filterable) AddPill(platform, S.GamePlatform(platform));
         return new ScrollViewer
         {
             Content = row,
@@ -526,6 +526,7 @@ sealed class StorePage : LauncherPage
         var name = gizlet.NameIn(S.Language);
         var grid = new Grid { ColumnSpacing = 24 };
         var headingBadges = new List<UIElement>();
+        if (gizlet.IsInstaller) headingBadges.Add(Ui.Badge(S.Subcategory(StoreSubcategories.Installer)));
         if (gizlet.HasNonNativePlatform) headingBadges.Add(Ui.Badge(S.GamePlatform(gizlet.EffectiveGamePlatform!)));
         if (gizlet.IsDevOnly()) headingBadges.Add(Ui.Badge(S.ChannelDev));
         UIElement heading = headingBadges.Count > 0 ? Ui.InlineTitle(Ui.Title(name), [.. headingBadges]) : Ui.Title(name);
@@ -577,6 +578,7 @@ sealed class StorePage : LauncherPage
             var kindText = string.Join(" · ", new[]
             {
                 Category(gizlet),
+                gizlet.IsInstaller ? S.Subcategory(StoreSubcategories.Installer) : null,
                 gizlet.HasNonNativePlatform ? S.GamePlatform(gizlet.EffectiveGamePlatform!) : null,
                 gizlet.IsDevOnly() ? S.ChannelDev : null,
                 source.Runs(gizlet) ? null : S.Handheld,
@@ -712,6 +714,7 @@ sealed class StorePage : LauncherPage
     StackPanel Badges(StoreGizlet gizlet)
     {
         var badges = Ui.Row(6);
+        if (gizlet.IsInstaller) badges.Children.Add(Ui.Badge(S.Subcategory(StoreSubcategories.Installer)));
         if (gizlet.HasNonNativePlatform) badges.Children.Add(Ui.Badge(S.GamePlatform(gizlet.EffectiveGamePlatform!)));
         if (Installed(gizlet) is { } app)
         {
@@ -992,7 +995,10 @@ sealed class StorePage : LauncherPage
         var installed = InstalledVersion(gizlet);
         var platformPart = gizlet.EffectiveGamePlatform is { } gamePlat ? $" · {S.GamePlatform(gamePlat)}" : "";
         var facts = $"{Category(gizlet)}{platformPart} · {S.Version(gizlet.Version ?? "?")}" + (gizlet.IsDevOnly() ? $" · {S.DevOnly}" : "") + (source.Runs(gizlet) ? "" : $" · {S.Handheld}") + (installed is not null ? $" · {S.InstalledBadge} {installed}" : "");
-        var title = Ui.Stack(6, Ui.Title(name), Ui.Secondary(facts, "BodyTextBlockStyle"), Ui.Text(gizlet.DescriptionIn(S.Language) ?? ""));
+        UIElement detailHeading = gizlet.IsInstaller
+            ? Ui.InlineTitle(Ui.Title(name), Ui.Badge(S.Subcategory(StoreSubcategories.Installer)))
+            : Ui.Title(name);
+        var title = Ui.Stack(6, detailHeading, Ui.Secondary(facts, "BodyTextBlockStyle"), Ui.Text(gizlet.DescriptionIn(S.Language) ?? ""));
         if (ChannelRow(gizlet) is { } channelRow) title.Children.Add(channelRow);
         title.Children.Add(Ui.Wrap(8, StateButton(gizlet), Marked(gizlet, g => Star(g))));
         handheld = Ui.Secondary(HandheldText(gizlet), "BodyTextBlockStyle");
@@ -1065,10 +1071,36 @@ sealed class StorePage : LauncherPage
             }
             panel.Children.Add(Ui.Stack(8, Ui.Subtitle(S.Controls), Ui.Card(controls)));
         }
+        if (gizlet.EffectivePermissions is { Count: > 0 } permissions)
+        {
+            var permList = new StackPanel { Spacing = 6 };
+            permList.Children.Add(Ui.Secondary(S.PermissionsNote, "BodyTextBlockStyle"));
+            foreach (var perm in permissions)
+            {
+                var desc = S.PermissionDescription(perm);
+                if (desc is not null)
+                {
+                    permList.Children.Add(Ui.LeadingRow(10, Ui.Badge(perm), Ui.Text(desc)));
+                }
+                else
+                {
+                    var badge = Ui.Badge(perm);
+                    badge.HorizontalAlignment = HorizontalAlignment.Left;
+                    permList.Children.Add(badge);
+                }
+            }
+            panel.Children.Add(Ui.Stack(8, Ui.Subtitle(S.PermissionsLabel), Ui.Card(permList)));
+        }
         var details = new StackPanel { Spacing = 6 };
         // A hosted gizlet's developer is the Gizlet account in its key, which has no GitHub owner.
         var owner = RepoKey.TryParse(gizlet.Repo, out var key) && key.IsHosted ? key.Owner : gizlet.Owner;
         if (owner is not null) details.Children.Add(Ui.LeadingRow(8, Ui.Strong(S.Developer, wrap: false), Ui.Text(owner)));
+        if (gizlet.EffectiveSubcategories is { Count: > 0 } subcategories)
+        {
+            var subRow = Ui.Wrap(6);
+            foreach (var sub in subcategories) subRow.Children.Add(Ui.Badge(S.Subcategory(sub)));
+            details.Children.Add(Ui.LeadingRow(8, Ui.Strong(S.SubcategoriesLabel, wrap: false), subRow));
+        }
         if (gizlet.EffectiveGamePlatform is { } detailPlatform) details.Children.Add(Ui.LeadingRow(8, Ui.Strong(S.PlatformLabel, wrap: false), Ui.Text(S.GamePlatform(detailPlatform))));
         if (gizlet.RuntimeDependencies is { Count: > 0 } runtimeDeps)
         {

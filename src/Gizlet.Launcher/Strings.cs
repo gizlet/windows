@@ -353,6 +353,58 @@ static class S
         _ => platform,
     };
 
+    public static string SubcategoriesLabel => T("Subcategories", "子分类", "サブカテゴリ", "子分類");
+    public static string Subcategory(string subcategory) => subcategory.Trim().ToLowerInvariant() switch
+    {
+        StoreSubcategories.Installer => T("Installers", "安装器", "インストーラー", "安裝器"),
+        StoreSubcategories.Launcher => T("Launchers", "启动器", "ランチャー", "啟動器"),
+        StoreSubcategories.Action => T("Action", "动作", "アクション", "動作"),
+        StoreSubcategories.Adventure => T("Adventure", "冒险", "アドベンチャー", "冒險"),
+        StoreSubcategories.Arcade => T("Arcade & retro", "街机与复古", "アーケード・レトロ", "街機與復古"),
+        StoreSubcategories.Puzzle => T("Puzzle", "益智", "パズル", "益智"),
+        StoreSubcategories.Platformer => T("Platformer", "平台跳跃", "プラットフォーマー", "平台跳躍"),
+        StoreSubcategories.Rpg => T("RPG & roguelike", "角色扮演与肉鸽", "RPG・ローグライク", "角色扮演與肉鴿"),
+        StoreSubcategories.Racing => T("Racing", "竞速", "レース", "競速"),
+        StoreSubcategories.Shooter => T("Shooter", "射击", "シューティング", "射擊"),
+        StoreSubcategories.Strategy => T("Strategy & cards", "策略与卡牌", "ストラテジー・カード", "策略與卡牌"),
+        StoreSubcategories.Sports => T("Sports", "体育", "スポーツ", "體育"),
+        StoreSubcategories.Simulation => T("Simulation", "模拟经营", "シミュレーション", "模擬經營"),
+        StoreSubcategories.Casual => T("Casual & family", "休闲与亲子", "カジュアル・ファミリー", "休閒與親子"),
+        StoreSubcategories.Emulator => T("Emulators", "模拟器", "エミュレーター", "模擬器"),
+        StoreSubcategories.Media => T("Music & media", "音乐与影音", "音楽・メディア", "音樂與影音"),
+        StoreSubcategories.Reading => T("Reading", "阅读", "読書", "閱讀"),
+        StoreSubcategories.Productivity => T("Productivity", "效率", "仕事効率化", "效率"),
+        StoreSubcategories.Learning => T("Learning", "学习", "学習", "學習"),
+        StoreSubcategories.Utility => T("Utilities", "实用工具", "ユーティリティ", "實用工具"),
+        StoreSubcategories.Developer => T("Developer tools", "开发者工具", "開発ツール", "開發者工具"),
+        StoreSubcategories.Network => T("Network & remote", "网络与远程", "ネットワーク・リモート", "網路與遠端"),
+        StoreSubcategories.Sync => T("Sync & backup", "同步与备份", "同期・バックアップ", "同步與備份"),
+        StoreSubcategories.Server => T("Servers", "服务器", "サーバー", "伺服器"),
+        _ => subcategory,
+    };
+
+    public static string PermissionsLabel => T("Permissions", "权限", "権限", "權限");
+    public static string PermissionsNote => T(
+        "Installing grants none of them: on Gizlet OS each profile turns them on, one by one, in the app's details.",
+        "安装后均为关闭：在质子 OS 上，每位用户在应用详情里逐项开启。",
+        "インストールしただけではどれも許可されません。Gizlet OS ではプロファイルごとに、アプリの詳細で 1 つずつオンにします。",
+        "安裝後皆為關閉：在質子 OS 上，每位使用者在應用程式詳細資訊裡逐項開啟。");
+    public static string? PermissionDescription(string permission) => permission.Trim().ToLowerInvariant() switch
+    {
+        StorePermissions.AppsRead => T("Read installed apps", "读取本机应用库", "インストール済みアプリの読み取り", "讀取本機應用程式庫"),
+        StorePermissions.AppsLaunch => T("Start other apps", "交权启动应用", "ほかのアプリの起動", "交權啟動應用程式"),
+        StorePermissions.StatusRead => T("Read device and playback status", "读取设备与播放状态", "端末と再生状態の読み取り", "讀取裝置與播放狀態"),
+        StorePermissions.SystemOpen => T("Open system pages", "跳转内置系统页面", "システム画面を開く", "開啟內建系統頁面"),
+        StorePermissions.DeviceControl => T("Control volume, brightness, playback and sleep", "调节音量、亮度、播放与休眠", "音量・明るさ・再生・スリープの操作", "調整音量、亮度、播放與休眠"),
+        StorePermissions.FsExternal => T("Manage files on external storage", "管理存储卡与外部存储文件", "外部ストレージのファイル管理", "管理儲存卡與外接儲存檔案"),
+        StorePermissions.SavesManage => T("Back up, restore and clear saves", "备份、还原与清空存档", "セーブのバックアップ・復元・消去", "備份、還原與清除存檔"),
+        StorePermissions.PackagesManage => T("Install and uninstall apps", "本地安装与卸载应用", "アプリのインストールとアンインストール", "本機安裝與解除安裝應用程式"),
+        StorePermissions.AssetsScan => T("Scan local game files and ROMs", "扫描本地游戏资源与 ROM", "ローカルのゲームファイルと ROM をスキャン", "掃描本機遊戲資源與 ROM"),
+        StorePermissions.StoreInstall => T("Request installing apps from the Store", "请求从商店安装应用", "ストアからのアプリインストールを要求", "請求從商店安裝應用程式"),
+        _ => null,
+    };
+    public static string Permission(string permission) => PermissionDescription(permission) ?? permission;
+
     public static string WriteBreakdown(long appBytes, long runtimeBytes, int runtimeCount, int unknownRuntimeCount)
     {
         var app = Size(appBytes);
@@ -1399,10 +1451,12 @@ static class S
     public static string GizletSourceBadge(bool isHosted, bool hasBoundGithub) => isHosted
         ? (hasBoundGithub ? T("Hosted · GitHub", "托管 · GitHub", "ホスト · GitHub", "託管 · GitHub") : T("Hosted", "托管", "ホスト", "託管"))
         : "GitHub";
-    public static string GizletTypeBadge(string? gizletKind, string? category, string? effectivePlatform)
+    public static string GizletTypeBadge(string? gizletKind, string? category, string? effectivePlatform, IReadOnlyList<string>? subcategories = null)
     {
         if (string.Equals(gizletKind, "runtime", StringComparison.OrdinalIgnoreCase)) return RuntimeKind;
         if (string.Equals(gizletKind, "service", StringComparison.OrdinalIgnoreCase)) return Service;
+        if (subcategories?.Contains(StoreSubcategories.Installer, StringComparer.OrdinalIgnoreCase) == true)
+            return Subcategory(StoreSubcategories.Installer);
         if (effectivePlatform is { Length: > 0 })
         {
             return string.Equals(effectivePlatform, StoreGamePlatforms.Native, StringComparison.OrdinalIgnoreCase)
