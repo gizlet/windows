@@ -117,7 +117,7 @@ sealed class PublishUploadDialog(Publishing publishing, RepoKey key, string name
         var change = Ui.Button(S.ChangeFolder, () => _ = PickAsync(), "\uE8DA");
         AutomationProperties.SetAutomationId(change, "PublishChangeFolder");
         body.Children.Add(Ui.Stack(4, Ui.Secondary(S.ProjectFolderLabel), path));
-        body.Children.Add(Ui.Row(8, again, change));
+        body.Children.Add(Ui.Wrap(8, again, change));
     }
 
     async Task PrepareAsync(string? folder)

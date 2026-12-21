@@ -34,6 +34,7 @@ sealed class VirtualLanService : IDisposable
     readonly HashSet<string> staleOnline = new(StringComparer.Ordinal);
     readonly HashSet<string> wasLive = new(StringComparer.Ordinal);
     readonly HashSet<string> wasRunning = new(StringComparer.Ordinal);
+    readonly Dictionary<string, string> loggedIssues = new(StringComparer.Ordinal);
     // The LANs turned on while the background service starts, each waiting for that start; turning one off drops its wait.
     readonly Dictionary<string, object> awaitingService = new(StringComparer.Ordinal);
     Task starting = Task.CompletedTask;
@@ -424,6 +425,7 @@ sealed class VirtualLanService : IDisposable
         ListError = null;
         Loading = false;
         staleOnline.Clear();
+        loggedIssues.Clear();
         if (!signedIn)
         {
             // The hosts ran on the account's token: signing out stops every one of them.
@@ -482,8 +484,39 @@ sealed class VirtualLanService : IDisposable
             ended.Dispose();
             helper = null;
         }
+        LogHostIssues(hosts);
         launcher.Lan.UpdateVirtualLanPeers(hosting.HandheldAddresses());
         Raise();
+    }
+
+    void LogHostIssues(IReadOnlyDictionary<string, LanHost> hosts)
+    {
+        var issues = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var host in hosts.Values)
+        {
+            if (host.State is LanHost.Failed or LanHost.Ended)
+            {
+                issues[host.GatewayId] = string.IsNullOrWhiteSpace(host.Message)
+                    ? $"{host.State} ({host.Code ?? "unknown"})"
+                    : $"{host.State} ({host.Code ?? "unknown"}): {host.Message}";
+            }
+        }
+        foreach (var (gatewayId, failure) in hosting.Failures)
+        {
+            issues[gatewayId] = $"refused ({failure.Code}): {failure.Message}";
+        }
+        foreach (var (gatewayId, detail) in issues)
+        {
+            if (!loggedIssues.TryGetValue(gatewayId, out var last) || !string.Equals(last, detail, StringComparison.Ordinal))
+            {
+                loggedIssues[gatewayId] = detail;
+                App.Log($"Virtual LAN: host {gatewayId} {detail}");
+            }
+        }
+        foreach (var id in loggedIssues.Keys.Where(id => !issues.ContainsKey(id)).ToArray())
+        {
+            loggedIssues.Remove(id);
+        }
     }
 
     async Task RefreshSoonAsync()

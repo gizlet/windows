@@ -111,8 +111,9 @@ sealed partial class CardPage
         var browse = Ui.Button(S.Browse, () => _ = BrowseAsync(), "\uE8E5");
         browse.IsEnabled = running is null;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(browse, "CardBrowse");
-        var officialStatus = new StackPanel { Visibility = useOfficial ? Visibility.Visible : Visibility.Collapsed };
+        var officialStatus = new StackPanel();
         if (ImageStatusView(activeBoard) is { } imageStatus) officialStatus.Children.Add(imageStatus);
+        officialStatus.Visibility = useOfficial && officialStatus.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         var localLabel = Ui.Secondary(useOfficial
             ? (CachedImage is null && officialStatus.Children.Count == 0 ? S.NoImageYet : "")
             : localImage is null ? S.NoFileChosen : Path.GetFileName(localImage));
@@ -168,7 +169,7 @@ sealed partial class CardPage
 
         var choices = ShipChoices();
         var list = new StackPanel { Spacing = 4 };
-        var toggle = new ToggleSwitch { IsOn = shipFavorites, OnContent = "", OffContent = "", MinWidth = 0 };
+        var toggle = new ToggleSwitch { IsOn = shipFavorites, OnContent = "", OffContent = "", MinWidth = 0, VerticalAlignment = VerticalAlignment.Center };
         Ui.AutomationName(toggle, S.WriteFavorites);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(toggle, "CardShipFavorites");
         toggle.Toggled += (_, _) =>
@@ -188,7 +189,7 @@ sealed partial class CardPage
         var chosenForSize = new List<CachedPackage>();
         foreach (var (id, name, package, why, color) in choices)
         {
-            var box = new CheckBox { IsChecked = package is not null && shipped.Contains(id), IsEnabled = package is not null && shipFavorites && running is null, MinWidth = 0 };
+            var box = new CheckBox { IsChecked = package is not null && shipped.Contains(id), IsEnabled = package is not null && shipFavorites && running is null, MinWidth = 0, VerticalAlignment = VerticalAlignment.Center };
             Ui.AutomationName(box, name);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(box, $"CardShip:{id}");
             if (package is not null && shipped.Contains(id) && shipFavorites)

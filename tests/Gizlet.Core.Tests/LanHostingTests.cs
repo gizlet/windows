@@ -26,6 +26,9 @@ sealed class FakeDaemon : ILanDaemon
     /// <summary>Waited for with each start before the daemon takes it: slow to answer, and to list the host.</summary>
     public Func<LanHostStart, Task>? Hold { get; set; }
 
+    /// <summary>Waited for right after the daemon lists the started host and before <c>host_start</c> returns.</summary>
+    public Func<LanHostStart, Task>? AfterStart { get; set; }
+
     /// <summary>Whether a start taken is left out of the hosts streamed until something else changes.</summary>
     public bool Unlisted { get; set; }
 
@@ -114,6 +117,7 @@ sealed class FakeDaemon : ILanDaemon
                 daemon.hosts[request.GatewayId] = entry;
             }
             if (!daemon.Unlisted) daemon.Notify();
+            if (daemon.AfterStart is { } after) await after(request);
             return entry;
         }
 
@@ -457,6 +461,47 @@ public sealed class LanHostingTests
         await hosting.StopAllAsync(TimeSpan.Zero, Ct);
         Assert.Equal(["gw_a"], daemon.Stopped);
         Assert.False(hosting.IsRequesting("gw_a"));
+    }
+
+    [Fact]
+    public async Task LanHostingDoesNotMaskAFastFailureReportedBeforeHostStartReturns()
+    {
+        var daemon = new FakeDaemon();
+        using var hosting = new LanHosting(daemon, new LanSettingsStore(null), () => new LocalNetworkUse(), NoStatus);
+        await hosting.ConnectAsync(Ct);
+        daemon.AfterStart = async request =>
+        {
+            // The host fails (e.g. Wintun open failure) and hosts_subscribe delivers Failed before host_start returns.
+            daemon.Set(FakeDaemon.Entry(request.GatewayId, request.Net, LanHost.Failed, "tun_failed", "virtual network interface: os error 87"));
+            await WaitUntil(() => hosting.Hosts.TryGetValue(request.GatewayId, out var host) && host.State == LanHost.Failed);
+        };
+        Assert.True(await hosting.StartAsync("gw_a", "tok", "https://gizlet.io", "Desk", takeover: false, cancellationToken: Ct));
+        Assert.False(hosting.IsRequesting("gw_a"));
+        var row = LanView.Row(Lan("gw_a"), hosting.Hosts["gw_a"], hosting.IsRequesting("gw_a"), null, 1, null);
+        Assert.Equal((LanRowKind.Failed, LanFailureKind.Tun, false, (string?)"virtual network interface: os error 87"),
+            (row.Kind, row.Failure, row.SwitchOn, row.Message));
+
+        // An unrelated watch update carrying an old failure before HostStartAsync runs must not clear the unlisted grace window.
+        daemon.AfterStart = null;
+        daemon.Unlisted = true;
+        using var choosing = new ManualResetEventSlim();
+        using var chosen = new ManualResetEventSlim();
+        LocalNetworkUse Machine()
+        {
+            choosing.Set();
+            chosen.Wait(Ct);
+            return new LocalNetworkUse();
+        }
+        using var retryHosting = new LanHosting(daemon, new LanSettingsStore(null), Machine, NoStatus);
+        await retryHosting.ConnectAsync(Ct);
+        await WaitUntil(() => retryHosting.Hosts.TryGetValue("gw_a", out var host) && host.State == LanHost.Failed);
+        var retry = retryHosting.StartAsync("gw_a", "tok", "https://gizlet.io", "Desk", takeover: false, cancellationToken: Ct);
+        Assert.True(choosing.Wait(TimeSpan.FromSeconds(10), Ct));
+        daemon.Set(FakeDaemon.Entry("gw_b", 2, LanHost.Running));
+        await WaitUntil(() => retryHosting.Hosts.ContainsKey("gw_b"));
+        chosen.Set();
+        Assert.True(await retry);
+        Assert.True(retryHosting.IsRequesting("gw_a"));
     }
 
     [Fact]

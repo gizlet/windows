@@ -273,7 +273,7 @@ static class Ui
     /// <summary>A left-to-right wrapping panel for chips, pills and action buttons.</summary>
     public static WrapPanel Wrap(double spacing, params UIElement[] children)
     {
-        var panel = new WrapPanel(spacing);
+        var panel = new WrapPanel(spacing, spacing, centerVertically: true);
         foreach (var child in children)
         {
             if (child is FrameworkElement element && element.VerticalAlignment == VerticalAlignment.Stretch) element.VerticalAlignment = VerticalAlignment.Center;
@@ -388,10 +388,20 @@ static class Ui
     /// Lays its children out left to right, starting a new line when the next one does not fit. Each child gets
     /// its line's height, so children of different heights line up by their own vertical alignment.
     /// </summary>
-    public sealed class WrapPanel(double columnSpacing, double rowSpacing) : Panel
+    public sealed class WrapPanel(double columnSpacing, double rowSpacing, bool centerVertically = false) : Panel
     {
+        const double WrapTolerance = 0.5;
+
         public WrapPanel(double spacing) : this(spacing, spacing)
         {
+        }
+
+        double CeilToPixel(double dips)
+        {
+            if (dips <= 0 || double.IsInfinity(dips) || double.IsNaN(dips)) return dips;
+            var scale = XamlRoot?.RasterizationScale ?? 1.0;
+            if (scale <= 0) return dips;
+            return Math.Ceiling(dips * scale - 1e-4) / scale;
         }
 
         protected override global::Windows.Foundation.Size MeasureOverride(global::Windows.Foundation.Size available)
@@ -402,7 +412,7 @@ static class Ui
                 if (child.Visibility == Visibility.Collapsed) continue;
                 child.Measure(new global::Windows.Foundation.Size(available.Width, double.PositiveInfinity));
                 var size = child.DesiredSize;
-                if (x > 0 && x + size.Width > available.Width)
+                if (x > 0 && x + size.Width > available.Width + WrapTolerance)
                 {
                     y += line + rowSpacing;
                     x = line = 0;
@@ -411,7 +421,12 @@ static class Ui
                 x += size.Width + columnSpacing;
                 line = Math.Max(line, size.Height);
             }
-            return new global::Windows.Foundation.Size(width, y + line);
+            var measuredWidth = CeilToPixel(width);
+            if (!double.IsInfinity(available.Width) && !double.IsNaN(available.Width))
+            {
+                measuredWidth = Math.Min(measuredWidth, available.Width);
+            }
+            return new global::Windows.Foundation.Size(measuredWidth, CeilToPixel(y + line));
         }
 
         protected override global::Windows.Foundation.Size ArrangeOverride(global::Windows.Foundation.Size final)
@@ -430,7 +445,7 @@ static class Ui
                 while (end < visible.Count)
                 {
                     var size = visible[end].DesiredSize;
-                    if (end > start && width + size.Width > final.Width) break;
+                    if (end > start && width + size.Width > final.Width + WrapTolerance) break;
                     width += size.Width + columnSpacing;
                     line = Math.Max(line, size.Height);
                     end++;
@@ -440,7 +455,11 @@ static class Ui
                 {
                     var child = visible[i];
                     var childWidth = Math.Min(child.DesiredSize.Width, Math.Max(0, final.Width - x));
-                    child.Arrange(new global::Windows.Foundation.Rect(x, y, childWidth, line));
+                    var childHeight = centerVertically && child is FrameworkElement element && element.VerticalAlignment == VerticalAlignment.Stretch
+                        ? Math.Min(child.DesiredSize.Height, line)
+                        : line;
+                    var childY = y + (line - childHeight) / 2;
+                    child.Arrange(new global::Windows.Foundation.Rect(x, childY, childWidth, childHeight));
                     x += childWidth + columnSpacing;
                 }
                 y += line + rowSpacing;

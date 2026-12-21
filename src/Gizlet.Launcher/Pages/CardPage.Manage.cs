@@ -198,7 +198,7 @@ sealed partial class CardPage
 
     Border Summary(OpenCard open)
     {
-        var facts = new Grid { ColumnSpacing = 24, RowSpacing = 12 };
+        var facts = new Grid { ColumnSpacing = 24 };
         var installed = info?.UserPackages.Count ?? 0;
         var freeText = info is { UserDataFreeBytes: { } userFree } currentInfo
             ? S.StorageV2FreeSummary(S.Size(userFree), S.Size(currentInfo.FreeBytes))
@@ -238,6 +238,7 @@ sealed partial class CardPage
                 Grid.SetRow(cells[i], narrow ? i / 2 : 0);
                 Grid.SetColumn(cells[i], narrow ? i % 2 : i);
             }
+            facts.RowSpacing = narrow ? 12 : 0;
         };
         var panel = Ui.Stack(12, Ui.Strong(open.Disk.Title), facts);
         if (Results() is { } results) panel.Children.Add(results);

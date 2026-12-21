@@ -24,11 +24,12 @@ sealed class AppsPage : LauncherPage
         var import = Ui.Button(S.ImportPackage, () => _ = ImportAsync(), "\uE8E5");
         ToolTipService.SetToolTip(import, "Ctrl+O");
         var check = Ui.Button(S.CheckAppUpdates, () => _ = CheckAsync(), "\uE895");
-        var header = new Grid();
+        var header = new Grid { ColumnSpacing = 12 };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.Children.Add(Ui.Title(S.Library));
         var actions = Ui.Row(8, check, import);
+        actions.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(actions, 1);
         header.Children.Add(actions);
         Content = Ui.Page(Ui.Stack(16, header, status, body));
@@ -71,7 +72,7 @@ sealed class AppsPage : LauncherPage
         {
             body.Children.Add(Ui.Card(Ui.Stack(12,
                 Ui.Text(S.NoApps),
-                Ui.Row(8, Ui.Button(S.GoToStore, () => Window.Navigate("store"), "\uE719", accent: true),
+                Ui.Wrap(8, Ui.Button(S.GoToStore, () => Window.Navigate("store"), "\uE719", accent: true),
                     Ui.Button(S.ImportPackage, () => _ = ImportAsync(), "\uE8E5"))), 24));
             return;
         }

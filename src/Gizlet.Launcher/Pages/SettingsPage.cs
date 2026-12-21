@@ -24,7 +24,7 @@ sealed class SettingsPage : LauncherPage
     readonly ComboBox mirrorChoice = new() { MinWidth = 180, MaxWidth = 360 };
     readonly TextBlock effectiveSite = Ui.Strong("");
     readonly InfoBar siteStatus = Ui.InfoBar();
-    readonly StackPanel downloadList = new() { Spacing = 8 };
+    readonly StackPanel downloadList = new() { Spacing = 8, Visibility = Visibility.Collapsed };
     readonly Dictionary<string, DownloadRow> downloadRows = new(StringComparer.Ordinal);
     readonly TextBlock emptyDownloads = Ui.Secondary(S.NoDownloads);
     readonly TextBlock controlsStatus = Ui.Secondary("");
@@ -264,13 +264,15 @@ sealed class SettingsPage : LauncherPage
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(scanAssetsButton, "SettingsScanAssets");
         var addFolder = Ui.Button(S.AddScanFolder, () => _ = AddScanFolderAsync(), "\uE8DA");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(addFolder, "SettingsAddScanFolder");
-        var scanRow = new Grid { ColumnSpacing = 10 };
+        var scanRow = new Grid();
         scanRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         scanRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         scanRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         scanAssetsButton.VerticalAlignment = VerticalAlignment.Center;
+        scanAssetsButton.Margin = new Thickness(0, 0, 10, 0);
         scanRow.Children.Add(scanAssetsButton);
         scanSpinner.VerticalAlignment = VerticalAlignment.Center;
+        scanSpinner.Margin = new Thickness(0, 0, 8, 0);
         Grid.SetColumn(scanSpinner, 1);
         scanRow.Children.Add(scanSpinner);
         scanStatusText.VerticalAlignment = VerticalAlignment.Center;
@@ -419,6 +421,7 @@ sealed class SettingsPage : LauncherPage
             row.Cancel.IsEnabled = !download.Installing && !download.Cancelling;
         }
         emptyDownloads.Visibility = downloads.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        downloadList.Visibility = downloads.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
     StackPanel ProfilesSection()

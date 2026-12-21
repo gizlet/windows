@@ -29,7 +29,8 @@ sealed class LanPage : LauncherPage
     readonly TextBox joinCode = new() { MinWidth = 210, MaxLength = 32 };
     readonly Button request;
     readonly Ui.WrapPanel actions;
-    readonly Grid header = new() { ColumnSpacing = 16, RowSpacing = 12 };
+    readonly StackPanel titleStack;
+    readonly Grid header = new() { ColumnSpacing = 16 };
     string? rendered;
     bool shown;
     bool compact;
@@ -56,7 +57,8 @@ sealed class LanPage : LauncherPage
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         header.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        header.Children.Add(Ui.Stack(2, Ui.Title(S.VirtualLan), summary));
+        titleStack = Ui.Stack(2, Ui.Title(S.VirtualLan), summary);
+        header.Children.Add(titleStack);
         header.Children.Add(actions);
         PlaceActions(narrow: false);
         header.SizeChanged += (_, args) =>
@@ -98,9 +100,12 @@ sealed class LanPage : LauncherPage
     void PlaceActions(bool narrow)
     {
         compact = narrow;
+        Grid.SetColumnSpan(titleStack, narrow ? 2 : 1);
         Grid.SetRow(actions, narrow ? 1 : 0);
         Grid.SetColumn(actions, narrow ? 0 : 1);
         Grid.SetColumnSpan(actions, narrow ? 2 : 1);
+        header.ColumnSpacing = narrow ? 0 : 16;
+        header.RowSpacing = narrow ? 12 : 0;
         actions.HorizontalAlignment = narrow ? HorizontalAlignment.Left : HorizontalAlignment.Right;
         actions.VerticalAlignment = VerticalAlignment.Center;
     }
@@ -327,6 +332,7 @@ sealed class LanPage : LauncherPage
             Grid.SetRow(buttons, narrow ? 1 : 0);
             Grid.SetColumn(buttons, narrow ? 0 : 1);
             Grid.SetColumnSpan(buttons, narrow ? 2 : 1);
+            grid.ColumnSpacing = narrow ? 0 : 12;
             buttons.Margin = narrow ? new Thickness(8, 6, 0, 2) : new Thickness(0);
         };
         return grid;
@@ -349,6 +355,10 @@ sealed class LanPage : LauncherPage
                 mark = Dot(tone);
                 // A reason can be long: it takes the whole line.
                 label = ToneText($"{Reason(state)} · {members}", tone, wrap: true);
+                var detail = state.Message is { Length: > 0 } msg
+                    ? (state.Code is { Length: > 0 } code ? $"{code}: {msg}" : msg)
+                    : state.Code;
+                if (!string.IsNullOrWhiteSpace(detail)) ToolTipService.SetToolTip(label, detail);
                 Grid.SetColumnSpan(label, 2);
                 break;
             case LanRowKind.Hosting:
@@ -357,7 +367,7 @@ sealed class LanPage : LauncherPage
                 details = Details(state.Net, S.LanDevicesOnline(state.Devices), members);
                 break;
             case LanRowKind.Starting or LanRowKind.Stopping:
-                mark = new ProgressRing { IsActive = true, Width = 10, Height = 10 };
+                mark = new ProgressRing { IsActive = true, Width = 16, Height = 16 };
                 label = Ui.Secondary(state.Kind == LanRowKind.Starting ? S.LanStarting : S.LanStopping, wrap: false);
                 details = Details(state.Net, null, members);
                 break;
@@ -378,7 +388,7 @@ sealed class LanPage : LauncherPage
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         // Level with the first line of text, however many lines it wraps to.
         mark.VerticalAlignment = VerticalAlignment.Top;
-        mark.Margin = new Thickness(0, mark is ProgressRing ? 3 : 4, 0, 0);
+        mark.Margin = new Thickness(0, mark is ProgressRing ? 0 : 4, 0, 0);
         grid.Children.Add(mark);
         Grid.SetColumn(label, 1);
         grid.Children.Add(label);
@@ -469,17 +479,17 @@ sealed class LanPage : LauncherPage
         foreach (var item in joined)
         {
             if (rows.Children.Count > 0) rows.Children.Add(Divider(16));
-            StackPanel line;
+            Grid line;
             Button button;
             if (item.Pending)
             {
-                line = Ui.Row(6, Dot(Tone.Caution), Ui.Secondary(S.LanRequested(item.Owner), wrap: false));
+                line = Ui.LeadingRow(6, Dot(Tone.Caution), Ui.Secondary(S.LanRequested(item.Owner), wrap: false));
                 button = Ui.Button(S.LanWithdraw, () => _ = RunAsync(() => lan.LeaveAsync(item.GatewayId, GatewayMember.PendingAdmin)));
             }
             else
             {
-                line = Ui.Row(6, Dot(item.Online ? Tone.Success : Tone.Neutral), Ui.Secondary(item.Online ? S.LanOnline : S.LanOffline, wrap: false),
-                    Ui.Secondary($"· {S.LanCreatedBy(item.Owner)}", wrap: false));
+                line = Ui.LeadingRow(6, Dot(item.Online ? Tone.Success : Tone.Neutral),
+                    Ui.Secondary($"{(item.Online ? S.LanOnline : S.LanOffline)} · {S.LanCreatedBy(item.Owner)}", wrap: false));
                 button = Ui.Button(S.LanLeave, () => _ = LeaveAsync(item));
             }
             AutomationProperties.SetAutomationId(button, $"LanLeave:{item.GatewayId}");

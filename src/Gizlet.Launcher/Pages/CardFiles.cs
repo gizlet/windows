@@ -30,9 +30,11 @@ sealed class CardFiles : UserControl
     readonly Button retry;
     readonly TextBlock free = Ui.Secondary("");
     readonly TextBlock empty = Ui.Secondary(S.EmptyFolder, "BodyTextBlockStyle");
+    readonly Grid emptyRow = new() { ColumnSpacing = 12, Visibility = Visibility.Collapsed };
     readonly InfoBar result = Ui.InfoBar();
     readonly ProgressBar progress = new() { Visibility = Visibility.Collapsed, Maximum = 100 };
     readonly TextBlock progressText = Ui.Secondary("");
+    readonly StackPanel progressPanel;
     readonly Button up;
     readonly DropDownButton add;
     readonly Button export;
@@ -106,7 +108,12 @@ sealed class CardFiles : UserControl
 
         foreach (var p in profiles)
         {
-            var item = new ListViewItem { Content = Ui.Row(8, Ui.Glyph("\uE77B", 14), Ui.Text(p.Name, wrap: false)), Tag = p };
+            var item = new ListViewItem
+            {
+                Content = Ui.LeadingRow(8, Ui.Glyph("\uE77B", 14), Ui.Text(p.Name, wrap: false)),
+                Tag = p,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            };
             Ui.AutomationName(item, p.Name);
             profileList.Items.Add(item);
         }
@@ -166,7 +173,15 @@ sealed class CardFiles : UserControl
         entries.MinHeight = 240;
         entries.MaxHeight = 460;
         empty.VerticalAlignment = VerticalAlignment.Center;
-        var main = Ui.Stack(8, toolbar, header, entries, Ui.Row(12, empty, retry), Ui.Stack(4, progressText, progress), foot);
+        emptyRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        emptyRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        emptyRow.Children.Add(empty);
+        retry.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(retry, 1);
+        emptyRow.Children.Add(retry);
+        progressPanel = Ui.Stack(4, progressText, progress);
+        progressPanel.Visibility = Visibility.Collapsed;
+        var main = Ui.Stack(8, toolbar, header, entries, emptyRow, progressPanel, foot);
         var side = Ui.Stack(8, Ui.Strong(S.Profiles_), profileList);
         var layout = new Grid { ColumnSpacing = 16 };
         layout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -330,6 +345,7 @@ sealed class CardFiles : UserControl
         foreach (var part in crumbs.Children.OfType<HyperlinkButton>()) part.IsEnabled = navigate;
         retry.Visibility = where.State == CardFolderState.Failed ? Visibility.Visible : Visibility.Collapsed;
         retry.IsEnabled = navigate;
+        emptyRow.Visibility = empty.Visibility == Visibility.Visible || retry.Visibility == Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
         add.IsEnabled = ready && writable;
         export.IsEnabled = any;
         delete.IsEnabled = any && writable;
@@ -360,6 +376,7 @@ sealed class CardFiles : UserControl
                 }
                 progress.Visibility = Visibility.Collapsed;
                 progressText.Text = "";
+                progressPanel.Visibility = Visibility.Collapsed;
                 if (changes)
                 {
                     try
@@ -390,6 +407,7 @@ sealed class CardFiles : UserControl
 
     Progress<CardProgress> Progress(string name) => new Progress<CardProgress>(p =>
     {
+        progressPanel.Visibility = Visibility.Visible;
         progress.Visibility = Visibility.Visible;
         progress.IsIndeterminate = p.Total <= 0;
         if (p.Total > 0) progress.Value = Math.Clamp((double)p.Done / p.Total * 100, 0, 100);
