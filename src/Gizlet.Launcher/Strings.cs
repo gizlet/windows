@@ -2114,6 +2114,21 @@ static class S
     public static string SharePcInternet => T("Share this PC's internet", "共享本机网络给掌机", "この PC のインターネットを共有", "共享本機網路給掌機");
     public static string UsbSharingOn => T("Connected via USB · Sharing internet", "已通过 USB 连接 · 正在共享网络", "USB で接続済み · インターネット共有中", "已透過 USB 連線 · 正在共享網路");
     public static string UsbSharingOff => T("Connected via USB · Internet sharing off", "已通过 USB 连接 · 未共享网络", "USB で接続済み · インターネット共有オフ", "已透過 USB 連線 · 未共享網路");
+    public static string UsbGamepadChip => T("Gamepad", "手柄", "ゲームパッド", "手把");
+    public static string UseAsGamepad => T("Use as PC gamepad", "作为电脑手柄", "ゲームパッドとして使う", "作為電腦手把");
+    public static string UsbStatus(bool sharing, bool gamepadActive)
+    {
+        if (!gamepadActive) return sharing ? UsbSharingOn : UsbSharingOff;
+        return sharing
+            ? T("Connected via USB · Sharing internet · Gamepad active",
+                "已通过 USB 连接 · 正在共享网络 · 手柄已启用",
+                "USB で接続済み · インターネット共有中 · ゲームパッド有効",
+                "已透過 USB 連線 · 正在共享網路 · 手把已啟用")
+            : T("Connected via USB · Gamepad active",
+                "已通过 USB 连接 · 手柄已启用",
+                "USB で接続済み · ゲームパッド有効",
+                "已透過 USB 連線 · 手把已啟用");
+    }
     public static string UsbSignedOutHint => T(
         "Internet sharing works without signing in. Sign in to Gizlet below to manage apps and files over USB.",
         "无需登录即可共享网络。登录后可通过 USB 管理应用和文件。",

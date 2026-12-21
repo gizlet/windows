@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Gizlet.Core.Input;
+using Gizlet.Core.Lan;
 
 namespace Gizlet.Launcher.Services;
 
@@ -46,6 +47,7 @@ sealed partial class Gamepads
     {
         if (!running) return [];
         SDL_UpdateGamepads();
+        _ = RegisterGizletUsbGamepads();
         var ids = new List<uint>();
         var list = SDL_GetGamepads(out var count);
         if (list != 0)
@@ -82,6 +84,108 @@ sealed partial class Gamepads
         }
         return connected;
     }
+
+    /// <summary>
+    /// Probes connected SDL joysticks for Gizlet composite USB HID gamepads and returns
+    /// <c>SDL_GAMECONTROLLERCONFIG</c> mapping lines for apps launched by Gizlet.
+    /// </summary>
+    public static IReadOnlyList<string> GizletControllerMappings()
+    {
+        if (!Available) return [];
+        SDL_SetHint("SDL_NO_SIGNAL_HANDLERS", "1");
+        if (!SDL_InitSubSystem(InitGamepad)) return [];
+        try
+        {
+            SDL_SetGamepadEventsEnabled(false);
+            SDL_SetJoystickEventsEnabled(false);
+            SDL_UpdateGamepads();
+            return RegisterGizletUsbGamepads();
+        }
+        finally
+        {
+            SDL_QuitSubSystem(InitGamepad);
+        }
+    }
+
+    static List<string> RegisterGizletUsbGamepads()
+    {
+        var lines = new List<string>();
+        var list = SDL_GetJoysticks(out var count);
+        if (list == 0 || count <= 0)
+        {
+            if (list != 0) SDL_free(list);
+            return lines;
+        }
+        var ids = new uint[count];
+        for (var i = 0; i < count; i++) ids[i] = unchecked((uint)Marshal.ReadInt32(list, i * sizeof(uint)));
+        SDL_free(list);
+
+        foreach (var id in ids)
+        {
+            var vendor = SDL_GetJoystickVendorForID(id);
+            var product = SDL_GetJoystickProductForID(id);
+            var version = SDL_GetJoystickProductVersionForID(id);
+            var rawName = Marshal.PtrToStringUTF8(SDL_GetJoystickNameForID(id)) ?? string.Empty;
+            if (!GizletUsbGamepad.IsMatch(vendor, product, version, rawName)) continue;
+
+            var guid = SDL_GetJoystickGUIDForID(id);
+            var guidStr = FormatGuid(guid);
+            if (string.IsNullOrEmpty(guidStr)) continue;
+
+            var line = GizletUsbGamepad.SdlMappingLine(guidStr, rawName, platform: "Windows");
+            if (!SDL_IsGamepad(id))
+            {
+                _ = SDL_AddGamepadMapping(line);
+            }
+            if (!lines.Contains(line, StringComparer.Ordinal))
+            {
+                lines.Add(line);
+            }
+        }
+        return lines;
+    }
+
+    static unsafe string FormatGuid(SdlGuid guid)
+    {
+        byte* buf = stackalloc byte[64];
+        SDL_GUIDToString(guid, buf, 64);
+        return Marshal.PtrToStringUTF8((nint)buf) ?? string.Empty;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct SdlGuid
+    {
+        public ulong Lo;
+        public ulong Hi;
+    }
+
+    [LibraryImport("SDL3")]
+    private static partial nint SDL_GetJoysticks(out int count);
+
+    [LibraryImport("SDL3")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    private static partial bool SDL_IsGamepad(uint instanceId);
+
+    [LibraryImport("SDL3")]
+    private static partial ushort SDL_GetJoystickVendorForID(uint instanceId);
+
+    [LibraryImport("SDL3")]
+    private static partial ushort SDL_GetJoystickProductForID(uint instanceId);
+
+    [LibraryImport("SDL3")]
+    private static partial ushort SDL_GetJoystickProductVersionForID(uint instanceId);
+
+    [LibraryImport("SDL3")]
+    private static partial nint SDL_GetJoystickNameForID(uint instanceId);
+
+    [LibraryImport("SDL3")]
+    private static partial SdlGuid SDL_GetJoystickGUIDForID(uint instanceId);
+
+    [LibraryImport("SDL3")]
+    private static unsafe partial void SDL_GUIDToString(SdlGuid guid, byte* pszGuid, int cbGuid);
+
+    [LibraryImport("SDL3", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int SDL_AddGamepadMapping(string mapping);
 
     [LibraryImport("SDL3", StringMarshalling = StringMarshalling.Utf8)]
     [return: MarshalAs(UnmanagedType.U1)]
