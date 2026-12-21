@@ -52,6 +52,18 @@ public class HandheldTests
         var network = Read(new TestPackage { Id = "io.gizlet.split", Kind = "service", Target = HandheldTarget.Gnu, Entry = "bin/split", Machine = 0 },
             manifest: m => m.Replace("\"tier\":\"full\"", "\"tier\":\"lite\",\"capabilities\":[\"CAP_NET_ADMIN\",\"CAP_NET_RAW\"]", StringComparison.Ordinal));
         Assert.Equal(["CAP_NET_ADMIN", "CAP_NET_RAW"], network.Capabilities);
+        // App permissions declared by installers and custom launchers.
+        var installer = Read(new TestPackage
+        {
+            Id = "io.gizlet.installer-nes",
+            Kind = "app",
+            Target = HandheldTarget.Gnu,
+            Tier = "lite",
+            Entry = "bin/installer",
+            Machine = 0,
+            Permissions = ["apps.read", "apps.launch", "assets.scan", "store.install"],
+        });
+        Assert.Equal(["apps.read", "apps.launch", "assets.scan", "store.install"], installer.Permissions);
     }
 
     [Fact]

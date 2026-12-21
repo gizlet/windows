@@ -23,6 +23,7 @@ sealed class TestPackage
     public IReadOnlyList<string>? Args { get; set; }
     public IReadOnlyList<string>? MountNames { get; set; }
     public string? Platform { get; set; }
+    public IReadOnlyList<string>? Permissions { get; set; }
     public IReadOnlyList<ManifestAsset>? Assets { get; set; }
     public ushort Machine { get; set; } = WindowsTarget.MachineAmd64;
     public Dictionary<string, byte[]> Files { get; } = [];
@@ -67,6 +68,7 @@ sealed class TestPackage
         if (Args is not null) obj["args"] = new System.Text.Json.Nodes.JsonArray(Args.Select(a => (System.Text.Json.Nodes.JsonNode)a).ToArray());
         if (MountNames is not null) obj["mount_names"] = new System.Text.Json.Nodes.JsonArray(MountNames.Select(m => (System.Text.Json.Nodes.JsonNode)m).ToArray());
         if (Platform is not null) obj["platform"] = Platform;
+        if (Permissions is not null) obj["permissions"] = new System.Text.Json.Nodes.JsonArray(Permissions.Select(p => (System.Text.Json.Nodes.JsonNode)p).ToArray());
         if (Assets is not null)
         {
             obj["assets"] = new System.Text.Json.Nodes.JsonArray(Assets.Select(a => (System.Text.Json.Nodes.JsonNode)a.ToJsonObject(schema5: Schema >= 5)).ToArray());

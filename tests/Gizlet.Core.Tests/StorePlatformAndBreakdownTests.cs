@@ -54,7 +54,7 @@ public class StorePlatformAndBreakdownTests
     }
 
     [Fact]
-    public void KnownPlatformsPlacePortBetweenNativeAndPortMaster()
+    public void FilterablePlatformsExcludePortMasterWhileKeepingLegacyDecoding()
     {
         Assert.Equal(
             [
@@ -73,10 +73,151 @@ public class StorePlatformAndBreakdownTests
                 "atomiswave",
             ],
             StoreGamePlatforms.All);
+        Assert.Equal(
+            [
+                "native",
+                "port",
+                "nes",
+                "snes",
+                "gb",
+                "gba",
+                "pce",
+                "wswan",
+                "psp",
+                "dc",
+                "naomi",
+                "atomiswave",
+            ],
+            StoreGamePlatforms.Filterable);
+        Assert.DoesNotContain(StoreGamePlatforms.PortMaster, StoreGamePlatforms.Filterable);
+        Assert.Equal(StoreGamePlatforms.Port, StoreGamePlatforms.Filterable[1]);
+        Assert.Equal(StoreGamePlatforms.Nes, StoreGamePlatforms.Filterable[2]);
         Assert.Equal(StoreGamePlatforms.Port, StoreGamePlatforms.All[1]);
         Assert.Equal(StoreGamePlatforms.PortMaster, StoreGamePlatforms.All[2]);
         Assert.Equal("port", StoreGamePlatforms.Normalize(" PORT "));
         Assert.Equal("portmaster", StoreGamePlatforms.Normalize("PortMaster"));
+        Assert.True(StoreGamePlatforms.IsKnown(StoreGamePlatforms.PortMaster));
+    }
+
+    [Fact]
+    public async Task StoreGizletDecodesInstallerSubcategoryAndPermissionsIncludingAssetsScanAndStoreInstall()
+    {
+        Assert.Equal(
+            [
+                "apps.read",
+                "apps.launch",
+                "status.read",
+                "system.open",
+                "device.control",
+                "fs.external",
+                "saves.manage",
+                "packages.manage",
+                "assets.scan",
+                "store.install",
+            ],
+            StorePermissions.All);
+        Assert.True(StorePermissions.IsKnown("assets.scan"));
+        Assert.True(StorePermissions.IsKnown(" STORE.INSTALL "));
+        Assert.True(StoreSubcategories.IsKnown("installer"));
+        Assert.True(StoreSubcategories.IsKnown(" INSTALLER "));
+
+        var handler = new Server(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/api/v1/gizlets/github.com/gizlet/installer-nes" => Json("""
+                {
+                  "repo":"github.com/gizlet/installer-nes",
+                  "id":"io.gizlet.installer-nes",
+                  "name":"NES Installer",
+                  "kind":"app",
+                  "category":"app",
+                  "platform":"native",
+                  "tags":["installer","Installer"],
+                  "permissions":["apps.read","apps.launch","assets.scan","store.install","ASSETS.SCAN"],
+                  "version":"1.0.0"
+                }
+                """),
+            "/api/v1/gizlets/github.com/gizlet/legacy-pm" => Json("""
+                {
+                  "repo":"github.com/gizlet/legacy-pm",
+                  "id":"io.gizlet.legacy-pm",
+                  "name":"Legacy PM",
+                  "kind":"app",
+                  "category":"game",
+                  "platform":"portmaster",
+                  "tags":null,
+                  "permissions":null,
+                  "version":"1.0.0"
+                }
+                """),
+            _ => new HttpResponseMessage(HttpStatusCode.NotFound),
+        });
+        var store = new StoreClient(new HttpClient(handler), new WindowsTarget(Architecture.X64));
+
+        var installer = await store.GizletAsync("github.com/gizlet/installer-nes", Ct);
+        Assert.True(installer.IsInstaller);
+        Assert.False(installer.IsLauncher);
+        Assert.Equal(["installer"], installer.EffectiveSubcategories);
+        Assert.Equal(["apps.read", "apps.launch", "assets.scan", "store.install"], installer.EffectivePermissions);
+
+        var legacyPm = await store.GizletAsync("github.com/gizlet/legacy-pm", Ct);
+        Assert.Equal(StoreGamePlatforms.PortMaster, legacyPm.EffectiveGamePlatform);
+        Assert.True(legacyPm.HasNonNativePlatform);
+        Assert.False(legacyPm.IsInstaller);
+        Assert.Empty(legacyPm.EffectiveSubcategories);
+        Assert.Empty(legacyPm.EffectivePermissions);
+
+        // Explicit subcategories field works alongside tags, while services/runtimes suppress app permissions.
+        var explicitSub = new StoreGizlet
+        {
+            Kind = "app",
+            Category = "app",
+            Subcategories = ["installer"],
+            Tags = ["utility", "installer"],
+            Permissions = ["assets.scan", "store.install"],
+        };
+        Assert.True(explicitSub.IsInstaller);
+        Assert.Equal(["installer", "utility"], explicitSub.EffectiveSubcategories);
+        Assert.Equal(["assets.scan", "store.install"], explicitSub.EffectivePermissions);
+
+        var service = new StoreGizlet
+        {
+            Kind = "service",
+            Tags = ["network"],
+            Permissions = ["assets.scan"],
+        };
+        Assert.False(service.IsInstaller);
+        Assert.Equal(["network"], service.EffectiveSubcategories);
+        Assert.Empty(service.EffectivePermissions);
+
+        var runtime = new StoreGizlet
+        {
+            Kind = "runtime",
+            Tags = ["installer"],
+            Permissions = ["store.install"],
+        };
+        Assert.False(runtime.IsInstaller);
+        Assert.Empty(runtime.EffectiveSubcategories);
+        Assert.Empty(runtime.EffectivePermissions);
+    }
+
+    [Fact]
+    public void PackageManifestParsesInstallerPermissions()
+    {
+        var manifest = PackageManifest.Parse("""
+            {
+              "schema": 2,
+              "kind": "app",
+              "id": "io.gizlet.installer-port",
+              "name": "Port Installer",
+              "version": "1.0.0",
+              "runtime": 1,
+              "target": "aarch64-unknown-linux-gnu",
+              "tier": "lite",
+              "entry": "bin/installer",
+              "permissions": ["apps.read", "apps.launch", "assets.scan", "store.install"]
+            }
+            """u8);
+        Assert.Equal(["apps.read", "apps.launch", "assets.scan", "store.install"], manifest.Permissions);
     }
 
     [Fact]

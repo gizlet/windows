@@ -236,6 +236,7 @@ public sealed partial record PackageManifest
     public string? Payload { get; init; }
     public IReadOnlyList<string> MountNames { get; init; } = [];
     public string? Platform { get; init; }
+    public IReadOnlyList<string> Permissions { get; init; } = [];
     public IReadOnlyList<string> Capabilities { get; init; } = [];
     public IReadOnlyList<ManifestAsset> Assets { get; init; } = [];
 
@@ -423,6 +424,7 @@ public sealed partial record PackageManifest
             var rootfs = OptionalString(root, "rootfs");
             var payload = OptionalString(root, "payload");
             var platform = OptionalString(root, "platform");
+            var permissions = StringList(root, "permissions");
             var capabilities = StringList(root, "capabilities");
             var runtimes = StringList(root, "runtimes");
             var args = StringList(root, "args");
@@ -451,6 +453,7 @@ public sealed partial record PackageManifest
                 Payload = payload,
                 MountNames = mountNames,
                 Platform = platform,
+                Permissions = permissions,
                 Capabilities = capabilities,
                 Assets = assets,
             };

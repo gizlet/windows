@@ -37,12 +37,19 @@ public sealed record GizletAccount
 /// <summary>What <c>POST /api/v1/hosted/inspect</c> read from a <c>gizlet.toml</c>.</summary>
 public sealed record TomlInspection
 {
+    readonly List<string> tags = [];
+    readonly List<string> subcategories = [];
+    readonly List<string> permissions = [];
+
     public string Id { get; init; } = "";
     public string Name { get; init; } = "";
     public string? Version { get; init; }
     public string? Kind { get; init; }
     public string? Category { get; init; }
     public string? Platform { get; init; }
+    public List<string> Tags { get => tags; init => tags = value ?? []; }
+    public List<string> Subcategories { get => subcategories; init => subcategories = value ?? []; }
+    public List<string> Permissions { get => permissions; init => permissions = value ?? []; }
     public string? Hosted { get; init; }
 
     /// <summary>Every repository path the file names (icon, cover, screenshots, about pages), to upload or reuse with a build.</summary>
@@ -56,6 +63,17 @@ public sealed record TomlInspection
         && !string.Equals(Kind, "service", StringComparison.OrdinalIgnoreCase)
         ? StoreGamePlatforms.Normalize(Platform) ?? StoreGamePlatforms.Native
         : null;
+
+    [JsonIgnore]
+    public IReadOnlyList<string> EffectiveSubcategories => string.Equals(Kind, "runtime", StringComparison.OrdinalIgnoreCase)
+        ? []
+        : StoreSubcategories.Collect(Subcategories, Tags);
+
+    [JsonIgnore]
+    public IReadOnlyList<string> EffectivePermissions => !string.Equals(Kind, "runtime", StringComparison.OrdinalIgnoreCase)
+        && !string.Equals(Kind, "service", StringComparison.OrdinalIgnoreCase)
+        ? StorePermissions.Collect(Permissions)
+        : [];
 }
 
 /// <summary>One <c>[[assets]]</c> entry returned by <c>POST /api/v1/hosted/inspect</c>.</summary>
@@ -120,6 +138,9 @@ public sealed record GizletLinkRef
 /// <summary>A manageable gizlet (<c>gizlet.io/*</c> or <c>github.com/*</c>) as <c>GET /api/v1/me/gizlets</c> or <c>GET /api/v1/hosted</c> lists them.</summary>
 public sealed record HostedSummary
 {
+    readonly List<string> tags = [];
+    readonly List<string> subcategories = [];
+
     public string Repo { get; init; } = "";
     public string Owner { get; init; } = "";
     public string Slug { get; init; } = "";
@@ -128,6 +149,8 @@ public sealed record HostedSummary
     public string? Kind { get; init; }
     public string? Category { get; init; }
     public string? Platform { get; init; }
+    public List<string> Tags { get => tags; init => tags = value ?? []; }
+    public List<string> Subcategories { get => subcategories; init => subcategories = value ?? []; }
     public Uri? IconUrl { get; init; }
     public Uri? DeviceIconUrl { get; init; }
     public DateTimeOffset? UpdatedAt { get; init; }
@@ -156,6 +179,9 @@ public sealed record HostedSummary
     public string? EffectiveGamePlatform => !IsRuntime && !IsService
         ? StoreGamePlatforms.Normalize(Platform) ?? StoreGamePlatforms.Native
         : null;
+
+    [JsonIgnore]
+    public IReadOnlyList<string> EffectiveSubcategories => IsRuntime ? [] : StoreSubcategories.Collect(Subcategories, Tags);
 
     [JsonIgnore]
     public HostedGithub? EffectiveGithub => Github ?? BoundGithub;
@@ -189,6 +215,10 @@ public sealed record ReusableAssetItem
 /// <summary>The whole state the publish consoles show, from <c>GET …/manage</c>; also the answer of creating a hosted gizlet.</summary>
 public sealed record HostedState
 {
+    readonly List<string> tags = [];
+    readonly List<string> subcategories = [];
+    readonly List<string> permissions = [];
+
     /// <summary><c>hosted</c> or <c>github</c>.</summary>
     public string Kind { get; init; } = "hosted";
     public bool CanManage { get; init; } = true;
@@ -200,6 +230,9 @@ public sealed record HostedState
     public string? GizletKind { get; init; }
     public string? Category { get; init; }
     public string? Platform { get; init; }
+    public List<string> Tags { get => tags; init => tags = value ?? []; }
+    public List<string> Subcategories { get => subcategories; init => subcategories = value ?? []; }
+    public List<string> Permissions { get => permissions; init => permissions = value ?? []; }
     public string? Runner { get; init; }
     public List<string> Runtimes { get; init; } = [];
     public List<string> Args { get; init; } = [];
@@ -243,10 +276,17 @@ public sealed record HostedState
         : null;
 
     [JsonIgnore]
+    public IReadOnlyList<string> EffectiveSubcategories => IsRuntime ? [] : StoreSubcategories.Collect(Subcategories, Tags);
+
+    [JsonIgnore]
+    public IReadOnlyList<string> EffectivePermissions => !IsRuntime && !IsService ? StorePermissions.Collect(Permissions) : [];
+
+    [JsonIgnore]
     public string? EffectiveGizletId => !string.IsNullOrWhiteSpace(GizletId) ? GizletId : !string.IsNullOrWhiteSpace(ShortLink) ? ShortLink : null;
 
     [JsonIgnore]
     public bool HasTypeDetails => IsRuntime || IsService || EffectiveGamePlatform is not null
+        || EffectivePermissions.Count > 0
         || !string.IsNullOrWhiteSpace(Runner) || Runtimes.Count > 0 || Args.Count > 0
         || !string.IsNullOrWhiteSpace(Payload) || !string.IsNullOrWhiteSpace(Rootfs) || MountNames.Count > 0;
 

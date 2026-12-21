@@ -60,6 +60,8 @@ public sealed record HandheldPackageInfo
     public string? Payload { get; init; }
     public IReadOnlyList<string> MountNames { get; init; } = [];
     public string? Platform { get; init; }
+    /// <summary>Gizlet OS app permissions declared in <c>manifest.json</c> (e.g. <c>assets.scan</c>, <c>store.install</c>).</summary>
+    public IReadOnlyList<string> Permissions { get; init; } = [];
     /// <summary>Shared <c>.gzla</c> asset packs declared in a Schema 4 manifest; empty for non-split packages.</summary>
     public IReadOnlyList<Packages.ManifestAsset> Assets { get; init; } = [];
     /// <summary>Per-asset unpacked payload bytes when validated via <see cref="HandheldPackage.ReadWithAssets"/>.</summary>
@@ -681,6 +683,7 @@ public static class HandheldPackage
         var rootfs = Nodes.Text(manifest["rootfs"]);
         var payload = Nodes.Text(manifest["payload"]);
         var platform = Nodes.Text(manifest["platform"]);
+        var permissions = StringList("permissions");
         var capabilities = StringList("capabilities");
         if (!Packages.PackageManifest.IsValidId(id) || id.Length > 128) throw new GizletException(GizletError.HandheldBadId, id);
         if (tier is not ("lite" or "full")) throw Bad($"tier {tier} must be lite or full");
@@ -764,6 +767,7 @@ public static class HandheldPackage
             Payload = payload,
             MountNames = mountNames,
             Platform = platform,
+            Permissions = permissions,
             Size = size,
             Sha256 = sha256,
             UnpackedBytes = unpacked,
