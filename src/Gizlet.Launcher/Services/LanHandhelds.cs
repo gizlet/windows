@@ -162,6 +162,17 @@ sealed class LanHandhelds : IDisposable
         Raise();
     }
 
+    public void SetGamepadModeOverUsb(string id, bool enabled)
+    {
+        var current = UsbHandhelds.FirstOrDefault(u => string.Equals(u.Id, id, StringComparison.Ordinal));
+        if (current is not null && current.GamepadActive == enabled) return;
+        UsbHandhelds = UsbHandhelds
+            .Select(u => string.Equals(u.Id, id, StringComparison.Ordinal) ? u with { GamepadActive = enabled } : u)
+            .ToList();
+        usbMonitor?.SetGamepadMode(id, enabled);
+        Raise();
+    }
+
     /// <summary>Starts looking once the Launcher is ready, and every two minutes after.</summary>
     public async Task StartAsync()
     {

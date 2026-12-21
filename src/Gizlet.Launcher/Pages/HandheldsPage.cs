@@ -124,14 +124,16 @@ sealed class HandheldsPage : LauncherPage
         return Ui.Stack(8, header, Ui.Card(rows, 0));
     }
 
-    Grid UsbRow(UsbHandheld usb)
+    StackPanel UsbRow(UsbHandheld usb)
     {
-        var grid = new Grid { ColumnSpacing = 14, Padding = new Thickness(16, 12, 16, 12) };
+        var grid = new Grid { ColumnSpacing = 14 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Place(grid, Tile("\uE7FC", Tone.Accent, 40), 0);
-        var titleRow = Ui.InlineTitle(Ui.Strong(usb.DisplayName, wrap: false), Pill("USB", Tone.Accent));
+        var titleRow = usb.GamepadActive
+            ? Ui.InlineTitle(Ui.Strong(usb.DisplayName, wrap: false), Pill("USB", Tone.Accent), Pill(S.UsbGamepadChip, Tone.Success))
+            : Ui.InlineTitle(Ui.Strong(usb.DisplayName, wrap: false), Pill("USB", Tone.Accent));
         var info = Ui.Stack(3, titleRow);
         if (usb.Model.Length > 0 && !string.Equals(usb.Model, usb.DisplayName, StringComparison.Ordinal))
         {
@@ -140,11 +142,35 @@ sealed class HandheldsPage : LauncherPage
         var hint = !lan.SignedIn ? S.UsbSignedOutHint : !usb.SignedIn ? S.UsbHandheldUnsignedHint : S.UsbOtherAccountHint;
         info.Children.Add(Ui.Secondary(hint));
         Place(grid, info, 1);
-        var statusText = lan.ShareInternetOverUsb ? S.UsbSharingOn : S.UsbSharingOff;
+        var statusText = S.UsbStatus(lan.ShareInternetOverUsb, usb.GamepadActive);
         var status = Ui.Row(7, Dot(Tone.Success), ToneText(statusText, Tone.Success));
         status.VerticalAlignment = VerticalAlignment.Center;
         Place(grid, status, 2);
-        return grid;
+
+        var wrapper = new StackPanel { Spacing = 8, Padding = new Thickness(16, 12, 16, 12) };
+        wrapper.Children.Add(grid);
+        if (usb.GamepadAvailable)
+        {
+            var controls = GamepadModeRow(usb);
+            controls.Margin = new Thickness(54, 0, 0, 0);
+            wrapper.Children.Add(controls);
+        }
+        return wrapper;
+    }
+
+    StackPanel GamepadModeRow(UsbHandheld usb)
+    {
+        var toggle = new ToggleSwitch
+        {
+            IsOn = usb.GamepadActive,
+            OnContent = null,
+            OffContent = null,
+            MinWidth = 0,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Ui.AutomationName(toggle, S.UseAsGamepad);
+        toggle.Toggled += (_, _) => lan.SetGamepadModeOverUsb(usb.Id, toggle.IsOn);
+        return Ui.Row(8, ToneGlyph("\uE7FC", usb.GamepadActive ? Tone.Success : Tone.Neutral), Ui.Secondary(S.UseAsGamepad, wrap: false), toggle);
     }
 
     StackPanel ShareInternetRow()
@@ -172,9 +198,12 @@ sealed class HandheldsPage : LauncherPage
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Place(grid, Tile("\uE7FC", Tone.Neutral, 40), 0);
-        var titleRow = usb is not null
-            ? (UIElement)Ui.InlineTitle(Ui.Strong(device.Shown, wrap: false), Pill("USB", Tone.Accent))
-            : Ui.Strong(device.Shown, wrap: false);
+        UIElement titleRow = usb switch
+        {
+            { GamepadActive: true } => Ui.InlineTitle(Ui.Strong(device.Shown, wrap: false), Pill("USB", Tone.Accent), Pill(S.UsbGamepadChip, Tone.Success)),
+            not null => Ui.InlineTitle(Ui.Strong(device.Shown, wrap: false), Pill("USB", Tone.Accent)),
+            null => Ui.Strong(device.Shown, wrap: false),
+        };
         var info = Ui.Stack(2, titleRow, Ui.Secondary(Meta(device), wrap: false));
         if (Hint(state) is { } hint)
         {
@@ -197,11 +226,13 @@ sealed class HandheldsPage : LauncherPage
             var usbBar = new Grid { ColumnSpacing = 12, Margin = new Thickness(54, 0, 0, 0) };
             usbBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             usbBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var usbStatus = Ui.Row(6, ToneGlyph("\uE88E", Tone.Accent), Ui.Secondary(lan.ShareInternetOverUsb ? S.UsbSharingOn : S.UsbSharingOff, wrap: false));
+            var usbStatus = Ui.Row(6, ToneGlyph("\uE88E", Tone.Accent), Ui.Secondary(S.UsbStatus(lan.ShareInternetOverUsb, usb.GamepadActive), wrap: false));
             usbBar.Children.Add(usbStatus);
-            var toggle = ShareInternetRow();
-            Grid.SetColumn(toggle, 1);
-            usbBar.Children.Add(toggle);
+            var toggles = usb.GamepadAvailable
+                ? Ui.Row(16, GamepadModeRow(usb), ShareInternetRow())
+                : ShareInternetRow();
+            Grid.SetColumn(toggles, 1);
+            usbBar.Children.Add(toggles);
             wrapper.Children.Add(usbBar);
         }
         return wrapper;

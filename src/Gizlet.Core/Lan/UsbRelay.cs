@@ -206,8 +206,8 @@ public sealed record UsbRelayFrame(byte Type, byte Flags, uint StreamId, ReadOnl
         return new UsbRelayFrame(UsbRelayProto.TypeHelloAck, 0, 0, JsonSerializer.SerializeToUtf8Bytes(message));
     }
 
-    public static UsbRelayFrame PolicyUpdate(bool shareInternet) =>
-        new(UsbRelayProto.TypePolicyUpdate, 0, 0, JsonSerializer.SerializeToUtf8Bytes(new UsbPolicyUpdate(shareInternet)));
+    public static UsbRelayFrame PolicyUpdate(bool shareInternet, bool? gamepadMode = null) =>
+        new(UsbRelayProto.TypePolicyUpdate, 0, 0, JsonSerializer.SerializeToUtf8Bytes(new UsbPolicyUpdate(shareInternet, gamepadMode)));
 
     public static UsbRelayFrame TcpOpenAck(uint streamId, byte status) =>
         new(UsbRelayProto.TypeTcpOpenAck, 0, streamId, new byte[] { status });
@@ -258,10 +258,13 @@ public sealed record UsbHelloAck(
     [property: JsonPropertyName("signed_in")] bool SignedIn,
     [property: JsonPropertyName("key_prefix")] string KeyPrefix,
     [property: JsonPropertyName("ipv4")] string? Ipv4,
-    [property: JsonPropertyName("ipv6_ll")] string? Ipv6LL);
+    [property: JsonPropertyName("ipv6_ll")] string? Ipv6LL,
+    [property: JsonPropertyName("gamepad_available")] bool GamepadAvailable = false,
+    [property: JsonPropertyName("gamepad_active")] bool GamepadActive = false);
 
 public sealed record UsbPolicyUpdate(
-    [property: JsonPropertyName("share_internet")] bool ShareInternet);
+    [property: JsonPropertyName("share_internet")] bool ShareInternet,
+    [property: JsonPropertyName("gamepad_mode"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? GamepadMode = null);
 
 /// <summary>Parsed first question of an RFC 1035 DNS query.</summary>
 public sealed record UsbDnsQuestion(ushort Id, ushort Flags, string Name, ushort QType, ushort QClass, ReadOnlyMemory<byte> QuestionBytes);
@@ -522,6 +525,33 @@ public static class UsbInterfaceScanner
     }
 }
 
+/// <summary>Identification and SDL 2/3 controller mapping for Gizlet OS's composite USB HID Gamepad.</summary>
+public static class GizletUsbGamepad
+{
+    public const ushort VendorId = 0x1D6B;
+    public const ushort ProductId = 0x0104;
+    public const ushort BcdDevice = 0x0200;
+
+    /// <summary>Whether the USB HID joystick matches Gizlet OS's composite CDC-NCM + Gamepad gadget.</summary>
+    public static bool IsMatch(ushort vendor, ushort product, ushort version, string? name) =>
+        vendor == VendorId
+        && product == ProductId
+        && (version == BcdDevice || (name is not null && name.StartsWith("Gizlet", StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>SDL controller mapping line matching Gizlet OS's 13-byte HID Gamepad report descriptor.</summary>
+    public static string SdlMappingLine(string sdlId, string? name, string platform = "Windows")
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sdlId);
+        var cleanName = (name ?? string.Empty)
+            .Replace(',', ' ')
+            .Replace('\r', ' ')
+            .Replace('\n', ' ')
+            .Trim();
+        var label = cleanName.Length > 0 ? cleanName : "Gizlet Handheld";
+        return $"{sdlId},{label},a:b0,b:b1,y:b2,x:b3,leftshoulder:b4,rightshoulder:b5,back:b8,start:b9,guide:b10,leftstick:b11,rightstick:b12,dpup:h0.1,dpright:h0.2,dpdown:h0.4,dpleft:h0.8,leftx:a0,lefty:a1,lefttrigger:a2,rightx:a3,righty:a4,righttrigger:a5,platform:{platform},";
+    }
+}
+
 /// <summary>Snapshot of one handheld currently connected over USB Device mode.</summary>
 public sealed record UsbHandheld(
     string Id,
@@ -533,7 +563,9 @@ public sealed record UsbHandheld(
     string? Ipv6LL,
     string? InterfaceName,
     bool SharingInternet,
-    bool Connected)
+    bool Connected,
+    bool GamepadAvailable = false,
+    bool GamepadActive = false)
 {
     public string DisplayName => Hostname.Length > 0 ? Hostname : Model.Length > 0 ? Model : "Gizlet USB";
 }
@@ -671,6 +703,23 @@ public sealed class UsbRelaySession : IAsyncDisposable
             catch (Exception e) when (e is IOException or SocketException or OperationCanceledException or ObjectDisposedException)
             {
             }
+        }
+    }
+
+    public async Task SetGamepadModeAsync(bool enabled)
+    {
+        bool currentShare;
+        lock (policyGate)
+        {
+            currentShare = shareInternet;
+        }
+        if (!handshakeDone) return;
+        try
+        {
+            await SendFrameAsync(UsbRelayFrame.PolicyUpdate(currentShare, enabled), lifetime.Token).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is IOException or SocketException or OperationCanceledException or ObjectDisposedException)
+        {
         }
     }
 
@@ -1290,6 +1339,20 @@ public sealed class UsbHandheldMonitor : IAsyncDisposable
         Emit();
     }
 
+    public void SetGamepadMode(string id, bool enabled)
+    {
+        ArgumentNullException.ThrowIfNull(id);
+        UsbRelaySession? session = null;
+        lock (gate)
+        {
+            if (entries.TryGetValue(id, out var entry)) session = entry.Session;
+        }
+        if (session is not null)
+        {
+            _ = session.SetGamepadModeAsync(enabled);
+        }
+    }
+
     void OnNetworkChanged(object? sender, EventArgs e)
     {
         try { wake.Release(); } catch (SemaphoreFullException) { } catch (ObjectDisposedException) { }
@@ -1439,7 +1502,9 @@ public sealed class UsbHandheldMonitor : IAsyncDisposable
                         ack.Ipv6LL,
                         e.InterfaceName,
                         shareInternet,
-                        Connected: true);
+                        Connected: true,
+                        GamepadAvailable: ack.GamepadAvailable,
+                        GamepadActive: ack.GamepadActive);
                 })
                 .OrderBy(h => h.Id, StringComparer.Ordinal)
                 .ToList();

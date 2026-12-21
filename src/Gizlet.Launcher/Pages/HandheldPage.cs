@@ -258,9 +258,12 @@ sealed class HandheldPage : LauncherPage
         grid.Children.Add(tile);
         var meta = Ui.Secondary(string.Join(" · ", new[] { HandheldsPage.Meta(device), lan.AddressOf(device)?.ToString() ?? "" }.Where(s => s.Length > 0)), wrap: false);
         meta.FontFamily = Mono();
-        var titleRow = usb is not null
-            ? (UIElement)Ui.InlineTitle(Ui.Title(device.Shown), Pill("USB", Tone.Accent))
-            : Ui.Title(device.Shown);
+        UIElement titleRow = usb switch
+        {
+            { GamepadActive: true } => Ui.InlineTitle(Ui.Title(device.Shown), Pill("USB", Tone.Accent), Pill(S.UsbGamepadChip, Tone.Success)),
+            not null => Ui.InlineTitle(Ui.Title(device.Shown), Pill("USB", Tone.Accent)),
+            null => Ui.Title(device.Shown),
+        };
         var info = Ui.Stack(4, titleRow, meta);
         if (Client is not null)
         {
@@ -297,8 +300,8 @@ sealed class HandheldPage : LauncherPage
             var bar = new Grid { ColumnSpacing = 12 };
             bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            bar.Children.Add(Ui.LeadingRow(8, ToneGlyph("\uE88E", Tone.Accent), Ui.Text(lan.ShareInternetOverUsb ? S.UsbSharingOn : S.UsbSharingOff)));
-            var toggle = new ToggleSwitch
+            bar.Children.Add(Ui.LeadingRow(8, ToneGlyph("\uE88E", Tone.Accent), Ui.Text(S.UsbStatus(lan.ShareInternetOverUsb, usb.GamepadActive))));
+            var shareToggle = new ToggleSwitch
             {
                 IsOn = lan.ShareInternetOverUsb,
                 OnContent = null,
@@ -306,11 +309,31 @@ sealed class HandheldPage : LauncherPage
                 MinWidth = 0,
                 VerticalAlignment = VerticalAlignment.Center,
             };
-            Ui.AutomationName(toggle, S.SharePcInternet);
-            toggle.Toggled += (_, _) => lan.SetShareInternetOverUsb(toggle.IsOn);
-            var toggleRow = Ui.Row(8, Ui.Secondary(S.SharePcInternet, wrap: false), toggle);
-            Grid.SetColumn(toggleRow, 1);
-            bar.Children.Add(toggleRow);
+            Ui.AutomationName(shareToggle, S.SharePcInternet);
+            shareToggle.Toggled += (_, _) => lan.SetShareInternetOverUsb(shareToggle.IsOn);
+            var shareRow = Ui.Row(8, Ui.Secondary(S.SharePcInternet, wrap: false), shareToggle);
+            FrameworkElement rightControls;
+            if (usb.GamepadAvailable)
+            {
+                var gpToggle = new ToggleSwitch
+                {
+                    IsOn = usb.GamepadActive,
+                    OnContent = null,
+                    OffContent = null,
+                    MinWidth = 0,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                Ui.AutomationName(gpToggle, S.UseAsGamepad);
+                gpToggle.Toggled += (_, _) => lan.SetGamepadModeOverUsb(usb.Id, gpToggle.IsOn);
+                var gpRow = Ui.Row(8, ToneGlyph("\uE7FC", usb.GamepadActive ? Tone.Success : Tone.Neutral), Ui.Secondary(S.UseAsGamepad, wrap: false), gpToggle);
+                rightControls = Ui.Row(16, gpRow, shareRow);
+            }
+            else
+            {
+                rightControls = shareRow;
+            }
+            Grid.SetColumn(rightControls, 1);
+            bar.Children.Add(rightControls);
             header.Children.Add(Ui.Card(bar, 12));
         }
         return header;

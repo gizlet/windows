@@ -47,12 +47,21 @@ sealed class AppRunner
         var profileId = launcher.Profile.Id;
         var language = S.Language;
         var inputConfigPath = launcher.Profiles.InputConfigPath(profileId);
+        var gizletMappings = Gamepads.GizletControllerMappings();
         var started = await launcher.LocalAssets.PrepareAndStartAsync(
             app,
             IsProcessRunning,
             boundAssets =>
             {
                 var start = AppLaunch.StartInfo(app, profileId, launcher.Layout, language, inputConfigPath, boundAssets);
+                if (gizletMappings.Count > 0)
+                {
+                    var extra = string.Join('\n', gizletMappings);
+                    start.Environment["SDL_GAMECONTROLLERCONFIG"] =
+                        start.Environment.TryGetValue("SDL_GAMECONTROLLERCONFIG", out var existing) && !string.IsNullOrEmpty(existing)
+                            ? $"{existing}\n{extra}"
+                            : extra;
+                }
                 if (running.TryRemove(app.Id, out var old)) old.Dispose();
                 var sessions = new HostedSessions(launcher.Layout);
                 running[app.Id] = AppJob.Start(start, start.ArgumentList.Count == 0 ? null :

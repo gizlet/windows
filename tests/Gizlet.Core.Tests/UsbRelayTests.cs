@@ -301,6 +301,46 @@ public class UsbRelayTests
         }
     }
 
+    [Fact]
+    public void GamepadProtocolBackwardCompatibilityAndMapping()
+    {
+        // Older OS HelloAck JSON without gamepad fields deserializes cleanly as false.
+        var legacyJson = """{"v":1,"hostname":"gizlet-old","model":"R36S","signed_in":false,"key_prefix":"","ipv6_ll":"fe80::2"}"""u8;
+        var legacy = System.Text.Json.JsonSerializer.Deserialize<UsbHelloAck>(legacyJson);
+        Assert.NotNull(legacy);
+        Assert.False(legacy.GamepadAvailable);
+        Assert.False(legacy.GamepadActive);
+
+        // Modern HelloAck round-trips gamepad capability and active state.
+        var modern = new UsbHelloAck(1, "gizlet-7b01", "R36MAX2", false, "", null, "fe80::2", GamepadAvailable: true, GamepadActive: true);
+        var modernFrame = UsbRelayFrame.HelloAck(modern);
+        var decoded = System.Text.Json.JsonSerializer.Deserialize<UsbHelloAck>(modernFrame.Payload.Span);
+        Assert.Equal(modern, decoded);
+
+        // PolicyUpdate omits gamepad_mode when null and serializes it when explicitly toggled.
+        var shareOnly = UsbRelayFrame.PolicyUpdate(shareInternet: true);
+        Assert.DoesNotContain("gamepad_mode", System.Text.Encoding.UTF8.GetString(shareOnly.Payload.Span), StringComparison.Ordinal);
+
+        var withGamepad = UsbRelayFrame.PolicyUpdate(shareInternet: true, gamepadMode: true);
+        var decodedPolicy = System.Text.Json.JsonSerializer.Deserialize<UsbPolicyUpdate>(withGamepad.Payload.Span);
+        Assert.NotNull(decodedPolicy);
+        Assert.True(decodedPolicy.ShareInternet);
+        Assert.True(decodedPolicy.GamepadMode);
+
+        // Gizlet USB HID Gamepad matching and SDL mapping string.
+        Assert.True(GizletUsbGamepad.IsMatch(0x1D6B, 0x0104, 0x0200, "R36MAX2"));
+        Assert.True(GizletUsbGamepad.IsMatch(0x1D6B, 0x0104, 0x0100, "Gizlet R36S"));
+        Assert.False(GizletUsbGamepad.IsMatch(0x1D6B, 0x0104, 0x0100, "Other Gadget"));
+        Assert.False(GizletUsbGamepad.IsMatch(0x054C, 0x09CC, 0x0200, "Gizlet"));
+
+        var line = GizletUsbGamepad.SdlMappingLine("030000006b1d00000401000000020000", "Gizlet R36MAX2, Rev 2");
+        Assert.StartsWith("030000006b1d00000401000000020000,Gizlet R36MAX2  Rev 2,", line, StringComparison.Ordinal);
+        Assert.Contains("a:b0,b:b1,y:b2,x:b3,", line, StringComparison.Ordinal);
+        Assert.Contains("guide:b10,leftstick:b11,rightstick:b12,", line, StringComparison.Ordinal);
+        Assert.Contains("lefttrigger:a2,rightx:a3,righty:a4,righttrigger:a5,", line, StringComparison.Ordinal);
+        Assert.Contains("platform:Windows,", line, StringComparison.Ordinal);
+    }
+
     static async Task<UsbRelayFrame> ReadTypeAsync(Stream stream, byte expectedType, CancellationToken ct)
     {
         while (true)
