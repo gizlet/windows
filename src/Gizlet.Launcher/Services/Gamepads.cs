@@ -128,11 +128,11 @@ sealed partial class Gamepads
             var rawName = Marshal.PtrToStringUTF8(SDL_GetJoystickNameForID(id)) ?? string.Empty;
             if (!GizletUsbGamepad.IsMatch(vendor, product, version, rawName)) continue;
 
-            var guid = SDL_GetJoystickGUIDForID(id);
-            var guidStr = FormatGuid(guid);
-            if (string.IsNullOrEmpty(guidStr)) continue;
+            var rawId = SDL_GetJoystickGUIDForID(id);
+            var sdlId = FormatDeviceId(rawId);
+            if (string.IsNullOrEmpty(sdlId)) continue;
 
-            var line = GizletUsbGamepad.SdlMappingLine(guidStr, rawName, platform: "Windows");
+            var line = GizletUsbGamepad.SdlMappingLine(sdlId, rawName, platform: "Windows");
             if (!SDL_IsGamepad(id))
             {
                 _ = SDL_AddGamepadMapping(line);
@@ -145,15 +145,15 @@ sealed partial class Gamepads
         return lines;
     }
 
-    static unsafe string FormatGuid(SdlGuid guid)
+    static unsafe string FormatDeviceId(SdlDeviceId deviceId)
     {
         byte* buf = stackalloc byte[64];
-        SDL_GUIDToString(guid, buf, 64);
+        SDL_GUIDToString(deviceId, buf, 64);
         return Marshal.PtrToStringUTF8((nint)buf) ?? string.Empty;
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    struct SdlGuid
+    struct SdlDeviceId
     {
         public ulong Lo;
         public ulong Hi;
@@ -179,10 +179,10 @@ sealed partial class Gamepads
     private static partial nint SDL_GetJoystickNameForID(uint instanceId);
 
     [LibraryImport("SDL3")]
-    private static partial SdlGuid SDL_GetJoystickGUIDForID(uint instanceId);
+    private static partial SdlDeviceId SDL_GetJoystickGUIDForID(uint instanceId);
 
     [LibraryImport("SDL3")]
-    private static unsafe partial void SDL_GUIDToString(SdlGuid guid, byte* pszGuid, int cbGuid);
+    private static unsafe partial void SDL_GUIDToString(SdlDeviceId deviceId, byte* buffer, int bufferLength);
 
     [LibraryImport("SDL3", StringMarshalling = StringMarshalling.Utf8)]
     private static partial int SDL_AddGamepadMapping(string mapping);

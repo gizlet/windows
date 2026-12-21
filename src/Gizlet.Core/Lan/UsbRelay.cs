@@ -539,16 +539,16 @@ public static class GizletUsbGamepad
         && (version == BcdDevice || (name is not null && name.StartsWith("Gizlet", StringComparison.OrdinalIgnoreCase)));
 
     /// <summary>SDL controller mapping line matching Gizlet OS's 13-byte HID Gamepad report descriptor.</summary>
-    public static string SdlMappingLine(string guid, string? name, string platform = "Windows")
+    public static string SdlMappingLine(string sdlId, string? name, string platform = "Windows")
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(guid);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sdlId);
         var cleanName = (name ?? string.Empty)
             .Replace(',', ' ')
             .Replace('\r', ' ')
             .Replace('\n', ' ')
             .Trim();
         var label = cleanName.Length > 0 ? cleanName : "Gizlet Handheld";
-        return $"{guid},{label},a:b0,b:b1,x:b2,y:b3,leftshoulder:b4,rightshoulder:b5,back:b8,start:b9,leftstick:b10,rightstick:b11,guide:b12,dpup:h0.1,dpright:h0.2,dpdown:h0.4,dpleft:h0.8,leftx:a0,lefty:a1,lefttrigger:a2,rightx:a3,righty:a4,righttrigger:a5,platform:{platform},";
+        return $"{sdlId},{label},a:b0,b:b1,x:b2,y:b3,leftshoulder:b4,rightshoulder:b5,back:b8,start:b9,leftstick:b10,rightstick:b11,guide:b12,dpup:h0.1,dpright:h0.2,dpdown:h0.4,dpleft:h0.8,leftx:a0,lefty:a1,lefttrigger:a2,rightx:a3,righty:a4,righttrigger:a5,platform:{platform},";
     }
 }
 
