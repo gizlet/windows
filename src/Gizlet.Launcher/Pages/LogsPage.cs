@@ -51,10 +51,7 @@ sealed class LogsPage : LauncherPage
         var root = new Grid
         {
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            RowSpacing = 12,
         };
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -62,16 +59,17 @@ sealed class LogsPage : LauncherPage
         var title = Ui.Title(S.Logs);
         var intro = Ui.Secondary(S.LogsIntro, "BodyTextBlockStyle");
         var actions = Ui.Wrap(8, Ui.Button(S.Refresh, Refresh), copy, clear, issue);
+        var header = Ui.Stack(12, title, intro, actions);
+        header.Margin = new Thickness(0, 0, 0, 12);
 
-        Grid.SetRow(title, 0);
-        Grid.SetRow(intro, 1);
-        Grid.SetRow(actions, 2);
-        Grid.SetRow(log, 3);
-        Grid.SetRow(status, 4);
+        status.Margin = new Thickness(0, 12, 0, 0);
+        status.Visibility = Visibility.Collapsed;
 
-        root.Children.Add(title);
-        root.Children.Add(intro);
-        root.Children.Add(actions);
+        Grid.SetRow(header, 0);
+        Grid.SetRow(log, 1);
+        Grid.SetRow(status, 2);
+
+        root.Children.Add(header);
         root.Children.Add(log);
         root.Children.Add(status);
         Content = Ui.PageFrame(root, new Thickness(32, 16, 32, 24));
@@ -161,7 +159,7 @@ sealed class LogsPage : LauncherPage
         {
             if (generation != loadGeneration) return;
             log.Text = "";
-            status.Text = S.LogReadFailed;
+            SetStatus(S.LogReadFailed);
             UpdateButtons();
             return;
         }
@@ -177,11 +175,11 @@ sealed class LogsPage : LauncherPage
         }
         if (text.Length == 0 && status.Text != S.LogsCleared)
         {
-            status.Text = S.NoLogs;
+            SetStatus(S.NoLogs);
         }
         else if (text.Length > 0 && (status.Text == S.NoLogs || status.Text == S.LogsCleared || status.Text == S.LogReadFailed || status.Text == S.LogClearFailed))
         {
-            status.Text = "";
+            SetStatus("");
         }
         UpdateButtons();
         if (text.Length > 0) ScrollToBottom();
@@ -193,7 +191,7 @@ sealed class LogsPage : LauncherPage
         data.SetText(log.Text);
         Clipboard.SetContent(data);
         Clipboard.Flush();
-        status.Text = S.LogsCopied;
+        SetStatus(S.LogsCopied);
     }
 
     async Task ClearAsync()
@@ -204,12 +202,18 @@ sealed class LogsPage : LauncherPage
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            status.Text = S.LogClearFailed;
+            SetStatus(S.LogClearFailed);
             return;
         }
         pendingLiveUpdate = false;
-        status.Text = S.LogsCleared;
+        SetStatus(S.LogsCleared);
         await LoadAsync(liveRefresh: false);
+    }
+
+    void SetStatus(string text)
+    {
+        status.Text = text;
+        status.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
     }
 
     void UpdateButtons()

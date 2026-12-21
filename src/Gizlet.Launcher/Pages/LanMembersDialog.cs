@@ -27,7 +27,7 @@ sealed class LanMembersDialog
     readonly ContentDialog dialog = new() { CloseButtonText = S.LanDone, DefaultButton = ContentDialogButton.Close };
     readonly TextBlock subtitle = Ui.Secondary("");
     readonly Border code = Ui.Card(new Grid(), 14);
-    readonly StackPanel problems = Ui.Stack(8);
+    readonly StackPanel problems = new() { Spacing = 8, Visibility = Visibility.Collapsed };
     readonly StackPanel list = new();
     readonly TextBox invite = new() { MinWidth = 200, MaxLength = 40 };
     readonly Grid inviteRow = new() { ColumnSpacing = 8 };
@@ -136,6 +136,7 @@ sealed class LanMembersDialog
         if (error is not null) problems.Children.Add(Notice(error, Tone.Critical, "\uE783"));
         else if (changed is not null) problems.Children.Add(Notice(changed, Tone.Caution));
         else if (done is not null) problems.Children.Add(Notice(done, Tone.Success, "\uE73E"));
+        problems.Visibility = problems.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         list.Children.Clear();
         if (members is null)
         {
@@ -196,7 +197,12 @@ sealed class LanMembersDialog
             _ => (S.LanTagKicked, Tone.Critical),
         };
         var line = Ui.Row(8, Pill(tag, tone));
-        if (LanView.DeviceOnline(member, status)) line.Children.Add(Ui.Row(5, Dot(Tone.Success), Ui.Secondary(S.LanDeviceOnline, wrap: false)));
+        if (LanView.DeviceOnline(member, status))
+        {
+            var online = Ui.Row(5, Dot(Tone.Success), Ui.Secondary(S.LanDeviceOnline, wrap: false));
+            online.VerticalAlignment = VerticalAlignment.Center;
+            line.Children.Add(online);
+        }
         var buttons = Ui.Row(8);
         foreach (var action in LanView.Actions(member, lan.MyUserId)) buttons.Children.Add(ActionButton(member, action));
         var grid = new Grid { ColumnSpacing = 12, Padding = new Thickness(16, 10, 12, 10) };

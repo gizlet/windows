@@ -31,6 +31,7 @@ public sealed class LanHosting : IDisposable
     readonly Func<DateTimeOffset> clock;
     readonly Lock gate = new();
     readonly HashSet<string> requesting = new(StringComparer.Ordinal);
+    readonly HashSet<string> watchSawStart = new(StringComparer.Ordinal);
     readonly Dictionary<string, DateTimeOffset> started = new(StringComparer.Ordinal);
     readonly HashSet<string> withoutTakeover = new(StringComparer.Ordinal);
     ILanDaemonSession? session;
@@ -200,6 +201,7 @@ public sealed class LanHosting : IDisposable
             if (generation is { } asked && asked != mine) return false;
             current = session is { IsOpen: true } open ? open : null;
             if (current is not null && !requesting.Add(gatewayId)) return false;
+            watchSawStart.Remove(gatewayId);
             started.Remove(gatewayId);
             if (takeover || current is null) withoutTakeover.Remove(gatewayId);
             else withoutTakeover.Add(gatewayId);
@@ -216,7 +218,7 @@ public sealed class LanHosting : IDisposable
             {
                 failure = new LanHostFailure(LanHostFailure.NoNet, "every subnet from 10.199.1.0/24 to 10.199.255.0/24 is in use on this computer");
             }
-            else if (IsCurrent(mine))
+            else if (PrepareDaemonStart(mine, gatewayId))
             {
                 await current.HostStartAsync(new LanHostStart(gatewayId, n, token, apiBase, hostname, takeover), cancellationToken).ConfigureAwait(false);
                 answered = true;
@@ -241,6 +243,7 @@ public sealed class LanHosting : IDisposable
             // Decided under the lock StopAllAsync moves the generation on in: either it finds this start in started
             // and stops its host, or this start finds the account gone and stops it below.
             stale = currentGeneration != mine;
+            var sawStart = watchSawStart.Remove(gatewayId);
             if (stale)
             {
                 withoutTakeover.Remove(gatewayId);
@@ -253,7 +256,9 @@ public sealed class LanHosting : IDisposable
                 if (failure is null)
                 {
                     // The daemon lists it on the other connection; until then the row keeps saying it is starting.
-                    if (!hosts.TryGetValue(gatewayId, out var listed) || !listed.IsLive) started[gatewayId] = clock();
+                    // If the watch already reported this start (including one that failed before HostStartAsync returned),
+                    // do not mask that failure behind the unlisted grace window.
+                    if (!sawStart && (!hosts.TryGetValue(gatewayId, out var listed) || !listed.IsLive)) started[gatewayId] = clock();
                 }
                 else
                 {
@@ -283,9 +288,14 @@ public sealed class LanHosting : IDisposable
         return false;
     }
 
-    bool IsCurrent(long mine)
+    bool PrepareDaemonStart(long mine, string gatewayId)
     {
-        lock (gate) return currentGeneration == mine;
+        lock (gate)
+        {
+            if (currentGeneration != mine) return false;
+            watchSawStart.Remove(gatewayId);
+            return true;
+        }
     }
 
     /// <summary>Keeps why a LAN could not start before anything reached the daemon, such as the daemon not starting.</summary>
@@ -295,6 +305,7 @@ public sealed class LanHosting : IDisposable
         ArgumentNullException.ThrowIfNull(failure);
         lock (gate)
         {
+            watchSawStart.Remove(gatewayId);
             started.Remove(gatewayId);
             withoutTakeover.Remove(gatewayId);
             failures = With(failures, gatewayId, failure);
@@ -310,6 +321,7 @@ public sealed class LanHosting : IDisposable
         lock (gate)
         {
             current = session;
+            watchSawStart.Remove(gatewayId);
             started.Remove(gatewayId);
             withoutTakeover.Remove(gatewayId);
             failures = Without(failures, gatewayId);
@@ -341,6 +353,7 @@ public sealed class LanHosting : IDisposable
             currentGeneration++;
             current = session;
             ids = [.. hosts.Keys.Union(started.Keys, StringComparer.Ordinal)];
+            watchSawStart.Clear();
             started.Clear();
             withoutTakeover.Clear();
             failures = new Dictionary<string, LanHostFailure>(StringComparer.Ordinal);
@@ -446,6 +459,10 @@ public sealed class LanHosting : IDisposable
             {
                 var id = host.GatewayId;
                 started.Remove(id);
+                if (requesting.Contains(id) && (host.IsLive || !hosts.TryGetValue(id, out var prior) || !Equals(prior, host)))
+                {
+                    watchSawStart.Add(id);
+                }
                 if (host.IsLive) failures = Without(failures, id);
                 // Deleted while it was hosted: its subnet number goes with it.
                 if (host is { State: LanHost.Ended, Code: "gateway_deleted" }) nets.Forget(id);
@@ -485,6 +502,7 @@ public sealed class LanHosting : IDisposable
         session = null;
         hosts = new Dictionary<string, LanHost>(StringComparer.Ordinal);
         statuses = new Dictionary<string, LanHostStatus>(StringComparer.Ordinal);
+        watchSawStart.Clear();
         started.Clear();
         withoutTakeover.Clear();
         return left;

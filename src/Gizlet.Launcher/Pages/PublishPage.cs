@@ -444,7 +444,7 @@ sealed class PublishPage : LauncherPage
             if (compact) section.Children.Add(meta);
             else
             {
-                var line = new Grid();
+                var line = new Grid { ColumnSpacing = 12 };
                 line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 Place(line, meta, 0);
@@ -633,7 +633,7 @@ sealed class PublishPage : LauncherPage
             : build.IsPreviousStable ? S.Role("previous_stable")
             : build.Role is "latest" or "spare" ? S.Role(build.Role)
             : build.Channel == "dev" ? S.ChannelDev : S.Role("history");
-        var info = Ui.Stack(5, compact ? Ui.Stack(4, tag, Pill(status, tone)) : Ui.Row(8, tag, Pill(status, tone)));
+        var info = Ui.Stack(5, compact ? Ui.Stack(4, tag, Pill(status, tone)) : Ui.InlineTitle(tag, Pill(status, tone)));
         var meta = string.Join(" · ", new[]
         {
             build.Build is { } n ? $"#{n}" : "",
@@ -808,6 +808,12 @@ sealed class PublishPage : LauncherPage
         string? created = null;
 
         var pickNote = Ui.Secondary("", "BodyTextBlockStyle");
+        pickNote.Visibility = Visibility.Collapsed;
+        void SetPickNote(string text)
+        {
+            pickNote.Text = text;
+            pickNote.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
+        }
         var choose = Ui.Button(S.ChooseProjectFolder, () => { }, "\uE8DA", accent: true);
         var pickPanel = Ui.Stack(12, Ui.Text(S.NewHostedPick), choose, pickNote);
 
@@ -857,7 +863,7 @@ sealed class PublishPage : LauncherPage
             pickPanel.Visibility = Visibility.Visible;
             formPanel.Visibility = Visibility.Collapsed;
             choose.IsEnabled = false;
-            pickNote.Text = S.Scanning;
+            SetPickNote(S.Scanning);
             try
             {
                 var (_, read) = await publishing.InspectAsync(path);
@@ -870,19 +876,19 @@ sealed class PublishPage : LauncherPage
                 slug.Text = DefaultSlug(read, path, handle);
                 pickPanel.Visibility = Visibility.Collapsed;
                 formPanel.Visibility = Visibility.Visible;
-                pickNote.Text = "";
+                SetPickNote("");
             }
             catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
             {
-                pickNote.Text = S.NoToml(path);
+                SetPickNote(S.NoToml(path));
             }
             catch (PublishException e)
             {
-                pickNote.Text = e.Code == PublishErrors.BadToml ? S.BadToml(e.Detail) : S.PublishError(e, host: publishing.Host);
+                SetPickNote(e.Code == PublishErrors.BadToml ? S.BadToml(e.Detail) : S.PublishError(e, host: publishing.Host));
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.DecoderFallbackException)
             {
-                pickNote.Text = S.FolderUnreadable(e.Message);
+                SetPickNote(S.FolderUnreadable(e.Message));
             }
             choose.IsEnabled = true;
             if (toml is not null && formPanel.Visibility == Visibility.Visible) Validate();
@@ -1012,10 +1018,10 @@ sealed class PublishPage : LauncherPage
         var grid = new Grid { ColumnSpacing = 14, Padding = new Thickness(16, 10, 16, 10), Opacity = repo.Bindable ? 1 : 0.8 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        if (!compact) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Place(grid, Tile(repo.Private ? "\uE72E" : "\uE8F1", repo.Bindable ? Tone.Accent : Tone.Neutral, 34), 0);
-        Place(grid, Ui.Stack(2, Ui.Strong(repo.Repo, wrap: false), Ui.Secondary($"{repo.Permission} · {S.RepoVisibility(repo.Private)}")), 1);
-        var right = Ui.Row(8);
+        var info = Ui.Stack(2, Ui.Strong(repo.Repo, wrap: false), Ui.Secondary($"{repo.Permission} · {S.RepoVisibility(repo.Private)}"));
+        Panel right = compact ? Ui.Wrap(8) : Ui.Row(8);
         if (repo.Bindable)
         {
             var bind = Ui.Button(S.Bind, () => _ = BindAsync(repo.Repo, state));
@@ -1025,13 +1031,26 @@ sealed class PublishPage : LauncherPage
         else
         {
             var why = Ui.Secondary(S.RepoReason(repo.Reason, repo.BoundTo));
-            why.MaxWidth = 280;
-            why.TextAlignment = TextAlignment.Right;
+            if (!compact)
+            {
+                why.MaxWidth = 280;
+                why.TextAlignment = TextAlignment.Right;
+            }
             why.VerticalAlignment = VerticalAlignment.Center;
             right.Children.Add(why);
             if (repo.Reason == GithubRepo.ReasonAppNotInstalled) right.Children.Add(Ui.Button(S.InstallApp, () => Services.Launcher.OpenUrl(new Uri(AppInstallUrl))));
         }
-        Place(grid, right, 2);
+        if (compact)
+        {
+            right.Margin = new Thickness(0, 4, 0, 0);
+            info.Children.Add(right);
+            Place(grid, info, 1);
+        }
+        else
+        {
+            Place(grid, info, 1);
+            Place(grid, right, 2);
+        }
         return grid;
     }
 
@@ -1353,6 +1372,7 @@ sealed class PublishPage : LauncherPage
         var key = RepoKey.Parse(state.Repo);
         var typed = new TextBox { Header = S.TypeSlug(state.Slug), PlaceholderText = state.Slug };
         var note = Ui.Secondary("", "BodyTextBlockStyle");
+        note.Visibility = Visibility.Collapsed;
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
@@ -1378,6 +1398,7 @@ sealed class PublishPage : LauncherPage
             {
                 args.Cancel = true;
                 note.Text = S.PublishError(e, host: publishing.Host);
+                note.Visibility = Visibility.Visible;
             }
             finally
             {

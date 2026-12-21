@@ -300,7 +300,11 @@ sealed class HandheldPage : LauncherPage
             var bar = new Grid { ColumnSpacing = 12 };
             bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            bar.Children.Add(Ui.LeadingRow(8, ToneGlyph("\uE88E", Tone.Accent), Ui.Text(S.UsbStatus(lan.ShareInternetOverUsb, usb.GamepadActive))));
+            bar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            bar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var usbStatus = Ui.LeadingRow(8, ToneGlyph("\uE88E", Tone.Accent), Ui.Text(S.UsbStatus(lan.ShareInternetOverUsb, usb.GamepadActive)));
+            usbStatus.VerticalAlignment = VerticalAlignment.Center;
+            bar.Children.Add(usbStatus);
             var shareToggle = new ToggleSwitch
             {
                 IsOn = lan.ShareInternetOverUsb,
@@ -326,14 +330,29 @@ sealed class HandheldPage : LauncherPage
                 Ui.AutomationName(gpToggle, S.UseAsGamepad);
                 gpToggle.Toggled += (_, _) => lan.SetGamepadModeOverUsb(usb.Id, gpToggle.IsOn);
                 var gpRow = Ui.Row(8, ToneGlyph("\uE7FC", usb.GamepadActive ? Tone.Success : Tone.Neutral), Ui.Secondary(S.UseAsGamepad, wrap: false), gpToggle);
-                rightControls = Ui.Row(16, gpRow, shareRow);
+                rightControls = Ui.Wrap(16, gpRow, shareRow);
             }
             else
             {
                 rightControls = shareRow;
             }
+            rightControls.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(rightControls, 1);
             bar.Children.Add(rightControls);
+            bool? stacked = null;
+            bar.SizeChanged += (_, args) =>
+            {
+                if (args.NewSize.Width <= 0) return;
+                var narrow = args.NewSize.Width < 640;
+                if (stacked == narrow) return;
+                stacked = narrow;
+                Grid.SetColumnSpan(usbStatus, narrow ? 2 : 1);
+                Grid.SetRow(rightControls, narrow ? 1 : 0);
+                Grid.SetColumn(rightControls, narrow ? 0 : 1);
+                Grid.SetColumnSpan(rightControls, narrow ? 2 : 1);
+                bar.ColumnSpacing = narrow ? 0 : 12;
+                bar.RowSpacing = narrow ? 8 : 0;
+            };
             header.Children.Add(Ui.Card(bar, 12));
         }
         return header;
@@ -409,7 +428,7 @@ sealed class HandheldPage : LauncherPage
     /// <summary>Something answered at its address with another key: nothing was sent to it.</summary>
     Border Alarm(AccountDevice device, HandheldIdentityException mismatch)
     {
-        var heading = Ui.Row(10, ToneGlyph("\uE83D", Tone.Critical), Ui.Subtitle(S.CannotConfirmTitle));
+        var heading = Ui.LeadingRow(10, ToneGlyph("\uE83D", Tone.Critical), Ui.Subtitle(S.CannotConfirmTitle));
         var address = lan.Found.Presence.GetValueOrDefault(device.Id)?.Address?.ToString() ?? "";
         var keys = new Grid { ColumnSpacing = 16, RowSpacing = 4 };
         keys.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -877,14 +896,18 @@ sealed class HandheldPage : LauncherPage
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
         var glyph = Ui.Glyph(entry.Dir ? "\uE8B7" : entry.Link is not null ? "\uE71B" : "\uE8A5", 16);
+        glyph.VerticalAlignment = VerticalAlignment.Center;
         grid.Children.Add(glyph);
         var name = Ui.Text(entry.Name, wrap: false);
+        name.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(name, 1);
         grid.Children.Add(name);
         var size = Ui.Secondary(entry.Dir ? entry.Items is { } items ? S.Items(items) : "" : entry.Size is { } bytes ? S.FileSize(bytes) : "", wrap: false);
+        size.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(size, 2);
         grid.Children.Add(size);
         var modified = Ui.Secondary(entry.Modified is { } at ? S.DayTime(at) : "", wrap: false);
+        modified.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(modified, 3);
         grid.Children.Add(modified);
         Ui.AutomationName(grid, entry.Name);
@@ -1101,11 +1124,11 @@ sealed class HandheldPage : LauncherPage
 
         var restartLauncher = Ui.Button(S.RestartLauncher, () => _ = PowerAsync(launcher: true), "\uE777");
         var reboot = Ui.Button(S.RestartHandheld, () => _ = PowerAsync(launcher: false), "\uE7E8");
-        stack.Children.Add(Ui.Card(Ui.Stack(10, Ui.Subtitle(S.Restart), Ui.Secondary(S.RestartBody, "BodyTextBlockStyle"), Ui.Row(8, restartLauncher, reboot)), 20));
+        stack.Children.Add(Ui.Card(Ui.Stack(10, Ui.Subtitle(S.Restart), Ui.Secondary(S.RestartBody, "BodyTextBlockStyle"), Ui.Wrap(8, restartLauncher, reboot)), 20));
 
         var launcherFile = Ui.Button(S.UpdateLauncherFile, () => _ = UpdateFromFileAsync("launcher", ".gizlet"), "\uE896");
         var runtimeFile = Ui.Button(S.UpdateRuntimeFile, () => _ = UpdateFromFileAsync("runtime", ".sqfs"), "\uE896");
-        stack.Children.Add(Ui.Card(Ui.Stack(10, Ui.Subtitle(S.UpdateFromFile), Ui.Secondary(S.UpdateFromFileBody, "BodyTextBlockStyle"), Ui.Row(8, launcherFile, runtimeFile)), 20));
+        stack.Children.Add(Ui.Card(Ui.Stack(10, Ui.Subtitle(S.UpdateFromFile), Ui.Secondary(S.UpdateFromFileBody, "BodyTextBlockStyle"), Ui.Wrap(8, launcherFile, runtimeFile)), 20));
 
         var log = new TextBox
         {

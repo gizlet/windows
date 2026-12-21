@@ -27,6 +27,7 @@ sealed class HandheldsPage : LauncherPage
         var again = Ui.Button(S.SearchAgain, () => _ = lan.RefreshAsync(force: true), "\uE72C");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(again, "HandheldsSearch");
         actions = Ui.Row(8, typed, again);
+        actions.VerticalAlignment = VerticalAlignment.Center;
         var title = new Grid { ColumnSpacing = 16 };
         title.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         title.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -85,7 +86,7 @@ sealed class HandheldsPage : LauncherPage
         }
         var summaryText = Ui.Secondary(lan.Searching ? $"{S.HandheldsOnAccount(devices.Count)} · {S.SearchingNetwork}" : S.HandheldsOnAccount(devices.Count), "BodyTextBlockStyle");
         UIElement summary = lan.Searching
-            ? Ui.LeadingRow(8, new ProgressRing { IsActive = true, Width = 14, Height = 14 }, summaryText)
+            ? Ui.LeadingRow(8, new ProgressRing { IsActive = true, Width = 16, Height = 16 }, summaryText)
             : summaryText;
         body.Children.Add(summary);
         if (lan.Error is { } failed) body.Children.Add(Notice(failed, Tone.Critical, "\uE783"));
@@ -110,10 +111,29 @@ sealed class HandheldsPage : LauncherPage
         var header = new Grid { ColumnSpacing = 12 };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        header.Children.Add(Ui.Row(8, ToneGlyph("\uE88E", Tone.Accent), Ui.Strong(S.ConnectedViaUsb, wrap: false)));
+        header.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        header.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var heading = Ui.LeadingRow(8, ToneGlyph("\uE88E", Tone.Accent), Ui.Strong(S.ConnectedViaUsb, wrap: false));
+        heading.VerticalAlignment = VerticalAlignment.Center;
+        header.Children.Add(heading);
         var shareRow = ShareInternetRow();
+        shareRow.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(shareRow, 1);
         header.Children.Add(shareRow);
+        bool? stacked = null;
+        header.SizeChanged += (_, args) =>
+        {
+            if (args.NewSize.Width <= 0) return;
+            var narrow = args.NewSize.Width < 520;
+            if (stacked == narrow) return;
+            stacked = narrow;
+            Grid.SetColumnSpan(heading, narrow ? 2 : 1);
+            Grid.SetRow(shareRow, narrow ? 1 : 0);
+            Grid.SetColumn(shareRow, narrow ? 0 : 1);
+            Grid.SetColumnSpan(shareRow, narrow ? 2 : 1);
+            header.ColumnSpacing = narrow ? 0 : 12;
+            header.RowSpacing = narrow ? 6 : 0;
+        };
 
         var rows = new StackPanel();
         foreach (var usb in items)
@@ -130,7 +150,10 @@ sealed class HandheldsPage : LauncherPage
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        Place(grid, Tile("\uE7FC", Tone.Accent, 40), 0);
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var tile = Tile("\uE7FC", Tone.Accent, 40);
+        Place(grid, tile, 0);
         var titleRow = usb.GamepadActive
             ? Ui.InlineTitle(Ui.Strong(usb.DisplayName, wrap: false), Pill("USB", Tone.Accent), Pill(S.UsbGamepadChip, Tone.Success))
             : Ui.InlineTitle(Ui.Strong(usb.DisplayName, wrap: false), Pill("USB", Tone.Accent));
@@ -143,9 +166,22 @@ sealed class HandheldsPage : LauncherPage
         info.Children.Add(Ui.Secondary(hint));
         Place(grid, info, 1);
         var statusText = S.UsbStatus(lan.ShareInternetOverUsb, usb.GamepadActive);
-        var status = Ui.Row(7, Dot(Tone.Success), ToneText(statusText, Tone.Success));
-        status.VerticalAlignment = VerticalAlignment.Center;
+        var status = Ui.LeadingRow(7, Dot(Tone.Success), ToneText(statusText, Tone.Success, wrap: true));
         Place(grid, status, 2);
+        bool? stacked = null;
+        grid.SizeChanged += (_, args) =>
+        {
+            if (args.NewSize.Width <= 0) return;
+            var narrow = args.NewSize.Width < 620;
+            if (stacked == narrow) return;
+            stacked = narrow;
+            Grid.SetRowSpan(tile, narrow ? 2 : 1);
+            Grid.SetColumnSpan(info, narrow ? 2 : 1);
+            Grid.SetRow(status, narrow ? 1 : 0);
+            Grid.SetColumn(status, narrow ? 1 : 2);
+            Grid.SetColumnSpan(status, narrow ? 2 : 1);
+            grid.RowSpacing = narrow ? 6 : 0;
+        };
 
         var wrapper = new StackPanel { Spacing = 8, Padding = new Thickness(16, 12, 16, 12) };
         wrapper.Children.Add(grid);
@@ -197,7 +233,10 @@ sealed class HandheldsPage : LauncherPage
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        Place(grid, Tile("\uE7FC", Tone.Neutral, 40), 0);
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var tile = Tile("\uE7FC", Tone.Neutral, 40);
+        Place(grid, tile, 0);
         UIElement titleRow = usb switch
         {
             { GamepadActive: true } => Ui.InlineTitle(Ui.Strong(device.Shown, wrap: false), Pill("USB", Tone.Accent), Pill(S.UsbGamepadChip, Tone.Success)),
@@ -212,12 +251,28 @@ sealed class HandheldsPage : LauncherPage
             info.Children.Add(line);
         }
         Place(grid, info, 1);
-        Place(grid, Status(device, state), 2);
+        var status = Status(device, state);
+        Place(grid, status, 2);
         var open = Ui.Button(S.Open, () => Window.Navigate(HandheldPage.TagFor(device.Id)), accent: state == HandheldState.OnNetwork);
         open.IsEnabled = state is HandheldState.OnNetwork or HandheldState.Mismatch;
         open.MinWidth = 76;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(open, $"HandheldOpen:{device.Id}");
         Place(grid, open, 3);
+        bool? stacked = null;
+        grid.SizeChanged += (_, args) =>
+        {
+            if (args.NewSize.Width <= 0) return;
+            var narrow = args.NewSize.Width < 620;
+            if (stacked == narrow) return;
+            stacked = narrow;
+            Grid.SetRowSpan(tile, narrow ? 2 : 1);
+            Grid.SetRowSpan(open, narrow ? 2 : 1);
+            Grid.SetColumnSpan(info, narrow ? 2 : 1);
+            Grid.SetRow(status, narrow ? 1 : 0);
+            Grid.SetColumn(status, narrow ? 1 : 2);
+            Grid.SetColumnSpan(status, narrow ? 2 : 1);
+            grid.RowSpacing = narrow ? 6 : 0;
+        };
 
         var wrapper = new StackPanel { Spacing = 8, Padding = new Thickness(16, 12, 16, 12) };
         wrapper.Children.Add(grid);
@@ -226,13 +281,31 @@ sealed class HandheldsPage : LauncherPage
             var usbBar = new Grid { ColumnSpacing = 12, Margin = new Thickness(54, 0, 0, 0) };
             usbBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             usbBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var usbStatus = Ui.Row(6, ToneGlyph("\uE88E", Tone.Accent), Ui.Secondary(S.UsbStatus(lan.ShareInternetOverUsb, usb.GamepadActive), wrap: false));
+            usbBar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            usbBar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var usbStatus = Ui.LeadingRow(6, ToneGlyph("\uE88E", Tone.Accent), Ui.Secondary(S.UsbStatus(lan.ShareInternetOverUsb, usb.GamepadActive)));
+            usbStatus.VerticalAlignment = VerticalAlignment.Center;
             usbBar.Children.Add(usbStatus);
-            var toggles = usb.GamepadAvailable
-                ? Ui.Row(16, GamepadModeRow(usb), ShareInternetRow())
+            FrameworkElement toggles = usb.GamepadAvailable
+                ? Ui.Wrap(16, GamepadModeRow(usb), ShareInternetRow())
                 : ShareInternetRow();
+            toggles.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(toggles, 1);
             usbBar.Children.Add(toggles);
+            bool? barStacked = null;
+            usbBar.SizeChanged += (_, args) =>
+            {
+                if (args.NewSize.Width <= 0) return;
+                var narrow = args.NewSize.Width < 580;
+                if (barStacked == narrow) return;
+                barStacked = narrow;
+                Grid.SetColumnSpan(usbStatus, narrow ? 2 : 1);
+                Grid.SetRow(toggles, narrow ? 1 : 0);
+                Grid.SetColumn(toggles, narrow ? 0 : 1);
+                Grid.SetColumnSpan(toggles, narrow ? 2 : 1);
+                usbBar.ColumnSpacing = narrow ? 0 : 12;
+                usbBar.RowSpacing = narrow ? 6 : 0;
+            };
             wrapper.Children.Add(usbBar);
         }
         return wrapper;
@@ -245,7 +318,7 @@ sealed class HandheldsPage : LauncherPage
         device.OsVersion is { Length: > 0 } version ? S.GizletOsVersion(version) : "",
     }.Where(part => part.Length > 0));
 
-    StackPanel Status(AccountDevice device, HandheldState state)
+    Grid Status(AccountDevice device, HandheldState state)
     {
         var (text, tone) = state switch
         {
@@ -256,18 +329,19 @@ sealed class HandheldsPage : LauncherPage
             HandheldState.Mismatch => (S.CannotConfirmShort, Tone.Critical),
             _ => (S.Searching, Tone.Neutral),
         };
-        var label = tone == Tone.Neutral ? Ui.Secondary(text, wrap: false) : ToneText(text, tone);
-        var row = Ui.Row(7, state == HandheldState.Searching ? new ProgressRing { IsActive = true, Width = 10, Height = 10 } : Dot(tone), label);
+        var label = tone == Tone.Neutral ? Ui.Secondary(text) : ToneText(text, tone, wrap: true);
+        FrameworkElement mark = state == HandheldState.Searching ? new ProgressRing { IsActive = true, Width = 16, Height = 16 } : Dot(tone);
+        var row = Ui.LeadingRow(7, mark, label);
         row.VerticalAlignment = VerticalAlignment.Center;
         return row;
     }
 
-    static TextBlock ToneText(string text, Tone tone)
+    static TextBlock ToneText(string text, Tone tone, bool wrap = false)
     {
         var block = Ui.Themed<TextBlock>("TextBlock", $"Foreground=\"{{ThemeResource {Brushes(tone).Text}}}\"");
         block.Text = text;
         block.Style = Ui.Resource<Style>("CaptionTextBlockStyle");
-        block.TextWrapping = TextWrapping.NoWrap;
+        block.TextWrapping = wrap ? TextWrapping.WrapWholeWords : TextWrapping.NoWrap;
         return block;
     }
 

@@ -51,10 +51,10 @@ sealed class ControllersPage : LauncherPage
         status.Severity = InfoBarSeverity.Error;
         restore = Ui.Button(S.RestoreDefaults, () => Change(mapping => mapping.Reset()), "\uE777");
         var back = Ui.Button(S.Back, () => Window.Navigate("settings"), "\uE72B");
-        var header = new Grid();
+        var header = new Grid { ColumnSpacing = 12 };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        header.Children.Add(Ui.Row(12, back, Ui.Title(S.Controllers)));
+        header.Children.Add(Ui.LeadingRow(12, back, Ui.Title(S.Controllers)));
         Grid.SetColumn(restore, 1);
         restore.VerticalAlignment = VerticalAlignment.Center;
         header.Children.Add(restore);
@@ -385,7 +385,9 @@ sealed class ControllersPage : LauncherPage
             }
             else
             {
-                controller = Ui.Secondary(S.Stick, "BodyTextBlockStyle");
+                var stick = Ui.Secondary(S.Stick, "BodyTextBlockStyle");
+                stick.VerticalAlignment = VerticalAlignment.Center;
+                controller = stick;
             }
             var name = Ui.LeadingRow(8, dot, Ui.Text(label));
             name.VerticalAlignment = VerticalAlignment.Center;

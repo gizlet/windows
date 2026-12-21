@@ -103,7 +103,7 @@ sealed class LauncherUpdateCard : UserControl
         var title = S.CurrentVersion(Services.Launcher.Version.ToString());
         Content = compact
             ? UpdatesPage.Row("\uECAA", Ui.Stack(4, Ui.Text(title), launcherDetail), installLauncher, checkLauncher)
-            : Ui.Stack(8, Ui.Subtitle(S.LauncherUpdates), Ui.Card(Ui.Stack(4, Ui.Strong(title), launcherText, launcherDetail, Ui.Row(8, installLauncher, checkLauncher))));
+            : Ui.Stack(8, Ui.Subtitle(S.LauncherUpdates), Ui.Card(Ui.Stack(4, Ui.Strong(title), launcherText, launcherDetail, Ui.Wrap(8, installLauncher, checkLauncher))));
         Refresh();
     }
 
