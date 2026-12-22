@@ -36,6 +36,7 @@ sealed class HandheldPage : LauncherPage
     readonly HashSet<string> busy = new(StringComparer.Ordinal);
     ConnectStep step;
     bool connecting;
+    bool removing;
     bool closed;
     Exception? failure;
     string tab = "apps";
@@ -418,7 +419,17 @@ sealed class HandheldPage : LauncherPage
             _ = ConnectAsync();
         }, "\uE72C", accent: closed);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(again, "HandheldConnect");
-        stack.Children.Add(again);
+        if (closed)
+        {
+            stack.Children.Add(again);
+        }
+        else
+        {
+            var remove = Ui.Button(S.RemoveHandheldFromAccount, () => _ = RemoveAsync(device), "\uE74D");
+            remove.IsEnabled = !removing;
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(remove, "HandheldRemove");
+            stack.Children.Add(Ui.Wrap(8, again, remove));
+        }
         var card = Ui.Card(stack, 20);
         card.MaxWidth = 620;
         card.HorizontalAlignment = HorizontalAlignment.Left;
@@ -454,7 +465,10 @@ sealed class HandheldPage : LauncherPage
         }
         var again = Ui.Button(S.Retry, () => _ = RetryIdentityAsync(), "\uE72C");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(again, "HandheldConnect");
-        var stack = Ui.Stack(12, heading, Ui.Text(S.CannotConfirmBody(address, device.Shown)), Inset(keys), Ui.Secondary(S.CannotConfirmHint, "BodyTextBlockStyle"), again);
+        var remove = Ui.Button(S.RemoveHandheldFromAccount, () => _ = RemoveAsync(device), "\uE74D");
+        remove.IsEnabled = !removing;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(remove, "HandheldRemove");
+        var stack = Ui.Stack(12, heading, Ui.Text(S.CannotConfirmBody(address, device.Shown)), Inset(keys), Ui.Secondary(S.CannotConfirmHint, "BodyTextBlockStyle"), Ui.Wrap(8, again, remove));
         var box = Ui.Themed<Border>("Border", $"Background=\"{{ThemeResource {Brushes(Tone.Critical).Fill}}}\" BorderBrush=\"{{ThemeResource CardStrokeColorDefaultBrush}}\"");
         box.Child = stack;
         box.Padding = new Thickness(22);
@@ -483,6 +497,34 @@ sealed class HandheldPage : LauncherPage
         failure = null;
         await lan.RefreshAsync(force: true);
         await ConnectAsync();
+    }
+
+    async Task RemoveAsync(AccountDevice device)
+    {
+        if (removing) return;
+        if (!await Ui.ConfirmAsync(XamlRoot, S.RemoveHandheldTitle(device.Shown), S.RemoveHandheldBody, S.RemoveHandheldFromAccount, destructive: true)) return;
+        removing = true;
+        Render();
+        try
+        {
+            if (await lan.RemoveDeviceAsync(device.Id))
+            {
+                Window.Page<HandheldsPage>("handhelds").ShowNotice(S.HandheldRemoved(device.Shown));
+            }
+        }
+        catch (PublishException e)
+        {
+            Say(S.PublishError(e, host: launcher.Site.Host), InfoBarSeverity.Error);
+        }
+        catch (Exception e) when (e is HttpRequestException or IOException)
+        {
+            Say(S.Error(e), InfoBarSeverity.Error);
+        }
+        finally
+        {
+            removing = false;
+            if (lan.Find(id) is not null) Render();
+        }
     }
 
     SelectorBar Tabs()

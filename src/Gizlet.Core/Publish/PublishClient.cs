@@ -262,6 +262,13 @@ public sealed class PublishClient
         return answer.Ticket is { Length: > 0 } ticket ? ticket : throw new PublishException(200, PublishErrors.Server, "no ticket in the answer");
     }
 
+    /// <summary>Signs out one of the account's devices (<c>DELETE /api/v1/me/devices/{id}</c>); its session ends at once.</summary>
+    public Task RemoveDeviceAsync(string deviceId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(deviceId);
+        return SendNoContentAsync(HttpMethod.Delete, $"v1/me/devices/{Uri.EscapeDataString(deviceId)}", null, cancellationToken);
+    }
+
     // --- Virtual LANs (gateways) -----------------------------------------------------------------------
 
     /// <summary>The account's LANs, the invites it has and the requests to join it sent (<c>GET /api/v1/me/gateways</c>).</summary>

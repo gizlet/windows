@@ -50,6 +50,7 @@ sealed class LanHandhelds : IDisposable
     readonly List<IPAddress> typed = [];
     Dictionary<string, IPAddress> virtualLanPeers = new(StringComparer.Ordinal);
     readonly bool demo = DemoHandhelds.Enabled;
+    readonly HashSet<string> demoRemoved = new(StringComparer.Ordinal);
     readonly string usbSharePrefPath;
     UsbHandheldMonitor? usbMonitor;
     CancellationTokenSource? finding;
@@ -86,6 +87,7 @@ sealed class LanHandhelds : IDisposable
             finding = null;
             Searching = false;
             Forget();
+            demoRemoved.Clear();
             Devices = null;
             Found = FoundHandhelds.None;
             Error = null;
@@ -306,6 +308,7 @@ sealed class LanHandhelds : IDisposable
             finding = null;
             Searching = false;
             Forget();
+            demoRemoved.Clear();
             Devices = null;
             Found = FoundHandhelds.None;
             Error = null;
@@ -375,8 +378,57 @@ sealed class LanHandhelds : IDisposable
     }
 
     async Task<IReadOnlyList<AccountDevice>> ReadDevicesAsync(CancellationToken cancellationToken) => demo
-        ? DemoHandhelds.Devices(DateTimeOffset.Now)
+        ? DemoHandhelds.Devices(DateTimeOffset.Now).Where(d => !demoRemoved.Contains(d.Id)).ToList()
         : await launcher.Publishing.AccountClient().DevicesAsync(cancellationToken);
+
+    /// <summary>
+    /// Signs out one of the account's handhelds on gizlet.io (<c>DELETE /api/v1/me/devices/{id}</c>),
+    /// closes any open session to it, removes it from the local list, and refreshes from the server.
+    /// Returns <see langword="false"/> if the account signed out or changed before completion.
+    /// </summary>
+    public async Task<bool> RemoveDeviceAsync(string id, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(id);
+        var account = generation;
+        var session = launcher.Publishing.Session;
+        if (!SignedIn) return false;
+        if (demo)
+        {
+            demoRemoved.Add(id);
+        }
+        else
+        {
+            try
+            {
+                await launcher.Publishing.AccountClient().RemoveDeviceAsync(id, cancellationToken);
+            }
+            catch (PublishException e) when (e.Status == 404 || e.Code == PublishErrors.NotFound)
+            {
+                // Already signed out or removed on gizlet.io: clear it locally too.
+            }
+            catch (PublishException e)
+            {
+                if (account == generation) launcher.Publishing.TokenRefused(e, session);
+                throw;
+            }
+        }
+        if (account != generation || !SignedIn) return false;
+        finding?.Cancel();
+        finding = null;
+        Searching = false;
+        Close(id);
+        if (Devices is { } current) Devices = current.Where(d => d.Id != id).ToList();
+        if (Found.Presence.ContainsKey(id))
+        {
+            var presence = new Dictionary<string, HandheldPresence>(Found.Presence, StringComparer.Ordinal);
+            presence.Remove(id);
+            Found = new FoundHandhelds(presence, Found.Others);
+        }
+        App.Log($"Removed handheld {id} from account.");
+        Raise();
+        _ = RefreshAsync(force: true);
+        return true;
+    }
 
     /// <summary>
     /// Opens a handheld: where it was found (looking again when it was not), a ticket from gizlet.io for

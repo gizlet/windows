@@ -2055,6 +2055,13 @@ static class S
     public static string Connect => T("Connect", "连接", "接続", "連線");
     public static string CannotOpen => T("Can't open this handheld", "无法打开这台掌机", "この携帯ゲーム機を開けません", "無法開啟這台掌機");
     public static string HandheldGone => T("This handheld is no longer on your account.", "这台掌机已不在你的账号下。", "この携帯ゲーム機はもうアカウントにありません。", "這台掌機已不在你的帳號下。");
+    public static string RemoveHandheldFromAccount => T("Remove from account", "从账号移除这台掌机", "アカウントからこの携帯ゲーム機を削除", "從帳號移除這台掌機");
+    public static string RemoveHandheldTitle(string name) => T($"Remove “{name}” from your account?", $"从账号移除「{name}」？", $"「{name}」をアカウントから削除しますか？", $"從帳號移除「{name}」？");
+    public static string RemoveHandheldBody => T("This signs the handheld out of gizlet.io immediately and removes it from your list. To use it again, sign in on the handheld again.",
+        "这会立即退出这台掌机的登录，并将它从你的列表中移除。如果以后还要使用，请在掌机上重新登录。",
+        "この携帯ゲーム機はすぐに gizlet.io からログアウトされ、一覧から削除されます。再び使うには、携帯ゲーム機でサインインし直してください。",
+        "這會立即登出這台掌機，並將它從你的清單中移除。如果以後還要使用，請在掌機上重新登入。");
+    public static string HandheldRemoved(string name) => T($"Removed “{name}” from your account.", $"已从账号移除「{name}」。", $"「{name}」をアカウントから削除しました。", $"已從帳號移除「{name}」。");
     public static string HandheldUnavailable => T("gizlet.io no longer opens this handheld: it signed out, was removed from your account, or turned Wi-Fi access off.",
         "gizlet.io 不再为这台掌机放行：它已退出登录、已从账号移除，或关闭了 Wi-Fi 访问。",
         "gizlet.io はこの携帯ゲーム機への接続を許可していません。サインアウトしたか、アカウントから削除されたか、Wi-Fi アクセスがオフになっています。",
