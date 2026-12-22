@@ -191,6 +191,26 @@ public class LanTests
         Assert.Null(refused.Requests.Single().Json!["name"]);
     }
 
+    [Fact]
+    public async Task ADeviceCanBeRemovedFromTheAccount()
+    {
+        var server = new PublishServer(asked => asked.Method == HttpMethod.Delete && (asked.Path == "/api/v1/me/devices/s%201" || asked.Path == "/api/v1/me/devices/s 1")
+            ? new HttpResponseMessage(HttpStatusCode.NoContent)
+            : PublishServer.Error(HttpStatusCode.NotFound, "not_found"));
+        await server.Client().RemoveDeviceAsync("s 1", Ct);
+
+        var asked = server.Requests.Single();
+        Assert.Equal(HttpMethod.Delete, asked.Method);
+        Assert.Equal("Bearer tok", asked.Authorization);
+
+        var missing = new PublishServer(_ => PublishServer.Error(HttpStatusCode.NotFound, "not_found"));
+        var e = await Assert.ThrowsAsync<PublishException>(() => missing.Client().RemoveDeviceAsync("s2", Ct));
+        Assert.Equal(404, e.Status);
+        Assert.Equal("not_found", e.Code);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => server.Client().RemoveDeviceAsync("", Ct));
+    }
+
     // --- The handheld --------------------------------------------------------------------------
 
     const string Nonce = "n0nce-0123456789abcdefXYZ";

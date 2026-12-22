@@ -1,5 +1,6 @@
 using System.Net;
 using Gizlet.Core.Lan;
+using Gizlet.Core.Publish;
 using Gizlet.Launcher.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -18,6 +19,7 @@ sealed class HandheldsPage : LauncherPage
     readonly StackPanel body = new() { Spacing = 16 };
     readonly InfoBar message = Ui.InfoBar();
     readonly StackPanel actions;
+    readonly HashSet<string> removing = new(StringComparer.Ordinal);
 
     public HandheldsPage(Services.Launcher launcher) : base(launcher)
     {
@@ -56,6 +58,13 @@ sealed class HandheldsPage : LauncherPage
     }
 
     public override void Refresh() => _ = lan.RefreshAsync(force: true);
+
+    public void ShowNotice(string text, InfoBarSeverity severity = InfoBarSeverity.Success)
+    {
+        message.Severity = severity;
+        message.Message = text;
+        message.IsOpen = true;
+    }
 
     void OnChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(Render);
 
@@ -257,7 +266,13 @@ sealed class HandheldsPage : LauncherPage
         open.IsEnabled = state is HandheldState.OnNetwork or HandheldState.Mismatch;
         open.MinWidth = 76;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(open, $"HandheldOpen:{device.Id}");
-        Place(grid, open, 3);
+        var remove = Ui.Button(S.Remove, () => _ = RemoveAsync(device), "\uE74D");
+        remove.IsEnabled = !removing.Contains(device.Id);
+        ToolTipService.SetToolTip(remove, S.RemoveHandheldFromAccount);
+        Ui.AutomationName(remove, S.RemoveHandheldFromAccount);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(remove, $"HandheldRemove:{device.Id}");
+        var rowActions = Ui.Row(8, open, remove);
+        Place(grid, rowActions, 3);
         bool? stacked = null;
         grid.SizeChanged += (_, args) =>
         {
@@ -266,7 +281,7 @@ sealed class HandheldsPage : LauncherPage
             if (stacked == narrow) return;
             stacked = narrow;
             Grid.SetRowSpan(tile, narrow ? 2 : 1);
-            Grid.SetRowSpan(open, narrow ? 2 : 1);
+            Grid.SetRowSpan(rowActions, narrow ? 2 : 1);
             Grid.SetColumnSpan(info, narrow ? 2 : 1);
             Grid.SetRow(status, narrow ? 1 : 0);
             Grid.SetColumn(status, narrow ? 1 : 2);
@@ -417,5 +432,33 @@ sealed class HandheldsPage : LauncherPage
         }
         message.IsOpen = false;
         await lan.AddAddressAsync(address);
+    }
+
+    async Task RemoveAsync(AccountDevice device)
+    {
+        if (removing.Contains(device.Id)) return;
+        if (!await Ui.ConfirmAsync(XamlRoot, S.RemoveHandheldTitle(device.Shown), S.RemoveHandheldBody, S.RemoveHandheldFromAccount, destructive: true)) return;
+        if (!removing.Add(device.Id)) return;
+        Render();
+        try
+        {
+            if (await lan.RemoveDeviceAsync(device.Id))
+            {
+                ShowNotice(S.HandheldRemoved(device.Shown));
+            }
+        }
+        catch (PublishException e)
+        {
+            ShowNotice(S.PublishError(e, host: Launcher.Site.Host), InfoBarSeverity.Error);
+        }
+        catch (Exception e) when (e is HttpRequestException or IOException)
+        {
+            ShowNotice(S.Error(e), InfoBarSeverity.Error);
+        }
+        finally
+        {
+            removing.Remove(device.Id);
+            Render();
+        }
     }
 }
