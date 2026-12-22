@@ -322,6 +322,34 @@ public class FlashTests
         Assert.Equal(0, truncatedDisk.Writes);
     }
 
+    [Fact]
+    public void SavesAndDeletesRecoveryBackupOfPreservedBootFiles()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "gizlet-boot-backup-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var files = new[]
+            {
+                new PreservedBootFile("authorized_keys", "ssh-ed25519 AAAA recovery@win\n"u8.ToArray()),
+                new PreservedBootFile("Setup.ini", "mode=1\n"u8.ToArray()),
+            };
+            var dir = CardUpdate.SaveRecoveryBackup(files, tempRoot);
+            Assert.True(Directory.Exists(dir));
+            Assert.Equal(files[0].Data, File.ReadAllBytes(Path.Combine(dir, "authorized_keys")));
+            Assert.Equal(files[1].Data, File.ReadAllBytes(Path.Combine(dir, "Setup.ini")));
+
+            CardUpdate.DeleteRecoveryBackup(dir);
+            Assert.False(Directory.Exists(dir));
+
+            Assert.Throws<ArgumentException>(() => CardUpdate.SaveRecoveryBackup([new PreservedBootFile("../evil", [1])], tempRoot));
+            Assert.Throws<ArgumentException>(() => CardUpdate.SaveRecoveryBackup([new PreservedBootFile("setup.ini", [1]), new PreservedBootFile("SETUP.INI", [2])], tempRoot));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
     const string R36S = "Game Console R36S V30";
     const string Max2 = "R36MAX2 (1024x768)";
 

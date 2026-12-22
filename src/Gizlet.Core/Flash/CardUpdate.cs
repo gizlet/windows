@@ -196,6 +196,7 @@ public static class CardUpdate
         var longName = "";
         ReadOnlySpan<int> nameOffsets = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
         Span<char> fragment = stackalloc char[13];
+        Span<byte> fatEntry = stackalloc byte[2];
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var preserved = new List<PreservedBootFile>();
         for (long position = 0; position < rootBytes; position += SectorSize)
@@ -266,7 +267,6 @@ public static class CardUpdate
                 var visited = new HashSet<int>();
                 var contents = new byte[(int)fileSize];
                 var done = 0;
-                Span<byte> fatEntry = stackalloc byte[2];
                 while (done < contents.Length)
                 {
                     if (cluster < 2 || cluster >= 0xFFF0 || !visited.Add(cluster))
@@ -332,6 +332,74 @@ public static class CardUpdate
         var copy = Math.Min(destination.Length, alignedLen - skip);
         buffer.AsSpan(skip, copy).CopyTo(destination);
         return copy;
+    }
+
+    /// <summary>
+    /// Writes a recoverable backup copy of <paramref name="files"/> into a unique subdirectory under
+    /// <paramref name="backupRoot"/> using <see cref="FileMode.CreateNew"/> before overwriting the boot partition.
+    /// </summary>
+    public static string SaveRecoveryBackup(IReadOnlyList<PreservedBootFile> files, string backupRoot)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        ArgumentException.ThrowIfNullOrWhiteSpace(backupRoot);
+        if (files.Count == 0) throw new ArgumentException("No files to back up.", nameof(files));
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in files)
+        {
+            if (!PreservedBootFile.IsPreservedName(file.Name))
+            {
+                throw new ArgumentException($"Refused unexpected boot file name: {file.Name}", nameof(files));
+            }
+            if (!seen.Add(file.Name))
+            {
+                throw new ArgumentException($"Duplicate preserved boot file: {file.Name}", nameof(files));
+            }
+            if (file.Data.Length > PreservedBootFile.MaxFileBytes)
+            {
+                throw new IOException($"'{file.Name}' exceeds the {PreservedBootFile.MaxFileBytes} byte limit.");
+            }
+        }
+
+        Directory.CreateDirectory(backupRoot);
+        var backupDir = Path.Combine(
+            backupRoot,
+            $"boot-backup-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..8]}");
+        var fullRoot = Path.GetFullPath(backupDir);
+        Directory.CreateDirectory(fullRoot);
+        try
+        {
+            foreach (var file in files)
+            {
+                var target = Path.GetFullPath(Path.Combine(fullRoot, file.Name));
+                if (!target.StartsWith(fullRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                {
+                    throw new IOException($"Unsafe backup path for '{file.Name}'.");
+                }
+                using var stream = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                stream.Write(file.Data);
+                stream.Flush(flushToDisk: true);
+            }
+            return fullRoot;
+        }
+        catch
+        {
+            DeleteRecoveryBackup(fullRoot);
+            throw;
+        }
+    }
+
+    /// <summary>Best-effort cleanup of a recovery backup directory once restore verification succeeds.</summary>
+    public static void DeleteRecoveryBackup(string? backupDir)
+    {
+        if (string.IsNullOrEmpty(backupDir)) return;
+        try
+        {
+            if (Directory.Exists(backupDir)) Directory.Delete(backupDir, recursive: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
     }
 
     static GizletException BootFilesInvalid(string detail) => new(GizletError.CardUpdateBootFiles, detail);

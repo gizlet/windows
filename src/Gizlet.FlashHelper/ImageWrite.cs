@@ -28,17 +28,46 @@ static class ImageWrite
         disk = Identify(confirmed, [image.Name, AppContext.BaseDirectory], imageSize);
         cancellationToken.ThrowIfCancellationRequested();
         CardPlan plan;
+        string? recoveryDir = null;
         using (var locked = LockedVolumes.Lock(disk.Volumes, TimeSpan.FromSeconds(10)))
         using (var device = RawDisk.Open(confirmed.DevicePath))
         {
             CheckOpenDisk(device, confirmed, disk);
             plan = erasePlan ?? CardUpdate.Prepare(image, device, boardSelection);
             cancellationToken.ThrowIfCancellationRequested();
+            if (plan.PreservedBootFiles.Count > 0)
+            {
+                try
+                {
+                    var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                    if (string.IsNullOrWhiteSpace(localAppData))
+                    {
+                        throw new IOException("LocalApplicationData directory is unavailable.");
+                    }
+                    var backupRoot = Path.Combine(localAppData, "Gizlet", "boot-backups");
+                    recoveryDir = CardUpdate.SaveRecoveryBackup(plan.PreservedBootFiles, backupRoot);
+                }
+                catch (Exception e)
+                {
+                    throw new GizletException(GizletError.CardUpdateBootFiles, $"could not save recovery backup before updating: {e.Message}", e);
+                }
+            }
             // From here a stop would leave a broken card: the write runs to its end.
-            stage(FlashStage.Writing);
-            CardWriter.Write(plan, image, device, progress(FlashStage.Writing), CancellationToken.None);
-            stage(FlashStage.Verifying);
-            CardWriter.Verify(plan, image, device, progress(FlashStage.Verifying), CancellationToken.None);
+            try
+            {
+                stage(FlashStage.Writing);
+                CardWriter.Write(plan, image, device, progress(FlashStage.Writing), CancellationToken.None);
+                stage(FlashStage.Verifying);
+                CardWriter.Verify(plan, image, device, progress(FlashStage.Verifying), CancellationToken.None);
+            }
+            catch (GizletException e) when (recoveryDir is not null)
+            {
+                throw new GizletException(e.Error, $"{e.Detail} (backup saved at {recoveryDir})", e) { Offset = e.Offset };
+            }
+            catch (Exception e) when (recoveryDir is not null)
+            {
+                throw new GizletException(GizletError.DiskWriteFailed, $"{e.Message} (backup saved at {recoveryDir})", e);
+            }
             try
             {
                 device.UpdateProperties();
@@ -52,11 +81,13 @@ static class ImageWrite
             try
             {
                 BootVolumeWriter.RestorePreservedBootFiles(confirmed, plan.PreservedBootFiles, [image.Name, AppContext.BaseDirectory]);
+                CardUpdate.DeleteRecoveryBackup(recoveryDir);
             }
             catch (Exception e)
             {
                 var names = string.Join(", ", plan.PreservedBootFiles.Select(f => f.Name));
-                throw new GizletException(GizletError.CardUpdateBootFilesRestoreFailed, $"{names}: {e.Message}", e);
+                var backupHint = recoveryDir is not null ? $" (backup saved at {recoveryDir})" : "";
+                throw new GizletException(GizletError.CardUpdateBootFilesRestoreFailed, $"{names}: {e.Message}{backupHint}", e);
             }
         }
         return plan;
