@@ -83,6 +83,22 @@ public class PublishTests
         Assert.Throws<FileNotFoundException>(() => GizletToml.Read(temp.Combine("nowhere")));
     }
 
+    [Fact]
+    public void ReadsAndWritesHostedInChineseDirectoryPaths()
+    {
+        using var temp = new TempDirectory();
+        var folder = temp.Combine("质子项目", "裂隙猎人");
+        Directory.CreateDirectory(folder);
+        var missing = Assert.Throws<FileNotFoundException>(() => GizletToml.Read(folder));
+        Assert.Contains("裂隙猎人", missing.Message, StringComparison.Ordinal);
+
+        var path = Path.Combine(folder, GizletToml.FileName);
+        File.WriteAllText(path, "id = \"io.gizlet.rift-hunter\"\nname = \"裂隙猎人\"\n", new UTF8Encoding(false));
+        Assert.Contains("裂隙猎人", GizletToml.Read(folder), StringComparison.Ordinal);
+        Assert.True(GizletToml.WriteHosted(folder, Key));
+        Assert.Equal("id = \"io.gizlet.rift-hunter\"\nname = \"裂隙猎人\"\nhosted = \"gizlet.io/idy/rocket-snail\"\n", GizletToml.Read(folder));
+    }
+
     // --- Scanning ------------------------------------------------------------------------------------
 
     static readonly TomlInspection Toml = new()

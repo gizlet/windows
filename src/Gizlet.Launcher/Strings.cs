@@ -1552,7 +1552,11 @@ static class S
         $"{path} を復元するか gizlet.toml を更新して再スキャンしてください。", $"缺少 {path}。請補齊檔案或修改 gizlet.toml 後重新掃描。");
     public static string IdMismatch(string tomlId, string name, string id) => T($"This folder declares {tomlId}. Choose the folder for {name} ({id}).", $"此文件夹中的项目 ID 是 {tomlId}。请选择 {name}（{id}）的文件夹。",
         $"このフォルダーの ID は {tomlId} です。{name}（{id}）のフォルダーを選んでください。", $"此資料夾中的專案 ID 是 {tomlId}。請選擇 {name}（{id}）的資料夾。");
-    public static string NoToml(string folder) => T($"{folder} has no gizlet.toml.", $"{folder} 里没有 gizlet.toml。", $"{folder} に gizlet.toml がありません。", $"{folder} 裡沒有 gizlet.toml。");
+    public static string NoToml(string folder) => T(
+        $"{folder} has no gizlet.toml. Choose the project root folder containing gizlet.toml.",
+        $"{folder} 里没有 gizlet.toml。请选择包含 gizlet.toml 的项目根目录。",
+        $"{folder} に gizlet.toml がありません。gizlet.toml を含むプロジェクトのルートフォルダーを選んでください。",
+        $"{folder} 裡沒有 gizlet.toml。請選擇包含 gizlet.toml 的專案根目錄。");
     public static string BadToml(string? message) => T($"gizlet.toml is not valid: {message}", $"gizlet.toml 无效：{message}", $"gizlet.toml が無効です：{message}", $"gizlet.toml 無效：{message}");
 
     public static string AllBuilds => T("Builds & releases", "构建与版本", "ビルドとリリース", "建置與版本");
