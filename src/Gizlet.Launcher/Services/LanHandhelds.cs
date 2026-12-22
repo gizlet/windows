@@ -51,6 +51,7 @@ sealed class LanHandhelds : IDisposable
     Dictionary<string, IPAddress> virtualLanPeers = new(StringComparer.Ordinal);
     readonly bool demo = DemoHandhelds.Enabled;
     readonly HashSet<string> demoRemoved = new(StringComparer.Ordinal);
+    readonly HashSet<string> removedIds = new(StringComparer.Ordinal);
     readonly string usbSharePrefPath;
     UsbHandheldMonitor? usbMonitor;
     CancellationTokenSource? finding;
@@ -88,6 +89,7 @@ sealed class LanHandhelds : IDisposable
             Searching = false;
             Forget();
             demoRemoved.Clear();
+            removedIds.Clear();
             Devices = null;
             Found = FoundHandhelds.None;
             Error = null;
@@ -309,6 +311,7 @@ sealed class LanHandhelds : IDisposable
             Searching = false;
             Forget();
             demoRemoved.Clear();
+            removedIds.Clear();
             Devices = null;
             Found = FoundHandhelds.None;
             Error = null;
@@ -416,6 +419,7 @@ sealed class LanHandhelds : IDisposable
         finding?.Cancel();
         finding = null;
         Searching = false;
+        removedIds.Add(id);
         Close(id);
         if (Devices is { } current) Devices = current.Where(d => d.Id != id).ToList();
         if (Found.Presence.ContainsKey(id))
@@ -445,7 +449,7 @@ sealed class LanHandhelds : IDisposable
         var session = launcher.Publishing.Session;
         void StillSameAccount()
         {
-            if (account != generation || !SignedIn) throw new HandheldException(0, "signed_out", S.HandheldGone);
+            if (account != generation || !SignedIn || removedIds.Contains(device.Id)) throw new HandheldException(0, "signed_out", S.HandheldGone);
         }
         StillSameAccount();
         if (connections.TryGetValue(device.Id, out var open)) return open;
@@ -498,8 +502,8 @@ sealed class LanHandhelds : IDisposable
             client.Dispose();
             throw;
         }
-        // Signed out or in as someone else while it was opened: the session is not this account's.
-        if (account != generation || !SignedIn)
+        // Signed out, switched accounts, or removed this handheld while it was opening: drop the session.
+        if (account != generation || !SignedIn || removedIds.Contains(id))
         {
             await client.CloseAsync();
             StillSameAccount();
