@@ -341,7 +341,7 @@ public static unsafe class BootVolumeWriter
     public static byte[] ReadFileRelative(SafeFileHandle directoryHandle, string fileName, int maxBytes = PreservedBootFile.MaxFileBytes, Action<SafeFileHandle>? verifyOpenedHandle = null)
     {
         ArgumentNullException.ThrowIfNull(directoryHandle);
-        if (maxBytes < 0) throw new ArgumentOutOfRangeException(nameof(maxBytes));
+        ArgumentOutOfRangeException.ThrowIfNegative(maxBytes);
         if (!InboxNames.IsWindowsName(fileName))
         {
             throw new ArgumentException($"Unsafe file name: {fileName}", nameof(fileName));
@@ -373,7 +373,7 @@ public static unsafe class BootVolumeWriter
         Action<SafeFileHandle>? verifyOpenedHandle = null)
     {
         ArgumentNullException.ThrowIfNull(directoryHandle);
-        if (maxBytes < 0) throw new ArgumentOutOfRangeException(nameof(maxBytes));
+        ArgumentOutOfRangeException.ThrowIfNegative(maxBytes);
 
         var files = new List<PreservedBootFile>();
         foreach (var name in PreservedBootFile.PreservedNames)
