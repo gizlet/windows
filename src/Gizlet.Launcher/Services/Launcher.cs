@@ -43,12 +43,17 @@ sealed class Launcher : IDisposable
             {
                 AutomaticDecompression = System.Net.DecompressionMethods.All,
                 PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            },
+            mirrors: () => Sites?.Current.Mirrors ?? MirrorTable.Empty,
+            directIpHandlerFactory: logicalHost => new SocketsHttpHandler
+            {
+                AutomaticDecompression = System.Net.DecompressionMethods.All,
+                PooledConnectionLifetime = TimeSpan.FromMinutes(5),
                 SslOptions = new System.Net.Security.SslClientAuthenticationOptions
                 {
-                    RemoteCertificateValidationCallback = MirrorIpHandler.CertificateValidationCallback,
+                    RemoteCertificateValidationCallback = MirrorIpHandler.CreateCertificateValidationCallback(logicalHost),
                 },
-            },
-            mirrors: () => Sites?.Current.Mirrors ?? MirrorTable.Empty))
+            }))
         {
             Timeout = TimeSpan.FromMinutes(30),
         };

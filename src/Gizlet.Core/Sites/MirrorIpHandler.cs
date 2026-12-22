@@ -64,14 +64,14 @@ public sealed class MirrorIpHandler : DelegatingHandler
 {
     public static readonly TimeSpan DefaultIpAttemptTimeout = TimeSpan.FromSeconds(10);
 
-    static readonly AsyncLocal<(string Ip, string LogicalDns)?> ExpectedTarget = new();
-
     readonly Func<MirrorTable>? mirrors;
     readonly Func<string, CancellationToken, Task<IPAddress[]>> resolver;
     readonly Func<Uri, bool> hasProxy;
     readonly Func<DateTimeOffset> clock;
     readonly TimeSpan fallbackDuration;
     readonly TimeSpan ipAttemptTimeout;
+    readonly Func<string, HttpMessageHandler>? directIpHandlerFactory;
+    readonly ConcurrentDictionary<string, HttpMessageInvoker> ipInvokers = new(StringComparer.OrdinalIgnoreCase);
 
     public MirrorIpHandler(
         HttpMessageHandler innerHandler,
@@ -80,7 +80,8 @@ public sealed class MirrorIpHandler : DelegatingHandler
         Func<Uri, bool>? hasProxy = null,
         TimeSpan? fallbackDuration = null,
         Func<DateTimeOffset>? clock = null,
-        TimeSpan? ipAttemptTimeout = null)
+        TimeSpan? ipAttemptTimeout = null,
+        Func<string, HttpMessageHandler>? directIpHandlerFactory = null)
         : base(innerHandler)
     {
         this.mirrors = mirrors;
@@ -89,31 +90,35 @@ public sealed class MirrorIpHandler : DelegatingHandler
         this.fallbackDuration = fallbackDuration ?? MirrorIpFallback.DefaultFallbackDuration;
         this.clock = clock ?? (() => DateTimeOffset.UtcNow);
         this.ipAttemptTimeout = ipAttemptTimeout ?? DefaultIpAttemptTimeout;
+        this.directIpHandlerFactory = directIpHandlerFactory;
     }
 
     /// <summary>
-    /// Validates the server certificate normally, and only when the TLS handshake targets the
-    /// direct-IP connection initiated by <see cref="MirrorIpHandler"/>, also requires a <c>DNS</c>
-    /// Subject Alternative Name matching the logical mirror hostname. Redirected hops (such as
-    /// <c>dl.gizway.com</c>) keep standard hostname validation.
+    /// Creates a connection-bound TLS validation callback for a specific logical mirror hostname.
+    /// Binding the hostname per <see cref="SocketsHttpHandler"/> avoids <see cref="AsyncLocal{T}"/>
+    /// loss when <see cref="SocketsHttpHandler"/> suppresses execution-context flow for pooled
+    /// connections. Direct-IP handshakes (or unknown target hosts) fail closed unless the certificate
+    /// also contains a matching <c>DNS</c> SAN; redirected hostname hops (such as
+    /// <c>dl.gizway.com</c>) use standard hostname validation.
     /// </summary>
-    public static bool CertificateValidationCallback(
-        object sender,
-        X509Certificate? certificate,
-        X509Chain? chain,
-        SslPolicyErrors sslPolicyErrors)
-    {
-        var expected = ExpectedTarget.Value;
-        string? targetHost = sender is SslStream ssl ? ssl.TargetHostName : null;
-        string? requiredDns = RequiredDnsForTarget(targetHost, expected);
-        return ValidateCertificate(certificate, sslPolicyErrors, requiredDns);
-    }
+    public static RemoteCertificateValidationCallback CreateCertificateValidationCallback(string logicalHost) =>
+        (sender, certificate, _, sslPolicyErrors) =>
+        {
+            string? targetHost = sender is SslStream ssl ? ssl.TargetHostName : null;
+            string? requiredDns = RequiredDnsForTarget(targetHost, logicalHost);
+            return ValidateCertificate(certificate, sslPolicyErrors, requiredDns);
+        };
 
-    public static string? RequiredDnsForTarget(string? targetHost, (string Ip, string LogicalDns)? expected) =>
-        expected is { } target
-        && (targetHost is null || string.Equals(targetHost, target.Ip, StringComparison.OrdinalIgnoreCase))
-            ? target.LogicalDns
-            : null;
+    public static string? RequiredDnsForTarget(string? targetHost, string logicalHost)
+    {
+        // Fail closed when targetHost is missing or is an IP literal; only relax for a real hostname
+        // such as a redirected CDN hop (dl.gizway.com) that SslStream already verified via SslPolicyErrors.
+        if (string.IsNullOrWhiteSpace(targetHost) || IPAddress.TryParse(targetHost, out _))
+        {
+            return logicalHost;
+        }
+        return null;
+    }
 
     public static bool ValidateCertificate(
         X509Certificate? certificate,
@@ -191,29 +196,31 @@ public sealed class MirrorIpHandler : DelegatingHandler
         var ipUri = BuildIpUri(originalUri, ipv4);
         using var ipRequest = CloneRequest(request, ipUri);
         HttpResponseMessage response;
-        var previousExpected = ExpectedTarget.Value;
-        ExpectedTarget.Value = (ipv4.ToString(), logicalHost);
         using var ipTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         ipTimeoutCts.CancelAfter(ipAttemptTimeout);
         try
         {
-            response = await base.SendAsync(ipRequest, ipTimeoutCts.Token).ConfigureAwait(false);
+            if (directIpHandlerFactory is not null)
+            {
+                var invoker = ipInvokers.GetOrAdd(
+                    logicalHost,
+                    host => new HttpMessageInvoker(directIpHandlerFactory(host), disposeHandler: true));
+                response = await invoker.SendAsync(ipRequest, ipTimeoutCts.Token).ConfigureAwait(false);
+            }
+            else
+            {
+                response = await base.SendAsync(ipRequest, ipTimeoutCts.Token).ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            ExpectedTarget.Value = previousExpected;
             MirrorIpFallback.RecordFallback(logicalHost, fallbackDuration, clock());
             return await RetryDomainAsync(request, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or AuthenticationException)
         {
-            ExpectedTarget.Value = previousExpected;
             MirrorIpFallback.RecordFallback(logicalHost, fallbackDuration, clock());
             return await RetryDomainAsync(request, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            ExpectedTarget.Value = previousExpected;
         }
 
         var finalUri = response.RequestMessage?.RequestUri;
@@ -306,5 +313,18 @@ public sealed class MirrorIpHandler : DelegatingHandler
     {
         using var retry = CloneRequest(original, original.RequestUri!);
         return await base.SendAsync(retry, cancellationToken).ConfigureAwait(false);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            foreach (var invoker in ipInvokers.Values)
+            {
+                invoker.Dispose();
+            }
+            ipInvokers.Clear();
+        }
+        base.Dispose(disposing);
     }
 }

@@ -312,9 +312,34 @@ public sealed class MirrorIpHandlerTests
     [Fact]
     public void RequiredDnsAppliesOnlyToDirectIpTargetAndNotRedirectedCdn()
     {
-        Assert.Equal("gizlet.cc", MirrorIpHandler.RequiredDnsForTarget("203.0.113.10", ("203.0.113.10", "gizlet.cc")));
-        Assert.Null(MirrorIpHandler.RequiredDnsForTarget("dl.gizway.com", ("203.0.113.10", "gizlet.cc")));
-        Assert.Null(MirrorIpHandler.RequiredDnsForTarget("gizlet.cc", null));
+        Assert.Equal("gizlet.cc", MirrorIpHandler.RequiredDnsForTarget("203.0.113.10", "gizlet.cc"));
+        Assert.Equal("gizlet.cc", MirrorIpHandler.RequiredDnsForTarget(null, "gizlet.cc"));
+        Assert.Null(MirrorIpHandler.RequiredDnsForTarget("dl.gizway.com", "gizlet.cc"));
+    }
+
+    [Fact]
+    public async Task DirectIpUsesDedicatedConnectionBoundHandlerFactory()
+    {
+        MirrorIpFallback.ClearCache();
+        string? boundHost = null;
+        var ipStub = new StubHandler((req, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { RequestMessage = req }));
+        var domainStub = new StubHandler((req, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { RequestMessage = req }));
+        using var handler = new MirrorIpHandler(
+            domainStub,
+            resolver: (_, _) => Task.FromResult<IPAddress[]>([MirrorIp]),
+            hasProxy: _ => false,
+            directIpHandlerFactory: host =>
+            {
+                boundHost = host;
+                return ipStub;
+            });
+        using var client = new HttpClient(handler);
+
+        using var response = await client.GetAsync("https://gizlet.cc/api/v1/os/releases/latest");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("gizlet.cc", boundHost);
+        Assert.Single(ipStub.Requests);
+        Assert.Empty(domainStub.Requests);
     }
 
     [Fact]
