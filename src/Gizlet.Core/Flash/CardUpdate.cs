@@ -194,6 +194,9 @@ public static class CardUpdate
         }
 
         var longName = "";
+        var lfnValid = false;
+        var lfnExpectedSeq = 0;
+        byte lfnChecksum = 0;
         ReadOnlySpan<int> nameOffsets = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
         Span<char> fragment = stackalloc char[13];
         Span<byte> fatEntry = stackalloc byte[2];
@@ -213,23 +216,44 @@ public static class CardUpdate
                 var attr = entry[11];
                 if (entry[0] != 0xe5 && attr == 0x0f)
                 {
-                    if ((entry[0] & 0x40) != 0) longName = "";
-                    var count = 0;
-                    foreach (var index in nameOffsets)
+                    var seq = entry[0] & 0x1F;
+                    if ((entry[0] & 0x40) != 0)
                     {
-                        var character = U16(entry, index);
-                        if (character is 0 or 0xffff) break;
-                        fragment[count++] = (char)character;
+                        longName = "";
+                        lfnValid = seq is >= 1 and <= 20;
+                        lfnExpectedSeq = seq - 1;
+                        lfnChecksum = entry[13];
                     }
-                    if (longName.Length < 260) longName = new string(fragment[..count]) + longName;
+                    else if (lfnValid && seq == lfnExpectedSeq && seq >= 1 && entry[13] == lfnChecksum)
+                    {
+                        lfnExpectedSeq--;
+                    }
+                    else
+                    {
+                        lfnValid = false;
+                    }
+                    if (lfnValid && longName.Length < 260)
+                    {
+                        var count = 0;
+                        foreach (var index in nameOffsets)
+                        {
+                            var character = U16(entry, index);
+                            if (character is 0 or 0xffff) break;
+                            fragment[count++] = (char)character;
+                        }
+                        longName = new string(fragment[..count]) + longName;
+                    }
                     continue;
                 }
                 var currentLong = longName;
+                var hasValidLfn = lfnValid && lfnExpectedSeq == 0 && currentLong.Length > 0 && lfnChecksum == ShortNameChecksum(entry[..11]);
                 longName = "";
+                lfnValid = false;
+                lfnExpectedSeq = 0;
                 if (entry[0] == 0xe5 || (attr & 0x08) != 0) continue;
 
                 string? matchedName = null;
-                if (currentLong.Length > 0)
+                if (hasValidLfn)
                 {
                     if (PreservedBootFile.IsPreservedName(currentLong)) matchedName = currentLong;
                 }
@@ -334,72 +358,11 @@ public static class CardUpdate
         return copy;
     }
 
-    /// <summary>
-    /// Writes a recoverable backup copy of <paramref name="files"/> into a unique subdirectory under
-    /// <paramref name="backupRoot"/> using <see cref="FileMode.CreateNew"/> before overwriting the boot partition.
-    /// </summary>
-    public static string SaveRecoveryBackup(IReadOnlyList<PreservedBootFile> files, string backupRoot)
+    static byte ShortNameChecksum(ReadOnlySpan<byte> shortName)
     {
-        ArgumentNullException.ThrowIfNull(files);
-        ArgumentException.ThrowIfNullOrWhiteSpace(backupRoot);
-        if (files.Count == 0) throw new ArgumentException("No files to back up.", nameof(files));
-
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var file in files)
-        {
-            if (!PreservedBootFile.IsPreservedName(file.Name))
-            {
-                throw new ArgumentException($"Refused unexpected boot file name: {file.Name}", nameof(files));
-            }
-            if (!seen.Add(file.Name))
-            {
-                throw new ArgumentException($"Duplicate preserved boot file: {file.Name}", nameof(files));
-            }
-            if (file.Data.Length > PreservedBootFile.MaxFileBytes)
-            {
-                throw new IOException($"'{file.Name}' exceeds the {PreservedBootFile.MaxFileBytes} byte limit.");
-            }
-        }
-
-        Directory.CreateDirectory(backupRoot);
-        var backupDir = Path.Combine(
-            backupRoot,
-            $"boot-backup-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..8]}");
-        var fullRoot = Path.GetFullPath(backupDir);
-        Directory.CreateDirectory(fullRoot);
-        try
-        {
-            foreach (var file in files)
-            {
-                var target = Path.GetFullPath(Path.Combine(fullRoot, file.Name));
-                if (!target.StartsWith(fullRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal))
-                {
-                    throw new IOException($"Unsafe backup path for '{file.Name}'.");
-                }
-                using var stream = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                stream.Write(file.Data);
-                stream.Flush(flushToDisk: true);
-            }
-            return fullRoot;
-        }
-        catch
-        {
-            DeleteRecoveryBackup(fullRoot);
-            throw;
-        }
-    }
-
-    /// <summary>Best-effort cleanup of a recovery backup directory once restore verification succeeds.</summary>
-    public static void DeleteRecoveryBackup(string? backupDir)
-    {
-        if (string.IsNullOrEmpty(backupDir)) return;
-        try
-        {
-            if (Directory.Exists(backupDir)) Directory.Delete(backupDir, recursive: true);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-        }
+        byte sum = 0;
+        for (var i = 0; i < 11; i++) sum = (byte)(((sum & 1) << 7) + (sum >> 1) + shortName[i]);
+        return sum;
     }
 
     static GizletException BootFilesInvalid(string detail) => new(GizletError.CardUpdateBootFiles, detail);

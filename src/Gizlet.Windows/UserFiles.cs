@@ -241,27 +241,40 @@ public sealed class UserFiles : IDisposable
 /// </summary>
 public sealed class AdminFolder : IDisposable
 {
+    volatile bool keep;
+
     AdminFolder(string path) => Path = path;
 
     public string Path { get; }
 
-    public static AdminFolder Create()
+    /// <summary>Creates a new administrators-and-SYSTEM-only recovery folder for preserved boot files that is not auto-pruned.</summary>
+    public static AdminFolder CreateBootBackup() => CreateCore("gizlet-boot-backup-", pruneStale: false);
+
+    /// <summary>Prevents <see cref="Dispose"/> from deleting this folder (used when boot-file restoration fails).</summary>
+    public void Keep() => keep = true;
+
+    public static AdminFolder Create() => CreateCore("gizlet-card-", pruneStale: true);
+
+    static AdminFolder CreateCore(string prefix, bool pruneStale)
     {
         var parent = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Temp");
-        // Left by a helper that did not finish: nothing else makes these, and only administrators can.
-        foreach (var stale in Directory.Exists(parent) ? Directory.GetDirectories(parent, "gizlet-card-*") : [])
+        if (pruneStale)
         {
-            try
+            // Left by a helper that did not finish: nothing else makes these, and only administrators can.
+            foreach (var stale in Directory.Exists(parent) ? Directory.GetDirectories(parent, "gizlet-card-*") : [])
             {
-                var info = new DirectoryInfo(stale);
-                if (!info.Attributes.HasFlag(FileAttributes.ReparsePoint) && info.Name.Length == "gizlet-card-".Length + 32
-                    && info.CreationTimeUtc < DateTime.UtcNow.AddDays(-1)) info.Delete(recursive: true);
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
+                try
+                {
+                    var info = new DirectoryInfo(stale);
+                    if (!info.Attributes.HasFlag(FileAttributes.ReparsePoint) && info.Name.Length == "gizlet-card-".Length + 32
+                        && info.CreationTimeUtc < DateTime.UtcNow.AddDays(-1)) info.Delete(recursive: true);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                }
             }
         }
-        var path = System.IO.Path.Combine(parent, "gizlet-card-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16)));
+        var path = System.IO.Path.Combine(parent, prefix + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16)));
         var security = new DirectorySecurity();
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
         var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
@@ -337,6 +350,7 @@ public sealed class AdminFolder : IDisposable
 
     public void Dispose()
     {
+        if (keep) return;
         try
         {
             Directory.Delete(Path, recursive: true);

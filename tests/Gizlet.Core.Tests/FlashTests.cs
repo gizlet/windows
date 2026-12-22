@@ -323,31 +323,32 @@ public class FlashTests
     }
 
     [Fact]
-    public void SavesAndDeletesRecoveryBackupOfPreservedBootFiles()
+    public void PreservesSetupIniWhenPrecedingLfnIsDamagedOrIncomplete()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), "gizlet-boot-backup-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            var files = new[]
-            {
-                new PreservedBootFile("authorized_keys", "ssh-ed25519 AAAA recovery@win\n"u8.ToArray()),
-                new PreservedBootFile("Setup.ini", "mode=1\n"u8.ToArray()),
-            };
-            var dir = CardUpdate.SaveRecoveryBackup(files, tempRoot);
-            Assert.True(Directory.Exists(dir));
-            Assert.Equal(files[0].Data, File.ReadAllBytes(Path.Combine(dir, "authorized_keys")));
-            Assert.Equal(files[1].Data, File.ReadAllBytes(Path.Combine(dir, "Setup.ini")));
+        var setupIni = "wifi_ssid=Fallback\n"u8.ToArray();
+        var image = UpdateImage();
+        using var stream = new MemoryStream(image);
+        var root = 64 * 512 + 1536;
 
-            CardUpdate.DeleteRecoveryBackup(dir);
-            Assert.False(Directory.Exists(dir));
+        // 1. Wrong checksum on preceding LFN entry ("other.txt") -> falls back to SETUP   INI
+        var badChecksumCard = UpdateImageWithBootFiles(128, 1, 1, ("other.txt", "SETUP   INI"u8.ToArray(), 0x20, setupIni));
+        badChecksumCard[root + 13] ^= 0xFF;
+        var badChecksumDisk = new MemoryDisk(badChecksumCard.Length);
+        badChecksumCard.CopyTo(badChecksumDisk.Data, 0);
+        var badPlan = CardUpdate.Prepare(stream, badChecksumDisk);
+        Assert.Single(badPlan.PreservedBootFiles);
+        Assert.Equal("setup.ini", badPlan.PreservedBootFiles[0].Name);
+        Assert.Equal(setupIni, badPlan.PreservedBootFiles[0].Data);
 
-            Assert.Throws<ArgumentException>(() => CardUpdate.SaveRecoveryBackup([new PreservedBootFile("../evil", [1])], tempRoot));
-            Assert.Throws<ArgumentException>(() => CardUpdate.SaveRecoveryBackup([new PreservedBootFile("setup.ini", [1]), new PreservedBootFile("SETUP.INI", [2])], tempRoot));
-        }
-        finally
-        {
-            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
-        }
+        // 2. Incomplete LFN sequence (seq 2 | 0x40 without seq 1) -> falls back to SETUP   INI
+        var incompleteCard = UpdateImageWithBootFiles(128, 1, 1, ("other.txt", "SETUP   INI"u8.ToArray(), 0x20, setupIni));
+        incompleteCard[root] = 0x42;
+        var incompleteDisk = new MemoryDisk(incompleteCard.Length);
+        incompleteCard.CopyTo(incompleteDisk.Data, 0);
+        var incompletePlan = CardUpdate.Prepare(stream, incompleteDisk);
+        Assert.Single(incompletePlan.PreservedBootFiles);
+        Assert.Equal("setup.ini", incompletePlan.PreservedBootFiles[0].Name);
+        Assert.Equal(setupIni, incompletePlan.PreservedBootFiles[0].Data);
     }
 
     const string R36S = "Game Console R36S V30";

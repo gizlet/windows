@@ -120,6 +120,41 @@ public static unsafe class BootVolumeWriter
     }
 
     /// <summary>
+    /// Writes a recoverable backup copy of <paramref name="files"/> into an administrators-only
+    /// <see cref="AdminFolder"/> via handle-bound <c>NtCreateFile(FileOpenReparsePoint)</c> calls
+    /// and verifies every file by reading it back.
+    /// </summary>
+    public static void SaveRecoveryBackup(AdminFolder folder, IReadOnlyList<PreservedBootFile> files)
+    {
+        ArgumentNullException.ThrowIfNull(folder);
+        ArgumentNullException.ThrowIfNull(files);
+        if (files.Count == 0) return;
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in files)
+        {
+            if (!PreservedBootFile.IsPreservedName(file.Name) || !InboxNames.IsWindowsName(file.Name))
+            {
+                throw new ArgumentException($"Refused unexpected boot file name: {file.Name}", nameof(files));
+            }
+            if (!seen.Add(file.Name))
+            {
+                throw new ArgumentException($"Duplicate preserved boot file: {file.Name}", nameof(files));
+            }
+            if (file.Data.Length > PreservedBootFile.MaxFileBytes)
+            {
+                throw new IOException($"'{file.Name}' exceeds the {PreservedBootFile.MaxFileBytes} byte limit.");
+            }
+        }
+
+        using var dirHandle = OpenNonReparseDirectoryHandle(folder.Path);
+        foreach (var file in files)
+        {
+            WriteAndVerifyFileRelative(dirHandle, file.Name, file.Data);
+        }
+    }
+
+    /// <summary>
     /// Restores preserved <c>authorized_keys</c> and <c>setup.ini</c> files to the newly written
     /// <c>GIZLETBOOT</c> volume of <paramref name="expectedIdentity"/>, matching the physical disk
     /// via <see cref="DiskIdentity.SameMedia"/> (since the new image brings a new boot volume serial),
