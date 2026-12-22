@@ -593,7 +593,7 @@ sealed class CardHost : IDisposable
                 if (writtenPlan.PreservedBootFiles.Count > 0)
                 {
                     var restored = new JsonArray();
-                    foreach (var file in writtenPlan.PreservedBootFiles) restored.Add(file.Name);
+                    foreach (var file in writtenPlan.PreservedBootFiles) restored.Add((JsonNode)JsonValue.Create(file.Name));
                     writeResult["restored_boot_files"] = restored;
                 }
                 output.Send(CardRelay.Ok(request.Id, writeResult));
