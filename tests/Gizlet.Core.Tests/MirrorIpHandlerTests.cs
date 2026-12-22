@@ -283,6 +283,41 @@ public sealed class MirrorIpHandlerTests
     }
 
     [Fact]
+    public async Task StalledIpAttemptTimesOutAndFallsBackBeforeCallerTokenCancels()
+    {
+        MirrorIpFallback.ClearCache();
+        var stub = new StubHandler(async (req, ct) =>
+        {
+            if (req.RequestUri?.Host == "203.0.113.10")
+            {
+                await Task.Delay(TimeSpan.FromSeconds(10), ct);
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK) { RequestMessage = req };
+        });
+        using var handler = new MirrorIpHandler(
+            stub,
+            resolver: (_, _) => Task.FromResult<IPAddress[]>([MirrorIp]),
+            hasProxy: _ => false,
+            ipAttemptTimeout: TimeSpan.FromMilliseconds(100));
+        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
+
+        using var response = await client.GetAsync("https://gizlet.cc/api/v1/os/releases/latest");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(2, stub.Requests.Count);
+        Assert.Equal("203.0.113.10", stub.Requests[0].RequestUri?.Host);
+        Assert.Equal("gizlet.cc", stub.Requests[1].RequestUri?.Host);
+        Assert.True(MirrorIpFallback.IsFallenBack("gizlet.cc"));
+    }
+
+    [Fact]
+    public void RequiredDnsAppliesOnlyToDirectIpTargetAndNotRedirectedCdn()
+    {
+        Assert.Equal("gizlet.cc", MirrorIpHandler.RequiredDnsForTarget("203.0.113.10", ("203.0.113.10", "gizlet.cc")));
+        Assert.Null(MirrorIpHandler.RequiredDnsForTarget("dl.gizway.com", ("203.0.113.10", "gizlet.cc")));
+        Assert.Null(MirrorIpHandler.RequiredDnsForTarget("gizlet.cc", null));
+    }
+
+    [Fact]
     public void ValidateCertificateRequiresMatchingLogicalDnsSan()
     {
         static X509Certificate2 MakeCert(Action<SubjectAlternativeNameBuilder> addSans)
