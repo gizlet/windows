@@ -1,6 +1,9 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Security;
 using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using Gizlet.Core.Flash;
 using Gizlet.Core.Signing;
 using Gizlet.Core.Sites;
@@ -221,5 +224,85 @@ public sealed class MirrorIpHandlerTests
         var release = await images.LatestAsync();
         Assert.Equal("v0.4.4", release.Tag);
         Assert.Equal("gizlet.cc", release.Image.Host);
+    }
+
+    [Fact]
+    public async Task AuthenticatedAndNonIdempotentRequestsStayOnDomain()
+    {
+        MirrorIpFallback.ClearCache();
+        var stub = new StubHandler((req, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { RequestMessage = req }));
+        using var handler = new MirrorIpHandler(
+            stub,
+            resolver: (_, _) => Task.FromResult<IPAddress[]>([MirrorIp]),
+            hasProxy: _ => false);
+        using var client = new HttpClient(handler);
+
+        using var authGet = new HttpRequestMessage(HttpMethod.Get, "https://gizlet.cc/api/v1/me");
+        authGet.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "secret-token");
+        await client.SendAsync(authGet);
+
+        using var postReq = new HttpRequestMessage(HttpMethod.Post, "https://gizlet.cc/api/v1/gateways")
+        {
+            Content = new StringContent("""{"name":"home"}"""),
+        };
+        await client.SendAsync(postReq);
+
+        Assert.Equal("gizlet.cc", stub.Requests[0].RequestUri?.Host);
+        Assert.Equal("gizlet.cc", stub.Requests[1].RequestUri?.Host);
+    }
+
+    [Fact]
+    public async Task RedirectBackToLogicalDomainWithErrorRetriesOriginalRequestOnDomain()
+    {
+        MirrorIpFallback.ClearCache();
+        var stub = new StubHandler((req, _) =>
+        {
+            if (req.RequestUri?.Host == "203.0.113.10")
+            {
+                // Simulate SocketsHttpHandler having followed a redirect to gizlet.cc that failed with 401.
+                var redirected = new HttpRequestMessage(HttpMethod.Get, "https://gizlet.cc/api/v1/featured");
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized) { RequestMessage = redirected });
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { RequestMessage = req });
+        });
+        using var handler = new MirrorIpHandler(
+            stub,
+            resolver: (_, _) => Task.FromResult<IPAddress[]>([MirrorIp]),
+            hasProxy: _ => false);
+        using var client = new HttpClient(handler);
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "https://gizlet.cc/api/v1/featured");
+        request.Headers.Add("X-Gizlet-Device", "dev-123");
+        using var response = await client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(2, stub.Requests.Count);
+        Assert.Equal("203.0.113.10", stub.Requests[0].RequestUri?.Host);
+        Assert.Equal("gizlet.cc", stub.Requests[1].RequestUri?.Host);
+        Assert.True(stub.Requests[1].Headers.TryGetValues("X-Gizlet-Device", out var dev) && dev.Contains("dev-123"));
+        Assert.True(MirrorIpFallback.IsFallenBack("gizlet.cc"));
+    }
+
+    [Fact]
+    public void ValidateCertificateRequiresMatchingLogicalDnsSan()
+    {
+        static X509Certificate2 MakeCert(Action<SubjectAlternativeNameBuilder> addSans)
+        {
+            using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var req = new CertificateRequest("CN=test", key, HashAlgorithmName.SHA256);
+            var san = new SubjectAlternativeNameBuilder();
+            addSans(san);
+            req.CertificateExtensions.Add(san.Build());
+            return req.CreateSelfSigned(DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow.AddDays(1));
+        }
+
+        using var ipOnly = MakeCert(san => san.AddIpAddress(MirrorIp));
+        using var wrongDns = MakeCert(san => { san.AddIpAddress(MirrorIp); san.AddDnsName("evil.example"); });
+        using var dualSan = MakeCert(san => { san.AddIpAddress(MirrorIp); san.AddDnsName("gizlet.cc"); });
+
+        Assert.False(MirrorIpHandler.ValidateCertificate(ipOnly, SslPolicyErrors.None, "gizlet.cc"));
+        Assert.False(MirrorIpHandler.ValidateCertificate(wrongDns, SslPolicyErrors.None, "gizlet.cc"));
+        Assert.True(MirrorIpHandler.ValidateCertificate(dualSan, SslPolicyErrors.None, "gizlet.cc"));
+        Assert.False(MirrorIpHandler.ValidateCertificate(dualSan, SslPolicyErrors.RemoteCertificateChainErrors, "gizlet.cc"));
+        Assert.True(MirrorIpHandler.ValidateCertificate(ipOnly, SslPolicyErrors.None, null));
     }
 }

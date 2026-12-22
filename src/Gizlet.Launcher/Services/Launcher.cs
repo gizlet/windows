@@ -39,7 +39,15 @@ sealed class Launcher : IDisposable
         Layout = DataLayout.Default;
         Directory.CreateDirectory(Layout.Device);
         Http = new HttpClient(new MirrorIpHandler(
-            new SocketsHttpHandler { AutomaticDecompression = System.Net.DecompressionMethods.All, PooledConnectionLifetime = TimeSpan.FromMinutes(5) },
+            new SocketsHttpHandler
+            {
+                AutomaticDecompression = System.Net.DecompressionMethods.All,
+                PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+                SslOptions = new System.Net.Security.SslClientAuthenticationOptions
+                {
+                    RemoteCertificateValidationCallback = MirrorIpHandler.CertificateValidationCallback,
+                },
+            },
             mirrors: () => Sites?.Current.Mirrors ?? MirrorTable.Empty))
         {
             Timeout = TimeSpan.FromMinutes(30),

@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 
 namespace Gizlet.Core.Sites;
 
@@ -49,14 +51,19 @@ public static class MirrorIpFallback
 }
 
 /// <summary>
-/// Routes requests to official mirror hosts (e.g. <c>gizlet.cc</c>) over direct IPv4 HTTPS
-/// without SNI or a custom <c>Host</c> header, verifying the IP SAN certificate via the OS trust store.
-/// Automatically falls back to the domain name (and caches the fallback for 10 minutes) on IPv6-only
-/// resolution, TLS/connection failures, 4xx/5xx responses, or redirects back to the logical mirror host.
-/// Bypasses IP rewriting whenever a system HTTP/SOCKS proxy is active for the URL.
+/// Routes safe, unauthenticated (<c>GET</c>/<c>HEAD</c>, no <c>Authorization</c>) requests to official
+/// mirror hosts (e.g. <c>gizlet.cc</c>) over direct IPv4 HTTPS without SNI or a custom <c>Host</c>
+/// header. The TLS handshake requires both standard OS trust / IP SAN validation for the resolved IP
+/// and a matching <c>DNS</c> SAN for the logical mirror hostname (preventing DNS-spoofed IP certs from
+/// impersonating the mirror).
+/// Automatically falls back to the domain name (caching the fallback for 10 minutes) on IPv6-only
+/// resolution, TLS/connection/timeout errors, 4xx/5xx responses, or redirects back to the logical
+/// mirror host. Bypasses IP rewriting when a system HTTP/SOCKS proxy is active for the URL.
 /// </summary>
 public sealed class MirrorIpHandler : DelegatingHandler
 {
+    static readonly AsyncLocal<string?> ExpectedLogicalDns = new();
+
     readonly Func<MirrorTable>? mirrors;
     readonly Func<string, CancellationToken, Task<IPAddress[]>> resolver;
     readonly Func<Uri, bool> hasProxy;
@@ -79,6 +86,43 @@ public sealed class MirrorIpHandler : DelegatingHandler
         this.clock = clock ?? (() => DateTimeOffset.UtcNow);
     }
 
+    /// <summary>
+    /// Validates the server certificate normally, and when <see cref="MirrorIpHandler"/> is
+    /// performing a direct-IP handshake, also requires a <c>DNS</c> Subject Alternative Name
+    /// matching the logical mirror hostname.
+    /// </summary>
+    public static bool CertificateValidationCallback(
+        object sender,
+        X509Certificate? certificate,
+        X509Chain? chain,
+        SslPolicyErrors sslPolicyErrors)
+    {
+        var expected = ExpectedLogicalDns.Value;
+        return ValidateCertificate(certificate, sslPolicyErrors, expected);
+    }
+
+    public static bool ValidateCertificate(
+        X509Certificate? certificate,
+        SslPolicyErrors sslPolicyErrors,
+        string? expectedDnsName)
+    {
+        if (sslPolicyErrors != SslPolicyErrors.None || certificate is null) return false;
+        if (string.IsNullOrEmpty(expectedDnsName)) return true;
+
+        var cert2 = certificate as X509Certificate2 ?? new X509Certificate2(certificate);
+        foreach (var san in cert2.Extensions.OfType<X509SubjectAlternativeNameExtension>())
+        {
+            foreach (var dns in san.EnumerateDnsNames())
+            {
+                if (string.Equals(dns, expectedDnsName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     static Task<IPAddress[]> ResolveIPv4Async(string host, CancellationToken cancellationToken) =>
         Dns.GetHostAddressesAsync(host, AddressFamily.InterNetwork, cancellationToken);
 
@@ -98,7 +142,7 @@ public sealed class MirrorIpHandler : DelegatingHandler
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         var originalUri = request.RequestUri;
-        if (originalUri is null || !IsEligible(originalUri))
+        if (originalUri is null || !IsEligible(request, originalUri))
         {
             return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
         }
@@ -130,36 +174,44 @@ public sealed class MirrorIpHandler : DelegatingHandler
             return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
         }
 
-        var contentBytes = await SnapshotContentAsync(request.Content, cancellationToken).ConfigureAwait(false);
-        if (request.Content is not null && contentBytes is null)
-        {
-            return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
-        }
-
         var ipUri = BuildIpUri(originalUri, ipv4);
-        using var ipRequest = CloneRequest(request, ipUri, contentBytes);
+        using var ipRequest = CloneRequest(request, ipUri);
         HttpResponseMessage response;
+        var previousExpected = ExpectedLogicalDns.Value;
+        ExpectedLogicalDns.Value = logicalHost;
         try
         {
             response = await base.SendAsync(ipRequest, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
+            ExpectedLogicalDns.Value = previousExpected;
             MirrorIpFallback.RecordFallback(logicalHost, fallbackDuration, clock());
-            return await RetryDomainAsync(request, contentBytes, cancellationToken).ConfigureAwait(false);
+            return await RetryDomainAsync(request, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or AuthenticationException)
         {
+            ExpectedLogicalDns.Value = previousExpected;
             MirrorIpFallback.RecordFallback(logicalHost, fallbackDuration, clock());
-            return await RetryDomainAsync(request, contentBytes, cancellationToken).ConfigureAwait(false);
+            return await RetryDomainAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            ExpectedLogicalDns.Value = previousExpected;
         }
 
         var finalUri = response.RequestMessage?.RequestUri;
         if (finalUri is not null && IsSameHttpsOrigin(finalUri, logicalHost))
         {
-            // A legacy server redirected bare-IP traffic back to https://<domain>/...;
-            // cache the fallback so future requests skip the extra round trip.
+            // Legacy server redirected bare-IP traffic back to https://<domain>/...;
+            // cache fallback so subsequent requests go straight to the domain, and retry
+            // with original headers if the redirect produced an error status.
             MirrorIpFallback.RecordFallback(logicalHost, fallbackDuration, clock());
+            if ((int)response.StatusCode is >= 400 and <= 599)
+            {
+                response.Dispose();
+                return await RetryDomainAsync(request, cancellationToken).ConfigureAwait(false);
+            }
             return response;
         }
 
@@ -167,7 +219,7 @@ public sealed class MirrorIpHandler : DelegatingHandler
         {
             MirrorIpFallback.RecordFallback(logicalHost, fallbackDuration, clock());
             response.Dispose();
-            return await RetryDomainAsync(request, contentBytes, cancellationToken).ConfigureAwait(false);
+            return await RetryDomainAsync(request, cancellationToken).ConfigureAwait(false);
         }
 
         if (finalUri is not null && IsSameHttpsOrigin(finalUri, ipv4.ToString()) && response.RequestMessage is not null)
@@ -177,8 +229,13 @@ public sealed class MirrorIpHandler : DelegatingHandler
         return response;
     }
 
-    bool IsEligible(Uri uri)
+    bool IsEligible(HttpRequestMessage request, Uri uri)
     {
+        // Only safe, unauthenticated GET/HEAD requests use direct IP HTTPS:
+        // - never replay non-idempotent mutations (POST/PUT/PATCH/DELETE)
+        // - never expose bearer tokens or trigger stripped-Authorization 401s on redirects
+        if (request.Method != HttpMethod.Get && request.Method != HttpMethod.Head) return false;
+        if (request.Headers.Authorization is not null) return false;
         if (!uri.IsAbsoluteUri || uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort) return false;
         if (!string.IsNullOrEmpty(uri.UserInfo)) return false;
         return MirrorIpFallback.IsOfficialMirrorHost(uri.Host, mirrors?.Invoke());
@@ -210,19 +267,7 @@ public sealed class MirrorIpHandler : DelegatingHandler
         return builder.Uri;
     }
 
-    static async Task<byte[]?> SnapshotContentAsync(HttpContent? content, CancellationToken cancellationToken)
-    {
-        if (content is null) return null;
-        if (content.Headers.ContentLength is > 64 * 1024 * 1024) return null;
-        // Avoid consuming arbitrary non-seekable streams before knowing whether fallback is needed.
-        if (content is not (ByteArrayContent or ReadOnlyMemoryContent or System.Net.Http.Json.JsonContent))
-        {
-            if (content.Headers.ContentLength is null or > 1 * 1024 * 1024) return null;
-        }
-        return await content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-    }
-
-    static HttpRequestMessage CloneRequest(HttpRequestMessage source, Uri targetUri, byte[]? contentBytes)
+    static HttpRequestMessage CloneRequest(HttpRequestMessage source, Uri targetUri)
     {
         var clone = new HttpRequestMessage(source.Method, targetUri)
         {
@@ -234,15 +279,6 @@ public sealed class MirrorIpHandler : DelegatingHandler
             if (string.Equals(header.Key, "Host", StringComparison.OrdinalIgnoreCase)) continue;
             clone.Headers.TryAddWithoutValidation(header.Key, header.Value);
         }
-        if (source.Content is not null && contentBytes is not null)
-        {
-            var body = new ByteArrayContent(contentBytes);
-            foreach (var header in source.Content.Headers)
-            {
-                body.Headers.TryAddWithoutValidation(header.Key, header.Value);
-            }
-            clone.Content = body;
-        }
         foreach (var option in source.Options)
         {
             clone.Options.TryAdd(option.Key, option.Value);
@@ -250,9 +286,9 @@ public sealed class MirrorIpHandler : DelegatingHandler
         return clone;
     }
 
-    async Task<HttpResponseMessage> RetryDomainAsync(HttpRequestMessage original, byte[]? contentBytes, CancellationToken cancellationToken)
+    async Task<HttpResponseMessage> RetryDomainAsync(HttpRequestMessage original, CancellationToken cancellationToken)
     {
-        using var retry = CloneRequest(original, original.RequestUri!, contentBytes);
+        using var retry = CloneRequest(original, original.RequestUri!);
         return await base.SendAsync(retry, cancellationToken).ConfigureAwait(false);
     }
 }
