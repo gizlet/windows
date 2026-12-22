@@ -514,7 +514,7 @@ sealed class HandheldPage : LauncherPage
         }
         catch (PublishException e)
         {
-            Say(S.PublishError(e, host: launcher.Site.Host), InfoBarSeverity.Error);
+            Say(S.PublishError(e, host: Launcher.Site.Host), InfoBarSeverity.Error);
         }
         catch (Exception e) when (e is HttpRequestException or IOException)
         {
