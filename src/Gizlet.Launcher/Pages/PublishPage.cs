@@ -810,13 +810,22 @@ sealed class PublishPage : LauncherPage
 
         var pickNote = Ui.Secondary("", "BodyTextBlockStyle");
         pickNote.Visibility = Visibility.Collapsed;
-        void SetPickNote(string text)
+        var pickError = Ui.InfoBar(closable: false);
+        void SetPickStatus(string text)
         {
+            pickError.IsOpen = false;
             pickNote.Text = text;
             pickNote.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
         }
+        void SetPickProblem(InfoBarSeverity severity, string text)
+        {
+            pickNote.Visibility = Visibility.Collapsed;
+            pickError.Severity = severity;
+            pickError.Message = text;
+            pickError.IsOpen = !string.IsNullOrEmpty(text);
+        }
         var choose = Ui.Button(S.ChooseProjectFolder, () => { }, "\uE8DA", accent: true);
-        var pickPanel = Ui.Stack(12, Ui.Text(S.NewHostedPick), choose, pickNote);
+        var pickPanel = Ui.Stack(12, Ui.Text(S.NewHostedPick), choose, pickNote, pickError);
 
         var folderText = Ui.Secondary("", "BodyTextBlockStyle", wrap: false);
         var change = Ui.Button(S.ChangeEllipsis, () => { });
@@ -864,7 +873,7 @@ sealed class PublishPage : LauncherPage
             pickPanel.Visibility = Visibility.Visible;
             formPanel.Visibility = Visibility.Collapsed;
             choose.IsEnabled = false;
-            SetPickNote(S.Scanning);
+            SetPickStatus(S.Scanning);
             try
             {
                 var (_, read) = await publishing.InspectAsync(path);
@@ -877,19 +886,19 @@ sealed class PublishPage : LauncherPage
                 slug.Text = DefaultSlug(read, path, handle);
                 pickPanel.Visibility = Visibility.Collapsed;
                 formPanel.Visibility = Visibility.Visible;
-                SetPickNote("");
+                SetPickStatus("");
             }
             catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
             {
-                SetPickNote(S.NoToml(path));
+                SetPickProblem(InfoBarSeverity.Warning, S.NoToml(path));
             }
             catch (PublishException e)
             {
-                SetPickNote(e.Code == PublishErrors.BadToml ? S.BadToml(e.Detail) : S.PublishError(e, host: publishing.Host));
+                SetPickProblem(InfoBarSeverity.Error, e.Code == PublishErrors.BadToml ? S.BadToml(e.Detail) : S.PublishError(e, host: publishing.Host));
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.DecoderFallbackException)
             {
-                SetPickNote(S.FolderUnreadable(e.Message));
+                SetPickProblem(InfoBarSeverity.Error, S.FolderUnreadable(e.Message));
             }
             choose.IsEnabled = true;
             if (toml is not null && formPanel.Visibility == Visibility.Visible) Validate();
