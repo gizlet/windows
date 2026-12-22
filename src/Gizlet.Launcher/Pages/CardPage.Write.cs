@@ -318,7 +318,8 @@ sealed partial class CardPage
             App.Log($"Card: writing changes (uninstall {uninstall}, install {install}, update {update}, system {system}, image {image?.Tag ?? "kept"}, board {boardSelection ?? "default"}; {apps.Count} on the card, inbox {(stage ? "written" : "kept")}).");
             if (image is not null)
             {
-                await open.Client.UpdateSystemAsync(image, StepProgress(), boardSelection, token);
+                var restored = await open.Client.UpdateSystemAsync(image, StepProgress(), boardSelection, token);
+                if (restored.Count > 0) App.Log($"Card: restored and verified {string.Join(", ", restored)} on GIZLETBOOT.");
                 StepTo(++at);
             }
             token.ThrowIfCancellationRequested();
@@ -516,7 +517,8 @@ sealed partial class CardPage
         try
         {
             BeginSteps(S.WritingCard(open.Disk.Name), [S.StepSystem, S.StepCheck, S.StepInbox, S.StepCheckAgain]);
-            await open.Client.UpdateSystemAsync(found.Image, StepProgress(), selection, token);
+            var restored = await open.Client.UpdateSystemAsync(found.Image, StepProgress(), selection, token);
+            if (restored.Count > 0) App.Log($"Card: restored and verified {string.Join(", ", restored)} on GIZLETBOOT.");
             var features = await Task.Run(() =>
             {
                 using var image = File.OpenRead(found.Image.Path);

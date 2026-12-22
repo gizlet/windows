@@ -27,22 +27,37 @@ static class ImageWrite
         // The checks again, as late as possible: the card may have been swapped while the image was hashed.
         disk = Identify(confirmed, [image.Name, AppContext.BaseDirectory], imageSize);
         cancellationToken.ThrowIfCancellationRequested();
-        using var locked = LockedVolumes.Lock(disk.Volumes, TimeSpan.FromSeconds(10));
-        using var device = RawDisk.Open(confirmed.DevicePath);
-        CheckOpenDisk(device, confirmed, disk);
-        var plan = erasePlan ?? CardUpdate.Prepare(image, device, boardSelection);
-        cancellationToken.ThrowIfCancellationRequested();
-        // From here a stop would leave a broken card: the write runs to its end.
-        stage(FlashStage.Writing);
-        CardWriter.Write(plan, image, device, progress(FlashStage.Writing), CancellationToken.None);
-        stage(FlashStage.Verifying);
-        CardWriter.Verify(plan, image, device, progress(FlashStage.Verifying), CancellationToken.None);
-        try
+        CardPlan plan;
+        using (var locked = LockedVolumes.Lock(disk.Volumes, TimeSpan.FromSeconds(10)))
+        using (var device = RawDisk.Open(confirmed.DevicePath))
         {
-            device.UpdateProperties();
+            CheckOpenDisk(device, confirmed, disk);
+            plan = erasePlan ?? CardUpdate.Prepare(image, device, boardSelection);
+            cancellationToken.ThrowIfCancellationRequested();
+            // From here a stop would leave a broken card: the write runs to its end.
+            stage(FlashStage.Writing);
+            CardWriter.Write(plan, image, device, progress(FlashStage.Writing), CancellationToken.None);
+            stage(FlashStage.Verifying);
+            CardWriter.Verify(plan, image, device, progress(FlashStage.Verifying), CancellationToken.None);
+            try
+            {
+                device.UpdateProperties();
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+            }
         }
-        catch (System.ComponentModel.Win32Exception)
+        if (plan.PreservedBootFiles.Count > 0)
         {
+            try
+            {
+                BootVolumeWriter.RestorePreservedBootFiles(confirmed, plan.PreservedBootFiles, [image.Name, AppContext.BaseDirectory]);
+            }
+            catch (Exception e)
+            {
+                var names = string.Join(", ", plan.PreservedBootFiles.Select(f => f.Name));
+                throw new GizletException(GizletError.CardUpdateBootFilesRestoreFailed, $"{names}: {e.Message}", e);
+            }
         }
         return plan;
     }

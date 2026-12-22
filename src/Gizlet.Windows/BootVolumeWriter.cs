@@ -120,6 +120,153 @@ public static unsafe class BootVolumeWriter
     }
 
     /// <summary>
+    /// Restores preserved <c>authorized_keys</c> and <c>setup.ini</c> files to the newly written
+    /// <c>GIZLETBOOT</c> volume of <paramref name="expectedIdentity"/>, matching the physical disk
+    /// via <see cref="DiskIdentity.SameMedia"/> (since the new image brings a new boot volume serial),
+    /// rejecting reparse points, and verifying every file by reading it back after flushing.
+    /// </summary>
+    public static void RestorePreservedBootFiles(
+        DiskIdentity expectedIdentity,
+        IReadOnlyList<PreservedBootFile> files,
+        IEnumerable<string>? protectedPaths = null,
+        TimeSpan? mountWaitTimeout = null)
+    {
+        ArgumentNullException.ThrowIfNull(expectedIdentity);
+        ArgumentNullException.ThrowIfNull(files);
+        if (files.Count == 0) return;
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in files)
+        {
+            if (!PreservedBootFile.IsPreservedName(file.Name) || !InboxNames.IsWindowsName(file.Name))
+            {
+                throw new ArgumentException($"Refused unexpected boot file name: {file.Name}", nameof(files));
+            }
+            if (!seen.Add(file.Name))
+            {
+                throw new ArgumentException($"Duplicate preserved boot file: {file.Name}", nameof(files));
+            }
+            if (file.Data.Length > PreservedBootFile.MaxFileBytes)
+            {
+                throw new IOException($"'{file.Name}' exceeds the {PreservedBootFile.MaxFileBytes} byte limit.");
+            }
+        }
+
+        var timeout = mountWaitTimeout ?? TimeSpan.FromSeconds(15);
+        var deadline = DateTime.UtcNow + timeout;
+        Exception? lastTransient = null;
+        while (true)
+        {
+            var liveDisk = DiskEnumerator.List(protectedPaths)
+                .FirstOrDefault(d => DiskRules.Refusal(d) is null && DiskIdentity.Of(d).SameMedia(expectedIdentity));
+            var liveBoot = liveDisk?.Volumes.FirstOrDefault(v =>
+                string.Equals(v.Label, CardBootLogs.GizletBootLabel, StringComparison.OrdinalIgnoreCase) && v.Serial is not null);
+            if (liveDisk is not null && liveBoot is not null)
+            {
+                var expectedSerial = liveBoot.Serial!.Value;
+                SafeFileHandle? diskHandle = null;
+                SafeFileHandle? volumeHandle = null;
+                var opened = false;
+                try
+                {
+                    diskHandle = Native.OpenForQuery(liveDisk.DevicePath);
+                    if (diskHandle.IsInvalid)
+                    {
+                        var err = Marshal.GetLastPInvokeError();
+                        diskHandle.Dispose();
+                        diskHandle = null;
+                        throw new Win32Exception(err);
+                    }
+                    VerifyDiskHandle(diskHandle, liveDisk);
+                    volumeHandle = OpenNonReparseDirectoryHandle(liveBoot.GuidPath);
+                    VerifyVolumeMatches(volumeHandle, expectedSerial);
+                    VerifyDiskHandle(diskHandle, liveDisk);
+                    opened = true;
+
+                    void VerifyOpened(SafeFileHandle handle)
+                    {
+                        VerifyVolumeMatches(handle, expectedSerial);
+                        VerifyDiskHandle(diskHandle, liveDisk);
+                    }
+
+                    // Check existing root entries without skipping reparse points so symlinks are refused, not ignored.
+                    var existingNames = Directory.EnumerateFileSystemEntries(liveBoot.GuidPath, "*", new EnumerationOptions
+                    {
+                        RecurseSubdirectories = false,
+                        AttributesToSkip = 0,
+                        IgnoreInaccessible = false,
+                        MatchCasing = MatchCasing.CaseInsensitive,
+                    }).Select(Path.GetFileName).OfType<string>().ToList();
+
+                    foreach (var file in files)
+                    {
+                        VerifyDiskHandle(diskHandle, liveDisk);
+                        VerifyVolumeMatches(volumeHandle, expectedSerial);
+                        var matches = existingNames.Where(n => string.Equals(n, file.Name, StringComparison.OrdinalIgnoreCase)).ToList();
+                        if (matches.Count > 1)
+                        {
+                            throw new IOException($"GIZLETBOOT contains duplicate entries for '{file.Name}'.");
+                        }
+                        if (matches.Count == 1 && !string.Equals(matches[0], file.Name, StringComparison.Ordinal))
+                        {
+                            DeleteFileRelative(volumeHandle, matches[0], VerifyOpened);
+                        }
+                        WriteAndVerifyFileRelative(volumeHandle, file.Name, file.Data, VerifyOpened);
+                    }
+                    return;
+                }
+                catch (Win32Exception e) when (!opened && e.NativeErrorCode is 2 or 3 or 21 or 32 or 1005 && DateTime.UtcNow < deadline)
+                {
+                    lastTransient = e;
+                }
+                finally
+                {
+                    volumeHandle?.Dispose();
+                    diskHandle?.Dispose();
+                }
+            }
+
+            if (DateTime.UtcNow >= deadline)
+            {
+                throw lastTransient ?? new IOException("Timed out waiting for the new GIZLETBOOT volume to mount.");
+            }
+            Thread.Sleep(250);
+        }
+    }
+
+    /// <summary>
+    /// Opens an existing directory for handle-relative operations without following a reparse-point root.
+    /// </summary>
+    public static SafeFileHandle OpenNonReparseDirectoryHandle(string directoryPath)
+    {
+        ArgumentNullException.ThrowIfNull(directoryPath);
+        var handle = Native.CreateFile(
+            directoryPath,
+            Native.FileListDirectory | Native.FileReadAttributes | Native.Synchronize,
+            Native.FileShareRead | Native.FileShareWrite | Native.FileShareDelete,
+            0,
+            Native.OpenExisting,
+            Native.FileFlagBackupSemantics | Native.FileFlagOpenReparsePoint,
+            0);
+        if (handle.IsInvalid)
+        {
+            var err = Marshal.GetLastPInvokeError();
+            handle.Dispose();
+            throw new Win32Exception(err);
+        }
+        try
+        {
+            EnsureRealDirectory(handle, directoryPath);
+            return handle;
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
     /// Opens an existing directory for handle-relative operations (used by both verified boot volume
     /// sessions and Windows API tests).
     /// </summary>
@@ -184,6 +331,118 @@ public static unsafe class BootVolumeWriter
         if (!Native.FlushFileBuffers(fileHandle))
         {
             throw new Win32Exception(Marshal.GetLastPInvokeError());
+        }
+    }
+
+    /// <summary>
+    /// Reads an existing regular file strictly relative to <paramref name="directoryHandle"/> via
+    /// <c>NtCreateFile(FileOpenReparsePoint)</c>, rejecting reparse points, directories, and files larger than <paramref name="maxBytes"/>.
+    /// </summary>
+    public static byte[] ReadFileRelative(SafeFileHandle directoryHandle, string fileName, int maxBytes = PreservedBootFile.MaxFileBytes, Action<SafeFileHandle>? verifyOpenedHandle = null)
+    {
+        ArgumentNullException.ThrowIfNull(directoryHandle);
+        if (maxBytes < 0) throw new ArgumentOutOfRangeException(nameof(maxBytes));
+        if (!InboxNames.IsWindowsName(fileName))
+        {
+            throw new ArgumentException($"Unsafe file name: {fileName}", nameof(fileName));
+        }
+
+        using var fileHandle = OpenRelative(
+            directoryHandle,
+            fileName,
+            Native.FileReadData | Native.FileReadAttributes | Native.Synchronize,
+            Native.FileOpen,
+            out var status);
+        if (fileHandle is null)
+        {
+            throw new IOException(string.Create(CultureInfo.InvariantCulture, $"NtCreateFile failed for '{fileName}' (NTSTATUS 0x{(uint)status:x8})."));
+        }
+
+        EnsureRegularFile(fileHandle, fileName);
+        verifyOpenedHandle?.Invoke(fileHandle);
+        return ReadOpenFile(fileHandle, fileName, maxBytes);
+    }
+
+    /// <summary>
+    /// Reads <c>authorized_keys</c> and <c>setup.ini</c> strictly relative to <paramref name="directoryHandle"/>
+    /// without following reparse points or skipping symlinks/directories.
+    /// </summary>
+    public static IReadOnlyList<PreservedBootFile> ReadPreservedBootFilesRelative(
+        SafeFileHandle directoryHandle,
+        int maxBytes = PreservedBootFile.MaxFileBytes,
+        Action<SafeFileHandle>? verifyOpenedHandle = null)
+    {
+        ArgumentNullException.ThrowIfNull(directoryHandle);
+        if (maxBytes < 0) throw new ArgumentOutOfRangeException(nameof(maxBytes));
+
+        var files = new List<PreservedBootFile>();
+        foreach (var name in PreservedBootFile.PreservedNames)
+        {
+            using var fileHandle = OpenRelative(
+                directoryHandle,
+                name,
+                Native.FileReadData | Native.FileReadAttributes | Native.Synchronize,
+                Native.FileOpen,
+                out var status);
+            if (fileHandle is null)
+            {
+                if (status is Native.StatusObjectNameNotFound or Native.StatusNoSuchFile) continue;
+                if (status == Native.StatusFileIsADirectory)
+                {
+                    throw new IOException($"Refused directory: {name}");
+                }
+                throw new IOException(string.Create(CultureInfo.InvariantCulture, $"NtCreateFile failed for '{name}' (NTSTATUS 0x{(uint)status:x8})."));
+            }
+
+            EnsureRegularFile(fileHandle, name);
+            verifyOpenedHandle?.Invoke(fileHandle);
+            files.Add(new PreservedBootFile(name, ReadOpenFile(fileHandle, name, maxBytes)));
+        }
+        files.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name));
+        return files;
+    }
+
+    static byte[] ReadOpenFile(SafeFileHandle fileHandle, string fileName, int maxBytes)
+    {
+        var length = RandomAccess.GetLength(fileHandle);
+        if (length < 0 || length > maxBytes)
+        {
+            throw new IOException($"'{fileName}' exceeds the {maxBytes} byte limit.");
+        }
+
+        using var output = new MemoryStream((int)length);
+        var buffer = new byte[Math.Min(65_536, Math.Max(1, maxBytes + 1))];
+        long offset = 0;
+        while (offset <= maxBytes)
+        {
+            var want = (int)Math.Min(buffer.Length, (long)maxBytes + 1 - offset);
+            var read = RandomAccess.Read(fileHandle, buffer.AsSpan(0, want), offset);
+            if (read == 0) break;
+            offset += read;
+            if (offset > maxBytes)
+            {
+                throw new IOException($"'{fileName}' exceeds the {maxBytes} byte limit.");
+            }
+            output.Write(buffer, 0, read);
+        }
+        return output.ToArray();
+    }
+
+    /// <summary>
+    /// Writes <paramref name="payload"/> to <paramref name="fileName"/> relative to <paramref name="directoryHandle"/>,
+    /// flushes it, reads it back without following reparse points, and throws if bytes differ.
+    /// </summary>
+    public static void WriteAndVerifyFileRelative(SafeFileHandle directoryHandle, string fileName, ReadOnlySpan<byte> payload, Action<SafeFileHandle>? verifyOpenedHandle = null)
+    {
+        if (payload.Length > PreservedBootFile.MaxFileBytes)
+        {
+            throw new IOException($"'{fileName}' exceeds the {PreservedBootFile.MaxFileBytes} byte limit.");
+        }
+        WriteFileRelative(directoryHandle, fileName, payload, verifyOpenedHandle);
+        var readBack = ReadFileRelative(directoryHandle, fileName, PreservedBootFile.MaxFileBytes, verifyOpenedHandle);
+        if (!readBack.AsSpan().SequenceEqual(payload))
+        {
+            throw new IOException($"Verification failed after writing '{fileName}': read-back bytes did not match.");
         }
     }
 

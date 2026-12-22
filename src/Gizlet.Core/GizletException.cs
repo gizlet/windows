@@ -39,6 +39,8 @@ public enum GizletError
     DiskVerifyFailed,
     CardUpdateIncompatible,
     CardUpdateBootFiles,
+    /// <summary>The system update succeeded, but writing back and verifying <c>setup.ini</c> or <c>authorized_keys</c> on <c>GIZLETBOOT</c> failed.</summary>
+    CardUpdateBootFilesRestoreFailed,
     /// <summary>The card already uses the 4-partition storage-v2 layout and cannot be updated with an older image lacking <c>storage-v2</c>.</summary>
     CardUpdateDowngrade,
     /// <summary>A package's target is not one the card's handheld runs.</summary>

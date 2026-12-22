@@ -97,19 +97,229 @@ public class FlashTests
     [Theory]
     [InlineData(492, GizletError.CardUpdateIncompatible)]
     [InlineData(DataOffset + 1024 + 104, GizletError.CardUpdateIncompatible)]
-    [InlineData(32768 + 1536, GizletError.CardUpdateBootFiles)]
     public void RefusesAnUnsafeUpdateBeforeWriting(int offset, GizletError expected)
     {
         var image = UpdateImage();
         var disk = new MemoryDisk(5 << 20);
         image.CopyTo(disk.Data, 0);
-        if (expected == GizletError.CardUpdateBootFiles)
-            "SETUP   INI"u8.CopyTo(disk.Data.AsSpan(offset));
-        else
-            disk.Data[offset] ^= 1;
+        disk.Data[offset] ^= 1;
         using var stream = new MemoryStream(image);
         Assert.Equal(expected, Assert.Throws<GizletException>(() => CardUpdate.Prepare(stream, disk)).Error);
         Assert.Equal(0, disk.Writes);
+    }
+
+    static byte[] UpdateImageWithBootFiles(
+        int bootSectors,
+        int clusterSectors,
+        int fatSectors,
+        params (string? LongName, byte[] Short83, byte Attr, byte[] Data)[] rootFiles)
+    {
+        var p2Start = 64 + bootSectors;
+        var p3Start = Math.Max(4096, p2Start + 256);
+        var dataOff = p3Start * 512;
+        var image = new byte[dataOff + (1 << 20)];
+        BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(440), CardUpdate.Rk3326DiskSignature);
+        foreach (var (entry, type, start, count) in new (int, byte, uint, uint)[]
+        {
+            (446, 0x0e, 64, (uint)bootSectors),
+            (462, 0x83, (uint)p2Start, (uint)(p3Start - p2Start)),
+            (478, 0x83, (uint)p3Start, 2048),
+        })
+        {
+            image[entry + 4] = type;
+            BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(entry + 8), start);
+            BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(entry + 12), count);
+        }
+        image[510] = 0x55;
+        image[511] = 0xaa;
+        var bootOff = 64 * 512;
+        BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(bootOff + 11), 512);
+        image[bootOff + 13] = (byte)clusterSectors;
+        BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(bootOff + 14), 1);
+        image[bootOff + 16] = 2;
+        BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(bootOff + 17), 16);
+        BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(bootOff + 22), (ushort)fatSectors);
+        Convert.FromHexString("53ef").CopyTo(image, dataOff + 1024 + 56);
+        Convert.FromHexString("cef58f4fa7a340ac9cb3bd8d89aab65f").CopyTo(image, dataOff + 1024 + 104);
+
+        var fat1 = bootOff + 512;
+        var root = fat1 + 2 * fatSectors * 512;
+        var fatData = root + 512;
+        var clusterBytes = clusterSectors * 512;
+        BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(fat1), 0xFFF8);
+        BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(fat1 + 2), 0xFFFF);
+
+        var rootPos = root;
+        var nextCluster = 2;
+        int[] nameOffsets = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+        foreach (var (longName, short83, attr, data) in rootFiles)
+        {
+            var startCluster = data.Length == 0 ? 0 : nextCluster;
+            if (longName is not null)
+            {
+                var chunks = (longName.Length + 12) / 13;
+                byte sum = 0;
+                foreach (var b in short83) sum = (byte)(((sum & 1) << 7) + (sum >> 1) + b);
+                for (var seq = chunks; seq >= 1; seq--)
+                {
+                    image[rootPos] = (byte)(seq | (seq == chunks ? 0x40 : 0));
+                    image[rootPos + 11] = 0x0F;
+                    image[rootPos + 13] = sum;
+                    var startChar = (seq - 1) * 13;
+                    for (var idx = 0; idx < 13; idx++)
+                    {
+                        var pos = startChar + idx;
+                        ushort code = pos < longName.Length ? longName[pos] : pos == longName.Length ? (ushort)0 : (ushort)0xFFFF;
+                        BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(rootPos + nameOffsets[idx]), code);
+                    }
+                    rootPos += 32;
+                }
+            }
+            short83.CopyTo(image, rootPos);
+            image[rootPos + 11] = attr;
+            BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(rootPos + 26), (ushort)startCluster);
+            BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(rootPos + 28), (uint)data.Length);
+            rootPos += 32;
+
+            if (data.Length > 0)
+            {
+                var clusterCount = (data.Length + clusterBytes - 1) / clusterBytes;
+                for (var idx = 0; idx < clusterCount; idx++)
+                {
+                    var cluster = startCluster + idx;
+                    var next = idx + 1 == clusterCount ? (ushort)0xFFFF : (ushort)(cluster + 1);
+                    BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(fat1 + cluster * 2), next);
+                    var srcStart = idx * clusterBytes;
+                    var len = Math.Min(clusterBytes, data.Length - srcStart);
+                    data.AsSpan(srcStart, len).CopyTo(image.AsSpan(fatData + (cluster - 2) * clusterBytes));
+                }
+                nextCluster += clusterCount;
+            }
+        }
+        return image;
+    }
+
+    [Fact]
+    public void PreservesOnlyAuthorizedKeysOnlySetupIniAndBoth()
+    {
+        var sshKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyForUnitTests user@host\n"u8.ToArray();
+        var setupIni = "wifi_ssid=Home\nwifi_psk=secret\n"u8.ToArray();
+        var multiClusterKey = Enumerable.Range(0, 1400).Select(i => (byte)(i & 0x7f)).ToArray();
+        var image = UpdateImage();
+        using var stream = new MemoryStream(image);
+
+        // 1. Only authorized_keys
+        var keysCard = UpdateImageWithBootFiles(128, 1, 1, ("authorized_keys", "AUTHOR~1   "u8.ToArray(), 0x20, sshKey));
+        var keysDisk = new MemoryDisk(keysCard.Length);
+        keysCard.CopyTo(keysDisk.Data, 0);
+        var keysPlan = CardUpdate.Prepare(stream, keysDisk);
+        Assert.Single(keysPlan.PreservedBootFiles);
+        Assert.Equal("authorized_keys", keysPlan.PreservedBootFiles[0].Name);
+        Assert.Equal(sshKey, keysPlan.PreservedBootFiles[0].Data);
+
+        // 2. Only setup.ini (8.3 short name, no LFN)
+        var shortCard = UpdateImageWithBootFiles(128, 1, 1, (null, "SETUP   INI"u8.ToArray(), 0x20, setupIni));
+        var shortDisk = new MemoryDisk(shortCard.Length);
+        shortCard.CopyTo(shortDisk.Data, 0);
+        var shortPlan = CardUpdate.Prepare(stream, shortDisk);
+        Assert.Single(shortPlan.PreservedBootFiles);
+        Assert.Equal("setup.ini", shortPlan.PreservedBootFiles[0].Name);
+        Assert.Equal(setupIni, shortPlan.PreservedBootFiles[0].Data);
+
+        // 3. Only Setup.ini (mixed-case LFN preserved)
+        var lfnCard = UpdateImageWithBootFiles(128, 1, 1, ("Setup.ini", "SETUP   INI"u8.ToArray(), 0x20, setupIni));
+        var lfnDisk = new MemoryDisk(lfnCard.Length);
+        lfnCard.CopyTo(lfnDisk.Data, 0);
+        var lfnPlan = CardUpdate.Prepare(stream, lfnDisk);
+        Assert.Single(lfnPlan.PreservedBootFiles);
+        Assert.Equal("Setup.ini", lfnPlan.PreservedBootFiles[0].Name);
+        Assert.Equal(setupIni, lfnPlan.PreservedBootFiles[0].Data);
+
+        // 4. Both files (multi-cluster authorized_keys + setup.ini)
+        var bothCard = UpdateImageWithBootFiles(
+            128, 1, 1,
+            ("setup.ini", "SETUP   INI"u8.ToArray(), 0x20, setupIni),
+            ("authorized_keys", "AUTHOR~1   "u8.ToArray(), 0x20, multiClusterKey));
+        var bothDisk = new MemoryDisk(bothCard.Length);
+        bothCard.CopyTo(bothDisk.Data, 0);
+        var bothPlan = CardUpdate.Prepare(stream, bothDisk);
+        Assert.Equal(2, bothPlan.PreservedBootFiles.Count);
+        Assert.Equal("authorized_keys", bothPlan.PreservedBootFiles[0].Name);
+        Assert.Equal(multiClusterKey, bothPlan.PreservedBootFiles[0].Data);
+        Assert.Equal("setup.ini", bothPlan.PreservedBootFiles[1].Name);
+        Assert.Equal(setupIni, bothPlan.PreservedBootFiles[1].Data);
+
+        // 5. Empty 0-byte setup.ini
+        var emptyCard = UpdateImageWithBootFiles(128, 1, 1, (null, "SETUP   INI"u8.ToArray(), 0x20, []));
+        var emptyDisk = new MemoryDisk(emptyCard.Length);
+        emptyCard.CopyTo(emptyDisk.Data, 0);
+        var emptyPlan = CardUpdate.Prepare(stream, emptyDisk);
+        Assert.Single(emptyPlan.PreservedBootFiles);
+        Assert.Equal("setup.ini", emptyPlan.PreservedBootFiles[0].Name);
+        Assert.Empty(emptyPlan.PreservedBootFiles[0].Data);
+    }
+
+    [Fact]
+    public void EnforcesMaxBootFileSizeAndRejectsCorruptEntriesWithoutWriting()
+    {
+        var largeImage = UpdateImageWithBootFiles(2560, 4, 4);
+        using var largeStream = new MemoryStream(largeImage);
+
+        // Exact 1 MiB succeeds
+        var maxData = new byte[PreservedBootFile.MaxFileBytes];
+        Array.Fill(maxData, (byte)0x41);
+        var maxCard = UpdateImageWithBootFiles(2560, 4, 4, ("authorized_keys", "AUTHOR~1   "u8.ToArray(), 0x20, maxData));
+        var maxDisk = new MemoryDisk(maxCard.Length);
+        maxCard.CopyTo(maxDisk.Data, 0);
+        var maxPlan = CardUpdate.Prepare(largeStream, maxDisk);
+        Assert.Single(maxPlan.PreservedBootFiles);
+        Assert.Equal(maxData, maxPlan.PreservedBootFiles[0].Data);
+
+        // 1 MiB + 1 byte is refused before writing
+        var overMaxData = new byte[PreservedBootFile.MaxFileBytes + 1];
+        Array.Fill(overMaxData, (byte)0x42);
+        var overCard = UpdateImageWithBootFiles(2560, 4, 4, ("authorized_keys", "AUTHOR~1   "u8.ToArray(), 0x20, overMaxData));
+        var overDisk = new MemoryDisk(overCard.Length);
+        overCard.CopyTo(overDisk.Data, 0);
+        Assert.Equal(GizletError.CardUpdateBootFiles, Assert.Throws<GizletException>(() => CardUpdate.Prepare(largeStream, overDisk)).Error);
+        Assert.Equal(0, overDisk.Writes);
+
+        var image = UpdateImage();
+        using var stream = new MemoryStream(image);
+
+        // Directory named setup.ini is refused before writing
+        var dirCard = UpdateImageWithBootFiles(128, 1, 1, (null, "SETUP   INI"u8.ToArray(), 0x10, []));
+        var dirDisk = new MemoryDisk(dirCard.Length);
+        dirCard.CopyTo(dirDisk.Data, 0);
+        Assert.Equal(GizletError.CardUpdateBootFiles, Assert.Throws<GizletException>(() => CardUpdate.Prepare(stream, dirDisk)).Error);
+        Assert.Equal(0, dirDisk.Writes);
+
+        // Duplicate case-insensitive entries are refused before writing
+        var dupCard = UpdateImageWithBootFiles(
+            128, 1, 1,
+            ("setup.ini", "SETUP   INI"u8.ToArray(), 0x20, "a=1\n"u8.ToArray()),
+            ("SETUP.INI", "SETUP~1 INI"u8.ToArray(), 0x20, "a=2\n"u8.ToArray()));
+        var dupDisk = new MemoryDisk(dupCard.Length);
+        dupCard.CopyTo(dupDisk.Data, 0);
+        Assert.Equal(GizletError.CardUpdateBootFiles, Assert.Throws<GizletException>(() => CardUpdate.Prepare(stream, dupDisk)).Error);
+        Assert.Equal(0, dupDisk.Writes);
+
+        // Cyclic cluster chain is refused before writing
+        var cyclicCard = UpdateImageWithBootFiles(128, 1, 1, ("authorized_keys", "AUTHOR~1   "u8.ToArray(), 0x20, new byte[600]));
+        var fat1 = 64 * 512 + 512;
+        BinaryPrimitives.WriteUInt16LittleEndian(cyclicCard.AsSpan(fat1 + 2 * 2), 2);
+        var cyclicDisk = new MemoryDisk(cyclicCard.Length);
+        cyclicCard.CopyTo(cyclicDisk.Data, 0);
+        Assert.Equal(GizletError.CardUpdateBootFiles, Assert.Throws<GizletException>(() => CardUpdate.Prepare(stream, cyclicDisk)).Error);
+        Assert.Equal(0, cyclicDisk.Writes);
+
+        // Truncated cluster chain is refused before writing
+        var truncatedCard = UpdateImageWithBootFiles(128, 1, 1, ("authorized_keys", "AUTHOR~1   "u8.ToArray(), 0x20, new byte[600]));
+        BinaryPrimitives.WriteUInt16LittleEndian(truncatedCard.AsSpan(fat1 + 2 * 2), 0xFFFF);
+        var truncatedDisk = new MemoryDisk(truncatedCard.Length);
+        truncatedCard.CopyTo(truncatedDisk.Data, 0);
+        Assert.Equal(GizletError.CardUpdateBootFiles, Assert.Throws<GizletException>(() => CardUpdate.Prepare(stream, truncatedDisk)).Error);
+        Assert.Equal(0, truncatedDisk.Writes);
     }
 
     const string R36S = "Game Console R36S V30";

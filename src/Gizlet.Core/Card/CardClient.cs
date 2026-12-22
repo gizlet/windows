@@ -295,9 +295,14 @@ public sealed class CardClient : IDisposable
         return result?["check"] is JsonObject check ? CardCheck.Parse(check) : new CardCheck(true, []);
     }
 
-    /// <summary>The helper's: replaces the boot and system areas with <paramref name="image"/>, keeping the data partition.</summary>
-    public Task UpdateSystemAsync(Flash.CardImage image, IProgress<CardProgress>? progress = null, string? boardSelection = null, CancellationToken cancellationToken = default) =>
-        RequestAsync("system", ImageArguments(image, boardSelection), progress, cancellationToken);
+    /// <summary>The helper's: replaces the boot and system areas with <paramref name="image"/>, keeping the data partition and any preserved boot files.</summary>
+    public async Task<IReadOnlyList<string>> UpdateSystemAsync(Flash.CardImage image, IProgress<CardProgress>? progress = null, string? boardSelection = null, CancellationToken cancellationToken = default)
+    {
+        var result = await RequestAsync("system", ImageArguments(image, boardSelection), progress, cancellationToken).ConfigureAwait(false);
+        return result?["restored_boot_files"] is JsonArray list
+            ? list.Select(Nodes.Text).OfType<string>().ToList()
+            : [];
+    }
 
     /// <summary>The helper's: erases the card and writes <paramref name="image"/>, its data partition grown to the card.</summary>
     public async Task<CardWriteImageResult> WriteImageAsync(Flash.CardImage image, IProgress<CardProgress>? progress = null, string? boardSelection = null, CancellationToken cancellationToken = default) =>
