@@ -9,6 +9,7 @@ static unsafe partial class Native
     public const uint GenericRead = 0x80000000;
     public const uint GenericWrite = 0x40000000;
     public const uint FileListDirectory = 0x00000001;
+    public const uint FileReadData = 0x00000001;
     public const uint FileWriteData = 0x00000002;
     public const uint FileReadAttributes = 0x00000080;
     public const uint FileWriteAttributes = 0x00000100;
@@ -19,6 +20,7 @@ static unsafe partial class Native
     public const uint FileShareDelete = 4;
     public const uint OpenExisting = 3;
     public const uint FileFlagBackupSemantics = 0x02000000;
+    public const uint FileFlagOpenReparsePoint = 0x00200000;
     public const uint FileFlagNoBuffering = 0x20000000;
     public const uint FileFlagWriteThrough = 0x80000000;
 
@@ -36,6 +38,7 @@ static unsafe partial class Native
     public const int FileDispositionInfoClass = 4;
     public const int StatusObjectNameNotFound = unchecked((int)0xC0000034);
     public const int StatusNoSuchFile = unchecked((int)0xC000000F);
+    public const int StatusFileIsADirectory = unchecked((int)0xC00000BA);
     public const int StatusNotADirectory = unchecked((int)0xC0000103);
     public const int StatusDirectoryNotEmpty = unchecked((int)0xC0000101);
     public const int ErrorDirNotEmpty = 145;

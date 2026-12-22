@@ -27,24 +27,76 @@ static class ImageWrite
         // The checks again, as late as possible: the card may have been swapped while the image was hashed.
         disk = Identify(confirmed, [image.Name, AppContext.BaseDirectory], imageSize);
         cancellationToken.ThrowIfCancellationRequested();
-        using var locked = LockedVolumes.Lock(disk.Volumes, TimeSpan.FromSeconds(10));
-        using var device = RawDisk.Open(confirmed.DevicePath);
-        CheckOpenDisk(device, confirmed, disk);
-        var plan = erasePlan ?? CardUpdate.Prepare(image, device, boardSelection);
-        cancellationToken.ThrowIfCancellationRequested();
-        // From here a stop would leave a broken card: the write runs to its end.
-        stage(FlashStage.Writing);
-        CardWriter.Write(plan, image, device, progress(FlashStage.Writing), CancellationToken.None);
-        stage(FlashStage.Verifying);
-        CardWriter.Verify(plan, image, device, progress(FlashStage.Verifying), CancellationToken.None);
+        CardPlan plan;
+        AdminFolder? backupFolder = null;
         try
         {
-            device.UpdateProperties();
+            using (var locked = LockedVolumes.Lock(disk.Volumes, TimeSpan.FromSeconds(10)))
+            using (var device = RawDisk.Open(confirmed.DevicePath))
+            {
+                CheckOpenDisk(device, confirmed, disk);
+                plan = erasePlan ?? CardUpdate.Prepare(image, device, boardSelection);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (plan.PreservedBootFiles.Count > 0)
+                {
+                    try
+                    {
+                        backupFolder = AdminFolder.CreateBootBackup();
+                        BootVolumeWriter.SaveRecoveryBackup(backupFolder, plan.PreservedBootFiles);
+                    }
+                    catch (Exception e)
+                    {
+                        backupFolder?.Dispose();
+                        backupFolder = null;
+                        throw new GizletException(GizletError.CardUpdateBootFiles, $"could not save recovery backup before updating: {e.Message}", e);
+                    }
+                }
+                // From here a stop would leave a broken card: the write runs to its end.
+                try
+                {
+                    stage(FlashStage.Writing);
+                    CardWriter.Write(plan, image, device, progress(FlashStage.Writing), CancellationToken.None);
+                    stage(FlashStage.Verifying);
+                    CardWriter.Verify(plan, image, device, progress(FlashStage.Verifying), CancellationToken.None);
+                }
+                catch (GizletException e) when (backupFolder is not null)
+                {
+                    backupFolder.Keep();
+                    throw new GizletException(e.Error, $"{e.Detail} (backup saved at {backupFolder.Path})", e) { Offset = e.Offset };
+                }
+                catch (Exception e) when (backupFolder is not null)
+                {
+                    backupFolder.Keep();
+                    throw new GizletException(GizletError.DiskWriteFailed, $"{e.Message} (backup saved at {backupFolder.Path})", e);
+                }
+                try
+                {
+                    device.UpdateProperties();
+                }
+                catch (System.ComponentModel.Win32Exception)
+                {
+                }
+            }
+            if (plan.PreservedBootFiles.Count > 0)
+            {
+                try
+                {
+                    BootVolumeWriter.RestorePreservedBootFiles(confirmed, plan.PreservedBootFiles, [image.Name, AppContext.BaseDirectory]);
+                }
+                catch (Exception e)
+                {
+                    var names = string.Join(", ", plan.PreservedBootFiles.Select(f => f.Name));
+                    backupFolder?.Keep();
+                    var backupHint = backupFolder is not null ? $" (backup saved at {backupFolder.Path})" : "";
+                    throw new GizletException(GizletError.CardUpdateBootFilesRestoreFailed, $"{names}: {e.Message}{backupHint}", e);
+                }
+            }
+            return plan;
         }
-        catch (System.ComponentModel.Win32Exception)
+        finally
         {
+            backupFolder?.Dispose();
         }
-        return plan;
     }
 
     /// <summary>The disk the user confirmed, read again here; anything different is refused.</summary>

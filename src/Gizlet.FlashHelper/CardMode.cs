@@ -590,6 +590,12 @@ sealed class CardHost : IDisposable
                 var writeResult = new JsonObject();
                 if (writtenPlan.UserDataFreeBytes is { } userFree) writeResult["user_data_free_bytes"] = userFree;
                 if (writtenPlan.UserDataTotalBytes is { } userTotal) writeResult["user_data_total_bytes"] = userTotal;
+                if (writtenPlan.PreservedBootFiles.Count > 0)
+                {
+                    var restored = new JsonArray();
+                    foreach (var file in writtenPlan.PreservedBootFiles) restored.Add((JsonNode)JsonValue.Create(file.Name));
+                    writeResult["restored_boot_files"] = restored;
+                }
                 output.Send(CardRelay.Ok(request.Id, writeResult));
                 break;
             case "eject":

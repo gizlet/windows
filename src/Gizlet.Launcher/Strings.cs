@@ -1883,6 +1883,7 @@ static class S
         Core.Card.CardToolException { Code: Core.Card.CardToolException.NoSpace, Needed: { } needed, Free: { } free } => SpaceShort(Math.Max(0, needed - free)),
         Core.Card.CardToolException { Code: Core.Card.CardToolException.Verify, Offset: var verifyOffset } => CardVerifyFailed(verifyOffset),
         Core.Card.CardToolException { Code: Core.Card.CardToolException.Write, Gizlet: GizletError.DiskVerifyFailed, Offset: var writeOffset } => CardVerifyFailed(writeOffset),
+        Core.Card.CardToolException { Code: Core.Card.CardToolException.Write, Gizlet: GizletError.CardUpdateBootFilesRestoreFailed, Message: var restoreDetail } => CardBootFilesRestoreFailed(restoreDetail),
         Core.Card.CardToolException { Code: Core.Card.CardToolException.Write, Gizlet: { } error } => Error(error),
         Core.Card.CardToolException c => c.Code switch
         {
@@ -2276,16 +2277,27 @@ static class S
         GizletError.HandheldNeedsFull => T("the package needs a full-tier handheld", "这个包需要 full 档的掌机", "このパッケージにはfullティアの携帯ゲーム機が必要です", "這個包需要 full 檔的掌機"),
         GizletError.HandheldBadId => T("the package's ID is not valid", "包 ID 无效", "パッケージのIDが無効です", "包 ID 無效"),
         GizletError.CardToolMissing => T("the card tool (gizlet-card) is missing or is not the one this Launcher was installed with; reinstall the Launcher", "读写卡的工具（gizlet-card）缺失，或不是随这个启动器安装的那一个，请重新安装启动器", "カードツール（gizlet-card）が見つからないか、ランチャーに付属のものと一致しません。ランチャーを再インストールしてください", "讀寫卡的工具（gizlet-card）缺失，或不是隨這個啟動器安裝的那一個，請重新安裝啟動器"),
-        GizletError.CardUpdateBootFiles => T("Use the Gizlet OS update script to keep setup.ini and authorized_keys on the boot partition. Nothing was written.",
-            "请使用质子 OS 更新脚本保留启动分区上的 setup.ini 和 authorized_keys。没有写入任何内容。",
-            "起動パーティションのsetup.iniとauthorized_keysを保持するには、Gizlet OS更新スクリプトを使ってください。書き込みは行われませんでした。",
-            "請使用質子 OS 更新指令碼保留開機分割區上的 setup.ini 和 authorized_keys。沒有寫入任何內容。"),
+        GizletError.CardUpdateBootFiles => T("Cannot safely preserve setup.ini or authorized_keys on GIZLETBOOT. Nothing was written.",
+            "无法安全保留 GIZLETBOOT 上的 setup.ini 或 authorized_keys。没有写入任何内容。",
+            "GIZLETBOOT 上の setup.ini または authorized_keys を安全に退避できませんでした。書き込みは行われませんでした。",
+            "無法安全保留 GIZLETBOOT 上的 setup.ini 或 authorized_keys。沒有寫入任何內容。"),
+        GizletError.CardUpdateBootFilesRestoreFailed => CardBootFilesRestoreFailed(null),
         GizletError.CardUpdateDowngrade => T("This card already uses the 4-partition storage-v2 layout and cannot be updated with an older Gizlet OS image. Use a newer Gizlet OS image, or choose Erase and write… to start fresh. Nothing was written.",
             "这张卡已使用新版 4 分区（storage-v2）存储布局，无法用旧版质子 OS 镜像保留数据更新。请改用新版质子 OS 镜像，或选择「抹掉并写入…」重新刷卡。没有写入任何内容。",
             "このカードは 4 パーティション（storage-v2）構成のため、古い Gizlet OS イメージではデータを保持したまま更新できません。新しい Gizlet OS イメージを使うか、「消去して書き込む…」で新しく書き込んでください。書き込みは行われませんでした。",
             "這張卡已使用新版 4 分割區（storage-v2）儲存配置，無法用舊版質子 OS 映像檔保留資料更新。請改用新版質子 OS 映像檔，或選擇「清除並寫入…」重新刷卡。沒有寫入任何內容。"),
         _ => error.ToString(),
     };
+
+    public static string CardBootFilesRestoreFailed(string? detail) => detail is { Length: > 0 }
+        ? T($"The system was updated, but setup.ini or authorized_keys could not be written back and verified on GIZLETBOOT ({detail}). Copy them back to GIZLETBOOT manually. Details were saved to device/launcher.log.",
+            $"系统已更新，但没能将 setup.ini 或 authorized_keys 写回 GIZLETBOOT 并完成校验（{detail}）。请手动把它们拷回 GIZLETBOOT 根目录。详细日志已写入 device/launcher.log。",
+            $"システムは更新されましたが、setup.ini または authorized_keys を GIZLETBOOT に書き戻して検証できませんでした（{detail}）。手動で GIZLETBOOT のルートへ戻してください。詳細は device/launcher.log に記録されています。",
+            $"系統已更新，但沒能將 setup.ini 或 authorized_keys 寫回 GIZLETBOOT 並完成驗證（{detail}）。請手動把它們拷回 GIZLETBOOT 根目錄。詳細日誌已寫入 device/launcher.log。")
+        : T("The system was updated, but setup.ini or authorized_keys could not be written back and verified on GIZLETBOOT. Copy them back to GIZLETBOOT manually. Details were saved to device/launcher.log.",
+            "系统已更新，但没能将 setup.ini 或 authorized_keys 写回 GIZLETBOOT 并完成校验。请手动把它们拷回 GIZLETBOOT 根目录。详细日志已写入 device/launcher.log。",
+            "システムは更新されましたが、setup.ini または authorized_keys を GIZLETBOOT に書き戻して検証できませんでした。手動で GIZLETBOOT のルートへ戻してください。詳細は device/launcher.log に記録されています。",
+            "系統已更新，但沒能將 setup.ini 或 authorized_keys 寫回 GIZLETBOOT 並完成驗證。請手動把它們拷回 GIZLETBOOT 根目錄。詳細日誌已寫入 device/launcher.log。");
 
     public static string StorageLayoutLabel => T("Storage layout", "存储分区", "ストレージ構成", "儲存分割區");
     public static string StorageV2Layout => T("4-partition (GIZLETDATA)", "4 分区（GIZLETDATA）", "4 パーティション（GIZLETDATA）", "4 分割區（GIZLETDATA）");

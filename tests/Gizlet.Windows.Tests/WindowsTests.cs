@@ -372,6 +372,108 @@ public class WindowsTests
     }
 
     [Fact]
+    public void BootVolumeWriterPreservesAndVerifiesBootFilesAndRefusesLinksAndOversize()
+    {
+        OnlyOnWindows();
+        var root = Path.Combine(Path.GetTempPath(), "gizlet-bootfiles-" + Guid.NewGuid().ToString("N"));
+        var outsideDir = Path.Combine(Path.GetTempPath(), "gizlet-bootfiles-out-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        Directory.CreateDirectory(outsideDir);
+        try
+        {
+            var outsideFile = Path.Combine(outsideDir, "secret.txt");
+            File.WriteAllText(outsideFile, "outside-secret");
+
+            using (var dirHandle = BootVolumeWriter.OpenNonReparseDirectoryHandle(root))
+            {
+                var keyBytes = "ssh-ed25519 AAAA test@windows\n"u8.ToArray();
+                var iniBytes = "mode=1\n"u8.ToArray();
+                BootVolumeWriter.WriteAndVerifyFileRelative(dirHandle, "authorized_keys", keyBytes);
+                BootVolumeWriter.WriteAndVerifyFileRelative(dirHandle, "setup.ini", iniBytes);
+                var readBack = BootVolumeWriter.ReadPreservedBootFilesRelative(dirHandle);
+                Assert.Equal(2, readBack.Count);
+                Assert.Equal("authorized_keys", readBack[0].Name);
+                Assert.Equal(keyBytes, readBack[0].Data);
+                Assert.Equal("setup.ini", readBack[1].Name);
+                Assert.Equal(iniBytes, readBack[1].Data);
+
+                // Oversized payload is refused on write and on read.
+                var tooBig = new byte[PreservedBootFile.MaxFileBytes + 1];
+                Assert.Throws<IOException>(() => BootVolumeWriter.WriteAndVerifyFileRelative(dirHandle, "authorized_keys", tooBig));
+                File.WriteAllBytes(Path.Combine(root, "authorized_keys"), tooBig);
+                Assert.Throws<IOException>(() => BootVolumeWriter.ReadPreservedBootFilesRelative(dirHandle));
+                Assert.Throws<IOException>(() => BootVolumeWriter.ReadFileRelative(dirHandle, "authorized_keys"));
+            }
+
+            // Directory named setup.ini is refused on read and on write.
+            var dirRoot = Path.Combine(root, "dir-case");
+            Directory.CreateDirectory(Path.Combine(dirRoot, "setup.ini"));
+            using (var dirHandle = BootVolumeWriter.OpenNonReparseDirectoryHandle(dirRoot))
+            {
+                Assert.Throws<IOException>(() => BootVolumeWriter.ReadPreservedBootFilesRelative(dirHandle));
+                Assert.Throws<IOException>(() => BootVolumeWriter.WriteAndVerifyFileRelative(dirHandle, "setup.ini", "x"u8));
+            }
+
+            // Symlinked file and symlinked root are refused when unprivileged symlinks are allowed.
+            var symRoot = Path.Combine(root, "sym-case");
+            Directory.CreateDirectory(symRoot);
+            var symCreated = false;
+            try
+            {
+                File.CreateSymbolicLink(Path.Combine(symRoot, "authorized_keys"), outsideFile);
+                symCreated = true;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+            }
+            if (symCreated)
+            {
+                using (var symHandle = BootVolumeWriter.OpenNonReparseDirectoryHandle(symRoot))
+                {
+                    Assert.Throws<IOException>(() => BootVolumeWriter.ReadPreservedBootFilesRelative(symHandle));
+                    Assert.Throws<IOException>(() => BootVolumeWriter.WriteAndVerifyFileRelative(symHandle, "authorized_keys", "x"u8));
+                    Assert.Equal("outside-secret", File.ReadAllText(outsideFile));
+                }
+                var symDir = Path.Combine(root, "sym-dir");
+                Directory.CreateSymbolicLink(symDir, outsideDir);
+                Assert.Throws<IOException>(() => BootVolumeWriter.OpenNonReparseDirectoryHandle(symDir));
+            }
+
+            // Junction root is always rejected even without Developer Mode.
+            var junctionRoot = Path.Combine(root, "junction-dir");
+            using (var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = $"/c mklink /J \"{junctionRoot}\" \"{outsideDir}\"",
+                CreateNoWindow = true,
+                UseShellExecute = false,
+            }))
+            {
+                proc?.WaitForExit(5000);
+            }
+            if (Directory.Exists(junctionRoot))
+            {
+                Assert.Throws<IOException>(() => BootVolumeWriter.OpenNonReparseDirectoryHandle(junctionRoot));
+            }
+
+            // Empty file list is a safe no-op; system disks are always refused even with files.
+            var fakeDisk = DiskEnumerator.List().First(d => d.HoldsSystem);
+            BootVolumeWriter.RestorePreservedBootFiles(DiskIdentity.Of(fakeDisk), []);
+            Assert.Throws<IOException>(() => BootVolumeWriter.RestorePreservedBootFiles(
+                DiskIdentity.Of(fakeDisk),
+                [new PreservedBootFile("setup.ini", "x"u8.ToArray())],
+                mountWaitTimeout: TimeSpan.Zero));
+        }
+        finally
+        {
+            var junction = Path.Combine(root, "junction-dir");
+            if (Directory.Exists(junction)) Directory.Delete(junction);
+            Directory.Delete(root, recursive: true);
+            Directory.Delete(outsideDir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void MountPointReparseBufferEncodesNtfsJunctionFormat()
     {
         var buf = WindowsAssetMounter.BuildMountPointReparseBuffer(@"D:\Games\GTA");

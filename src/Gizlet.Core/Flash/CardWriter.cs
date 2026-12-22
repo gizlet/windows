@@ -19,6 +19,7 @@ public sealed record CardPlan(long ImageBytes, byte[] Mbr, IReadOnlyList<CardLay
 {
     public bool PartitionTableLast { get; init; }
     public Fat16SelectionPatch? SelectionPatch { get; init; }
+    public IReadOnlyList<PreservedBootFile> PreservedBootFiles { get; init; } = [];
     public IReadOnlyList<CardLayout.WriteExtent> Extents { get; init; } = [];
     /// <summary>Free data bytes on the freshly formatted exFAT partition 4 (<c>GIZLETDATA</c>), or <see langword="null"/> when no partition 4 was formatted.</summary>
     public long? UserDataFreeBytes { get; init; }
