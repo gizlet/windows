@@ -155,6 +155,8 @@ public enum CardImageState
     Downloading,
     /// <summary>The newest release's image is on this PC.</summary>
     Current,
+    /// <summary>A newer release is available; <see cref="CardImageStatus.Cached"/> (if any) stays in use until the user clicks to update or download.</summary>
+    UpdateAvailable,
     /// <summary>The Gizlet site could not be asked; the image on this PC, if any, is used.</summary>
     Offline,
     /// <summary>The newest could not be downloaded; the image on this PC, if any, is used.</summary>

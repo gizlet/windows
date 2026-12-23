@@ -74,7 +74,12 @@ sealed partial class CardPage
         // The boards downloaded and those of the newest release, which download when chosen.
         var activeBoard = EraseBoard();
         var options = Launcher.Flash.EraseBoards()
-            .Select(board => new CachedChoice(board, $"{S.BoardName(board)} {Launcher.Flash.Cached.GetValueOrDefault(board)?.Tag ?? Launcher.Flash.Releases.GetValueOrDefault(board)?.Tag ?? Launcher.Flash.CachedImageFor(board)?.Tag}".TrimEnd())).ToList();
+            .Select(board =>
+            {
+                var localTag = Launcher.Flash.Cached.GetValueOrDefault(board)?.Tag ?? Launcher.Flash.CachedImageFor(board)?.Tag;
+                var label = localTag is not null ? $"{S.BoardName(board)} · {localTag}" : $"{S.BoardName(board)} · {S.NotDownloaded}";
+                return new CachedChoice(board, label);
+            }).ToList();
         var choice = new RadioButtons { IsEnabled = running is null };
         choice.Items.Add(S.OfficialImage);
         choice.Items.Add(S.LocalImage);

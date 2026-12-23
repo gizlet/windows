@@ -186,6 +186,29 @@ public class OsImagesTests
     }
 
     [Fact]
+    public async Task DeletesCachedBoardWithoutTouchingOtherBoardsOrLocalFolder()
+    {
+        using var temp = new TempDirectory();
+        var images = Signed(temp.Path, Sums(Fixtures.Bytes("os-v9.9.9-image.img.gz")));
+        var release = await images.LatestAsync();
+        await images.DownloadAsync(release);
+        var other = await images.DownloadAsync(release with { Board = "vendor/other" });
+        var localFolder = Path.Combine(temp.Path, "local");
+        Directory.CreateDirectory(localFolder);
+        var localMarker = Path.Combine(localFolder, "card.img");
+        File.WriteAllText(localMarker, "keep");
+
+        images.DeleteCached(OsImages.R36S);
+        Assert.False(images.CachedImages().ContainsKey(OsImages.R36S));
+        Assert.Equal(other, images.CachedImages()["vendor/other"]);
+        Assert.True(File.Exists(localMarker));
+
+        images.DeleteCached("vendor/other");
+        Assert.False(images.CachedImages().ContainsKey("vendor/other"));
+        Assert.True(File.Exists(localMarker));
+    }
+
+    [Fact]
     public async Task DownloadsAnImageMatchingItsSignedDigest()
     {
         using var temp = new TempDirectory();

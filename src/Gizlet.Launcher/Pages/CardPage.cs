@@ -175,13 +175,12 @@ sealed partial class CardPage : LauncherPage
         Launcher.Handhelds.Changed += OnHandheldsChanged;
         timer.Start();
         _ = ListAsync();
-        // Favorites' handheld packages and the system update, brought up to date for the card.
+        // Favorites' handheld packages brought up to date for the card.
         _ = Launcher.Handhelds.RefreshAsync();
-        _ = Launcher.Flash.EnsureSystemAsync();
         // Back before a file operation ended: the card stays open.
         Launcher.Flash.Card?.Session.KeepOpen();
         if (card is not null && running is null && !card.Session.Busy) _ = ReloadAsync();
-        // The card shown, or Erase and write, gets the newest image.
+        // Check release metadata only; never auto-download OS images.
         if (card is not null || view == View.New || selected is { IsGizlet: true }) _ = RefreshImageAsync("TF card page shown");
     }
 
@@ -261,18 +260,54 @@ sealed partial class CardPage : LauncherPage
                 var transfer = status.Transfer!;
                 imageText = Ui.Secondary(DownloadText(transfer, board));
                 imageBar = new ProgressBar { Maximum = 100, IsIndeterminate = transfer.Fraction is null, Value = (transfer.Fraction ?? 0) * 100 };
-                view = Ui.Stack(4, imageText, imageBar);
+                var cancel = Ui.Button(S.Cancel, () => { if (board is not null) Launcher.Flash.CancelDownload(board); });
+                var downloadRow = new Grid { ColumnSpacing = 12 };
+                downloadRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                downloadRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var progressStack = Ui.Stack(4, imageText, imageBar);
+                progressStack.VerticalAlignment = VerticalAlignment.Center;
+                downloadRow.Children.Add(progressStack);
+                cancel.VerticalAlignment = VerticalAlignment.Center;
+                Grid.SetColumn(cancel, 1);
+                downloadRow.Children.Add(cancel);
+                view = downloadRow;
                 break;
             case CardImageState.Current:
                 view = Ui.LeadingRow(8, Ui.Glyph("\uE73E", 14), Ui.Secondary(S.ImageCurrent(status.Cached!, board)));
                 break;
+            case CardImageState.UpdateAvailable:
+                var localTag = status.Cached ?? (board is not null ? Launcher.Flash.CachedImageFor(board)?.Tag : null);
+                var newestTag = status.Tag!;
+                var updateMessage = localTag is not null
+                    ? S.ImageLocalWithUpdate(localTag, newestTag, board)
+                    : S.ImageNotDownloaded(newestTag, board);
+                var downloadBtn = Ui.Button(localTag is not null ? S.UpdateImageTo(newestTag) : S.DownloadImageTag(newestTag),
+                    () => { if (board is not null) _ = Launcher.Flash.DownloadAsync(board); });
+                downloadBtn.IsEnabled = board is not null && running is null && !Launcher.Flash.Busy && !Launcher.Flash.IsProtectedForPendingUpdate(board);
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(downloadBtn, "CardImageDownload");
+                var updateGrid = new Grid { ColumnSpacing = 12 };
+                updateGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                updateGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var updateText = Ui.LeadingRow(8, Ui.Glyph("\uE896", 14), Ui.Secondary(updateMessage));
+                updateText.VerticalAlignment = VerticalAlignment.Center;
+                updateGrid.Children.Add(updateText);
+                downloadBtn.VerticalAlignment = VerticalAlignment.Center;
+                Grid.SetColumn(downloadBtn, 1);
+                updateGrid.Children.Add(downloadBtn);
+                view = updateGrid;
+                break;
             default:
                 // The newest image here, its Runtime and Launcher not: those are what failed.
                 var fallbackCached = status.Cached ?? (board is not null ? Launcher.Flash.CachedImageFor(board)?.Tag : null);
-                var message = status.State == CardImageState.Offline ? S.ImageOffline(fallbackCached, board)
+                var isFailed = status.State == CardImageState.Failed;
+                var message = !isFailed ? S.ImageOffline(fallbackCached, board)
                     : status is { Cached: { } has, Tag: { } newest } && GizletVersion.Compare(has, newest) >= 0 ? S.ImageSystemFailed(has)
                     : S.ImageFailed(status.Tag, fallbackCached, board);
-                var retry = Ui.Button(S.TryAgain, () => _ = RefreshImageAsync("Try again"), "\uE72C");
+                var retry = Ui.Button(S.TryAgain, () =>
+                {
+                    if (isFailed && board is not null) _ = Launcher.Flash.RetryDownloadAsync(board);
+                    else _ = RefreshImageAsync("Try again");
+                }, "\uE72C");
                 retry.IsEnabled = running is null;
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(retry, "CardImageRetry");
                 var grid = new Grid { ColumnSpacing = 12 };
@@ -402,9 +437,12 @@ sealed partial class CardPage : LauncherPage
         var boards = Launcher.Flash.EraseBoards();
         if (boards.Count == 0) return null;
         var active = ImageBoard();
-        var options = boards.Select(board => new CachedChoice(
-            board,
-            $"{S.BoardName(board)} {Launcher.Flash.Cached.GetValueOrDefault(board)?.Tag ?? Launcher.Flash.Releases.GetValueOrDefault(board)?.Tag ?? Launcher.Flash.CachedImageFor(board)?.Tag}".TrimEnd())).ToList();
+        var options = boards.Select(board =>
+        {
+            var localTag = Launcher.Flash.Cached.GetValueOrDefault(board)?.Tag ?? Launcher.Flash.CachedImageFor(board)?.Tag;
+            var label = localTag is not null ? $"{S.BoardName(board)} · {localTag}" : $"{S.BoardName(board)} · {S.NotDownloaded}";
+            return new CachedChoice(board, label);
+        }).ToList();
         var combo = new ComboBox
         {
             HorizontalAlignment = HorizontalAlignment.Stretch,

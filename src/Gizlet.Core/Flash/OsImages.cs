@@ -152,6 +152,27 @@ public sealed partial class OsImages
         return ParseImages(manifest, signature, fetchManifestUrl);
     }
 
+    /// <summary>Fetches and verifies a specific release tag's signed manifest for <paramref name="board"/>.</summary>
+    public async Task<OsRelease> ReleaseAsync(string tag, string board, CancellationToken cancellationToken = default)
+    {
+        if (!Tag().IsMatch(tag) || !BoardId().IsMatch(board))
+        {
+            throw new GizletException(GizletError.ImageBadLayout, "invalid release tag or board");
+        }
+        var manifestUrl = new Uri($"{site.OriginText}/assets/releases/{tag}/manifest.json");
+        var signatureUrl = new Uri($"{site.OriginText}/assets/releases/{tag}/manifest.json.sig");
+        if (!Pinned(manifestUrl, tag) || !Pinned(signatureUrl, tag))
+        {
+            throw new GizletException(GizletError.SignatureInvalid, $"HTTPS required: {manifestUrl}");
+        }
+        var manifest = await GetBytesAsync(manifestUrl, tag, cancellationToken).ConfigureAwait(false);
+        var signature = System.Text.Encoding.UTF8.GetString(await GetBytesAsync(signatureUrl, tag, cancellationToken).ConfigureAwait(false));
+        var images = ParseImages(manifest, signature, manifestUrl);
+        return images.TryGetValue(board, out var release)
+            ? release
+            : throw new GizletException(GizletError.ImageBadLayout, $"release {tag} has no image for {board}");
+    }
+
     /// <summary>
     /// Accepts manifest/signature URLs from <c>/api/v1/os/releases/latest</c> on either the current
     /// site origin or canonical <c>https://gizlet.io</c>, under <c>/assets/releases/TAG/FILE</c>.
@@ -328,6 +349,31 @@ public sealed partial class OsImages
             }
         }
         return images;
+    }
+
+    /// <summary>
+    /// Removes all cached release folders (image, checksum, partial downloads, and system bundle)
+    /// for <paramref name="board"/> without touching <c>boards/</c>, <c>local/</c>, or other boards.
+    /// </summary>
+    public void DeleteCached(string board)
+    {
+        var folder = BoardFolder(board);
+        if (!Directory.Exists(folder)) return;
+        foreach (var entry in Directory.GetDirectories(folder, "v*"))
+        {
+            var name = Path.GetFileName(entry);
+            if (!Tag().IsMatch(name)) continue;
+            Directory.Delete(entry, recursive: true);
+        }
+        if (board != R36S)
+        {
+            try
+            {
+                if (!Directory.EnumerateFileSystemEntries(folder).Any()) Directory.Delete(folder);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
     }
 
     static CardImage? ReadCached(string raw, string tag, string? expected = null)

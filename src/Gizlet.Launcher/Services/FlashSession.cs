@@ -105,6 +105,7 @@ sealed class FlashSession : ICardImageSource
     public event EventHandler? ImageSiteAnswered;
 
     readonly Dictionary<string, Task> downloads = new(StringComparer.Ordinal);
+    readonly Dictionary<string, CancellationTokenSource> downloadCts = new(StringComparer.Ordinal);
     readonly Dictionary<string, CardImageTransfer> transfers = new(StringComparer.Ordinal);
     long lastProgress;
 
@@ -195,9 +196,53 @@ sealed class FlashSession : ICardImageSource
     public bool HasDownload(string board) => Releases.TryGetValue(board, out var release)
         && (!Cached.TryGetValue(board, out var local) || Version.Parse(release.Tag[1..]) > Version.Parse(local.Tag![1..]));
 
+    public bool IsProtectedForPendingUpdate(string board)
+    {
+        if (Card?.Session.Editor?.System is not { Directory: not null } pending) return false;
+        if (StagedSystemImage is { } staged)
+        {
+            return string.Equals(staged.Board, board, StringComparison.Ordinal)
+                || (Cached.TryGetValue(board, out var local) && string.Equals(local.Path, staged.Image.Path, StringComparison.OrdinalIgnoreCase));
+        }
+        return ActiveImage() is { } active
+            && active.Image.Tag == pending.Tag
+            && (string.Equals(active.Board, board, StringComparison.Ordinal)
+                || (Cached.TryGetValue(board, out var fallback) && string.Equals(fallback.Path, active.Image.Path, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    public bool CanDelete(string board) =>
+        Cached.ContainsKey(board) && !Downloading.Contains(board) && !downloads.ContainsKey(board) && !Busy && !IsProtectedForPendingUpdate(board);
+
+    public void DeleteCached(string board)
+    {
+        if (!CanDelete(board)) return;
+        var tag = Cached.GetValueOrDefault(board)?.Tag;
+        Images.DeleteCached(board);
+        cached = Images.CachedImages();
+        Errors.Remove(board);
+        if (string.Equals(SelectedBoard, board, StringComparison.Ordinal) && !Cached.ContainsKey(board) && !Releases.ContainsKey(board))
+        {
+            SelectedBoard = null;
+        }
+        App.Log($"Deleted cached Gizlet OS image for {board} ({tag ?? "unknown"}).");
+        ReleaseChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void CancelDownload(string board)
+    {
+        if (downloadCts.TryGetValue(board, out var cts)) cts.Cancel();
+    }
+
+    public Task RetryDownloadAsync(string board)
+    {
+        if (HasDownload(board)) return DownloadAsync(board);
+        if (Cached.ContainsKey(board)) return DownloadSystemAsync(board);
+        return CheckReleaseAsync(manual: true);
+    }
+
     /// <summary>
-    /// Downloads and checks the board's newest image and its release's system update, from Updates or the
-    /// TF card page; a download of the board already running is waited for, not started again.
+    /// Downloads and checks the board's newest image and its release's system update in place;
+    /// a download of the board already running is waited for, not started again.
     /// </summary>
     public Task DownloadAsync(string board)
     {
@@ -209,22 +254,60 @@ sealed class FlashSession : ICardImageSource
     }
 
     /// <summary>
-    /// The system update (Runtime and Launcher) of the board's downloaded image, when it is the newest
-    /// release's and its update is not here yet; a download of the board already running is waited for.
+    /// The system update (Runtime and Launcher) of the board's downloaded image when its update is not
+    /// here yet; fetches that cached tag's signed manifest if it differs from the latest release.
+    /// A download of the board already running is waited for.
     /// </summary>
     public Task DownloadSystemAsync(string board)
     {
         if (downloads.TryGetValue(board, out var running)) return running;
-        if (!Cached.TryGetValue(board, out var image) || !Releases.TryGetValue(board, out var release) || release.Tag != image.Tag
-            || Images.CachedSystem(board, image.Tag) is not null) return Task.CompletedTask;
-        var task = RunDownloadAsync(board, release, system: true);
+        if (!Cached.TryGetValue(board, out var image) || image.Tag is not { } tag
+            || Images.CachedSystem(board, tag) is not null) return Task.CompletedTask;
+        var release = Releases.TryGetValue(board, out var latest) && latest.Tag == tag ? latest : null;
+        var task = RunDownloadSystemAsync(board, tag, release);
         downloads[board] = task;
         return task;
+    }
+
+    async Task RunDownloadSystemAsync(string board, string tag, OsRelease? knownRelease)
+    {
+        var images = Images;
+        using var cts = new CancellationTokenSource();
+        downloadCts[board] = cts;
+        await Task.Yield();
+        Errors.Remove(board);
+        transfers[board] = new CardImageTransfer(tag, System: true, null);
+        ReleaseChanged?.Invoke(this, EventArgs.Empty);
+        try
+        {
+            var release = knownRelease ?? await images.ReleaseAsync(tag, board, cts.Token);
+            var progress = new Progress<(string Stage, double Fraction)>(p => Report(board, tag, p.Stage, p.Fraction));
+            await images.DownloadSystemAsync(release, progress, cts.Token);
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            Errors.Remove(board);
+            App.Log($"Cancelled download of the system update of Gizlet OS {tag} for {board}.");
+        }
+        catch (Exception error)
+        {
+            Errors[board] = S.Error(error);
+            App.Log($"Could not download the system update of Gizlet OS {tag} for {board}", error);
+        }
+        finally
+        {
+            downloadCts.Remove(board);
+            transfers.Remove(board);
+            downloads.Remove(board);
+            ReleaseChanged?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     async Task RunDownloadAsync(string board, OsRelease release, bool system)
     {
         var images = Images;
+        using var cts = new CancellationTokenSource();
+        downloadCts[board] = cts;
         // In downloads before anything runs, so it is removed after it was put there.
         await Task.Yield();
         if (!system) Downloading.Add(board);
@@ -236,12 +319,17 @@ sealed class FlashSession : ICardImageSource
             var progress = new Progress<(string Stage, double Fraction)>(p => Report(board, release.Tag, p.Stage, p.Fraction));
             if (system)
             {
-                await images.DownloadSystemAsync(release, progress);
+                await images.DownloadSystemAsync(release, progress, cts.Token);
             }
             else
             {
-                await images.DownloadAsync(release, progress);
+                await images.DownloadAsync(release, progress, cts.Token);
             }
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            Errors.Remove(board);
+            App.Log($"Cancelled download of {(system ? "the system update of " : "")}Gizlet OS {release.Tag} for {board}.");
         }
         catch (Exception error)
         {
@@ -250,6 +338,7 @@ sealed class FlashSession : ICardImageSource
         }
         finally
         {
+            downloadCts.Remove(board);
             // The image is read again even when its Runtime and Launcher failed after it: it is here and checked.
             if (!system) cached = Images.CachedImages();
             Downloading.Remove(board);
