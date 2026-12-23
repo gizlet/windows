@@ -376,6 +376,18 @@ public sealed partial class OsImages
         }
     }
 
+    /// <summary>
+    /// Removes a single release tag folder (including incomplete <c>.partial</c> files) for
+    /// <paramref name="board"/> without affecting other cached tags, <c>boards/</c>, or <c>local/</c>.
+    /// </summary>
+    public void DeleteCachedTag(string board, string tag)
+    {
+        if (!Tag().IsMatch(tag)) throw new GizletException(GizletError.ImageBadLayout, "invalid release tag");
+        var folder = Path.Combine(BoardFolder(board), tag);
+        if (!Directory.Exists(folder)) return;
+        Directory.Delete(folder, recursive: true);
+    }
+
     static CardImage? ReadCached(string raw, string tag, string? expected = null)
     {
         try

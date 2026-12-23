@@ -100,9 +100,8 @@ sealed class UpdatesPage : LauncherPage
         imageRows.Children.Clear();
         progressBars.Clear();
         progressLabels.Clear();
-        var releaseCanonical = flash.Releases.Keys.Select(OsImages.CanonicalBoard).ToHashSet(StringComparer.Ordinal);
         var boards = OsImages.SortBoards(
-            flash.Releases.Keys.Concat(flash.Cached.Keys.Where(b => !releaseCanonical.Contains(OsImages.CanonicalBoard(b))))
+            flash.Releases.Keys.Concat(flash.Cached.Keys).Concat(flash.Downloading)
                 .Distinct(StringComparer.Ordinal))
             .DefaultIfEmpty("");
         foreach (var board in boards)

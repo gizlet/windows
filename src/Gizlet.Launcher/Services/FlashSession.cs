@@ -329,6 +329,17 @@ sealed class FlashSession : ICardImageSource
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
             Errors.Remove(board);
+            if (!system && !string.Equals(Cached.GetValueOrDefault(board)?.Tag, release.Tag, StringComparison.Ordinal))
+            {
+                try
+                {
+                    images.DeleteCachedTag(board, release.Tag);
+                }
+                catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException or GizletException)
+                {
+                    App.Log($"Could not remove partial files for cancelled Gizlet OS {release.Tag} ({board})", cleanup);
+                }
+            }
             App.Log($"Cancelled download of {(system ? "the system update of " : "")}Gizlet OS {release.Tag} for {board}.");
         }
         catch (Exception error)

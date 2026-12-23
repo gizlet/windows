@@ -206,6 +206,16 @@ public class OsImagesTests
         images.DeleteCached("vendor/other");
         Assert.False(images.CachedImages().ContainsKey("vendor/other"));
         Assert.True(File.Exists(localMarker));
+
+        // DeleteCachedTag removes an incomplete partial tag folder without touching other tags.
+        await images.DownloadAsync(release);
+        var partialTag = Path.Combine(temp.Path, "v10.0.0");
+        Directory.CreateDirectory(partialTag);
+        File.WriteAllText(Path.Combine(partialTag, "gizlet-os-r36s.img.gz.partial"), "partial");
+        images.DeleteCachedTag(OsImages.R36S, "v10.0.0");
+        Assert.False(Directory.Exists(partialTag));
+        Assert.True(images.CachedImages().ContainsKey(OsImages.R36S));
+        Assert.True(File.Exists(localMarker));
     }
 
     [Fact]
