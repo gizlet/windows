@@ -247,7 +247,7 @@ public class CardImageTests
     }
 
     [Fact]
-    public async Task WritesWaitWhileTheNewestsRuntimeAndLauncherDownload()
+    public async Task WritesWaitWhileAUserStartedDownloadRuns()
     {
         var source = new FakeImageSource { HoldSystem = new(TaskCreationOptions.RunContinuationsAsynchronously) };
         source.Images[R36] = "v0.5.0";
@@ -257,18 +257,22 @@ public class CardImageTests
         await images.RefreshAsync(() => R36, "offline");
         var chosen = source.Cached(R36);
         Assert.Null(EraseCheck.Check(true, images.Work(R36), chosen is not null));
-        // The site answers: the newest image downloads, then its Runtime and Launcher.
+        // The site answers: metadata refresh advertises v0.5.1 without auto-downloading or blocking v0.5.0.
         source.Site = new() { [R36] = "v0.5.1" };
-        var refresh = images.RefreshAsync(() => R36, "the Gizlet site answered again");
+        await images.RefreshAsync(() => R36, "the Gizlet site answered again");
+        Assert.Null(images.Work(R36));
+        Assert.Equal(new CardImageStatus(CardImageState.UpdateAvailable, "v0.5.1", "v0.5.0"), images.Status(R36));
+        Assert.Null(CardImagePlan.AfterConfirmation(chosen, source.Cached(R36), images.Work(R36)));
+        // Once the user starts downloading v0.5.1 explicitly, writes wait until its image and system bundle finish.
+        var download = source.DownloadImageAsync(R36);
         for (var i = 0; i < 100 && images.Work(R36)?.Kind != CardImageWorkKind.System; i++) await Task.Delay(10, TestContext.Current.CancellationToken);
         var work = images.Work(R36)!;
         Assert.Equal(new CardImageWork(CardImageWorkKind.System, "v0.5.1"), work);
-        // Neither Erase and write nor Update system starts now, and the erase confirmed before does not write v0.5.0.
         Assert.Equal(EraseRefusal.ImageComing, EraseCheck.Check(true, work, true));
         Assert.Equal(SystemUpdateRefusal.ImageComing, SystemUpdateCheck.Check(false, work, false, true, false, true, true, false));
         Assert.Equal(CardImageChange.Coming, CardImagePlan.AfterConfirmation(chosen, source.Cached(R36), work));
         source.HoldSystem.SetResult();
-        await refresh;
+        Assert.True(await download);
         Assert.Null(images.Work(R36));
         // Done: the erase confirmed with v0.5.0 still does not write it; v0.5.1 is ready, confirmed again.
         Assert.Equal(CardImageChange.Changed, CardImagePlan.AfterConfirmation(chosen, source.Cached(R36), images.Work(R36)));
@@ -277,39 +281,60 @@ public class CardImageTests
     }
 
     [Fact]
-    public async Task DownloadsAMissingImageAndItsSystemUpdate()
+    public async Task RefreshChecksMetadataOnlyAndNeverAutoDownloads()
     {
         var source = new FakeImageSource();
         using var images = new CardImages(source, () => source.Now());
         var plan = await images.RefreshAsync(() => R36, "test");
         Assert.Equal(new CardImagePlan(CardImageAction.DownloadImage, "v0.5.1"), plan);
-        Assert.Equal(["image gameconsole/r36 v0.5.1"], source.Downloads);
+        Assert.Empty(source.Downloads);
+        Assert.False(source.Images.ContainsKey(R36));
+        Assert.Equal(new CardImageStatus(CardImageState.UpdateAvailable, "v0.5.1", null), images.Status(R36));
+        Assert.Null(images.Work(R36));
+
+        // Under a minute later: the metadata answer is reused without hitting the site again.
+        source.Now = () => DateTimeOffset.UnixEpoch.AddSeconds(30);
+        Assert.Equal(CardImageAction.DownloadImage, (await images.RefreshAsync(() => R36, "test"))!.Action);
+        Assert.Equal(1, source.Checks);
+        Assert.Empty(source.Downloads);
+
+        // Cached older image stays usable immediately while a newer release is available.
+        source.Images[R36] = "v0.5.0";
+        source.Systems.Add($"{R36}@v0.5.0");
+        Assert.Equal(new CardImageStatus(CardImageState.UpdateAvailable, "v0.5.1", "v0.5.0"), images.Status(R36));
+        Assert.Null(images.Work(R36));
+        Assert.Null(EraseCheck.Check(true, images.Work(R36), hasImage: true));
+        Assert.Null(CardImagePlan.AfterConfirmation("v0.5.0", source.Cached(R36), images.Work(R36)));
+
+        // Explicit download updates the image in place and moves status to Current.
+        Assert.True(await source.DownloadImageAsync(R36));
         Assert.Equal("v0.5.1", source.Images[R36]);
         Assert.Equal(CardImageState.Current, images.Status(R36)!.State);
         Assert.Null(images.Work(R36));
-        // Under a minute later: the answer is reused, and nothing is left to do.
-        source.Now = () => DateTimeOffset.UnixEpoch.AddSeconds(30);
-        Assert.Equal(CardImageAction.Current, (await images.RefreshAsync(() => R36, "test"))!.Action);
-        Assert.Equal(1, source.Checks);
-        // Later, a newer release: the site is asked again and it is downloaded.
+
+        // Later, a newer release is advertised without auto-downloading.
         source.Now = () => DateTimeOffset.UnixEpoch.AddMinutes(5);
         source.Site![R36] = "v0.5.2";
         Assert.Equal(new CardImagePlan(CardImageAction.DownloadImage, "v0.5.2"), await images.RefreshAsync(() => R36, "test"));
         Assert.Equal(2, source.Checks);
-        Assert.Equal("v0.5.2", source.Images[R36]);
+        Assert.Equal("v0.5.1", source.Images[R36]);
+        Assert.Equal(new CardImageStatus(CardImageState.UpdateAvailable, "v0.5.2", "v0.5.1"), images.Status(R36));
     }
 
     [Fact]
-    public async Task GetsOnlyTheSystemUpdateOfANewestImage()
+    public async Task LocalCachedImageIsReadyEvenWithoutSystemBundleUntilExplicitDownload()
     {
         var source = new FakeImageSource { Site = new() { [R36] = "v0.5.1", [R36S] = "v0.5.1" } };
         source.Images[R36] = "v0.5.1";
         using var images = new CardImages(source, () => source.Now());
         Assert.Equal(new CardImagePlan(CardImageAction.DownloadSystem, "v0.5.1"), await images.RefreshAsync(() => R36, "test"));
-        Assert.Equal(["system gameconsole/r36 v0.5.1"], source.Downloads);
+        Assert.Empty(source.Downloads);
+        Assert.Equal(CardImageState.Current, images.Status(R36)!.State);
+        Assert.Null(images.Work(R36));
+
         source.Images[R36S] = "v0.5.1";
         source.FailSystem = "the network did not answer";
-        await images.RefreshAsync(() => R36S, "test");
+        Assert.False(await source.DownloadSystemAsync(R36S));
         var failed = images.Status(R36S)!;
         Assert.Equal(CardImageState.Failed, failed.State);
         Assert.Equal("v0.5.1", failed.Cached);
@@ -331,13 +356,14 @@ public class CardImageTests
         // A failed check is never reused: the next refresh asks again.
         await images.RefreshAsync(() => R36, "test");
         Assert.Equal(2, source.Checks);
-        // The site answers a background check: the page is told once to refresh, which downloads the newest.
+        // The site answers a background check: the page refreshes metadata once and advertises the update.
         source.Site = new() { [R36] = "v0.5.1" };
         await source.CheckReleaseAsync();
         Assert.True(images.SiteAnswered());
         Assert.False(images.SiteAnswered());
         await images.RefreshAsync(() => R36, "the Gizlet site answered again");
-        Assert.Equal("v0.5.1", source.Images[R36]);
+        Assert.Equal("v0.5.0", source.Images[R36]);
+        Assert.Equal(new CardImageStatus(CardImageState.UpdateAvailable, "v0.5.1", "v0.5.0"), images.Status(R36));
         Assert.False(images.WaitsForSite);
     }
 
@@ -349,6 +375,7 @@ public class CardImageTests
         source.Systems.Add($"{R36}@v0.5.0");
         using var images = new CardImages(source, () => source.Now());
         await images.RefreshAsync(() => R36, "test");
+        Assert.False(await source.DownloadImageAsync(R36));
         Assert.Equal("v0.5.0", source.Images[R36]);
         var failed = images.Status(R36)!;
         Assert.Equal(new CardImageStatus(CardImageState.Failed, "v0.5.1", "v0.5.0", "the image does not match its SHA-256"), failed);
@@ -356,24 +383,17 @@ public class CardImageTests
     }
 
     [Fact]
-    public async Task NeverReplacesAnImageAPendingUpdateWritesNorDownloadsWhileACardIsWritten()
+    public async Task MetadataRefreshNeverDownloadsEvenWhenEnabled()
     {
         var source = new FakeImageSource();
         source.Images[R36] = "v0.5.0";
-        var writing = true;
-        using var images = new CardImages(source, () => source.Now()) { Protected = () => "v0.5.0", Busy = () => writing };
+        using var images = new CardImages(source, () => source.Now()) { Protected = () => "v0.5.0", Busy = () => true, Downloads = true };
         await images.RefreshAsync(() => R36, "test");
         Assert.Empty(source.Downloads);
         images.Protected = () => null;
+        images.Busy = () => false;
         await images.RefreshAsync(() => R36, "test");
         Assert.Empty(source.Downloads);
-        writing = false;
-        images.Downloads = false;
-        await images.RefreshAsync(() => R36, "test");
-        Assert.Empty(source.Downloads);
-        images.Downloads = true;
-        await images.RefreshAsync(() => R36, "test");
-        Assert.Equal(["image gameconsole/r36 v0.5.1"], source.Downloads);
     }
 
     [Fact]
@@ -389,7 +409,7 @@ public class CardImageTests
     }
 
     [Fact]
-    public async Task WritesWaitWhileTheNewestIsLookedForOrDownloaded()
+    public async Task MetadataCheckDoesNotBlockWritingACachedImage()
     {
         var source = new FakeImageSource { HoldCheck = new(TaskCreationOptions.RunContinuationsAsynchronously) };
         source.Images[R36] = "v0.5.0";
@@ -397,53 +417,41 @@ public class CardImageTests
         var changes = 0;
         images.Changed += (_, _) => changes++;
         var first = images.RefreshAsync(() => R36, "selected");
-        Assert.Equal(new CardImageWork(CardImageWorkKind.Checking), images.Work(R36));
-        Assert.Equal(CardImageState.Checking, images.Status(R36)!.State);
+        Assert.Null(images.Work(R36));
+        Assert.Equal(new CardImageStatus(CardImageState.Checking, Cached: "v0.5.0"), images.Status(R36));
+        Assert.Null(EraseCheck.Check(true, images.Work(R36), hasImage: true));
         Assert.False(images.SiteAnswered());
-        // A second refresh waits for the first, then finds nothing left to do.
+        // A second refresh waits for the first, then reuses its fresh metadata answer.
         var second = images.RefreshAsync(() => R36, "opened");
-        source.HoldDownload = new(TaskCreationOptions.RunContinuationsAsynchronously);
         source.HoldCheck.SetResult();
-        for (var i = 0; i < 100 && images.Work(R36)?.Kind != CardImageWorkKind.Image; i++) await Task.Delay(10, TestContext.Current.CancellationToken);
-        var work = images.Work(R36)!;
-        Assert.Equal(new CardImageWork(CardImageWorkKind.Image, "v0.5.1"), work);
-        Assert.Equal(EraseRefusal.ImageComing, EraseCheck.Check(true, work, true));
-        var downloading = images.Status(R36)!;
-        Assert.Equal(CardImageState.Downloading, downloading.State);
-        Assert.Equal(0.5, downloading.Transfer!.Fraction);
-        source.HoldDownload.SetResult();
         await Task.WhenAll(first, second);
         Assert.Equal(1, source.Checks);
-        Assert.Equal(["image gameconsole/r36 v0.5.1"], source.Downloads);
-        Assert.Equal(CardImageAction.Current, (await second)!.Action);
+        Assert.Empty(source.Downloads);
+        Assert.Equal(CardImageAction.DownloadImage, (await second)!.Action);
+        Assert.Equal(new CardImageStatus(CardImageState.UpdateAvailable, "v0.5.1", "v0.5.0"), images.Status(R36));
         Assert.Null(images.Work(R36));
         Assert.True(changes >= 2);
     }
 
     [Fact]
-    public async Task QueuedRefreshForAnotherBoardReportsCheckingWhileWaiting()
+    public async Task QueuedRefreshForAnotherBoardChecksMetadataOnly()
     {
         var source = new FakeImageSource
         {
             Site = new() { [OsImages.Rk3326] = "v0.17.2", [OsImages.H700] = "v0.17.2" },
-            HoldDownload = new(TaskCreationOptions.RunContinuationsAsynchronously),
+            HoldCheck = new(TaskCreationOptions.RunContinuationsAsynchronously),
         };
         using var images = new CardImages(source, () => source.Now());
         var first = images.RefreshAsync(() => OsImages.Rk3326, "initial");
-        for (var i = 0; i < 100 && images.Work(OsImages.Rk3326)?.Kind != CardImageWorkKind.Image; i++)
-        {
-            await Task.Delay(10, TestContext.Current.CancellationToken);
-        }
-        Assert.Equal(CardImageWorkKind.Image, images.Work(OsImages.Rk3326)?.Kind);
-
         var second = images.RefreshAsync(() => OsImages.H700, "switched");
         Assert.Equal(CardImageState.Checking, images.Status(OsImages.H700)?.State);
-        Assert.Equal(CardImageWorkKind.Checking, images.Work(OsImages.H700)?.Kind);
+        Assert.Null(images.Work(OsImages.H700));
 
-        source.HoldDownload.SetResult();
+        source.HoldCheck.SetResult();
         await Task.WhenAll(first, second);
-        Assert.Equal("v0.17.2", source.Images[OsImages.Rk3326]);
-        Assert.Equal("v0.17.2", source.Images[OsImages.H700]);
+        Assert.Empty(source.Downloads);
+        Assert.Equal(new CardImageStatus(CardImageState.UpdateAvailable, "v0.17.2", null), images.Status(OsImages.Rk3326));
+        Assert.Equal(new CardImageStatus(CardImageState.UpdateAvailable, "v0.17.2", null), images.Status(OsImages.H700));
         Assert.Null(images.Work(OsImages.H700));
     }
 }

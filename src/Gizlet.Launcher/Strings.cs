@@ -482,6 +482,16 @@ static class S
     public static string LauncherUpdates => T("Launcher updates", "启动器更新", "ランチャーの更新", "啟動器更新");
     public static string SystemUpdates => T("System Updates", "系统更新", "システムアップデート", "系統更新");
     public static string DownloadImage => T("Download", "下载", "ダウンロード", "下載");
+    public static string UpdateImageTo(string tag) => T($"Update to {tag}", $"更新到 {tag}", $"{tag} に更新", $"更新到 {tag}");
+    public static string DownloadImageTag(string tag) => T($"Download {tag}", $"下载 {tag}", $"{tag} をダウンロード", $"下載 {tag}");
+    public static string DeleteOsImageTitle(string name, string tag) => T($"Delete {name} {tag}?", $"删除 {name} {tag}？", $"{name} {tag} を削除しますか？", $"刪除 {name} {tag}？");
+    public static string DeleteOsImageBody(string size) => T($"Removes the downloaded image ({size}) from this PC. You can download it again anytime.",
+        $"将从这台电脑删除已下载的镜像（{size}）。之后可以随时重新下载。",
+        $"ダウンロード済みのイメージ（{size}）をこのPCから削除します。いつでも再ダウンロードできます。",
+        $"將從這台電腦刪除已下載的映像檔（{size}）。之後可以隨時重新下載。");
+    public static string DeleteOsImageFailed(string name, string why) => T($"Could not delete {name}: {why}", $"无法删除{name}：{why}", $"{name}を削除できませんでした：{why}", $"無法刪除{name}：{why}");
+    public static string DeleteOsImageProtectedTip => T("In use by a pending card system update.", "正被卡上待执行的系统更新使用。", "カードで待機中のシステム更新が使用中です。", "正被卡上待執行的系統更新使用。");
+    public static string DeleteOsImageBusyTip => T("Wait until the card operation finishes.", "请等待卡片操作完成。", "カードの操作が終わるまでお待ちください。", "請等待卡片操作完成。");
     public static string NotDownloaded => T("Not downloaded", "尚未下载", "未ダウンロード", "尚未下載");
     public static string BoardName(string board)
     {
@@ -490,10 +500,10 @@ static class S
         return T($"Gizlet OS ({model})", $"质子 OS（{model}）", $"Gizlet OS ({model})", $"質子 OS（{model}）");
     }
     public static string AvailableImage(string name, string tag) => T($"{name} {tag} is available", $"{name} {tag} 可下载", $"{name} {tag}をダウンロードできます", $"{name} {tag} 可下載");
-    public static string NoImageYet => T("No Gizlet OS image is on this PC yet. This page downloads the newest one by itself while this PC is online.",
-        "这台电脑上还没有质子 OS 镜像。联网时，这个页面会自动下载最新的镜像。",
-        "このPCにはまだGizlet OSイメージがありません。オンラインのとき、このページが最新のイメージを自動でダウンロードします。",
-        "這台電腦上還沒有質子 OS 映像檔。連網時，這個頁面會自動下載最新的映像檔。");
+    public static string NoImageYet => T("No Gizlet OS image is on this PC yet. Download it first or choose a local image file.",
+        "这台电脑上还没有质子 OS 镜像。请先下载镜像，或选择本地镜像文件。",
+        "このPCにはまだGizlet OSイメージがありません。先にダウンロードするか、ローカルのイメージファイルを選んでください。",
+        "這台電腦上還沒有質子 OS 映像檔。請先下載映像檔，或選擇本地映像檔檔案。");
     public static string Updates => T("Updates", "更新", "更新", "更新");
     public static string LatestOsRelease(string tag) => T($"Latest release: {tag}", $"最新发布版本：{tag}", $"最新リリース：{tag}", $"最新發佈版本：{tag}");
     public static string OsCheckFailed => T("Could not check for Gizlet OS updates.", "无法检查质子 OS 更新。", "Gizlet OSの更新を確認できませんでした。", "無法檢查質子 OS 更新。");
@@ -797,7 +807,23 @@ static class S
         var percent = fraction is { } f ? string.Create(CultureInfo.CurrentCulture, $" {f:P0}") : "";
         return unpacking
             ? T($"Unpacking {os} {tag}…{percent}", $"正在解压{os} {tag}…{percent}", $"{os} {tag}を展開中…{percent}", $"正在解壓{os} {tag}…{percent}")
-            : T($"Downloading {os} {tag}, the newest…{percent}", $"正在下载最新的{os} {tag}…{percent}", $"最新の{os} {tag}をダウンロード中…{percent}", $"正在下載最新的{os} {tag}…{percent}");
+            : T($"Downloading {os} {tag}…{percent}", $"正在下载{os} {tag}…{percent}", $"{os} {tag}をダウンロード中…{percent}", $"正在下載{os} {tag}…{percent}");
+    }
+    public static string ImageLocalWithUpdate(string cached, string newest, string? board = null)
+    {
+        var os = BoardName(board ?? "");
+        return T($"Using {os} {cached} on this PC · {newest} is available",
+            $"使用本机已有的{os} {cached} · 可更新到 {newest}",
+            $"このPCの{os} {cached}を使用します・{newest}に更新できます",
+            $"使用本機已有的{os} {cached} · 可更新到 {newest}");
+    }
+    public static string ImageNotDownloaded(string newest, string? board = null)
+    {
+        var os = BoardName(board ?? "");
+        return T($"{os} {newest} is not downloaded yet.",
+            $"尚未下载{os} {newest}。",
+            $"{os} {newest}はまだダウンロードされていません。",
+            $"尚未下載{os} {newest}。");
     }
     public static string ImageDownloadingSystem(string tag, double? fraction)
     {
@@ -888,10 +914,10 @@ static class S
     {
         var os = BoardName(board ?? "");
         return reason is null
-            ? T($"No {os} image is on this PC yet. This page downloads the newest one by itself while this PC is online; try again then.",
-                $"这台电脑上还没有{os}镜像。联网时，这个页面会自动下载最新的镜像，之后再试。",
-                $"このPCにはまだ{os}イメージがありません。オンラインのとき、このページが最新のイメージを自動でダウンロードします。その後もう一度お試しください。",
-                $"這台電腦上還沒有{os}映像檔。連網時，這個頁面會自動下載最新的映像檔，之後再試。")
+            ? T($"No {os} image is on this PC yet. Download it here or in Updates first, then try again.",
+                $"这台电脑上还没有{os}镜像。请先在这里或「更新」中下载，之后再试。",
+                $"このPCにはまだ{os}イメージがありません。先にここまたは「更新」からダウンロードしてから、もう一度お試しください。",
+                $"這台電腦上還沒有{os}映像檔。請先在這裡或「更新」中下載，之後再試。")
             : T($"No {os} image is on this PC, and the newest could not be downloaded: {reason}. Connect to the internet, then try again.",
                 $"这台电脑上没有{os}镜像，也没能下载最新的：{reason}。请连上网络后再试。",
                 $"このPCに{os}イメージがなく、最新のものもダウンロードできませんでした：{reason}。インターネットに接続してから、もう一度お試しください。",

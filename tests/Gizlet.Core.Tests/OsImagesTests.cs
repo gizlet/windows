@@ -186,6 +186,39 @@ public class OsImagesTests
     }
 
     [Fact]
+    public async Task DeletesCachedBoardWithoutTouchingOtherBoardsOrLocalFolder()
+    {
+        using var temp = new TempDirectory();
+        var images = Signed(temp.Path, Sums(Fixtures.Bytes("os-v9.9.9-image.img.gz")));
+        var release = await images.LatestAsync();
+        await images.DownloadAsync(release);
+        var other = await images.DownloadAsync(release with { Board = "vendor/other" });
+        var localFolder = Path.Combine(temp.Path, "local");
+        Directory.CreateDirectory(localFolder);
+        var localMarker = Path.Combine(localFolder, "card.img");
+        File.WriteAllText(localMarker, "keep");
+
+        images.DeleteCached(OsImages.R36S);
+        Assert.False(images.CachedImages().ContainsKey(OsImages.R36S));
+        Assert.Equal(other, images.CachedImages()["vendor/other"]);
+        Assert.True(File.Exists(localMarker));
+
+        images.DeleteCached("vendor/other");
+        Assert.False(images.CachedImages().ContainsKey("vendor/other"));
+        Assert.True(File.Exists(localMarker));
+
+        // DeleteCachedTag removes an incomplete partial tag folder without touching other tags.
+        await images.DownloadAsync(release);
+        var partialTag = Path.Combine(temp.Path, "v10.0.0");
+        Directory.CreateDirectory(partialTag);
+        File.WriteAllText(Path.Combine(partialTag, "gizlet-os-r36s.img.gz.partial"), "partial");
+        images.DeleteCachedTag(OsImages.R36S, "v10.0.0");
+        Assert.False(Directory.Exists(partialTag));
+        Assert.True(images.CachedImages().ContainsKey(OsImages.R36S));
+        Assert.True(File.Exists(localMarker));
+    }
+
+    [Fact]
     public async Task DownloadsAnImageMatchingItsSignedDigest()
     {
         using var temp = new TempDirectory();
