@@ -107,6 +107,10 @@ en.DataDirOverlap=The data folder cannot be the same as, inside, or contain the 
 ja.DataDirOverlap=データフォルダーはプログラムのインストール先フォルダーと同じ場所、または親子関係にできません。
 zh.DataDirOverlap=数据文件夹不能与程序安装目录相同，也不能互相包含。
 zhtw.DataDirOverlap=資料夾不可與程式安裝目錄相同，也不可互相包含。
+en.DataDirUnwritable=The selected data folder cannot be created or written to by your user account. Choose another folder (for example, D:\Gizlet).
+ja.DataDirUnwritable=選択したデータフォルダーは現在のユーザーアカウントでは作成または書き込みできません。別のフォルダー（例：D:\Gizlet）を選択してください。
+zh.DataDirUnwritable=当前用户账户无法在该数据文件夹中创建或写入文件，请选择其他有写入权限的文件夹（例如 D:\Gizlet）。
+zhtw.DataDirUnwritable=目前使用者帳戶無法在該資料夾中建立或寫入檔案，請選擇其他有寫入權限的資料夾（例如 D:\Gizlet）。
 en.ReadyDataDir=Data folder:
 ja.ReadyDataDir=データフォルダー:
 zh.ReadyDataDir=数据文件夹：
@@ -176,6 +180,55 @@ begin
     or (Pos(AddBackslash(UB), UA) = 1);
 end;
 
+function ProbeDirWritable(Dir: String): Boolean;
+var
+  I: Integer;
+  Probe: String;
+begin
+  Result := False;
+  if not DirExists(Dir) then Exit;
+  for I := 1 to 16 do
+  begin
+    Probe := AddBackslash(Dir) + '.gizlet-setup-probe-' + GetDateTimeString('yyyymmddhhnnss', '', '') + '-' + IntToStr(I) + '.tmp';
+    if FileExists(Probe) or DirExists(Probe) then Continue;
+    if SaveStringToFile(Probe, '', False) then
+    begin
+      DeleteFile(Probe);
+      Result := True;
+      Exit;
+    end;
+    Exit;
+  end;
+end;
+
+function CanWriteDataDir(Dir: String): Boolean;
+var
+  Cur, Parent: String;
+begin
+  Result := False;
+  Cur := NormalizeDir(Dir);
+  if FileExists(Cur) then Exit;
+  while (Cur <> '') and (not DirExists(Cur)) do
+  begin
+    if FileExists(Cur) then Exit;
+    Parent := NormalizeDir(ExtractFileDir(Cur));
+    if (Parent = '') or (CompareText(Parent, Cur) = 0) then Exit;
+    Cur := Parent;
+  end;
+  Result := ProbeDirWritable(Cur);
+end;
+
+function EnsureWritableDataDir(Dir: String): Boolean;
+var
+  Norm: String;
+begin
+  Result := False;
+  Norm := NormalizeDir(Dir);
+  if FileExists(Norm) then Exit;
+  if (not DirExists(Norm)) and (not ForceDirectories(Norm)) then Exit;
+  Result := ProbeDirWritable(Norm);
+end;
+
 procedure InitializeWizard;
 var
   Saved, ParamDir: String;
@@ -217,9 +270,31 @@ begin
       SuppressibleMsgBox(CustomMessage('DataDirOverlap'), mbError, MB_OK, IDOK);
       Result := False;
     end
+    else if not CanWriteDataDir(DataDir) then
+    begin
+      SuppressibleMsgBox(CustomMessage('DataDirUnwritable'), mbError, MB_OK, IDOK);
+      Result := False;
+    end
     else
       DataDirPage.Values[0] := DataDir;
   end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Chosen, Def, AppDir: String;
+begin
+  Result := '';
+  Chosen := NormalizeDir(DataDirPage.Values[0]);
+  Def := DefaultDataDir;
+  AppDir := NormalizeDir(ExpandConstant('{app}'));
+  if CompareText(Chosen, Def) = 0 then Exit;
+  if not IsValidDataDir(Chosen) then
+    Result := CustomMessage('DataDirInvalid')
+  else if PathsOverlap(AppDir, Chosen) then
+    Result := CustomMessage('DataDirOverlap')
+  else if not EnsureWritableDataDir(Chosen) then
+    Result := CustomMessage('DataDirUnwritable');
 end;
 
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
@@ -245,7 +320,7 @@ begin
       if HadCustomDataDir then
         RegDeleteValue(HKCU, 'Software\Gizlet\Launcher', 'DataDir');
     end
-    else if IsValidDataDir(Chosen) and (not PathsOverlap(AppDir, Chosen)) then
+    else if IsValidDataDir(Chosen) and (not PathsOverlap(AppDir, Chosen)) and EnsureWritableDataDir(Chosen) then
     begin
       RegWriteStringValue(HKCU, 'Software\Gizlet\Launcher', 'DataDir', Chosen);
     end;

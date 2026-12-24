@@ -565,4 +565,40 @@ public class WindowsTests
             Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(testKey, throwOnMissingSubKey: false);
         }
     }
+
+    [Fact]
+    public void DataFolderMigrationRejectsAncestorNtfsJunctions()
+    {
+        OnlyOnWindows();
+        var root = Path.Combine(Path.GetTempPath(), "gizlet-junction-mig-" + Guid.NewGuid().ToString("N"));
+        var current = Path.Combine(root, "current");
+        var currentDevice = Path.Combine(current, "device");
+        var outside = Path.Combine(root, "outside");
+        var aliasToDevice = Path.Combine(root, "alias-device");
+        var aliasToOutside = Path.Combine(root, "alias-outside");
+        Directory.CreateDirectory(currentDevice);
+        Directory.CreateDirectory(outside);
+        try
+        {
+            WindowsAssetMounter.Instance.MountDirectory(aliasToDevice, currentDevice);
+            WindowsAssetMounter.Instance.MountDirectory(aliasToOutside, outside);
+
+            var nestedInCurrent = Path.Combine(aliasToDevice, "new");
+            Directory.CreateDirectory(nestedInCurrent);
+            Assert.Equal(Gizlet.Core.DataFolderError.OverlapsCurrent,
+                Gizlet.Core.DataFolderMigration.ValidateTarget(nestedInCurrent, current).Error);
+            Assert.Throws<InvalidOperationException>(() =>
+                Gizlet.Core.DataFolderMigration.CopyData(current, nestedInCurrent));
+
+            var nestedInOutside = Path.Combine(aliasToOutside, "gizlet");
+            Assert.Equal(Gizlet.Core.DataFolderError.IsLinkOrFile,
+                Gizlet.Core.DataFolderMigration.ValidateTarget(nestedInOutside, current).Error);
+            Assert.Throws<IOException>(() =>
+                Gizlet.Core.DataFolderMigration.EnsureWritable(nestedInOutside));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Gizlet.Core.Packages.PackageReader.SafeDeleteDirectory(root);
+        }
+    }
 }

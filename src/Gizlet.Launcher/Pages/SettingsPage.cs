@@ -606,12 +606,12 @@ sealed class SettingsPage : LauncherPage
 
     bool IsBusyForDataFolderChange() =>
         Launcher.Runner.AnyRunning
-        || Launcher.LocalAssets.AnyLaunching
+        || Launcher.LocalAssets.Busy
         || Launcher.Flash.Busy
+        || Launcher.Flash.HasActiveDownloads
         || Launcher.Flash.Card is not null
         || Launcher.StoreDownloads.Any()
         || Launcher.Publishing.Busy
-        || Launcher.LocalAssets.Scanning
         || Launcher.Updates.State is UpdateState.Downloading or UpdateState.Verifying or UpdateState.WaitingForFlash or UpdateState.WaitingForGames or UpdateState.Installing;
 
     void ShowDataFolderStatus(InfoBarSeverity severity, string message)

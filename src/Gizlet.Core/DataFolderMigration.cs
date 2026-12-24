@@ -94,28 +94,32 @@ public static class DataFolderMigration
 
         var target = DataLayout.NormalizeDirectoryPath(candidatePath!);
         var current = DataLayout.NormalizeDirectoryPath(currentRoot);
+        var physicalTarget = ResolvePhysicalPath(target);
+        var physicalCurrent = ResolvePhysicalPath(current);
 
-        if (string.Equals(target, current, DataLayout.PathComparison))
+        if (!DataLayout.IsUsableCustomRoot(physicalTarget, userProfileOverride, windowsDirOverride))
+            return new DataFolderCheck(DataFolderError.InvalidPath, NormalizedPath: target);
+
+        if (string.Equals(target, current, DataLayout.PathComparison)
+            || string.Equals(physicalTarget, physicalCurrent, DataLayout.PathComparison))
             return new DataFolderCheck(DataFolderError.SameAsCurrent, NormalizedPath: target);
 
-        if (PathsOverlap(target, current))
+        if (PathsOverlap(target, current) || PathsOverlap(physicalTarget, physicalCurrent))
             return new DataFolderCheck(DataFolderError.OverlapsCurrent, NormalizedPath: target);
 
         if (!string.IsNullOrWhiteSpace(programDirectory))
         {
             var program = DataLayout.NormalizeDirectoryPath(programDirectory);
-            if (PathsOverlap(target, program))
+            var physicalProgram = ResolvePhysicalPath(program);
+            if (PathsOverlap(target, program) || PathsOverlap(physicalTarget, physicalProgram))
                 return new DataFolderCheck(DataFolderError.OverlapsProgram, NormalizedPath: target);
         }
 
-        if (File.Exists(target))
+        if (File.Exists(target) || HasReparsePointAncestorOrSelf(target))
             return new DataFolderCheck(DataFolderError.IsLinkOrFile, NormalizedPath: target);
 
         if (Directory.Exists(target))
         {
-            if (PathSafety.IsReparsePointOrSymlink(target))
-                return new DataFolderCheck(DataFolderError.IsLinkOrFile, NormalizedPath: target);
-
             return ClassifyExistingDirectory(target);
         }
 
@@ -193,8 +197,8 @@ public static class DataFolderMigration
         }
 
         Directory.CreateDirectory(target);
-        if (PathSafety.IsReparsePointOrSymlink(target))
-            throw new IOException($"Target folder is a symbolic link or junction: {target}");
+        if (HasReparsePointAncestorOrSelf(target))
+            throw new IOException($"Target folder or an ancestor is a symbolic link or junction: {target}");
 
         var buffer = new byte[1 << 20];
         long copiedBytes = 0;
@@ -348,9 +352,11 @@ public static class DataFolderMigration
     public static void EnsureWritable(string directory)
     {
         var normalized = DataLayout.NormalizeDirectoryPath(directory);
+        if (HasReparsePointAncestorOrSelf(normalized))
+            throw new IOException($"Target folder or an ancestor is a symbolic link or junction: {normalized}");
         Directory.CreateDirectory(normalized);
-        if (PathSafety.IsReparsePointOrSymlink(normalized))
-            throw new IOException($"Target folder is a symbolic link or junction: {normalized}");
+        if (HasReparsePointAncestorOrSelf(normalized))
+            throw new IOException($"Target folder or an ancestor is a symbolic link or junction: {normalized}");
         var probe = Path.Combine(normalized, $".gizlet-write-check-{Guid.NewGuid():N}.tmp");
         try
         {
@@ -364,6 +370,87 @@ public static class DataFolderMigration
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
+    }
+
+    /// <summary>
+    /// Resolves symlinks and NTFS junctions across all existing path components (including chained links
+    /// whose targets traverse further links) and preserves any non-existent trailing segments, so overlap
+    /// checks catch aliases pointing into existing trees.
+    /// </summary>
+    internal static string ResolvePhysicalPath(string path, int depth = 0)
+    {
+        const int maxDepth = 16;
+        var normalized = DataLayout.NormalizeDirectoryPath(path);
+        if (depth >= maxDepth) return normalized;
+        var root = Path.GetPathRoot(normalized);
+        if (string.IsNullOrEmpty(root)) return normalized;
+        var rest = normalized.Length > root.Length
+            ? normalized[root.Length..].TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            : "";
+        if (rest.Length == 0) return DataLayout.NormalizeDirectoryPath(root);
+
+        var current = root;
+        var parts = rest.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+        for (var i = 0; i < parts.Length; i++)
+        {
+            var next = Path.Combine(current, parts[i]);
+            if (Directory.Exists(next))
+            {
+                var resolved = ResolveExistingLink(new DirectoryInfo(next));
+                current = resolved is not null ? ResolvePhysicalPath(resolved, depth + 1) : next;
+            }
+            else if (File.Exists(next))
+            {
+                var resolved = ResolveExistingLink(new FileInfo(next));
+                current = resolved is not null ? ResolvePhysicalPath(resolved, depth + 1) : next;
+            }
+            else
+            {
+                current = next;
+                for (var j = i + 1; j < parts.Length; j++) current = Path.Combine(current, parts[j]);
+                break;
+            }
+        }
+        return DataLayout.NormalizeDirectoryPath(current);
+    }
+
+    static string? ResolveExistingLink(FileSystemInfo info)
+    {
+        try
+        {
+            if (info.ResolveLinkTarget(returnFinalTarget: true) is { } target)
+                return DataLayout.NormalizeDirectoryPath(target.FullName);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="path"/> or any existing ancestor component is a symlink or reparse point
+    /// (ignoring macOS root system links <c>/var</c> and <c>/tmp</c> on non-Windows hosts).
+    /// </summary>
+    internal static bool HasReparsePointAncestorOrSelf(string path)
+    {
+        var normalized = DataLayout.NormalizeDirectoryPath(path);
+        var root = Path.GetPathRoot(normalized);
+        if (string.IsNullOrEmpty(root)) return false;
+        var rest = normalized.Length > root.Length
+            ? normalized[root.Length..].TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            : "";
+        if (rest.Length == 0) return false;
+
+        var parts = rest.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+        var current = root;
+        for (var i = 0; i < parts.Length; i++)
+        {
+            current = Path.Combine(current, parts[i]);
+            if (!Directory.Exists(current) && !File.Exists(current)) break;
+            if (!OperatingSystem.IsWindows() && i == 0 && current is "/var" or "/tmp") continue;
+            if (PathSafety.IsReparsePointOrSymlink(current)) return true;
+        }
+        return false;
     }
 
     public static bool PathsOverlap(string first, string second)

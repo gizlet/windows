@@ -215,6 +215,51 @@ public class DataFolderMigrationTests
         Assert.True(File.Exists(Path.Combine(source, "device", "apps", "a", "data.bin")));
     }
 
+    [Fact]
+    public void RejectsTargetWhoseAncestorIsASymlinkIntoCurrentRootOrElsewhere()
+    {
+        using var temp = new TempDirectory();
+        var current = temp.Combine("current");
+        var currentDevice = Path.Combine(current, "device");
+        var elsewhere = temp.Combine("elsewhere");
+        var program = temp.Combine("program");
+        Directory.CreateDirectory(currentDevice);
+        Directory.CreateDirectory(elsewhere);
+        Directory.CreateDirectory(program);
+
+        var aliasToDevice = temp.Combine("alias-device");
+        var aliasToElsewhere = temp.Combine("alias-elsewhere");
+        var aliasToProgram = temp.Combine("alias-program");
+        try
+        {
+            Directory.CreateSymbolicLink(aliasToDevice, currentDevice);
+            Directory.CreateSymbolicLink(aliasToElsewhere, elsewhere);
+            Directory.CreateSymbolicLink(aliasToProgram, program);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            return;
+        }
+
+        // Empty child inside a symlink to current/device MUST be rejected as overlapping current.
+        var nestedInCurrentAlias = Path.Combine(aliasToDevice, "new");
+        Directory.CreateDirectory(nestedInCurrentAlias);
+        Assert.Equal(DataFolderError.OverlapsCurrent, DataFolderMigration.ValidateTarget(nestedInCurrentAlias, current, program).Error);
+        Assert.Throws<InvalidOperationException>(() => DataFolderMigration.CopyData(current, nestedInCurrentAlias, program));
+
+        // Non-existent child inside a symlink to current/device MUST also be rejected.
+        var freshInCurrentAlias = Path.Combine(aliasToDevice, "fresh");
+        Assert.Equal(DataFolderError.OverlapsCurrent, DataFolderMigration.ValidateTarget(freshInCurrentAlias, current, program).Error);
+
+        // Child inside a symlink to program dir MUST be rejected as overlapping program.
+        Assert.Equal(DataFolderError.OverlapsProgram, DataFolderMigration.ValidateTarget(Path.Combine(aliasToProgram, "data"), current, program).Error);
+
+        // Child inside an unrelated ancestor symlink MUST be rejected as a link.
+        var nestedInElsewhereAlias = Path.Combine(aliasToElsewhere, "gizlet");
+        Assert.Equal(DataFolderError.IsLinkOrFile, DataFolderMigration.ValidateTarget(nestedInElsewhereAlias, current, program).Error);
+        Assert.Throws<IOException>(() => DataFolderMigration.EnsureWritable(nestedInElsewhereAlias));
+    }
+
     sealed class SyncProgress<T>(Action<T> onReport) : IProgress<T>
     {
         public void Report(T value) => onReport(value);
