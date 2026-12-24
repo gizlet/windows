@@ -217,9 +217,9 @@ var
 begin
   Result := False;
   if not DirExists(Dir) then Exit;
-  for I := 1 to 16 do
+  for I := 1 to 32 do
   begin
-    Probe := AddBackslash(Dir) + '.gizlet-setup-probe-' + GetDateTimeString('yyyymmddhhnnss', '', '') + '-' + IntToStr(I) + '.tmp';
+    Probe := AddBackslash(Dir) + '.gizlet-setup-probe-' + IntToStr(I) + '.tmp';
     if FileExists(Probe) or DirExists(Probe) then Continue;
     if SaveStringToFile(Probe, '', False) then
     begin

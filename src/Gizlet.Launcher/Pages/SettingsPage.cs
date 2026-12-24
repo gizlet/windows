@@ -611,6 +611,7 @@ sealed class SettingsPage : LauncherPage
         || Launcher.Flash.Busy
         || Launcher.Flash.HasActiveDownloads
         || Launcher.Flash.Card is not null
+        || Launcher.Lan.Busy
         || Launcher.StoreDownloads.Any()
         || Launcher.Publishing.Busy
         || Launcher.Updates.State is UpdateState.Downloading or UpdateState.Verifying or UpdateState.WaitingForFlash or UpdateState.WaitingForGames or UpdateState.Installing;
@@ -687,7 +688,7 @@ sealed class SettingsPage : LauncherPage
                     DataLocation.SaveCustomRoot(target);
                 });
                 Launcher.DataFolderMigrating = false;
-                RelaunchOrNotify(target);
+                await RelaunchOrExitAsync(target);
                 return;
             }
 
@@ -789,7 +790,7 @@ sealed class SettingsPage : LauncherPage
                 return;
             }
             Launcher.DataFolderMigrating = false;
-            RelaunchOrNotify(target);
+            await RelaunchOrExitAsync(target);
         }
         catch (Exception e)
         {
@@ -804,7 +805,7 @@ sealed class SettingsPage : LauncherPage
         }
     }
 
-    void RelaunchOrNotify(string target)
+    async Task RelaunchOrExitAsync(string target)
     {
         try
         {
@@ -823,6 +824,10 @@ sealed class SettingsPage : LauncherPage
         {
             App.Log("Relaunching after data folder change failed", e);
         }
-        ShowDataFolderStatus(InfoBarSeverity.Success, S.DataFolderRestartManually(target));
+        if (XamlRoot is not null)
+        {
+            await Ui.AlertAsync(XamlRoot, S.DataFolder, S.DataFolderRestartManually(target));
+        }
+        Application.Current.Exit();
     }
 }

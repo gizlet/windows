@@ -311,6 +311,35 @@ public class DataFolderMigrationTests
         Assert.Throws<IOException>(() => DataFolderMigration.EnsureWritable(nestedInElsewhereAlias));
     }
 
+    [Fact]
+    public void RollbackPreservesInProgressMarkerWhenPartialCleanupFailsOnWindows()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var temp = new TempDirectory();
+        var current = temp.Combine("current");
+        var target = temp.Combine("target");
+        var targetDevice = Path.Combine(target, "device");
+        Directory.CreateDirectory(current);
+        Directory.CreateDirectory(targetDevice);
+        var lockedPath = Path.Combine(targetDevice, "locked.bin");
+        var markerPath = Path.Combine(target, DataFolderMigration.InProgressMarker);
+        File.WriteAllText(lockedPath, "in-use");
+        File.WriteAllText(markerPath, "migrating");
+
+        using (new FileStream(lockedPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            DataFolderMigration.RollbackPartialTarget(target, targetExisted: true);
+            Assert.True(File.Exists(markerPath));
+            Assert.Equal(DataFolderError.NotEmpty, DataFolderMigration.ValidateTarget(target, current).Error);
+        }
+
+        // Once unlocked, rollback removes all partial data and the marker.
+        DataFolderMigration.RollbackPartialTarget(target, targetExisted: true);
+        Assert.False(File.Exists(markerPath));
+        Assert.False(Directory.Exists(targetDevice));
+        Assert.Equal(DataFolderTargetKind.Empty, DataFolderMigration.ValidateTarget(target, current).TargetKind);
+    }
+
     sealed class SyncProgress<T>(Action<T> onReport) : IProgress<T>
     {
         public void Report(T value) => onReport(value);

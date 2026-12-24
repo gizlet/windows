@@ -57,6 +57,10 @@ sealed class LanHandhelds : IDisposable
     CancellationTokenSource? finding;
     bool signedIn;
     bool everFound;
+    int activeTransfers;
+
+    /// <summary>Whether a Store package download or installation to a handheld is currently active.</summary>
+    public bool Busy => Volatile.Read(ref activeTransfers) > 0;
 
     /// <summary>
     /// Which sign-in what is read and opened belongs to: it moves on whenever the account signs in or out,
@@ -548,84 +552,92 @@ sealed class LanHandhelds : IDisposable
         string? tag = null, Func<StorePackage, Task<IReadOnlySet<string>?>>? selectOptionalAssets = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(client);
-        var store = launcher.Store;
-        StoreInstall install;
+        Interlocked.Increment(ref activeTransfers);
         try
         {
-            install = tag is null ? await store.HandheldInstallAsync(repo, channel, cancellationToken)
-                : await store.HandheldReleaseAsync(repo, tag, channel, cancellationToken);
-        }
-        catch (GizletException e) when (tag is not null && e.Error == GizletError.StoreNoPackage)
-        {
-            throw new ReleaseMovedException(tag);
-        }
-        var pkgOffer = install.Package!;
-        IReadOnlySet<string>? chosenOptional = null;
-        if (pkgOffer.OptionalHostedAssets.Count > 0 && selectOptionalAssets is not null)
-        {
-            chosenOptional = await selectOptionalAssets(pkgOffer);
-            if (chosenOptional is null) throw new OperationCanceledException(cancellationToken);
-        }
-        // Only transfer hosted required packs + user-selected optional hosted DLCs; NEVER copy local disk assets across devices.
-        var hostedToTransfer = pkgOffer.Assets
-            .Where(a => a.Download && (a.Required || (chosenOptional?.Contains(a.Name) == true)))
-            .ToList();
-
-        var stagingDir = Path.Combine(launcher.Layout.Downloads, $"{Guid.NewGuid():N}");
-        Directory.CreateDirectory(stagingDir);
-        try
-        {
-            var totalDownload = Math.Max((pkgOffer.Size ?? 0) + hostedToTransfer.Sum(a => a.Size), 1L);
-            long downloadedBytes = 0;
-            Action<long>? onDownloadBytes = progress is null ? null : delta =>
+            var store = launcher.Store;
+            StoreInstall install;
+            try
             {
-                var now = Interlocked.Add(ref downloadedBytes, delta);
-                progress.Report(Math.Clamp((double)now / totalDownload, 0, 1) * 0.5);
-            };
-            var file = await store.DownloadPackageBytesAsync(pkgOffer, stagingDir, onDownloadBytes, cancellationToken);
-            var companionFiles = new List<HandheldClient.CompanionUpload>();
-            var assetInputs = new List<Core.Packages.AssetInput>();
-            foreach (var asset in hostedToTransfer)
-            {
-                var assetFile = await store.DownloadAssetBytesAsync(asset, stagingDir, onDownloadBytes, cancellationToken);
-                var canonicalName = Core.Packages.PackageManifest.AssetFileName(install.Id, asset.Name);
-                var canonicalPath = Path.Combine(stagingDir, canonicalName);
-                if (!string.Equals(assetFile, canonicalPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    File.Move(assetFile, canonicalPath, overwrite: true);
-                }
-                companionFiles.Add(new HandheldClient.CompanionUpload(canonicalPath, canonicalName));
-                assetInputs.Add(new Core.Packages.AssetInput(asset.Name, asset.Mount, asset.Size, asset.Sha256, FilePath: canonicalPath));
+                install = tag is null ? await store.HandheldInstallAsync(repo, channel, cancellationToken)
+                    : await store.HandheldReleaseAsync(repo, tag, channel, cancellationToken);
             }
+            catch (GizletException e) when (tag is not null && e.Error == GizletError.StoreNoPackage)
+            {
+                throw new ReleaseMovedException(tag);
+            }
+            var pkgOffer = install.Package!;
+            IReadOnlySet<string>? chosenOptional = null;
+            if (pkgOffer.OptionalHostedAssets.Count > 0 && selectOptionalAssets is not null)
+            {
+                chosenOptional = await selectOptionalAssets(pkgOffer);
+                if (chosenOptional is null) throw new OperationCanceledException(cancellationToken);
+            }
+            // Only transfer hosted required packs + user-selected optional hosted DLCs; NEVER copy local disk assets across devices.
+            var hostedToTransfer = pkgOffer.Assets
+                .Where(a => a.Download && (a.Required || (chosenOptional?.Contains(a.Name) == true)))
+                .ToList();
 
-            var package = await Task.Run(() => pkgOffer.IsSplit
-                ? HandheldPackage.ReadWithAssets(file, assetInputs, HandheldTarget.R36, cancellationToken: cancellationToken)
-                : HandheldPackage.Read(file, HandheldTarget.R36, cancellationToken), cancellationToken);
-            if (package.Id != install.Id) throw new GizletException(GizletError.HandheldBadId, package.Id);
-            var named = Path.Combine(stagingDir, package.File);
-            File.Move(file, named, overwrite: true);
-            file = named;
-            var info = await client.InfoAsync(cancellationToken);
-            var size = new FileInfo(file).Length + companionFiles.Sum(f => new FileInfo(f.LocalPath).Length);
-            long sent = 0;
-            var originAssets = hostedToTransfer.Count > 0 ? hostedToTransfer.Select(a => a.ToManifestAsset().ToOriginAsset()).ToList() : null;
-            // Kept as a Store install, so it is offered updates on its channel.
-            var installed = await client.InstallStoreFileAsync(file, info.Uploads, DevicePlace(info), package.Id,
-                new HandheldOrigin(install.Repo, install.RepositoryId, package.Version, install.Tag, package.Sha256, channel, package.Category, originAssets),
-                companionFiles.Count > 0 ? companionFiles : null,
-                progress is null ? null : new Progress<long>(n => progress.Report(0.5 + 0.5 * (sent += n) / Math.Max(size, 1))), cancellationToken);
-            App.Log($"Installed {installed.Id} {installed.Version} on a handheld from the Store ({channel.Name()}){(installed.OriginRecorded ? "" : ", its Store origin not recorded")}.");
-            return installed;
+            var stagingDir = Path.Combine(launcher.Layout.Downloads, $"{Guid.NewGuid():N}");
+            Directory.CreateDirectory(stagingDir);
+            try
+            {
+                var totalDownload = Math.Max((pkgOffer.Size ?? 0) + hostedToTransfer.Sum(a => a.Size), 1L);
+                long downloadedBytes = 0;
+                Action<long>? onDownloadBytes = progress is null ? null : delta =>
+                {
+                    var now = Interlocked.Add(ref downloadedBytes, delta);
+                    progress.Report(Math.Clamp((double)now / totalDownload, 0, 1) * 0.5);
+                };
+                var file = await store.DownloadPackageBytesAsync(pkgOffer, stagingDir, onDownloadBytes, cancellationToken);
+                var companionFiles = new List<HandheldClient.CompanionUpload>();
+                var assetInputs = new List<Core.Packages.AssetInput>();
+                foreach (var asset in hostedToTransfer)
+                {
+                    var assetFile = await store.DownloadAssetBytesAsync(asset, stagingDir, onDownloadBytes, cancellationToken);
+                    var canonicalName = Core.Packages.PackageManifest.AssetFileName(install.Id, asset.Name);
+                    var canonicalPath = Path.Combine(stagingDir, canonicalName);
+                    if (!string.Equals(assetFile, canonicalPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        File.Move(assetFile, canonicalPath, overwrite: true);
+                    }
+                    companionFiles.Add(new HandheldClient.CompanionUpload(canonicalPath, canonicalName));
+                    assetInputs.Add(new Core.Packages.AssetInput(asset.Name, asset.Mount, asset.Size, asset.Sha256, FilePath: canonicalPath));
+                }
+
+                var package = await Task.Run(() => pkgOffer.IsSplit
+                    ? HandheldPackage.ReadWithAssets(file, assetInputs, HandheldTarget.R36, cancellationToken: cancellationToken)
+                    : HandheldPackage.Read(file, HandheldTarget.R36, cancellationToken), cancellationToken);
+                if (package.Id != install.Id) throw new GizletException(GizletError.HandheldBadId, package.Id);
+                var named = Path.Combine(stagingDir, package.File);
+                File.Move(file, named, overwrite: true);
+                file = named;
+                var info = await client.InfoAsync(cancellationToken);
+                var size = new FileInfo(file).Length + companionFiles.Sum(f => new FileInfo(f.LocalPath).Length);
+                long sent = 0;
+                var originAssets = hostedToTransfer.Count > 0 ? hostedToTransfer.Select(a => a.ToManifestAsset().ToOriginAsset()).ToList() : null;
+                // Kept as a Store install, so it is offered updates on its channel.
+                var installed = await client.InstallStoreFileAsync(file, info.Uploads, DevicePlace(info), package.Id,
+                    new HandheldOrigin(install.Repo, install.RepositoryId, package.Version, install.Tag, package.Sha256, channel, package.Category, originAssets),
+                    companionFiles.Count > 0 ? companionFiles : null,
+                    progress is null ? null : new Progress<long>(n => progress.Report(0.5 + 0.5 * (sent += n) / Math.Max(size, 1))), cancellationToken);
+                App.Log($"Installed {installed.Id} {installed.Version} on a handheld from the Store ({channel.Name()}){(installed.OriginRecorded ? "" : ", its Store origin not recorded")}.");
+                return installed;
+            }
+            finally
+            {
+                try
+                {
+                    if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, recursive: true);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
         }
         finally
         {
-            try
-            {
-                if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, recursive: true);
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-            }
+            Interlocked.Decrement(ref activeTransfers);
         }
     }
 

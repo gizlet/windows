@@ -617,18 +617,24 @@ public static class DataFolderMigration
         }
     }
 
-    static void RollbackPartialTarget(string target, bool targetExisted)
+    internal static void RollbackPartialTarget(string target, bool targetExisted)
     {
+        var allCleaned = true;
         foreach (var top in new[] { "device", "profiles" })
         {
             var dir = Path.Combine(target, top);
             if (Directory.Exists(dir) && !PathSafety.IsReparsePointOrSymlink(dir))
-                TrySafeDeleteDirectory(dir);
+                allCleaned &= TrySafeDeleteDirectory(dir);
         }
-        var marker = Path.Combine(target, InProgressMarker);
-        if (File.Exists(marker) && !PathSafety.IsReparsePointOrSymlink(marker))
-            TryDeleteFile(marker);
-        if (!targetExisted) TryDeleteEmptyDirectory(target);
+        // Only remove the in-progress marker once all partial data was actually removed, so a failed
+        // rollback can never leave an incomplete copy looking like a complete ExistingData folder.
+        if (allCleaned)
+        {
+            var marker = Path.Combine(target, InProgressMarker);
+            if (File.Exists(marker) && !PathSafety.IsReparsePointOrSymlink(marker))
+                TryDeleteFile(marker);
+            if (!targetExisted) TryDeleteEmptyDirectory(target);
+        }
     }
 
     static bool TrySafeDeleteDirectory(string path)
