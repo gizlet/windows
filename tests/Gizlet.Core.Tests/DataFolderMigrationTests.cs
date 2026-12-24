@@ -158,6 +158,34 @@ public class DataFolderMigrationTests
             },
         });
 
+        // Persist asset-index.json and asset-scan.json with both internal and external paths.
+        new AssetIndexStore(sourceLayout.AssetIndex).Update(_ => new AssetIndexFile
+        {
+            Volumes = new Dictionary<string, AssetVolumeIndex>(StringComparer.Ordinal)
+            {
+                ["vol-1"] = new AssetVolumeIndex
+                {
+                    Label = "DATA",
+                    Root = Path.GetPathRoot(source) ?? "/",
+                    Matches = new Dictionary<string, Dictionary<string, List<AssetIndexMatch>>>(StringComparer.Ordinal)
+                    {
+                        ["demo-app"] = new Dictionary<string, List<AssetIndexMatch>>(StringComparer.Ordinal)
+                        {
+                            ["shared-roms"] =
+                            [
+                                new AssetIndexMatch { Path = internalSharedRoms, Root = Path.Combine(sourceLayout.Device, "shared") },
+                                new AssetIndexMatch { Path = external, Root = external },
+                            ],
+                        },
+                    },
+                },
+            },
+        });
+        new AssetScanSettingsStore(sourceLayout.AssetScanSettings).Update(_ => new AssetScanSettings
+        {
+            CustomRoots = [internalSharedRoms, external],
+        });
+
         var lastProgress = (Done: -1L, Total: -1L);
         var progress = new SyncProgress<(long Done, long Total)>(p => lastProgress = p);
 
@@ -185,9 +213,21 @@ public class DataFolderMigrationTests
 
         // Unpacked and internal manual bindings are remapped to target; external manual binding is untouched.
         var migratedBindings = new AssetBindingsStore(targetLayout.AssetBindings).Read();
+        var expectedMigratedSharedRoms = Path.Combine(targetLayout.Device, "shared", "demo-app", "roms");
         Assert.Equal(copiedUnpacked, migratedBindings.Apps["demo-app"]["pack"].Path);
-        Assert.Equal(Path.Combine(targetLayout.Device, "shared", "demo-app", "roms"), migratedBindings.Apps["demo-app"]["shared-roms"].Path);
+        Assert.Equal(expectedMigratedSharedRoms, migratedBindings.Apps["demo-app"]["shared-roms"].Path);
         Assert.Equal(external, migratedBindings.Apps["demo-app"]["steam"].Path);
+
+        // Asset index matches and custom scan roots inside migrated subtrees are remapped too.
+        var migratedIndex = new AssetIndexStore(targetLayout.AssetIndex).Read();
+        var indexedMatches = migratedIndex.Volumes["vol-1"].Matches["demo-app"]["shared-roms"];
+        Assert.Equal(expectedMigratedSharedRoms, indexedMatches[0].Path);
+        Assert.Equal(Path.Combine(targetLayout.Device, "shared"), indexedMatches[0].Root);
+        Assert.Equal(external, indexedMatches[1].Path);
+        Assert.Equal(external, indexedMatches[1].Root);
+
+        var migratedScan = new AssetScanSettingsStore(targetLayout.AssetScanSettings).Read();
+        Assert.Equal<string>([expectedMigratedSharedRoms, external], migratedScan.CustomRoots);
 
         // Cleanup removes old data safely (including read-only unpacked assets), leaving external target intact.
         Assert.True(DataFolderMigration.CleanupOldData(source));

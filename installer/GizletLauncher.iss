@@ -318,11 +318,14 @@ begin
   Chosen := NormalizeDir(DataDirPage.Values[0]);
   Def := DefaultDataDir;
   AppDir := NormalizeDir(ExpandConstant('{app}'));
+  if PathsOverlap(AppDir, Chosen) then
+  begin
+    Result := CustomMessage('DataDirOverlap');
+    Exit;
+  end;
   if CompareText(Chosen, Def) = 0 then Exit;
   if not IsValidDataDir(Chosen) then
     Result := CustomMessage('DataDirInvalid')
-  else if PathsOverlap(AppDir, Chosen) then
-    Result := CustomMessage('DataDirOverlap')
   else if not EnsureWritableDataDir(Chosen) then
     Result := CustomMessage('DataDirUnwritable');
 end;

@@ -255,25 +255,22 @@ public static class DataFolderMigration
     }
 
     /// <summary>
-    /// Updates bindings inside <paramref name="target"/>'s <c>device/store/asset-bindings.json</c> whose
-    /// paths point into copied subtrees of <paramref name="source"/> (such as <c>device/user-assets/</c>,
-    /// <c>device/shared/</c>, or <c>profiles/</c>), regardless of binding mode. Paths outside the copied
-    /// subtrees (such as external Steam/ROM folders) are preserved unchanged.
+    /// Updates stored paths inside <paramref name="target"/> (<c>asset-bindings.json</c>,
+    /// <c>asset-index.json</c>, and <c>asset-scan.json</c>) that point into copied subtrees of
+    /// <paramref name="source"/> (such as <c>device/user-assets/</c>, <c>device/shared/</c>, or
+    /// <c>profiles/</c>), regardless of binding mode. Paths outside the copied subtrees are preserved unchanged.
     /// </summary>
     public static void RewriteMigratedAssetBindings(DataLayout source, DataLayout target)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(target);
-        if (!File.Exists(target.AssetBindings)) return;
 
-        var store = new AssetBindingsStore(target.AssetBindings);
         var oldDevice = DataLayout.NormalizeDirectoryPath(source.Device);
         var newDevice = DataLayout.NormalizeDirectoryPath(target.Device);
         var oldProfiles = DataLayout.NormalizeDirectoryPath(source.Profiles);
         var newProfiles = DataLayout.NormalizeDirectoryPath(target.Profiles);
-        var changed = false;
 
-        string? TryRemap(string rawPath)
+        string? TryRemap(string? rawPath)
         {
             if (string.IsNullOrWhiteSpace(rawPath) || !Path.IsPathFullyQualified(rawPath)) return null;
             string normalized;
@@ -304,26 +301,95 @@ public static class DataFolderMigration
             return null;
         }
 
-        store.Update(file =>
+        if (File.Exists(target.AssetBindings))
         {
-            var nextApps = new Dictionary<string, Dictionary<string, AssetBinding>>(StringComparer.Ordinal);
-            foreach (var (appId, slots) in file.Apps)
+            var bindingsStore = new AssetBindingsStore(target.AssetBindings);
+            bindingsStore.Update(file =>
             {
-                var nextSlots = new Dictionary<string, AssetBinding>(StringComparer.Ordinal);
-                foreach (var (slotName, binding) in slots)
+                var changed = false;
+                var nextApps = new Dictionary<string, Dictionary<string, AssetBinding>>(StringComparer.Ordinal);
+                foreach (var (appId, slots) in file.Apps)
                 {
-                    if (TryRemap(binding.Path) is { } remapped && !string.Equals(remapped, binding.Path, DataLayout.PathComparison))
+                    var nextSlots = new Dictionary<string, AssetBinding>(StringComparer.Ordinal);
+                    foreach (var (slotName, binding) in slots)
                     {
-                        nextSlots[slotName] = binding with { Path = remapped };
-                        changed = true;
-                        continue;
+                        if (TryRemap(binding.Path) is { } remapped && !string.Equals(remapped, binding.Path, DataLayout.PathComparison))
+                        {
+                            nextSlots[slotName] = binding with { Path = remapped };
+                            changed = true;
+                            continue;
+                        }
+                        nextSlots[slotName] = binding;
                     }
-                    nextSlots[slotName] = binding;
+                    nextApps[appId] = nextSlots;
                 }
-                nextApps[appId] = nextSlots;
-            }
-            return changed ? file with { Apps = nextApps } : file;
-        });
+                return changed ? file with { Apps = nextApps } : file;
+            });
+        }
+
+        if (File.Exists(target.AssetIndex))
+        {
+            var indexStore = new AssetIndexStore(target.AssetIndex);
+            indexStore.Update(file =>
+            {
+                var changed = false;
+                var nextVolumes = new Dictionary<string, AssetVolumeIndex>(StringComparer.Ordinal);
+                foreach (var (volKey, volume) in file.Volumes)
+                {
+                    var nextMatches = new Dictionary<string, Dictionary<string, List<AssetIndexMatch>>>(StringComparer.Ordinal);
+                    foreach (var (appId, slots) in volume.Matches)
+                    {
+                        var nextSlots = new Dictionary<string, List<AssetIndexMatch>>(StringComparer.Ordinal);
+                        foreach (var (slotName, candidates) in slots)
+                        {
+                            var nextCandidates = new List<AssetIndexMatch>(candidates.Count);
+                            foreach (var match in candidates)
+                            {
+                                var nextPath = TryRemap(match.Path) ?? match.Path;
+                                var nextRoot = TryRemap(match.Root) ?? match.Root;
+                                if (!string.Equals(nextPath, match.Path, DataLayout.PathComparison)
+                                    || !string.Equals(nextRoot, match.Root, DataLayout.PathComparison))
+                                {
+                                    changed = true;
+                                    nextCandidates.Add(match with { Path = nextPath, Root = nextRoot });
+                                }
+                                else
+                                {
+                                    nextCandidates.Add(match);
+                                }
+                            }
+                            nextSlots[slotName] = nextCandidates;
+                        }
+                        nextMatches[appId] = nextSlots;
+                    }
+                    nextVolumes[volKey] = volume with { Matches = nextMatches };
+                }
+                return changed ? file with { Volumes = nextVolumes } : file;
+            });
+        }
+
+        if (File.Exists(target.AssetScanSettings))
+        {
+            var scanStore = new AssetScanSettingsStore(target.AssetScanSettings);
+            scanStore.Update(settings =>
+            {
+                var changed = false;
+                var nextRoots = new List<string>(settings.CustomRoots.Count);
+                foreach (var root in settings.CustomRoots)
+                {
+                    if (TryRemap(root) is { } remapped && !string.Equals(remapped, root, DataLayout.PathComparison))
+                    {
+                        changed = true;
+                        nextRoots.Add(remapped);
+                    }
+                    else
+                    {
+                        nextRoots.Add(root);
+                    }
+                }
+                return changed ? settings with { CustomRoots = nextRoots } : settings;
+            });
+        }
     }
 
     static bool TryRemapSubtree(string normalizedPath, string oldRoot, string newRoot, out string relativePath, out string remappedPath)
