@@ -153,19 +153,49 @@ begin
   Result := NormalizeDir(ExpandConstant('{localappdata}\Gizlet'));
 end;
 
+function IsSameOrUnder(CandidateUpper, RootUpper: String): Boolean;
+begin
+  Result := (RootUpper <> '')
+    and ((CandidateUpper = RootUpper) or (Pos(AddBackslash(RootUpper), CandidateUpper) = 1));
+end;
+
+function ContainsSegment(UpperPath, SegmentUpper: String): Boolean;
+begin
+  Result := Pos('\' + SegmentUpper + '\', UpperPath + '\') > 0;
+end;
+
 function IsValidDataDir(S: String): Boolean;
 var
-  Upper, WinDir: String;
+  Upper, WinDir, RoamingDir, ProfileDir, TopRest: String;
+  SlashPos: Integer;
 begin
   Result := False;
   S := NormalizeDir(S);
   if Length(S) < 4 then Exit;
   Upper := Uppercase(S);
   if (Upper[1] < 'A') or (Upper[1] > 'Z') or (Upper[2] <> ':') or (Upper[3] <> '\') then Exit;
-  if Pos('\..\', Upper + '\') > 0 then Exit;
-  if Pos('\.\', Upper + '\') > 0 then Exit;
+  if ContainsSegment(Upper, '..') or ContainsSegment(Upper, '.') then Exit;
+  { Match runtime PathSafety / DataLayout.IsUsableCustomRoot exclusions. }
+  TopRest := Copy(Upper, 4, Length(Upper) - 3);
+  SlashPos := Pos('\', TopRest);
+  if SlashPos > 0 then TopRest := Copy(TopRest, 1, SlashPos - 1);
+  if (TopRest = 'WINDOWS') or (TopRest = '$RECYCLE.BIN') or (TopRest = 'SYSTEM VOLUME INFORMATION') then Exit;
+  if ContainsSegment(Upper, '.SSH')
+    or ContainsSegment(Upper, '.GNUPG')
+    or ContainsSegment(Upper, '.AWS')
+    or ContainsSegment(Upper, '.KUBE')
+    or ContainsSegment(Upper, 'KEYCHAINS')
+    or ContainsSegment(Upper, 'NODE_MODULES')
+    or ContainsSegment(Upper, '.GIT')
+    or ContainsSegment(Upper, '$RECYCLE.BIN')
+    or ContainsSegment(Upper, 'SYSTEM VOLUME INFORMATION') then Exit;
+  if Pos('\APPDATA\ROAMING\', Upper + '\') > 0 then Exit;
   WinDir := Uppercase(NormalizeDir(ExpandConstant('{win}')));
-  if (Upper = WinDir) or (Pos(AddBackslash(WinDir), Upper) = 1) then Exit;
+  if IsSameOrUnder(Upper, WinDir) then Exit;
+  RoamingDir := Uppercase(NormalizeDir(ExpandConstant('{userappdata}')));
+  if IsSameOrUnder(Upper, RoamingDir) then Exit;
+  ProfileDir := Uppercase(NormalizeDir(GetEnv('USERPROFILE')));
+  if (ProfileDir <> '') and (Upper = ProfileDir) then Exit;
   Result := True;
 end;
 

@@ -110,12 +110,15 @@ public class DataFolderMigrationTests
         Directory.CreateDirectory(sourceLayout.Store);
         Directory.CreateDirectory(Path.Combine(sourceLayout.Profiles, "0123456789ab", "apps", "demo-app"));
         Directory.CreateDirectory(Path.Combine(sourceLayout.UserAssets, "demo-app", "pack"));
+        var internalSharedRoms = Path.Combine(sourceLayout.Device, "shared", "demo-app", "roms");
+        Directory.CreateDirectory(internalSharedRoms);
         Directory.CreateDirectory(external);
 
         File.WriteAllText(Path.Combine(sourceLayout.Apps, "demo-app", "game.bin"), "game-payload");
         File.WriteAllText(Path.Combine(sourceLayout.Images, "os.img"), "os-image-bytes");
         File.WriteAllText(sourceLayout.DeviceSettings, """{"currentProfile":"0123456789ab"}""");
         File.WriteAllText(Path.Combine(sourceLayout.Profiles, "0123456789ab", "apps", "demo-app", "save.dat"), "save-state");
+        File.WriteAllText(Path.Combine(internalSharedRoms, "level.dat"), "shared-rom");
         var unpackedFile = Path.Combine(sourceLayout.UserAssets, "demo-app", "pack", "rom.bin");
         File.WriteAllText(unpackedFile, "rom-bytes");
         File.SetAttributes(unpackedFile, File.GetAttributes(unpackedFile) | FileAttributes.ReadOnly);
@@ -140,7 +143,7 @@ public class DataFolderMigrationTests
         {
         }
 
-        // Persist one unpacked binding (inside source user-assets) and one manual external binding.
+        // Persist unpacked + internal manual bindings (both inside migrated subtrees) and one external manual binding.
         var bindingsStore = new AssetBindingsStore(sourceLayout.AssetBindings);
         bindingsStore.Update(_ => new AssetBindingsFile
         {
@@ -149,6 +152,7 @@ public class DataFolderMigrationTests
                 ["demo-app"] = new Dictionary<string, AssetBinding>(StringComparer.Ordinal)
                 {
                     ["pack"] = new AssetBinding { Mode = AssetBindingMode.Unpacked, Kind = AssetKind.File, Path = unpackedFile },
+                    ["shared-roms"] = new AssetBinding { Mode = AssetBindingMode.Manual, Kind = AssetKind.Dir, Path = internalSharedRoms },
                     ["steam"] = new AssetBinding { Mode = AssetBindingMode.Manual, Kind = AssetKind.Dir, Path = external },
                 },
             },
@@ -179,9 +183,10 @@ public class DataFolderMigrationTests
             Assert.False(Directory.Exists(Path.Combine(targetLayout.Apps, "demo-app", "mounted-external")));
         }
 
-        // Unpacked asset binding rewritten to target; manual external binding untouched.
+        // Unpacked and internal manual bindings are remapped to target; external manual binding is untouched.
         var migratedBindings = new AssetBindingsStore(targetLayout.AssetBindings).Read();
         Assert.Equal(copiedUnpacked, migratedBindings.Apps["demo-app"]["pack"].Path);
+        Assert.Equal(Path.Combine(targetLayout.Device, "shared", "demo-app", "roms"), migratedBindings.Apps["demo-app"]["shared-roms"].Path);
         Assert.Equal(external, migratedBindings.Apps["demo-app"]["steam"].Path);
 
         // Cleanup removes old data safely (including read-only unpacked assets), leaving external target intact.

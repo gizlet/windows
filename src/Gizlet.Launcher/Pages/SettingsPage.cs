@@ -606,6 +606,7 @@ sealed class SettingsPage : LauncherPage
 
     bool IsBusyForDataFolderChange() =>
         Launcher.Runner.AnyRunning
+        || Launcher.LibraryBusy
         || Launcher.LocalAssets.Busy
         || Launcher.Flash.Busy
         || Launcher.Flash.HasActiveDownloads

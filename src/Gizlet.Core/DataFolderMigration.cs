@@ -244,7 +244,7 @@ public static class DataFolderMigration
                 }
             }
 
-            RewriteUnpackedAssetBindings(new DataLayout(source), new DataLayout(target));
+            RewriteMigratedAssetBindings(new DataLayout(source), new DataLayout(target));
             progress?.Report((totalBytes, totalBytes));
         }
         catch
@@ -255,21 +255,54 @@ public static class DataFolderMigration
     }
 
     /// <summary>
-    /// Updates <see cref="AssetBindingMode.Unpacked"/> bindings inside <paramref name="target"/>'s
-    /// <c>device/store/asset-bindings.json</c> whose paths still point into <paramref name="source"/>'s
-    /// <c>device/user-assets/</c>. External (<c>manual</c>/<c>auto</c>) bindings are untouched.
+    /// Updates bindings inside <paramref name="target"/>'s <c>device/store/asset-bindings.json</c> whose
+    /// paths point into copied subtrees of <paramref name="source"/> (such as <c>device/user-assets/</c>,
+    /// <c>device/shared/</c>, or <c>profiles/</c>), regardless of binding mode. Paths outside the copied
+    /// subtrees (such as external Steam/ROM folders) are preserved unchanged.
     /// </summary>
-    public static void RewriteUnpackedAssetBindings(DataLayout source, DataLayout target)
+    public static void RewriteMigratedAssetBindings(DataLayout source, DataLayout target)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(target);
         if (!File.Exists(target.AssetBindings)) return;
 
         var store = new AssetBindingsStore(target.AssetBindings);
-        var oldPrefix = DataLayout.NormalizeDirectoryPath(source.UserAssets);
-        var newPrefix = DataLayout.NormalizeDirectoryPath(target.UserAssets);
-        var oldPrefixWithSep = oldPrefix + Path.DirectorySeparatorChar;
+        var oldDevice = DataLayout.NormalizeDirectoryPath(source.Device);
+        var newDevice = DataLayout.NormalizeDirectoryPath(target.Device);
+        var oldProfiles = DataLayout.NormalizeDirectoryPath(source.Profiles);
+        var newProfiles = DataLayout.NormalizeDirectoryPath(target.Profiles);
         var changed = false;
+
+        string? TryRemap(string rawPath)
+        {
+            if (string.IsNullOrWhiteSpace(rawPath) || !Path.IsPathFullyQualified(rawPath)) return null;
+            string normalized;
+            try
+            {
+                normalized = DataLayout.NormalizeDirectoryPath(rawPath);
+            }
+            catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                return null;
+            }
+
+            if (TryRemapSubtree(normalized, oldDevice, newDevice, out var relDevice, out var remappedDevice))
+            {
+                if (relDevice.Length == 0) return remappedDevice;
+                var firstSep = relDevice.IndexOfAny([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]);
+                var topSegment = firstSep >= 0 ? relDevice[..firstSep] : relDevice;
+                if (EphemeralDeviceDirs.Contains(topSegment)) return null;
+                if (firstSep < 0 && topSegment.StartsWith("launcher.log", StringComparison.OrdinalIgnoreCase)) return null;
+                return remappedDevice;
+            }
+
+            if (TryRemapSubtree(normalized, oldProfiles, newProfiles, out _, out var remappedProfile))
+            {
+                return remappedProfile;
+            }
+
+            return null;
+        }
 
         store.Update(file =>
         {
@@ -279,24 +312,11 @@ public static class DataFolderMigration
                 var nextSlots = new Dictionary<string, AssetBinding>(StringComparer.Ordinal);
                 foreach (var (slotName, binding) in slots)
                 {
-                    if (string.Equals(binding.Mode, AssetBindingMode.Unpacked, StringComparison.Ordinal)
-                        && !string.IsNullOrWhiteSpace(binding.Path)
-                        && Path.IsPathFullyQualified(binding.Path))
+                    if (TryRemap(binding.Path) is { } remapped && !string.Equals(remapped, binding.Path, DataLayout.PathComparison))
                     {
-                        var normalizedPath = DataLayout.NormalizeDirectoryPath(binding.Path);
-                        if (string.Equals(normalizedPath, oldPrefix, DataLayout.PathComparison))
-                        {
-                            nextSlots[slotName] = binding with { Path = newPrefix };
-                            changed = true;
-                            continue;
-                        }
-                        if (normalizedPath.StartsWith(oldPrefixWithSep, DataLayout.PathComparison))
-                        {
-                            var rel = normalizedPath[oldPrefixWithSep.Length..];
-                            nextSlots[slotName] = binding with { Path = Path.Combine(newPrefix, rel) };
-                            changed = true;
-                            continue;
-                        }
+                        nextSlots[slotName] = binding with { Path = remapped };
+                        changed = true;
+                        continue;
                     }
                     nextSlots[slotName] = binding;
                 }
@@ -304,6 +324,26 @@ public static class DataFolderMigration
             }
             return changed ? file with { Apps = nextApps } : file;
         });
+    }
+
+    static bool TryRemapSubtree(string normalizedPath, string oldRoot, string newRoot, out string relativePath, out string remappedPath)
+    {
+        if (string.Equals(normalizedPath, oldRoot, DataLayout.PathComparison))
+        {
+            relativePath = "";
+            remappedPath = newRoot;
+            return true;
+        }
+        var oldPrefix = oldRoot + Path.DirectorySeparatorChar;
+        if (normalizedPath.StartsWith(oldPrefix, DataLayout.PathComparison))
+        {
+            relativePath = normalizedPath[oldPrefix.Length..];
+            remappedPath = Path.Combine(newRoot, relativePath);
+            return true;
+        }
+        relativePath = "";
+        remappedPath = "";
+        return false;
     }
 
     /// <summary>

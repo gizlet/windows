@@ -33,6 +33,10 @@ sealed class Launcher : IDisposable
     readonly DispatcherQueue dispatcher = DispatcherQueue.GetForCurrentThread();
     readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     bool started;
+    int activeLibraryOps;
+
+    /// <summary>Whether a local/Store package install, uninstall, or channel update is modifying the library.</summary>
+    public bool LibraryBusy => Volatile.Read(ref activeLibraryOps) > 0;
 
     public Launcher()
     {
@@ -285,13 +289,21 @@ sealed class Launcher : IDisposable
     /// <summary>Installs a package file with explicit Schema 4/5 companion assets, then tells the pages.</summary>
     public async Task<InstalledApp> InstallAsync(string packagePath, AppOrigin? origin, IReadOnlyList<AssetInput>? assets, CancellationToken cancellationToken = default)
     {
-        var app = await Task.Run(() => Library.Install(packagePath, origin, assets, Runner.IsRunning, cancellationToken), cancellationToken);
-        // Zero disk traversal: only consults existing asset-index.json cache to auto-bind ready slots.
-        LocalAssets.ApplyCachedMatchesOnInstall(app);
-        LocalAssets.NotifyChanged();
-        AppUpdates.Forget(app.Id);
-        RaiseAppsChanged();
-        return app;
+        Interlocked.Increment(ref activeLibraryOps);
+        try
+        {
+            var app = await Task.Run(() => Library.Install(packagePath, origin, assets, Runner.IsRunning, cancellationToken), cancellationToken);
+            // Zero disk traversal: only consults existing asset-index.json cache to auto-bind ready slots.
+            LocalAssets.ApplyCachedMatchesOnInstall(app);
+            LocalAssets.NotifyChanged();
+            AppUpdates.Forget(app.Id);
+            RaiseAppsChanged();
+            return app;
+        }
+        finally
+        {
+            Interlocked.Decrement(ref activeLibraryOps);
+        }
     }
 
     public async Task StartAsync()
@@ -627,22 +639,38 @@ sealed class Launcher : IDisposable
     /// </summary>
     public async Task SetChannelAsync(string id, ReleaseChannel channel)
     {
-        await Task.Run(() => Library.SetChannel(id, channel));
-        AppUpdates.Forget(id);
-        RaiseAppsChanged();
+        Interlocked.Increment(ref activeLibraryOps);
+        try
+        {
+            await Task.Run(() => Library.SetChannel(id, channel));
+            AppUpdates.Forget(id);
+            RaiseAppsChanged();
+        }
+        finally
+        {
+            Interlocked.Decrement(ref activeLibraryOps);
+        }
     }
 
     public async Task UninstallAsync(string id)
     {
-        await Task.Run(() =>
+        Interlocked.Increment(ref activeLibraryOps);
+        try
         {
-            if (Library.Find(id) is { } existing) LocalAssetsService.UnmountForApp(existing.Directory);
-            Library.Uninstall(id, Runner.IsRunning);
-            Core.Assets.RomCache.ClearApp(Layout, id);
-        });
-        LocalAssets.NotifyChanged();
-        AppUpdates.Forget(id);
-        RaiseAppsChanged();
+            await Task.Run(() =>
+            {
+                if (Library.Find(id) is { } existing) LocalAssetsService.UnmountForApp(existing.Directory);
+                Library.Uninstall(id, Runner.IsRunning);
+                Core.Assets.RomCache.ClearApp(Layout, id);
+            });
+            LocalAssets.NotifyChanged();
+            AppUpdates.Forget(id);
+            RaiseAppsChanged();
+        }
+        finally
+        {
+            Interlocked.Decrement(ref activeLibraryOps);
+        }
     }
 
     /// <summary>Adds a download to Settings → Store; false when one with its key is running.</summary>
