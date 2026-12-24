@@ -537,4 +537,32 @@ public class WindowsTests
             if (Directory.Exists(root)) Gizlet.Core.Packages.PackageReader.SafeDeleteDirectory(root);
         }
     }
+
+    [Fact]
+    public void DataLocationPersistsAndClearsCustomRootInUserRegistry()
+    {
+        OnlyOnWindows();
+        var testKey = $@"Software\Gizlet\LauncherTest-{Guid.NewGuid():N}";
+        var fallback = Path.Combine(Path.GetTempPath(), "gizlet-default-" + Guid.NewGuid().ToString("N"));
+        var custom = Path.Combine(Path.GetTempPath(), "gizlet-custom-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Assert.Null(DataLocation.ReadCustomRoot(testKey));
+
+            DataLocation.SaveCustomRoot(custom + Path.DirectorySeparatorChar, testKey, fallback);
+            Assert.Equal(Gizlet.Core.DataLayout.NormalizeDirectoryPath(custom), DataLocation.ReadCustomRoot(testKey));
+
+            // Saving the fallback path clears the custom override.
+            DataLocation.SaveCustomRoot(fallback, testKey, fallback);
+            Assert.Null(DataLocation.ReadCustomRoot(testKey));
+
+            // Forbidden drive roots / UNC paths are rejected.
+            Assert.Throws<ArgumentException>(() => DataLocation.SaveCustomRoot(@"D:\", testKey, fallback));
+            Assert.Throws<ArgumentException>(() => DataLocation.SaveCustomRoot(@"\\server\share\Gizlet", testKey, fallback));
+        }
+        finally
+        {
+            Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(testKey, throwOnMissingSubKey: false);
+        }
+    }
 }

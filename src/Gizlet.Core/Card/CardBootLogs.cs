@@ -17,6 +17,9 @@ public enum BootLogStage
     StockCard,
 }
 
+/// <summary>Maximum dialog and inner content heights derived from the active viewport height (DIPs).</summary>
+public sealed record BootLogDialogLayout(double DialogMaxHeight, double ContentMaxHeight);
+
 /// <summary>Category of a diagnostic or hardware file discovered on a TF card volume.</summary>
 public enum BootLogFileKind
 {
@@ -2669,6 +2672,23 @@ public static partial class CardBootLogs
             full += Path.DirectorySeparatorChar;
         }
         return full;
+    }
+
+    /// <summary>
+    /// Computes outer <c>ContentDialog</c> and inner content max heights (in DIPs) so the dialog stays
+    /// within the viewport and keeps its title, notices, and primary action buttons unclipped.
+    /// </summary>
+    public static BootLogDialogLayout ComputeDialogLayout(double viewportHeight)
+    {
+        const double defaultViewportHeight = 720;
+        const double maxDialogHeight = 820;
+        const double chromeHeight = 200;
+        const double minContentHeight = 120;
+        var safeHeight = double.IsFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : defaultViewportHeight;
+        var outerMargin = safeHeight <= 700 ? 24 : 48;
+        var dialogMaxHeight = Math.Min(maxDialogHeight, Math.Max(chromeHeight + minContentHeight, safeHeight - outerMargin));
+        var contentMaxHeight = Math.Max(minContentHeight, dialogMaxHeight - chromeHeight);
+        return new BootLogDialogLayout(dialogMaxHeight, contentMaxHeight);
     }
 
     static bool IsReparsePointOrLink(string path)

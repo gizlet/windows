@@ -1099,4 +1099,28 @@ public class CardBootLogsTests
         Assert.DoesNotContain("11:22:33:44:55:66", shutText, StringComparison.Ordinal);
         Assert.DoesNotContain("203.0.113.88", shutText, StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData(double.NaN, 672, 472)]
+    [InlineData(0, 672, 472)]
+    [InlineData(-100, 672, 472)]
+    [InlineData(double.PositiveInfinity, 672, 472)]
+    [InlineData(320, 320, 120)]
+    [InlineData(520, 496, 296)]
+    [InlineData(672, 648, 448)]
+    [InlineData(720, 672, 472)]
+    [InlineData(1080, 820, 620)]
+    public void ComputesBoundedBootLogsDialogLayoutForViewportHeights(double viewportHeight, double expectedDialogMax, double expectedContentMax)
+    {
+        var layout = CardBootLogs.ComputeDialogLayout(viewportHeight);
+
+        Assert.Equal(expectedDialogMax, layout.DialogMaxHeight);
+        Assert.Equal(expectedContentMax, layout.ContentMaxHeight);
+        Assert.True(layout.ContentMaxHeight < layout.DialogMaxHeight);
+        Assert.True(layout.ContentMaxHeight >= 120);
+        if (double.IsFinite(viewportHeight) && viewportHeight >= 344)
+        {
+            Assert.True(layout.DialogMaxHeight < viewportHeight);
+        }
+    }
 }

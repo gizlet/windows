@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Globalization;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.Windows.AppLifecycle;
@@ -6,9 +8,13 @@ namespace Gizlet.Launcher;
 
 static class Program
 {
+    public const string WaitExitArgument = "--wait-exit";
+
     [STAThread]
     static int Main(string[] args)
     {
+        Core.DataLayout.ConfigureDefault(Gizlet.Windows.DataLocation.ReadCustomRoot());
+        WaitForPreviousProcessIfRequested(args);
         WinRT.ComWrappersSupport.InitializeComWrappers();
         if (args.Contains("--smoke")) return Smoke();
         // One Launcher per Windows user: a second start brings the first one forward.
@@ -29,6 +35,23 @@ static class Program
             GC.KeepAlive(new App(args.Contains(Gizlet.Windows.Autostart.Argument)));
         });
         return 0;
+    }
+
+    static void WaitForPreviousProcessIfRequested(string[] args)
+    {
+        var idx = Array.IndexOf(args, WaitExitArgument);
+        if (idx < 0 || idx + 1 >= args.Length) return;
+        if (!int.TryParse(args[idx + 1], NumberStyles.None, CultureInfo.InvariantCulture, out var pid) || pid <= 0 || pid == Environment.ProcessId) return;
+        try
+        {
+            using var current = Process.GetCurrentProcess();
+            using var previous = Process.GetProcessById(pid);
+            if (!string.Equals(previous.ProcessName, current.ProcessName, StringComparison.OrdinalIgnoreCase)) return;
+            previous.WaitForExit(15_000);
+        }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+        }
     }
 
     /// <summary>

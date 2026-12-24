@@ -1,3 +1,4 @@
+using Gizlet.Core.Assets;
 using Gizlet.Core.Packages;
 
 namespace Gizlet.Core;
@@ -9,12 +10,97 @@ namespace Gizlet.Core;
 /// </summary>
 public sealed class DataLayout(string root)
 {
-    public static DataLayout Default { get; } = new(
-        Environment.GetEnvironmentVariable("GIZLET_PREFIX") is { Length: > 0 } prefix
-            ? prefix
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Gizlet"));
+    static readonly Lock DefaultGate = new();
+    static string? configuredDefaultRoot;
+    static DataLayout? defaultLayout;
 
-    public string Root { get; } = Path.GetFullPath(root);
+    /// <summary>The default per-user data directory (<c>%LOCALAPPDATA%\Gizlet</c> on Windows).</summary>
+    public static string DefaultFallbackRoot =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Gizlet");
+
+    /// <summary>Whether <c>GIZLET_PREFIX</c> is overriding the data folder for this process.</summary>
+    public static bool HasEnvironmentOverride =>
+        !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GIZLET_PREFIX"));
+
+    /// <summary>
+    /// Sets a persisted custom data root (such as from the Windows user registry) before <see cref="Default"/>
+    /// is read. <c>GIZLET_PREFIX</c> always takes precedence.
+    /// </summary>
+    public static void ConfigureDefault(string? configuredRoot)
+    {
+        lock (DefaultGate)
+        {
+            configuredDefaultRoot = configuredRoot;
+            defaultLayout = null;
+        }
+    }
+
+    public static DataLayout Default
+    {
+        get
+        {
+            lock (DefaultGate)
+            {
+                return defaultLayout ??= new(ResolveRoot(
+                    Environment.GetEnvironmentVariable("GIZLET_PREFIX"),
+                    configuredDefaultRoot,
+                    DefaultFallbackRoot));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Resolves the active data root in priority order: <c>GIZLET_PREFIX</c>, then a valid configured
+    /// custom directory, then <paramref name="fallbackRoot"/>.
+    /// </summary>
+    public static string ResolveRoot(string? envPrefix, string? configuredRoot, string fallbackRoot)
+    {
+        if (!string.IsNullOrWhiteSpace(envPrefix)) return NormalizeDirectoryPath(envPrefix);
+        if (IsUsableCustomRoot(configuredRoot)) return NormalizeDirectoryPath(configuredRoot!);
+        return NormalizeDirectoryPath(fallbackRoot);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="rawPath"/> is a fully qualified local non-root directory path that is
+    /// safe to store as a custom data root (not relative, not UNC/device, not a drive root or system folder).
+    /// </summary>
+    public static bool IsUsableCustomRoot(
+        string? rawPath,
+        string? userProfileOverride = null,
+        string? windowsDirOverride = null)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath)) return false;
+        var trimmed = rawPath.Trim();
+        if (trimmed.Contains('\0', StringComparison.Ordinal)) return false;
+        if (trimmed.StartsWith(@"\\", StringComparison.Ordinal) || trimmed.StartsWith("//", StringComparison.Ordinal)) return false;
+        if (PathSafety.IsForbiddenPath(trimmed, allowNonSystemDriveRoot: false, userProfileOverride, windowsDirOverride)) return false;
+        if (!Path.IsPathFullyQualified(trimmed)) return false;
+        try
+        {
+            var full = NormalizeDirectoryPath(trimmed);
+            if (full.StartsWith(@"\\", StringComparison.Ordinal) || full.StartsWith("//", StringComparison.Ordinal)) return false;
+            return !PathSafety.IsForbiddenPath(full, allowNonSystemDriveRoot: false, userProfileOverride, windowsDirOverride);
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Returns the canonical full directory path without a trailing separator (except roots).</summary>
+    public static string NormalizeDirectoryPath(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        var full = Path.GetFullPath(path.Trim());
+        var root = Path.GetPathRoot(full);
+        if (!string.IsNullOrEmpty(root) && string.Equals(full, root, PathComparison)) return full;
+        return Path.TrimEndingDirectorySeparator(full);
+    }
+
+    internal static StringComparison PathComparison =>
+        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    public string Root { get; } = NormalizeDirectoryPath(root);
     public string Device => Path.Combine(Root, "device");
     public string Apps => Path.Combine(Device, "apps");
     public string Store => Path.Combine(Device, "store");
