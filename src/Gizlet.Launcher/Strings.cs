@@ -517,6 +517,92 @@ static class S
     public static string StartWithWindows => T("Open Gizlet Launcher when I sign in to Windows", "登录 Windows 后打开 Gizlet 启动器", "Windowsへのサインイン時にGizletランチャーを開く", "登入 Windows 後開啟 Gizlet 啟動器");
     public static string DataFolder => T("Data folder", "数据文件夹", "データフォルダー", "資料夾");
     public static string OpenFolder => T("Open folder", "打开文件夹", "フォルダーを開く", "開啟資料夾");
+    public static string ChangeFolderEllipsis => T("Change folder…", "更改位置…", "フォルダーを変更…", "變更位置…");
+    public static string DataFolderEnvOverride => T(
+        "Controlled by the GIZLET_PREFIX environment variable.",
+        "当前由环境变量 GIZLET_PREFIX 指定，无法在设置中修改。",
+        "環境変数 GIZLET_PREFIX で指定されているため、設定から変更できません。",
+        "目前由環境變數 GIZLET_PREFIX 指定，無法於設定中修改。");
+    public static string DataFolderBusy => T(
+        "Close running apps and finish active downloads, card operations, scans or updates before changing the data folder.",
+        "更改数据文件夹前，请先关闭正在运行的应用，并等待当前下载、写卡/读卡、扫描或更新任务完成。",
+        "データフォルダーを変更する前に、実行中のアプリを閉じ、ダウンロード・カード操作・スキャン・更新の完了をお待ちください。",
+        "變更資料夾前，請先關閉執行中的應用程式，並等待目前的下載、寫卡／讀卡、掃描或更新任務完成。");
+    public static string DataFolderInvalidPath => T(
+        "Choose a regular folder on a local drive (for example, D:\\Gizlet), not a drive root, system folder, or network path.",
+        "请选择本地磁盘上的普通子文件夹（例如 D:\\Gizlet），不能选择磁盘根目录、系统文件夹或网络路径。",
+        "ローカルドライブ上の通常サブフォルダー（例：D:\\Gizlet）を選択してください。ドライブのルート、システムフォルダー、ネットワークパスは使用できません。",
+        "請選擇本機磁碟上的一般子資料夾（例如 D:\\Gizlet），不可選擇磁碟根目錄、系統資料夾或網路路徑。");
+    public static string DataFolderSame => T(
+        "That folder is already the current data folder.",
+        "该目录已是当前的数据文件夹。",
+        "このフォルダーはすでに現在のデータフォルダーです。",
+        "該目錄已是目前的資料夾。");
+    public static string DataFolderOverlapsCurrent => T(
+        "The new data folder cannot be inside or contain the current data folder.",
+        "新数据文件夹不能位于当前数据文件夹内部，也不能包含当前数据文件夹。",
+        "新しいデータフォルダーは、現在のデータフォルダーの内側または親フォルダーには設定できません。",
+        "新資料夾不可位於目前資料夾內部，也不可包含目前資料夾。");
+    public static string DataFolderOverlapsProgram => T(
+        "The data folder cannot overlap the Gizlet Launcher program installation folder.",
+        "数据文件夹不能与 Gizlet 启动器程序安装目录重叠，以免更新或卸载时影响数据。",
+        "データフォルダーは Gizlet ランチャーのインストール先フォルダーと重複できません。",
+        "資料夾不可與 Gizlet 啟動器程式安裝目錄重疊，以免更新或解除安裝時影響資料。");
+    public static string DataFolderIsLink => T(
+        "Symbolic links, junctions, and regular files cannot be used as the data folder.",
+        "不能将符号链接、目录联接或普通文件作为数据文件夹。",
+        "シンボリックリンク、ジャンクション、または通常のファイルはデータフォルダーに設定できません。",
+        "不可將符號連結、目錄聯接或一般檔案作為資料夾。");
+    public static string DataFolderNotEmpty => T(
+        "Choose an empty folder (or create a new subfolder like D:\\Gizlet), or pick an existing Gizlet data folder.",
+        "请选择一个空文件夹（例如新建 D:\\Gizlet），或选择一个已有的 Gizlet 数据文件夹。",
+        "空のフォルダー（例：D:\\Gizlet を新規作成）を選ぶか、既存の Gizlet データフォルダーを選択してください。",
+        "請選擇空資料夾（例如新建 D:\\Gizlet），或選擇已有的 Gizlet 資料夾。");
+    public static string MoveDataFolderTitle => T("Move data folder?", "迁移数据文件夹？", "データフォルダーを移動しますか？", "遷移資料夾？");
+    public static string MoveDataFolderBody(string from, string to) => T(
+        $"Gizlet Launcher will copy installed apps, OS images, profiles, saves and settings to the new folder, then restart.\n\nFrom: {from}\nTo: {to}",
+        $"Gizlet 启动器会将已安装应用、系统镜像、用户档案、存档和设置复制到新文件夹，完成后自动重启。\n\n原位置：{from}\n新位置：{to}",
+        $"インストール済みアプリ、OS イメージ、プロファイル、セーブデータ、設定を新しいフォルダーへコピーして再起動します。\n\n移動元：{from}\n移動先：{to}",
+        $"Gizlet 啟動器會將已安裝應用程式、系統映像檔、使用者設定檔、存檔與設定複製到新資料夾，完成後自動重新啟動。\n\n原位置：{from}\n新位置：{to}");
+    public static string DeleteOldDataCopy => T(
+        "Remove the old copy after moving succeeds (frees disk space)",
+        "迁移成功后删除原目录中的旧数据（释放磁盘空间）",
+        "移動完了後に元のコピーを削除する（空き容量を確保）",
+        "遷移成功後刪除原目錄中的舊資料（釋放磁碟空間）");
+    public static string MoveAndRestart => T("Move and restart", "迁移并重启", "移動して再起動", "遷移並重新啟動");
+    public static string SwitchDataFolderTitle => T("Switch to existing Gizlet data folder?", "切换到已有的 Gizlet 数据文件夹？", "既存の Gizlet データフォルダーに切り替えますか？", "切換到已有的 Gizlet 資料夾？");
+    public static string SwitchDataFolderBody(string from, string to) => T(
+        $"This folder already contains Gizlet data. Gizlet Launcher will switch to it directly without overwriting anything, leave the current folder untouched, and restart.\n\nCurrent: {from}\nSwitch to: {to}",
+        $"所选目录已包含 Gizlet 数据。启动器将直接切换到该目录（不会覆盖其中任何文件，原目录数据也会保留），然后自动重启。\n\n当前位置：{from}\n切换至：{to}",
+        $"このフォルダーにはすでに Gizlet のデータがあります。上書きせずにそのまま切り替え、現在のフォルダーも残したまま再起動します。\n\n現在：{from}\n切替先：{to}",
+        $"所選目錄已包含 Gizlet 資料。啟動器將直接切換至該目錄（不會覆寫其中任何檔案，原目錄資料亦會保留），然後自動重新啟動。\n\n目前位置：{from}\n切換至：{to}");
+    public static string SwitchAndRestart => T("Switch and restart", "切换并重启", "切り替えて再起動", "切換並重新啟動");
+    public static string MovingDataFolderTitle => T("Moving data folder…", "正在迁移数据…", "データフォルダーを移動中…", "正在遷移資料…");
+    public static string MovingDataFolderStatus(string done, string total) => T(
+        $"Copied {done} of {total}",
+        $"已复制 {done} / {total}",
+        $"{done} / {total} をコピー済み",
+        $"已複製 {done} / {total}");
+    public static string MovingDataFolderPreparing => T(
+        "Preparing files…",
+        "正在准备文件…",
+        "ファイルを準備しています…",
+        "正在準備檔案…");
+    public static string MovingDataFolderCleaning => T(
+        "Cleaning up the old copy…",
+        "正在清理原目录中的旧数据…",
+        "元のコピーを整理しています…",
+        "正在清理原目錄中的舊資料…");
+    public static string DataFolderCancelled => T(
+        "Data folder move was cancelled. Your data stays in the current folder.",
+        "已取消迁移，数据仍保留在原文件夹中。",
+        "移動をキャンセルしました。データは元のフォルダーに残っています。",
+        "已取消遷移，資料仍保留在原資料夾中。");
+    public static string DataFolderRestartManually(string target) => T(
+        $"Data folder changed to {target}. Close and reopen Gizlet Launcher to start using it.",
+        $"数据文件夹已更改为 {target}，请手动关闭并重新打开 Gizlet 启动器以生效。",
+        $"データフォルダーを {target} に変更しました。反映するには Gizlet ランチャーを再起動してください。",
+        $"資料夾已變更為 {target}，請手動關閉並重新開啟 Gizlet 啟動器以生效。");
 
     // Controllers
     public static string Controllers => T("Controllers", "控制器", "コントローラー", "控制器");

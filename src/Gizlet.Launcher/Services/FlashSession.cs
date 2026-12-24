@@ -56,6 +56,9 @@ sealed class FlashSession : ICardImageSource
     /// <summary>A card is being written, or the open card's files are being copied or deleted.</summary>
     public bool Busy => writing || CardWriting || Card is { Session.Busy: true };
 
+    /// <summary>Whether any OS image or system update download is currently running.</summary>
+    public bool HasActiveDownloads => downloads.Count > 0 || Downloading.Count > 0 || transfers.Count > 0;
+
     /// <summary>The TF card page is writing an open card.</summary>
     public bool CardWriting { get; set; }
 

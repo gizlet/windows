@@ -151,6 +151,13 @@ sealed partial class MainWindow : Window
         launcher.Publishing.Noticed += (_, notice) => DispatcherQueue.TryEnqueue(() => trayIcon.Notify(S.Publish, notice.Text));
         Closed += (_, e) =>
         {
+            // Keep the window open while a data-folder migration is active so it can finish or cancel cleanly.
+            if (launcher.DataFolderMigrating)
+            {
+                quitting = false;
+                e.Handled = true;
+                return;
+            }
             // A card write must finish, and an upload or its checks go on; the window only hides until then.
             if (launcher.Flash.Busy || launcher.Publishing.Busy && !quitting)
             {

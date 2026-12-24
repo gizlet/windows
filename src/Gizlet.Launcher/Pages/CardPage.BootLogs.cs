@@ -63,25 +63,29 @@ sealed partial class CardPage
         var stageBadgeHost = new ContentControl { VerticalAlignment = VerticalAlignment.Center, IsTabStop = false };
         var stageHint = Ui.Secondary("", "BodyTextBlockStyle");
         var dialogNotice = Ui.InfoBar();
+        dialogNotice.Margin = new Thickness(0, 0, 0, 12);
         var fileListPanel = new StackPanel { Spacing = 0 };
         var filesLabel = Ui.Strong(S.BootLogsFilesHeader);
         filesLabel.VerticalAlignment = VerticalAlignment.Center;
         var charCountText = Ui.Secondary("", wrap: false);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(charCountText, "BootLogsCharCount");
 
-        var previewBox = new TextBox
-        {
-            IsReadOnly = true,
-            AcceptsReturn = true,
-            FontFamily = new FontFamily("Cascadia Mono, Consolas"),
-            FontSize = 12,
-            TextWrapping = TextWrapping.NoWrap,
-            Height = 200,
-        };
-        ScrollViewer.SetVerticalScrollBarVisibility(previewBox, ScrollBarVisibility.Auto);
-        ScrollViewer.SetHorizontalScrollBarVisibility(previewBox, ScrollBarVisibility.Auto);
-        Ui.AutomationName(previewBox, S.BootLogsSummaryHeader);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(previewBox, "BootLogsSummary");
+        // Use a selectable TextBlock instead of a nested-scrolling TextBox so mouse-wheel scrolling
+        // never gets trapped inside the preview while the dialog body scrolls as a single surface.
+        var previewText = Ui.Themed<TextBlock>("TextBlock", "Foreground=\"{ThemeResource TextFillColorPrimaryBrush}\"");
+        previewText.IsTextSelectionEnabled = true;
+        previewText.FontFamily = new FontFamily("Cascadia Mono, Consolas");
+        previewText.FontSize = 12;
+        previewText.TextWrapping = TextWrapping.Wrap;
+        Ui.AutomationName(previewText, S.BootLogsSummaryHeader);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(previewText, "BootLogsSummary");
+
+        var previewBox = Ui.Themed<Border>("Border", "Background=\"{ThemeResource ControlFillColorDefaultBrush}\" BorderBrush=\"{ThemeResource CardStrokeColorDefaultBrush}\"");
+        previewBox.BorderThickness = new Thickness(1);
+        previewBox.CornerRadius = new CornerRadius(6);
+        previewBox.Padding = new Thickness(10, 8, 10, 8);
+        previewBox.MinHeight = 120;
+        previewBox.Child = previewText;
 
         TextBlock? freqStatusText = null;
         Button? resetFreqButton = null;
@@ -211,7 +215,7 @@ sealed partial class CardPage
             {
                 stageBadgeHost.Content = BootLogStagePill(currentReport.Stage);
                 stageHint.Text = S.BootLogStageHint(currentReport.Stage);
-                previewBox.Text = currentReport.Summary;
+                previewText.Text = currentReport.Summary;
                 charCountText.Text = S.BootLogsCharCount(currentReport.Summary.Length, CardBootLogs.MaxSummaryLength);
                 if (currentReport.Files.Count > 0)
                 {
@@ -328,27 +332,43 @@ sealed partial class CardPage
         Grid.SetColumn(charCountText, 1);
         summaryHeader.Children.Add(charCountText);
 
-        // Primary actions: Export Bundle (.zip)… on left, Copy Summary on right
+        // Primary actions stay pinned below the scrollable body, right above Close.
         var exportButton = Ui.Button(S.ExportBundleEllipsis, () => _ = ExportZipAsync(), "\uEDE1");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(exportButton, "BootLogsExport");
         var copyButton = Ui.Button(S.CopySummary, CopySummary, "\uE8C8", accent: true);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(copyButton, "BootLogsCopy");
         var actionRow = new Grid { ColumnSpacing = 12 };
+        actionRow.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        actionRow.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         actionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         actionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         actionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         actionRow.Children.Add(exportButton);
         Grid.SetColumn(copyButton, 2);
         actionRow.Children.Add(copyButton);
+        var actionRowStacked = false;
+        actionRow.SizeChanged += (_, e) =>
+        {
+            var stacked = e.NewSize.Width > 0 && e.NewSize.Width < 430;
+            if (stacked == actionRowStacked) return;
+            actionRowStacked = stacked;
+            actionRow.RowSpacing = stacked ? 8 : 0;
+            Grid.SetRow(exportButton, 0);
+            Grid.SetColumn(exportButton, 0);
+            Grid.SetColumnSpan(exportButton, stacked ? 3 : 1);
+            exportButton.HorizontalAlignment = stacked ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
+            Grid.SetRow(copyButton, stacked ? 1 : 0);
+            Grid.SetColumn(copyButton, stacked ? 0 : 2);
+            Grid.SetColumnSpan(copyButton, stacked ? 3 : 1);
+            copyButton.HorizontalAlignment = stacked ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
+        };
 
-        var bodyStack = new StackPanel { Spacing = 12, MinWidth = 360 };
+        var bodyStack = new StackPanel { Spacing = 12, Padding = new Thickness(0, 0, 12, 0) };
         bodyStack.Children.Add(stageHint);
-        bodyStack.Children.Add(dialogNotice);
         bodyStack.Children.Add(Ui.Stack(6, filesHeader, filesBox));
-        bodyStack.Children.Add(Ui.Stack(6, summaryHeader, previewBox));
-        bodyStack.Children.Add(actionRow);
 
-        // Diagnostic boot options (Gizlet cards ONLY; never shown for stock/other cards).
+        // Diagnostic boot options (Gizlet cards ONLY; never shown for stock/other cards),
+        // placed above the summary preview so they stay reachable without scrolling through full logs.
         if (currentReport.IsGizletCard)
         {
             freqStatusText = Ui.Secondary("", "BodyTextBlockStyle");
@@ -383,19 +403,64 @@ sealed partial class CardPage
             bodyStack.Children.Add(expander);
         }
 
+        bodyStack.Children.Add(Ui.Stack(6, summaryHeader, previewBox));
+
         RenderReport();
 
+        var bodyScroll = new ScrollViewer
+        {
+            Content = bodyStack,
+            HorizontalScrollMode = ScrollMode.Disabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollMode = ScrollMode.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(bodyScroll, "BootLogsScroll");
+
+        var footerBorder = Ui.Themed<Border>("Border", "BorderBrush=\"{ThemeResource DividerStrokeColorDefaultBrush}\"");
+        footerBorder.BorderThickness = new Thickness(0, 1, 0, 0);
+        footerBorder.Padding = new Thickness(0, 12, 0, 0);
+        footerBorder.Margin = new Thickness(0, 12, 0, 0);
+        footerBorder.Child = actionRow;
+
+        var dialogContent = new Grid { MinWidth = 360 };
+        dialogContent.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        dialogContent.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        dialogContent.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        dialogContent.Children.Add(dialogNotice);
+        Grid.SetRow(bodyScroll, 1);
+        dialogContent.Children.Add(bodyScroll);
+        Grid.SetRow(footerBorder, 2);
+        dialogContent.Children.Add(footerBorder);
+
+        var xamlRoot = XamlRoot;
         var dialog = new ContentDialog
         {
-            XamlRoot = XamlRoot,
+            XamlRoot = xamlRoot,
             RequestedTheme = ActualTheme,
             Title = titleGrid,
-            Content = bodyStack,
+            Content = dialogContent,
             CloseButtonText = S.Close,
             DefaultButton = ContentDialogButton.Close,
         };
         dialog.Resources["ContentDialogMaxWidth"] = 720.0;
-        await dialog.ShowAsync();
+        void ApplyDialogSize()
+        {
+            var layout = CardBootLogs.ComputeDialogLayout(xamlRoot.Size.Height);
+            dialog.Resources["ContentDialogMaxHeight"] = layout.DialogMaxHeight;
+            dialogContent.MaxHeight = layout.ContentMaxHeight;
+        }
+        void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => ApplyDialogSize();
+        ApplyDialogSize();
+        xamlRoot.Changed += OnXamlRootChanged;
+        try
+        {
+            await dialog.ShowAsync();
+        }
+        finally
+        {
+            xamlRoot.Changed -= OnXamlRootChanged;
+        }
         if (diagnosticChanged) _ = ListAsync(force: true);
     }
 

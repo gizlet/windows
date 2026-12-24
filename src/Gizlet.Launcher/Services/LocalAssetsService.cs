@@ -25,6 +25,7 @@ sealed class LocalAssetsService
     readonly AssetRulesStore rulesStore;
     readonly AppAssetCoordinator coordinator = new();
     readonly SemaphoreSlim scanGate = new(1, 1);
+    int activeOps;
 
     public LocalAssetsService(Launcher launcher)
     {
@@ -42,6 +43,7 @@ sealed class LocalAssetsService
     public AssetScanResult? LastScan { get; private set; }
     public bool IsLaunching(string appId) => coordinator.IsLaunching(appId);
     public bool AnyLaunching => coordinator.AnyLaunching;
+    public bool Busy => Scanning || AnyLaunching || Volatile.Read(ref activeOps) > 0;
 
     public IReadOnlyList<string> CustomRoots => settingsStore.Read().CustomRoots;
 
@@ -204,16 +206,24 @@ sealed class LocalAssetsService
         ArgumentNullException.ThrowIfNull(app);
         ArgumentNullException.ThrowIfNull(slot);
         if (launcher.Runner.IsRunning(app.Id)) throw new GizletException(GizletError.AppRunning, app.Id);
-        var binding = await coordinator.RunExclusiveAsync(app.Id, ct => Task.Run(() =>
+        Interlocked.Increment(ref activeOps);
+        try
         {
-            if (launcher.Runner.IsProcessRunning(app.Id)) throw new GizletException(GizletError.AppRunning, app.Id);
-            var imported = AssetImport.ImportArchive(launcher.Layout, app.Id, slot, sourcePath, ct);
-            bindingsStore.SetBinding(app.Id, slot.Name, imported);
-            return imported;
-        }, ct), cancellationToken);
-        Changed?.Invoke(this, EventArgs.Empty);
-        launcher.RaiseAppsChanged();
-        return binding;
+            var binding = await coordinator.RunExclusiveAsync(app.Id, ct => Task.Run(() =>
+            {
+                if (launcher.Runner.IsProcessRunning(app.Id)) throw new GizletException(GizletError.AppRunning, app.Id);
+                var imported = AssetImport.ImportArchive(launcher.Layout, app.Id, slot, sourcePath, ct);
+                bindingsStore.SetBinding(app.Id, slot.Name, imported);
+                return imported;
+            }, ct), cancellationToken);
+            Changed?.Invoke(this, EventArgs.Empty);
+            launcher.RaiseAppsChanged();
+            return binding;
+        }
+        finally
+        {
+            Interlocked.Decrement(ref activeOps);
+        }
     }
 
     public void Unbind(InstalledApp app, string slotName)
@@ -242,28 +252,29 @@ sealed class LocalAssetsService
         if (launcher.Runner.IsRunning(app.Id)) throw new GizletException(GizletError.AppRunning, app.Id);
         if (app.Origin is not { } origin) throw new GizletException(GizletError.StoreNoPackage, app.Id);
 
-        Core.Store.StoreInstall offer;
-        try
-        {
-            offer = await launcher.Store.InstallForTargetAsync(origin.Repo, app.Manifest.Target, origin.UpdateChannel, cancellationToken);
-        }
-        catch (GizletException e) when (e.Error == GizletError.StoreNoPackage)
-        {
-            throw new GizletException(GizletError.AssetVersionOutdated, slot.Name, e);
-        }
-
-        var storeAsset = offer.Package?.Assets.FirstOrDefault(a =>
-            a.Download
-            && string.Equals(a.Name, slot.Name, StringComparison.Ordinal)
-            && string.Equals(a.Mount, slot.Mount, StringComparison.Ordinal)
-            && a.Size == slot.Size
-            && string.Equals(a.Sha256, slot.Sha256, StringComparison.OrdinalIgnoreCase));
-        if (storeAsset is null || storeAsset.Url is null)
-            throw new GizletException(GizletError.AssetVersionOutdated, slot.Name);
-
         string? downloaded = null;
+        Interlocked.Increment(ref activeOps);
         try
         {
+            Core.Store.StoreInstall offer;
+            try
+            {
+                offer = await launcher.Store.InstallForTargetAsync(origin.Repo, app.Manifest.Target, origin.UpdateChannel, cancellationToken);
+            }
+            catch (GizletException e) when (e.Error == GizletError.StoreNoPackage)
+            {
+                throw new GizletException(GizletError.AssetVersionOutdated, slot.Name, e);
+            }
+
+            var storeAsset = offer.Package?.Assets.FirstOrDefault(a =>
+                a.Download
+                && string.Equals(a.Name, slot.Name, StringComparison.Ordinal)
+                && string.Equals(a.Mount, slot.Mount, StringComparison.Ordinal)
+                && a.Size == slot.Size
+                && string.Equals(a.Sha256, slot.Sha256, StringComparison.OrdinalIgnoreCase));
+            if (storeAsset is null || storeAsset.Url is null)
+                throw new GizletException(GizletError.AssetVersionOutdated, slot.Name);
+
             try
             {
                 downloaded = await launcher.Store.DownloadAssetAsync(storeAsset, launcher.Layout.Downloads, progress: null, cancellationToken);
@@ -289,6 +300,7 @@ sealed class LocalAssetsService
         }
         finally
         {
+            Interlocked.Decrement(ref activeOps);
             if (downloaded is not null)
             {
                 try { File.Delete(downloaded); }
@@ -302,12 +314,20 @@ sealed class LocalAssetsService
     {
         ArgumentNullException.ThrowIfNull(app);
         if (launcher.Runner.IsRunning(app.Id)) throw new GizletException(GizletError.AppRunning, app.Id);
-        await coordinator.RunExclusiveAsync(
-            app.Id,
-            ct => Task.Run(() => launcher.Library.RemoveAsset(app.Id, slotName, launcher.Runner.IsProcessRunning), ct),
-            cancellationToken);
-        Changed?.Invoke(this, EventArgs.Empty);
-        launcher.RaiseAppsChanged();
+        Interlocked.Increment(ref activeOps);
+        try
+        {
+            await coordinator.RunExclusiveAsync(
+                app.Id,
+                ct => Task.Run(() => launcher.Library.RemoveAsset(app.Id, slotName, launcher.Runner.IsProcessRunning), ct),
+                cancellationToken);
+            Changed?.Invoke(this, EventArgs.Empty);
+            launcher.RaiseAppsChanged();
+        }
+        finally
+        {
+            Interlocked.Decrement(ref activeOps);
+        }
     }
 
     public Task<bool> PrepareAndStartAsync(

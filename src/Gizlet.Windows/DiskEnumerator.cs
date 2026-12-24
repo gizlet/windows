@@ -275,6 +275,8 @@ public static unsafe class DiskEnumerator
         Add(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
         Add(Path.GetTempPath());
         Add(AppContext.BaseDirectory);
+        Add(Environment.GetEnvironmentVariable("GIZLET_PREFIX"));
+        Add(DataLocation.ReadCustomRoot());
         try
         {
             using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management");

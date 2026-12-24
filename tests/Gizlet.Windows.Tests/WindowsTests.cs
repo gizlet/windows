@@ -537,4 +537,68 @@ public class WindowsTests
             if (Directory.Exists(root)) Gizlet.Core.Packages.PackageReader.SafeDeleteDirectory(root);
         }
     }
+
+    [Fact]
+    public void DataLocationPersistsAndClearsCustomRootInUserRegistry()
+    {
+        OnlyOnWindows();
+        var testKey = $@"Software\Gizlet\LauncherTest-{Guid.NewGuid():N}";
+        var fallback = Path.Combine(Path.GetTempPath(), "gizlet-default-" + Guid.NewGuid().ToString("N"));
+        var custom = Path.Combine(Path.GetTempPath(), "gizlet-custom-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Assert.Null(DataLocation.ReadCustomRoot(testKey));
+
+            DataLocation.SaveCustomRoot(custom + Path.DirectorySeparatorChar, testKey, fallback);
+            Assert.Equal(Gizlet.Core.DataLayout.NormalizeDirectoryPath(custom), DataLocation.ReadCustomRoot(testKey));
+
+            // Saving the fallback path clears the custom override.
+            DataLocation.SaveCustomRoot(fallback, testKey, fallback);
+            Assert.Null(DataLocation.ReadCustomRoot(testKey));
+
+            // Forbidden drive roots / UNC paths are rejected.
+            Assert.Throws<ArgumentException>(() => DataLocation.SaveCustomRoot(@"D:\", testKey, fallback));
+            Assert.Throws<ArgumentException>(() => DataLocation.SaveCustomRoot(@"\\server\share\Gizlet", testKey, fallback));
+        }
+        finally
+        {
+            Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(testKey, throwOnMissingSubKey: false);
+        }
+    }
+
+    [Fact]
+    public void DataFolderMigrationRejectsAncestorNtfsJunctions()
+    {
+        OnlyOnWindows();
+        var root = Path.Combine(Path.GetTempPath(), "gizlet-junction-mig-" + Guid.NewGuid().ToString("N"));
+        var current = Path.Combine(root, "current");
+        var currentDevice = Path.Combine(current, "device");
+        var outside = Path.Combine(root, "outside");
+        var aliasToDevice = Path.Combine(root, "alias-device");
+        var aliasToOutside = Path.Combine(root, "alias-outside");
+        Directory.CreateDirectory(currentDevice);
+        Directory.CreateDirectory(outside);
+        try
+        {
+            WindowsAssetMounter.Instance.MountDirectory(aliasToDevice, currentDevice);
+            WindowsAssetMounter.Instance.MountDirectory(aliasToOutside, outside);
+
+            var nestedInCurrent = Path.Combine(aliasToDevice, "new");
+            Directory.CreateDirectory(nestedInCurrent);
+            Assert.Equal(Gizlet.Core.DataFolderError.OverlapsCurrent,
+                Gizlet.Core.DataFolderMigration.ValidateTarget(nestedInCurrent, current).Error);
+            Assert.Throws<InvalidOperationException>(() =>
+                Gizlet.Core.DataFolderMigration.CopyData(current, nestedInCurrent));
+
+            var nestedInOutside = Path.Combine(aliasToOutside, "gizlet");
+            Assert.Equal(Gizlet.Core.DataFolderError.IsLinkOrFile,
+                Gizlet.Core.DataFolderMigration.ValidateTarget(nestedInOutside, current).Error);
+            Assert.Throws<IOException>(() =>
+                Gizlet.Core.DataFolderMigration.EnsureWritable(nestedInOutside));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Gizlet.Core.Packages.PackageReader.SafeDeleteDirectory(root);
+        }
+    }
 }

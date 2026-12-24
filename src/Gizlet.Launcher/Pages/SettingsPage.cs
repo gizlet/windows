@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Globalization;
 using Gizlet.Core;
 using Gizlet.Core.Profiles;
 using Gizlet.Core.Sites;
@@ -30,6 +32,9 @@ sealed class SettingsPage : LauncherPage
     readonly TextBlock controlsStatus = Ui.Secondary("");
     readonly StackPanel account = new() { Spacing = 8 };
     readonly InfoBar localAssetsStatus = Ui.InfoBar();
+    readonly InfoBar dataFolderStatus = Ui.InfoBar();
+    Button changeDataFolderButton = null!;
+    bool movingDataFolder;
     readonly TextBlock scanStatusText = Ui.Secondary("");
     readonly ProgressRing scanSpinner = new() { Width = 18, Height = 18, IsActive = false, Visibility = Visibility.Collapsed };
     readonly StackPanel scanRootsList = new() { Spacing = 4 };
@@ -587,17 +592,242 @@ sealed class SettingsPage : LauncherPage
                 autostart.IsOn = Autostart.Enabled;
             }
         };
-        var folder = new Grid { ColumnSpacing = 16 };
-        folder.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        folder.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var pathText = Ui.Secondary(Launcher.Layout.Root, wrap: false);
-        ToolTipService.SetToolTip(pathText, Launcher.Layout.Root);
-        var text = Ui.Stack(2, Ui.Strong(S.DataFolder), pathText);
-        folder.Children.Add(text);
+        var pathText = Ui.Secondary(Launcher.Layout.Root);
+        pathText.IsTextSelectionEnabled = true;
+        var folderInfo = Ui.Stack(2, Ui.Strong(S.DataFolder), pathText);
+        if (DataLayout.HasEnvironmentOverride) folderInfo.Children.Add(Ui.Secondary(S.DataFolderEnvOverride));
         var open = Ui.Button(S.OpenFolder, () => Services.Launcher.OpenInExplorer(Launcher.Layout.Root), "\uE838");
-        open.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetColumn(open, 1);
-        folder.Children.Add(open);
-        return Ui.Stack(8, Ui.Card(autostart), Ui.Card(folder));
+        changeDataFolderButton = Ui.Button(S.ChangeFolderEllipsis, () => _ = ChangeDataFolderAsync(), "\uE8DA");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(changeDataFolderButton, "SettingsChangeDataFolder");
+        changeDataFolderButton.IsEnabled = !DataLayout.HasEnvironmentOverride;
+        var actions = Ui.Wrap(8, open, changeDataFolderButton);
+        return Ui.Stack(8, Ui.Card(autostart), dataFolderStatus, Ui.Card(Ui.Stack(10, folderInfo, actions)));
+    }
+
+    bool IsBusyForDataFolderChange() =>
+        Launcher.Runner.AnyRunning
+        || Launcher.LibraryBusy
+        || Launcher.LocalAssets.Busy
+        || Launcher.Flash.Busy
+        || Launcher.Flash.HasActiveDownloads
+        || Launcher.Flash.Card is not null
+        || Launcher.Lan.Busy
+        || Launcher.StoreDownloads.Any()
+        || Launcher.Publishing.Busy
+        || Launcher.Updates.State is UpdateState.Downloading or UpdateState.Verifying or UpdateState.WaitingForFlash or UpdateState.WaitingForGames or UpdateState.Installing;
+
+    void ShowDataFolderStatus(InfoBarSeverity severity, string message)
+    {
+        dataFolderStatus.Severity = severity;
+        dataFolderStatus.Message = message;
+        dataFolderStatus.IsOpen = true;
+    }
+
+    async Task ChangeDataFolderAsync()
+    {
+        if (movingDataFolder || DataLayout.HasEnvironmentOverride || XamlRoot is null) return;
+        dataFolderStatus.IsOpen = false;
+        if (IsBusyForDataFolderChange())
+        {
+            ShowDataFolderStatus(InfoBarSeverity.Warning, S.DataFolderBusy);
+            return;
+        }
+
+        var picked = await new FolderPicker(Window.AppWindow.Id).PickSingleFolderAsync();
+        if (picked?.Path is not { Length: > 0 } chosenPath || XamlRoot is null) return;
+
+        var check = DataFolderMigration.ValidateTarget(chosenPath, Launcher.Layout.Root, AppContext.BaseDirectory);
+        if (!check.Ok || check.NormalizedPath is null)
+        {
+            ShowDataFolderStatus(InfoBarSeverity.Warning, check.Error switch
+            {
+                DataFolderError.SameAsCurrent => S.DataFolderSame,
+                DataFolderError.OverlapsCurrent => S.DataFolderOverlapsCurrent,
+                DataFolderError.OverlapsProgram => S.DataFolderOverlapsProgram,
+                DataFolderError.IsLinkOrFile => S.DataFolderIsLink,
+                DataFolderError.NotEmpty => S.DataFolderNotEmpty,
+                _ => S.DataFolderInvalidPath,
+            });
+            return;
+        }
+
+        var target = check.NormalizedPath;
+        var isMove = check.TargetKind == DataFolderTargetKind.Empty;
+        var deleteOldCheck = new CheckBox { Content = S.DeleteOldDataCopy, IsChecked = true };
+        var confirmBody = isMove
+            ? Ui.Stack(12, Ui.Text(S.MoveDataFolderBody(Launcher.Layout.Root, target)), deleteOldCheck)
+            : Ui.Stack(12, Ui.Text(S.SwitchDataFolderBody(Launcher.Layout.Root, target)));
+        var confirm = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            RequestedTheme = ActualTheme,
+            Title = isMove ? S.MoveDataFolderTitle : S.SwitchDataFolderTitle,
+            Content = confirmBody,
+            PrimaryButtonText = isMove ? S.MoveAndRestart : S.SwitchAndRestart,
+            CloseButtonText = S.Cancel,
+            DefaultButton = ContentDialogButton.Close,
+        };
+        if (await confirm.ShowAsync() != ContentDialogResult.Primary || XamlRoot is null) return;
+
+        if (IsBusyForDataFolderChange())
+        {
+            ShowDataFolderStatus(InfoBarSeverity.Warning, S.DataFolderBusy);
+            return;
+        }
+
+        movingDataFolder = true;
+        Launcher.DataFolderMigrating = true;
+        changeDataFolderButton.IsEnabled = false;
+        try
+        {
+            if (!isMove)
+            {
+                await Task.Run(() =>
+                {
+                    DataFolderMigration.EnsureWritable(target);
+                    DataLocation.SaveCustomRoot(target);
+                });
+                Launcher.DataFolderMigrating = false;
+                await RelaunchOrExitAsync(target);
+                return;
+            }
+
+            var deleteOld = deleteOldCheck.IsChecked == true;
+            using var cancel = new CancellationTokenSource();
+            var statusText = Ui.Secondary(S.MovingDataFolderPreparing, "BodyTextBlockStyle");
+            var progressBar = new ProgressBar { Maximum = 100, IsIndeterminate = true };
+            var progressDialog = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                RequestedTheme = ActualTheme,
+                Title = S.MovingDataFolderTitle,
+                Content = Ui.Stack(12, statusText, progressBar),
+                CloseButtonText = S.Cancel,
+                DefaultButton = ContentDialogButton.Close,
+            };
+            var allowClose = false;
+            var switched = false;
+            progressDialog.Closing += (_, args) =>
+            {
+                if (allowClose) return;
+                if (!Volatile.Read(ref switched)) cancel.Cancel();
+                args.Cancel = true;
+            };
+
+            var sourceRoot = Launcher.Layout.Root;
+            var installedDirs = Launcher.Library.List().Select(app => app.Directory).ToList();
+            long lastReportTicks = 0;
+            var progress = new Progress<(long Done, long Total)>(p =>
+            {
+                var now = Environment.TickCount64;
+                if (p.Total > 0 && p.Done < p.Total && now - Interlocked.Read(ref lastReportTicks) < 100) return;
+                Interlocked.Exchange(ref lastReportTicks, now);
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (p.Total > 0)
+                    {
+                        progressBar.IsIndeterminate = false;
+                        progressBar.Value = Math.Clamp((double)p.Done * 100.0 / p.Total, 0, 100);
+                        statusText.Text = S.MovingDataFolderStatus(S.FileSize(p.Done), S.FileSize(p.Total));
+                    }
+                    else
+                    {
+                        progressBar.IsIndeterminate = true;
+                        statusText.Text = S.MovingDataFolderPreparing;
+                    }
+                });
+            });
+
+            Exception? failure = null;
+            var cancelled = false;
+            progressDialog.Opened += async (_, _) =>
+            {
+                try
+                {
+                    await Task.Run(() =>
+                    {
+                        DataFolderMigration.EnsureWritable(target);
+                        foreach (var appDir in installedDirs) LocalAssetsService.UnmountForApp(appDir);
+                        DataFolderMigration.CopyData(sourceRoot, target, AppContext.BaseDirectory, progress, cancel.Token);
+                        DataLocation.SaveCustomRoot(target);
+                        Volatile.Write(ref switched, true);
+                        if (deleteOld)
+                        {
+                            DispatcherQueue.TryEnqueue(() =>
+                            {
+                                progressBar.IsIndeterminate = true;
+                                statusText.Text = S.MovingDataFolderCleaning;
+                            });
+                            DataFolderMigration.CleanupOldData(sourceRoot);
+                        }
+                    }, cancel.Token);
+                }
+                catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+                {
+                    cancelled = true;
+                }
+                catch (Exception e)
+                {
+                    failure = e;
+                }
+                finally
+                {
+                    allowClose = true;
+                    progressDialog.Hide();
+                }
+            };
+            await progressDialog.ShowAsync();
+
+            if (cancelled)
+            {
+                ShowDataFolderStatus(InfoBarSeverity.Informational, S.DataFolderCancelled);
+                return;
+            }
+            if (failure is not null)
+            {
+                App.Log("Moving data folder failed", failure);
+                ShowDataFolderStatus(InfoBarSeverity.Error, S.Error(failure));
+                return;
+            }
+            Launcher.DataFolderMigrating = false;
+            await RelaunchOrExitAsync(target);
+        }
+        catch (Exception e)
+        {
+            App.Log("Changing data folder failed", e);
+            ShowDataFolderStatus(InfoBarSeverity.Error, S.Error(e));
+        }
+        finally
+        {
+            movingDataFolder = false;
+            Launcher.DataFolderMigrating = false;
+            changeDataFolderButton.IsEnabled = !DataLayout.HasEnvironmentOverride;
+        }
+    }
+
+    async Task RelaunchOrExitAsync(string target)
+    {
+        try
+        {
+            if (Environment.ProcessPath is { Length: > 0 } exe && File.Exists(exe))
+            {
+                using var _ = Process.Start(new ProcessStartInfo(exe)
+                {
+                    UseShellExecute = false,
+                    ArgumentList = { Program.WaitExitArgument, Environment.ProcessId.ToString(CultureInfo.InvariantCulture) },
+                });
+                Application.Current.Exit();
+                return;
+            }
+        }
+        catch (Exception e)
+        {
+            App.Log("Relaunching after data folder change failed", e);
+        }
+        if (XamlRoot is not null)
+        {
+            await Ui.AlertAsync(XamlRoot, S.DataFolder, S.DataFolderRestartManually(target));
+        }
+        Application.Current.Exit();
     }
 }

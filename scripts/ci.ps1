@@ -22,8 +22,14 @@ $marker = Join-Path $data 'ci-marker.txt'
 New-Item -ItemType Directory -Force $data | Out-Null
 Set-Content -LiteralPath $marker -Value 'kept'
 $app = Join-Path $env:LOCALAPPDATA 'Programs\Gizlet Launcher'
-$p = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
-if ($p.ExitCode -ne 0) { throw "Installer exited with $($p.ExitCode)" }
+$installLog = Join-Path $env:TEMP 'gizlet-ci-install.log'
+Remove-Item -LiteralPath $installLog -Force -ErrorAction SilentlyContinue
+$p = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$installLog" -Wait -PassThru
+if ($p.ExitCode -ne 0) {
+    if (Test-Path -LiteralPath $installLog) { Get-Content -LiteralPath $installLog | Out-Host }
+    throw "Installer exited with $($p.ExitCode)"
+}
+Remove-Item -LiteralPath $installLog -Force -ErrorAction SilentlyContinue
 foreach ($exe in 'Gizlet.Launcher.exe', 'Gizlet.FlashHelper.exe', 'gizlet-game-host.exe', 'gizlet-card.exe') {
     if (-not (Test-Path (Join-Path $app $exe))) { throw "$exe was not installed" }
 }
