@@ -38,6 +38,9 @@ sealed class Launcher : IDisposable
     /// <summary>Whether a local/Store package install, uninstall, or channel update is modifying the library.</summary>
     public bool LibraryBusy => Volatile.Read(ref activeLibraryOps) > 0;
 
+    /// <summary>Whether the data folder is currently being migrated or switched.</summary>
+    public bool DataFolderMigrating { get; set; }
+
     public Launcher()
     {
         Layout = DataLayout.Default;

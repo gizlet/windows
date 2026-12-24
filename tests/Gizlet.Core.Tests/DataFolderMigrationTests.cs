@@ -87,6 +87,12 @@ public class DataFolderMigrationTests
         Assert.True(checkExisting.Ok);
         Assert.Equal(DataFolderTargetKind.ExistingData, checkExisting.TargetKind);
 
+        // An interrupted migration (marker still present) MUST NOT be accepted as complete ExistingData.
+        var interrupted = temp.Combine("interrupted-gizlet");
+        Directory.CreateDirectory(Path.Combine(interrupted, "device"));
+        File.WriteAllText(Path.Combine(interrupted, DataFolderMigration.InProgressMarker), "migrating");
+        Assert.Equal(DataFolderError.NotEmpty, DataFolderMigration.ValidateTarget(interrupted, current, program).Error);
+
         // Folder with device/ plus unrelated files is still refused.
         File.WriteAllText(Path.Combine(existingData, "notes.txt"), "unrelated");
         Assert.Equal(DataFolderError.NotEmpty, DataFolderMigration.ValidateTarget(existingData, current, program).Error);

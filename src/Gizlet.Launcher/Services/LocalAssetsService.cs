@@ -252,29 +252,29 @@ sealed class LocalAssetsService
         if (launcher.Runner.IsRunning(app.Id)) throw new GizletException(GizletError.AppRunning, app.Id);
         if (app.Origin is not { } origin) throw new GizletException(GizletError.StoreNoPackage, app.Id);
 
-        Core.Store.StoreInstall offer;
-        try
-        {
-            offer = await launcher.Store.InstallForTargetAsync(origin.Repo, app.Manifest.Target, origin.UpdateChannel, cancellationToken);
-        }
-        catch (GizletException e) when (e.Error == GizletError.StoreNoPackage)
-        {
-            throw new GizletException(GizletError.AssetVersionOutdated, slot.Name, e);
-        }
-
-        var storeAsset = offer.Package?.Assets.FirstOrDefault(a =>
-            a.Download
-            && string.Equals(a.Name, slot.Name, StringComparison.Ordinal)
-            && string.Equals(a.Mount, slot.Mount, StringComparison.Ordinal)
-            && a.Size == slot.Size
-            && string.Equals(a.Sha256, slot.Sha256, StringComparison.OrdinalIgnoreCase));
-        if (storeAsset is null || storeAsset.Url is null)
-            throw new GizletException(GizletError.AssetVersionOutdated, slot.Name);
-
         string? downloaded = null;
         Interlocked.Increment(ref activeOps);
         try
         {
+            Core.Store.StoreInstall offer;
+            try
+            {
+                offer = await launcher.Store.InstallForTargetAsync(origin.Repo, app.Manifest.Target, origin.UpdateChannel, cancellationToken);
+            }
+            catch (GizletException e) when (e.Error == GizletError.StoreNoPackage)
+            {
+                throw new GizletException(GizletError.AssetVersionOutdated, slot.Name, e);
+            }
+
+            var storeAsset = offer.Package?.Assets.FirstOrDefault(a =>
+                a.Download
+                && string.Equals(a.Name, slot.Name, StringComparison.Ordinal)
+                && string.Equals(a.Mount, slot.Mount, StringComparison.Ordinal)
+                && a.Size == slot.Size
+                && string.Equals(a.Sha256, slot.Sha256, StringComparison.OrdinalIgnoreCase));
+            if (storeAsset is null || storeAsset.Url is null)
+                throw new GizletException(GizletError.AssetVersionOutdated, slot.Name);
+
             try
             {
                 downloaded = await launcher.Store.DownloadAssetAsync(storeAsset, launcher.Layout.Downloads, progress: null, cancellationToken);

@@ -675,6 +675,7 @@ sealed class SettingsPage : LauncherPage
         }
 
         movingDataFolder = true;
+        Launcher.DataFolderMigrating = true;
         changeDataFolderButton.IsEnabled = false;
         try
         {
@@ -685,6 +686,7 @@ sealed class SettingsPage : LauncherPage
                     DataFolderMigration.EnsureWritable(target);
                     DataLocation.SaveCustomRoot(target);
                 });
+                Launcher.DataFolderMigrating = false;
                 RelaunchOrNotify(target);
                 return;
             }
@@ -786,6 +788,7 @@ sealed class SettingsPage : LauncherPage
                 ShowDataFolderStatus(InfoBarSeverity.Error, S.Error(failure));
                 return;
             }
+            Launcher.DataFolderMigrating = false;
             RelaunchOrNotify(target);
         }
         catch (Exception e)
@@ -796,6 +799,7 @@ sealed class SettingsPage : LauncherPage
         finally
         {
             movingDataFolder = false;
+            Launcher.DataFolderMigrating = false;
             changeDataFolderButton.IsEnabled = !DataLayout.HasEnvironmentOverride;
         }
     }

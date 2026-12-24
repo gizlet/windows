@@ -317,7 +317,7 @@ begin
   Result := '';
   Chosen := NormalizeDir(DataDirPage.Values[0]);
   Def := DefaultDataDir;
-  AppDir := NormalizeDir(ExpandConstant('{app}'));
+  AppDir := NormalizeDir(WizardDirValue);
   if PathsOverlap(AppDir, Chosen) then
   begin
     Result := CustomMessage('DataDirOverlap');

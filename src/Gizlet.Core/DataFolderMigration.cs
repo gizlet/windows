@@ -37,6 +37,9 @@ public sealed record DataFolderCheck(
 /// </summary>
 public static class DataFolderMigration
 {
+    /// <summary>Marker present while a migration copy is in flight so interrupted destinations are never mistaken for complete data.</summary>
+    internal const string InProgressMarker = ".gizlet-migrating";
+
     static readonly HashSet<string> AllowedTopDirs = new(StringComparer.OrdinalIgnoreCase)
     {
         "device",
@@ -200,12 +203,14 @@ public static class DataFolderMigration
         if (HasReparsePointAncestorOrSelf(target))
             throw new IOException($"Target folder or an ancestor is a symbolic link or junction: {target}");
 
+        var markerPath = Path.Combine(target, InProgressMarker);
         var buffer = new byte[1 << 20];
         long copiedBytes = 0;
         progress?.Report((0, totalBytes));
 
         try
         {
+            File.WriteAllText(markerPath, "migrating");
             foreach (var relDir in directories)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -245,6 +250,7 @@ public static class DataFolderMigration
             }
 
             RewriteMigratedAssetBindings(new DataLayout(source), new DataLayout(target));
+            File.Delete(markerPath);
             progress?.Report((totalBytes, totalBytes));
         }
         catch
@@ -619,6 +625,9 @@ public static class DataFolderMigration
             if (Directory.Exists(dir) && !PathSafety.IsReparsePointOrSymlink(dir))
                 TrySafeDeleteDirectory(dir);
         }
+        var marker = Path.Combine(target, InProgressMarker);
+        if (File.Exists(marker) && !PathSafety.IsReparsePointOrSymlink(marker))
+            TryDeleteFile(marker);
         if (!targetExisted) TryDeleteEmptyDirectory(target);
     }
 
