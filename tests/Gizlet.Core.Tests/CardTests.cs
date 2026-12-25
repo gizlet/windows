@@ -904,6 +904,20 @@ public class CardTests
             Assert.Equal(OsImages.H700, BootInfo.Read(scrDir.Path).Board);
         }
 
+        // 2b. Rootless H700 boards.json must not shadow an explicit LPDDR3 PARTUUID in boot.scr.
+        using (var rootlessDir = new TempDirectory())
+        {
+            var dtbs = Directory.CreateDirectory(rootlessDir.Combine("dtbs"));
+            File.WriteAllText(Path.Combine(dtbs.FullName, "boards.json"),
+                """{"schema_version":1,"supports_auto":false,"default_dtb":"sun50i-h700-anbernic-rg35xx-plus.dtb","boards":[{"id":"rg35xx-pro","dtb":"sun50i-h700-anbernic-rg35xx-pro.dtb","name":"Anbernic RG35XX Pro"}]}""");
+            File.WriteAllBytes(Path.Combine(dtbs.FullName, "sun50i-h700-anbernic-rg35xx-pro.dtb"), [0]);
+            byte[] header = [0x27, 0x05, 0x19, 0x56, 0xFF, 0xFE, 0x00, 0x80];
+            File.WriteAllBytes(rootlessDir.Combine("boot.scr"), [.. header, .. Encoding.UTF8.GetBytes("setenv gizlet_root PARTUUID=48373033-02\n")]);
+            var boot = BootInfo.Read(rootlessDir.Path);
+            Assert.Null(boot.BoardConfig?.Catalog?.DetectedPartUuidBoard);
+            Assert.Equal(OsImages.H700Lpddr3, boot.Board);
+        }
+
         // 3. DTB filenames: dtbs/ takes precedence over root, conflicting SoCs yield null.
         using (var dtbDir = new TempDirectory())
         {

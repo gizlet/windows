@@ -66,25 +66,40 @@ public sealed record BoardCatalog
                     ? Boards[0].Dtb.ToLowerInvariant()
                     : BoardSelection.Auto;
 
+    (string? Board, bool Conflict) ScanPartUuids()
+    {
+        var matched = new HashSet<string>(StringComparer.Ordinal);
+        if (Boards is not null)
+        {
+            foreach (var board in Boards)
+            {
+                if (board is not null && BootInfo.BoardFromPartUuid(board.Root) is { } found)
+                {
+                    matched.Add(found);
+                }
+            }
+        }
+        return matched.Count switch
+        {
+            1 => (matched.First(), false),
+            > 1 => (null, true),
+            _ => (null, false),
+        };
+    }
+
+    /// <summary>Canonical SoC/memory board explicitly named by <c>boards[].root</c> (<c>PARTUUID=&lt;sig&gt;-...</c>), or <see langword="null"/> if absent or conflicting.</summary>
+    [JsonIgnore]
+    public string? DetectedPartUuidBoard => ScanPartUuids().Board;
+
     /// <summary>Canonical SoC board inferred from <c>boards[].root</c> (<c>PARTUUID=&lt;sig&gt;-...</c>) or board DTB filenames.</summary>
     [JsonIgnore]
     public string? DetectedBoard
     {
         get
         {
-            var matched = new HashSet<string>(StringComparer.Ordinal);
-            if (Boards is not null)
-            {
-                foreach (var board in Boards)
-                {
-                    if (board is not null && BootInfo.BoardFromPartUuid(board.Root) is { } found)
-                    {
-                        matched.Add(found);
-                    }
-                }
-            }
-            if (matched.Count == 1) return matched.First();
-            if (matched.Count > 1) return null;
+            var (fromPartUuid, conflict) = ScanPartUuids();
+            if (fromPartUuid is not null) return fromPartUuid;
+            if (conflict) return null;
             var dtbs = new List<string>();
             if (Boards is not null)
             {

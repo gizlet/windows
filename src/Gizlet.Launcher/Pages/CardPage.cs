@@ -78,6 +78,7 @@ sealed partial class CardPage : LauncherPage
         if (changed)
         {
             UpdateSelectedDtb = null;
+            Launcher.Flash.SelectedDtb = activeCatalog?.DefaultSelection;
             Launcher.Flash.BoardDefaults.SelectCard(key);
         }
         if (disk is null || !disk.IsGizlet) return false;

@@ -90,9 +90,11 @@ public sealed partial record BootInfo(string? Model, DateTimeOffset? LastBoot, I
     /// </summary>
     public static string? DetectBoard(string root, CardBoardConfig? boardConfig = null, string? machineModel = null)
     {
-        if (boardConfig?.Catalog?.DetectedBoard is { } fromCatalog)
+        // Prefer explicit PARTUUID evidence from boards.json and boot.scr before DTB-filename inference
+        // so a rootless H700 boards.json never shadows an explicit LPDDR3 PARTUUID in boot.scr.
+        if (boardConfig?.Catalog?.DetectedPartUuidBoard is { } fromCatalogPartUuid)
         {
-            return fromCatalog;
+            return fromCatalogPartUuid;
         }
         if (!string.IsNullOrWhiteSpace(root) && Directory.Exists(root))
         {
@@ -102,6 +104,10 @@ public sealed partial record BootInfo(string? Model, DateTimeOffset? LastBoot, I
             {
                 return fromBootScr;
             }
+        }
+        if (boardConfig?.Catalog?.DetectedBoard is { } fromCatalogDtbs)
+        {
+            return fromCatalogDtbs;
         }
         if (boardConfig is { AvailableDtbs.Count: > 0 }
             && BoardFromDtbNames(boardConfig.AvailableDtbs) is { } fromDtbs)
