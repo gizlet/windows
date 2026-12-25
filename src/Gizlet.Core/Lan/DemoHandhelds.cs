@@ -77,6 +77,7 @@ public static class DemoHandhelds
                 program["state"] = running ? "running" : "stopped";
                 program["running"] = running;
                 program["boot"] = true;
+                program["unit"] = $"gizlet-service-{id}.service";
             }
             return program;
         }
@@ -153,12 +154,18 @@ public static class DemoHandhelds
                 case ("POST", "/api/system/restart-launcher" or "/api/system/reboot"):
                     return Json(new JsonObject(), HttpStatusCode.Accepted);
                 case ("GET", "/api/logs"):
+                {
+                    var unit = query["unit"];
+                    var text = string.Equals(unit, HandheldLogs.SessionUnit, StringComparison.Ordinal)
+                        ? string.Join('\n', Enumerable.Range(0, 20).Select(i =>
+                            i == 0 ? "[launcher] ready" : $"[app] overeaten tick {i}"))
+                        : string.Join('\n', Enumerable.Range(0, 40).Select(i =>
+                            $"Dec 10 13:{i / 6 + 40:00}:{i * 7 % 60:00} gizlet-a1b2 gizlet-launcher[612]: {(i % 5 == 0 ? "Wi-Fi access: Yan's PC connected" : $"frame {i * 60} in 16.6 ms")}"));
                     return new HttpResponseMessage(HttpStatusCode.OK)
                     {
-                        Content = new StringContent(string.Join('\n', Enumerable.Range(0, 40).Select(i =>
-                            $"Dec 10 13:{i / 6 + 40:00}:{i * 7 % 60:00} gizlet-a1b2 gizlet-launcher[612]: {(i % 5 == 0 ? "Wi-Fi access: Yan's PC connected" : $"frame {i * 60} in 16.6 ms")}")),
-                            Encoding.UTF8, "text/plain"),
+                        Content = new StringContent(text, Encoding.UTF8, "text/plain"),
                     };
+                }
                 default:
                     return Json(new JsonObject { ["code"] = "not_found", ["message"] = "no such request" }, HttpStatusCode.NotFound);
             }

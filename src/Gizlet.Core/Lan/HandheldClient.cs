@@ -537,10 +537,10 @@ public sealed partial class HandheldClient : IDisposable
     public Task RebootAsync(CancellationToken cancellationToken = default) =>
         JsonAsync<JsonElement>(HttpMethod.Post, "api/system/reboot", () => Json(new { }), cancellationToken);
 
-    /// <summary>The last <paramref name="lines"/> lines of this boot's log, as text.</summary>
-    public async Task<string> LogsAsync(int lines = 300, CancellationToken cancellationToken = default)
+    /// <summary>The last <paramref name="lines"/> lines of this boot's log (all units, <c>session</c>, or one unit), as text.</summary>
+    public async Task<string> LogsAsync(int lines = HandheldLogs.DefaultLines, string? unit = null, CancellationToken cancellationToken = default)
     {
-        using var response = await SendAsync(HttpMethod.Get, $"api/logs?download=1&lines={Math.Clamp(lines, 1, 20000)}", null, Long, cancellationToken).ConfigureAwait(false);
+        using var response = await SendAsync(HttpMethod.Get, HandheldLogs.QueryString(unit, lines), null, Long, cancellationToken).ConfigureAwait(false);
         return await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
     }
 

@@ -91,6 +91,8 @@ public sealed record HandheldProgram
     public string? Source { get; init; }
     public string? State { get; init; }
     public bool? Running { get; init; }
+    /// <summary>The systemd unit name for a service, when reported by <c>/api/apps</c>.</summary>
+    public string? Unit { get; init; }
 
     public bool IsService => Kind == "service";
     public string Shown => Name.Length > 0 ? Name : Id;

@@ -25,6 +25,7 @@ namespace Gizlet.Launcher.Pages;
 sealed class HandheldPage : LauncherPage
 {
     const string Prefix = "handheld:";
+    static readonly TimeSpan StatusPollInterval = TimeSpan.FromSeconds(15);
 
     readonly string id;
     readonly LanHandhelds lan;
@@ -34,10 +35,15 @@ sealed class HandheldPage : LauncherPage
     /// <summary>The channel the handheld follows for each Store install, from its <c>origins.json</c>.</summary>
     Dictionary<string, ReleaseChannel> channels = new(StringComparer.Ordinal);
     readonly HashSet<string> busy = new(StringComparer.Ordinal);
+    readonly List<(string Id, string Path, TextBlock Value)> systemStorageTexts = [];
     ConnectStep step;
     bool connecting;
     bool removing;
     bool closed;
+    bool pageVisible;
+    bool pollingInfo;
+    Microsoft.UI.Dispatching.DispatcherQueueTimer? statusTimer;
+    Panel? headerChips;
     Exception? failure;
     string tab = "apps";
     HandheldInfo? info;
@@ -46,7 +52,18 @@ sealed class HandheldPage : LauncherPage
     HandheldFolder? folder;
     string? folderPath;
     string? folderError;
+    string logUnit = HandheldLogs.AllUnit;
+    string? rawLogs;
+    string? clearedLogSnapshot;
     string? logs;
+    bool logsLoading;
+    bool pendingLogScrollToBottom;
+    int logLoads;
+    TextBox? logBox;
+    TextBlock? logHint;
+    Button? logShowButton;
+    Button? logClearButton;
+    Button? logCopyButton;
     ListView? entries;
     int loads;
     int listings;
@@ -61,6 +78,11 @@ sealed class HandheldPage : LauncherPage
         var page = Ui.Page(Ui.Stack(16, message, body));
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(page, "HandheldScroll");
         Content = page;
+        Unloaded += (_, _) =>
+        {
+            pageVisible = false;
+            StopStatusPolling();
+        };
     }
 
     /// <summary>The window's tag for the page of handheld <paramref name="id"/>.</summary>
@@ -73,14 +95,22 @@ sealed class HandheldPage : LauncherPage
 
     public override void Shown()
     {
+        pageVisible = true;
         lan.Changed -= OnChanged;
         lan.Changed += OnChanged;
         Render();
         if (Client is null && !connecting && !closed) _ = ConnectAsync();
         else if (Client is not null && info is null) _ = LoadAsync();
+        else if (Client is not null) _ = PollStatusAsync();
+        SyncStatusPolling();
     }
 
-    public override void Hidden() => lan.Changed -= OnChanged;
+    public override void Hidden()
+    {
+        pageVisible = false;
+        StopStatusPolling();
+        lan.Changed -= OnChanged;
+    }
 
     public override void Refresh()
     {
@@ -95,9 +125,103 @@ sealed class HandheldPage : LauncherPage
     void OnChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(() =>
     {
         // Opened or closed elsewhere (the Publish page, signing out): what is shown follows.
-        if (Client is null && info is not null) info = null;
+        if (Client is null && info is not null)
+        {
+            info = null;
+            ResetLogs();
+        }
+        SyncStatusPolling();
         Render();
     });
+
+    void SyncStatusPolling()
+    {
+        if (!pageVisible || Client is null)
+        {
+            StopStatusPolling();
+            return;
+        }
+        if (statusTimer is null)
+        {
+            statusTimer = DispatcherQueue.CreateTimer();
+            statusTimer.Interval = StatusPollInterval;
+            statusTimer.IsRepeating = true;
+            statusTimer.Tick += (_, _) => _ = PollStatusAsync();
+        }
+        if (!statusTimer.IsRunning) statusTimer.Start();
+    }
+
+    void StopStatusPolling() => statusTimer?.Stop();
+
+    void ResetLogs()
+    {
+        logLoads++;
+        logUnit = HandheldLogs.AllUnit;
+        rawLogs = null;
+        clearedLogSnapshot = null;
+        logs = null;
+        logsLoading = false;
+        pendingLogScrollToBottom = false;
+    }
+
+    /// <summary>
+    /// Refreshes battery and storage from <c>/api/info</c> in place while the page is visible,
+    /// without clearing the visual tree or disrupting active selections, menus, or log scrolling.
+    /// </summary>
+    async Task PollStatusAsync()
+    {
+        if (!pageVisible || pollingInfo || connecting || transfer is not null) return;
+        if (Client is not { } client || info is null) return;
+        pollingInfo = true;
+        var load = loads;
+        try
+        {
+            var fresh = await client.InfoAsync();
+            if (!pageVisible || load != loads || !ReferenceEquals(Client, client)) return;
+            var changed = HandheldLogs.StatusChanged(info.System, fresh.System);
+            info = fresh;
+            if (!changed) return;
+            if (headerChips is not null) PopulateStatusChips(headerChips, fresh);
+            if (tab == "system") UpdateSystemStorageInPlace(fresh);
+        }
+        catch (HandheldException)
+        {
+            // Transient background poll failures stay quiet; explicit actions or Refresh surface disconnects.
+        }
+        finally
+        {
+            pollingInfo = false;
+        }
+    }
+
+    void UpdateSystemStorageInPlace(HandheldInfo fresh)
+    {
+        var storages = fresh.System.Storage;
+        if (storages.Count == systemStorageTexts.Count)
+        {
+            var sameLayout = true;
+            for (var i = 0; i < storages.Count; i++)
+            {
+                if (!string.Equals(storages[i].Id, systemStorageTexts[i].Id, StringComparison.Ordinal)
+                    || !string.Equals(storages[i].Path, systemStorageTexts[i].Path, StringComparison.Ordinal))
+                {
+                    sameLayout = false;
+                    break;
+                }
+            }
+            if (sameLayout)
+            {
+                for (var i = 0; i < storages.Count; i++)
+                {
+                    var storage = storages[i];
+                    systemStorageTexts[i].Value.Text = S.StorageLine(S.Size(storage.Free), S.Size(storage.Total), storage.Fs ?? "");
+                }
+                return;
+            }
+        }
+        // Storage volumes changed (for example, TF2 inserted or ejected): rebuild unless the user is selecting log text.
+        if (logBox is not { SelectionLength: > 0 }) Render();
+    }
 
     void Say(string text, InfoBarSeverity severity = InfoBarSeverity.Success)
     {
@@ -164,10 +288,12 @@ sealed class HandheldPage : LauncherPage
     async Task DisconnectAsync()
     {
         closed = true;
+        StopStatusPolling();
         info = null;
         programs = null;
         channels = new(StringComparer.Ordinal);
         folder = null;
+        ResetLogs();
         await lan.DisconnectAsync(id);
         Render();
     }
@@ -181,6 +307,7 @@ sealed class HandheldPage : LauncherPage
         {
             info = await client.InfoAsync();
             if (load != loads) return;
+            SyncStatusPolling();
             Render();
             switch (tab)
             {
@@ -211,9 +338,11 @@ sealed class HandheldPage : LauncherPage
         }
         if (e.Code == HandheldException.Network || e.IsUnauthorized)
         {
+            StopStatusPolling();
             failure = e;
             _ = lan.DisconnectAsync(id);
             info = null;
+            ResetLogs();
             Render();
             return;
         }
@@ -224,6 +353,13 @@ sealed class HandheldPage : LauncherPage
 
     void Render()
     {
+        headerChips = null;
+        systemStorageTexts.Clear();
+        logBox = null;
+        logHint = null;
+        logShowButton = null;
+        logClearButton = null;
+        logCopyButton = null;
         body.Children.Clear();
         if (lan.Find(id) is not { } device)
         {
@@ -268,21 +404,9 @@ sealed class HandheldPage : LauncherPage
         var info = Ui.Stack(4, titleRow, meta);
         if (Client is not null)
         {
-            var chips = Ui.Wrap(6, Pill(S.ConnectedEncrypted, Tone.Success));
-            var storages = this.info?.System.Storage ?? [];
-            var hasTf1 = storages.Any(s => s.IsTf1);
-            foreach (var storage in storages)
-            {
-                chips.Children.Add(Pill(S.FreeOn(S.StorageLabel(storage, hasTf1), S.Size(storage.Free)), Tone.Neutral));
-            }
-            // Gizlet OS releases that report the battery; older ones say nothing, and no pill is shown.
-            if (this.info?.System.Battery is { } battery)
-            {
-                var level = Pill(S.Battery(battery.Shown, battery.Charging), Tone.Neutral);
-                // On its text: a pill's Border has no automation peer of its own.
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(level.Child, "HandheldBattery");
-                chips.Children.Add(level);
-            }
+            var chips = Ui.Wrap(6);
+            PopulateStatusChips(chips, this.info);
+            headerChips = chips;
             info.Children.Add(chips);
         }
         Grid.SetColumn(info, 1);
@@ -778,6 +902,7 @@ sealed class HandheldPage : LauncherPage
             }
         });
         await LoadProgramsAsync();
+        _ = PollStatusAsync();
     }
 
     async Task UpdateAsync(HandheldProgram program, string repo, ReleaseChannel channel)
@@ -842,6 +967,7 @@ sealed class HandheldPage : LauncherPage
             busy.Remove(program.Id);
         }
         await LoadProgramsAsync();
+        _ = PollStatusAsync();
     }
 
     async Task UninstallAsync(HandheldProgram program)
@@ -864,6 +990,7 @@ sealed class HandheldPage : LauncherPage
             busy.Remove(program.Id);
         }
         await LoadProgramsAsync();
+        _ = PollStatusAsync();
     }
 
     // --- Files ------------------------------------------------------------------------------------
@@ -1054,6 +1181,7 @@ sealed class HandheldPage : LauncherPage
         });
         if (message.Severity != InfoBarSeverity.Error && message.Severity != InfoBarSeverity.Warning) Say(done > 0 ? S.CopiedFiles(done) : S.NothingCopied, done > 0 ? InfoBarSeverity.Success : InfoBarSeverity.Informational);
         await OpenFolderAsync(into.Path);
+        _ = PollStatusAsync();
     }
 
     async Task NewFolderAsync()
@@ -1170,6 +1298,7 @@ sealed class HandheldPage : LauncherPage
             Say(S.HandheldError(e), InfoBarSeverity.Error);
         }
         await OpenFolderAsync(from.Path);
+        _ = PollStatusAsync();
     }
 
     // --- System -----------------------------------------------------------------------------------
@@ -1209,7 +1338,19 @@ sealed class HandheldPage : LauncherPage
         var hasTf1 = system.Storage.Any(s => s.IsTf1);
         foreach (var storage in system.Storage)
         {
-            Fact(S.StorageLabel(storage, hasTf1), S.StorageLine(S.Size(storage.Free), S.Size(storage.Total), storage.Fs ?? ""));
+            var label = S.StorageLabel(storage, hasTf1);
+            var line = S.StorageLine(S.Size(storage.Free), S.Size(storage.Total), storage.Fs ?? "");
+            facts.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var name = Ui.Secondary(label, "BodyTextBlockStyle", wrap: false);
+            Grid.SetRow(name, row);
+            facts.Children.Add(name);
+            var text = Ui.Text(line, wrap: false);
+            text.IsTextSelectionEnabled = true;
+            Grid.SetRow(text, row);
+            Grid.SetColumn(text, 1);
+            facts.Children.Add(text);
+            systemStorageTexts.Add((storage.Id, storage.Path, text));
+            row++;
         }
         stack.Children.Add(Ui.Card(facts, 20));
 
@@ -1221,7 +1362,59 @@ sealed class HandheldPage : LauncherPage
         var runtimeFile = Ui.Button(S.UpdateRuntimeFile, () => _ = UpdateFromFileAsync("runtime", ".sqfs"), "\uE896");
         stack.Children.Add(Ui.Card(Ui.Stack(10, Ui.Subtitle(S.UpdateFromFile), Ui.Secondary(S.UpdateFromFileBody, "BodyTextBlockStyle"), Ui.Wrap(8, launcherFile, runtimeFile)), 20));
 
-        var log = new TextBox
+        var sources = LogSources();
+        var unitPicker = new ComboBox { MinWidth = 220 };
+        Ui.AutomationName(unitPicker, S.LogSource);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(unitPicker, "HandheldLogSource");
+        var selectedIndex = 0;
+        for (var i = 0; i < sources.Count; i++)
+        {
+            unitPicker.Items.Add(new ComboBoxItem { Content = sources[i].Label, Tag = sources[i].Unit });
+            if (string.Equals(sources[i].Unit, logUnit, StringComparison.Ordinal)) selectedIndex = i;
+        }
+        unitPicker.SelectedIndex = selectedIndex;
+        unitPicker.SelectionChanged += (_, _) =>
+        {
+            if (unitPicker.SelectedItem is not ComboBoxItem { Tag: string chosen } || string.Equals(chosen, logUnit, StringComparison.Ordinal)) return;
+            var wasLoading = logsLoading;
+            logUnit = chosen;
+            clearedLogSnapshot = null;
+            rawLogs = null;
+            logsLoading = false;
+            logLoads++;
+            if (logs is not null || wasLoading)
+            {
+                if (logs is not null)
+                {
+                    logs = "";
+                    pendingLogScrollToBottom = false;
+                    if (logBox is not null) logBox.Text = "";
+                }
+                UpdateLogControls();
+                DispatcherQueue.TryEnqueue(() => _ = LoadLogsAsync());
+            }
+        };
+
+        logShowButton = Ui.Button(logs is null ? S.ShowLog : S.Refresh, () => _ = LoadLogsAsync(), "\uE9D9");
+        logShowButton.IsEnabled = !logsLoading;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(logShowButton, "HandheldShowLog");
+        var logButtons = Ui.Wrap(8, unitPicker, logShowButton);
+        if (logs is not null)
+        {
+            logClearButton = Ui.Button(S.ClearLogs, ClearLogs, "\uE74D");
+            logClearButton.IsEnabled = !logsLoading && logs.Length > 0;
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(logClearButton, "HandheldClearLog");
+            logButtons.Children.Add(logClearButton);
+
+            logCopyButton = Ui.Button(S.CopyLogs, CopyLogs, "\uE8C8");
+            logCopyButton.IsEnabled = logs.Length > 0;
+            logButtons.Children.Add(logCopyButton);
+        }
+
+        logHint = Ui.Secondary(clearedLogSnapshot is not null ? S.HandheldLogClearedHint : S.HandheldLogEmpty);
+        logHint.Visibility = logs is { Length: 0 } ? Visibility.Visible : Visibility.Collapsed;
+
+        logBox = new TextBox
         {
             IsReadOnly = true,
             AcceptsReturn = true,
@@ -1231,25 +1424,64 @@ sealed class HandheldPage : LauncherPage
             Text = logs ?? "",
             Visibility = logs is null ? Visibility.Collapsed : Visibility.Visible,
         };
-        ScrollViewer.SetHorizontalScrollBarVisibility(log, ScrollBarVisibility.Auto);
-        ScrollViewer.SetVerticalScrollBarVisibility(log, ScrollBarVisibility.Auto);
-        Ui.AutomationName(log, S.HandheldLog);
-        var showLog = Ui.Button(logs is null ? S.ShowLog : S.Refresh, () => _ = LoadLogsAsync(), "\uE9D9");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(showLog, "HandheldShowLog");
-        var logButtons = Ui.Row(8, showLog);
-        if (logs is not null)
+        ScrollViewer.SetHorizontalScrollBarVisibility(logBox, ScrollBarVisibility.Auto);
+        ScrollViewer.SetVerticalScrollBarVisibility(logBox, ScrollBarVisibility.Auto);
+        Ui.AutomationName(logBox, S.HandheldLog);
+        var box = logBox;
+        box.Loaded += (_, _) =>
         {
-            logButtons.Children.Add(Ui.Button(S.CopyLogs, () =>
-            {
-                var data = new DataPackage();
-                data.SetText(logs);
-                Clipboard.SetContent(data);
-                Clipboard.Flush();
-                Say(S.Copied);
-            }, "\uE8C8"));
-        }
-        stack.Children.Add(Ui.Card(Ui.Stack(10, Ui.Subtitle(S.HandheldLog), logButtons, log), 20));
+            if (pendingLogScrollToBottom && box.Text.Length > 0) ScrollLogToBottom(box);
+        };
+        stack.Children.Add(Ui.Card(Ui.Stack(10, Ui.Subtitle(S.HandheldLog), logButtons, logHint, logBox), 20));
         return stack;
+    }
+
+    static void PopulateStatusChips(Panel chips, HandheldInfo? current)
+    {
+        chips.Children.Clear();
+        chips.Children.Add(Pill(S.ConnectedEncrypted, Tone.Success));
+        var storages = current?.System.Storage ?? [];
+        var hasTf1 = storages.Any(s => s.IsTf1);
+        foreach (var storage in storages)
+        {
+            chips.Children.Add(Pill(S.FreeOn(S.StorageLabel(storage, hasTf1), S.Size(storage.Free)), Tone.Neutral));
+        }
+        // Gizlet OS releases that report the battery; older ones say nothing, and no pill is shown.
+        if (current?.System.Battery is { } battery)
+        {
+            var level = Pill(S.Battery(battery.Shown, battery.Charging), Tone.Neutral);
+            // On its text: a pill's Border has no automation peer of its own.
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(level.Child, "HandheldBattery");
+            chips.Children.Add(level);
+        }
+    }
+
+    List<(string Unit, string Label)> LogSources()
+    {
+        var list = new List<(string Unit, string Label)>
+        {
+            (HandheldLogs.AllUnit, S.LogSourceAll),
+            (HandheldLogs.SessionUnit, S.LogSourceSession),
+            (HandheldLogs.PowerUnit, S.LogSourcePower),
+            (HandheldLogs.RemoteUnit, S.LogSourceRemote),
+            (HandheldLogs.AiUnit, S.LogSourceAi),
+        };
+        if (programs is not null)
+        {
+            foreach (var service in programs.Programs.Where(p => p.IsService))
+            {
+                var unit = HandheldLogs.ServiceUnit(service);
+                if (!list.Any(s => string.Equals(s.Unit, unit, StringComparison.Ordinal)))
+                {
+                    list.Add((unit, S.LogSourceService(service.Shown)));
+                }
+            }
+        }
+        if (!list.Any(s => string.Equals(s.Unit, logUnit, StringComparison.Ordinal)))
+        {
+            list.Add((logUnit, logUnit));
+        }
+        return list;
     }
 
     async Task PowerAsync(bool launcher)
@@ -1337,14 +1569,119 @@ sealed class HandheldPage : LauncherPage
     async Task LoadLogsAsync()
     {
         if (Client is not { } client) return;
+        var load = ++logLoads;
+        var unit = logUnit;
+        logsLoading = true;
+        UpdateLogControls();
         try
         {
-            logs = await client.LogsAsync(300);
+            var fetched = await client.LogsAsync(HandheldLogs.DefaultLines, unit);
+            if (load != logLoads || !ReferenceEquals(Client, client) || !string.Equals(logUnit, unit, StringComparison.Ordinal)) return;
+            var wasHidden = logs is null;
+            rawLogs = fetched;
+            logs = HandheldLogs.AfterCheckpoint(clearedLogSnapshot, fetched);
+            pendingLogScrollToBottom = logs.Length > 0;
+            logsLoading = false;
+            if (wasHidden || logBox is null)
+            {
+                Render();
+            }
+            else
+            {
+                logBox.Text = logs;
+                UpdateLogControls();
+                if (logs.Length > 0) ScrollLogToBottom(logBox);
+            }
         }
         catch (HandheldException e)
         {
-            Say(S.HandheldError(e), InfoBarSeverity.Error);
+            if (load != logLoads) return;
+            logsLoading = false;
+            if (e.Code == HandheldException.Network || e.IsUnauthorized)
+            {
+                Lost(e);
+            }
+            else
+            {
+                Say(S.HandheldError(e), InfoBarSeverity.Error);
+                UpdateLogControls();
+            }
         }
-        Render();
+    }
+
+    void ClearLogs()
+    {
+        if (logs is null) return;
+        clearedLogSnapshot = rawLogs ?? clearedLogSnapshot ?? "";
+        logs = "";
+        pendingLogScrollToBottom = false;
+        if (logBox is not null)
+        {
+            logBox.Text = "";
+            UpdateLogControls();
+        }
+        else
+        {
+            Render();
+        }
+    }
+
+    void CopyLogs()
+    {
+        if (logs is not { Length: > 0 }) return;
+        var data = new DataPackage();
+        data.SetText(logs);
+        Clipboard.SetContent(data);
+        Clipboard.Flush();
+        Say(S.Copied);
+    }
+
+    void UpdateLogControls()
+    {
+        if (logShowButton is not null) logShowButton.IsEnabled = !logsLoading;
+        if (logClearButton is not null) logClearButton.IsEnabled = !logsLoading && logs is { Length: > 0 };
+        if (logCopyButton is not null) logCopyButton.IsEnabled = logs is { Length: > 0 };
+        if (logHint is not null)
+        {
+            logHint.Text = clearedLogSnapshot is not null ? S.HandheldLogClearedHint : S.HandheldLogEmpty;
+            logHint.Visibility = logs is { Length: 0 } ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    void ScrollLogToBottom(TextBox box)
+    {
+        void TryScroll(int retriesLeft)
+        {
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (!pageVisible || !ReferenceEquals(logBox, box) || !box.IsLoaded) return;
+                box.UpdateLayout();
+                if (FindDescendant<ScrollViewer>(box) is { } scroller)
+                {
+                    scroller.UpdateLayout();
+                    if (scroller.ScrollableHeight > 0)
+                    {
+                        scroller.ChangeView(null, scroller.ScrollableHeight, null, disableAnimation: true);
+                        pendingLogScrollToBottom = false;
+                        return;
+                    }
+                }
+                if (retriesLeft > 0) TryScroll(retriesLeft - 1);
+                else pendingLogScrollToBottom = false;
+            });
+        }
+        TryScroll(3);
+    }
+
+    static T? FindDescendant<T>(DependencyObject root) where T : DependencyObject
+    {
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match) return match;
+            if (FindDescendant<T>(child) is { } nested) return nested;
+        }
+        return null;
     }
 }
