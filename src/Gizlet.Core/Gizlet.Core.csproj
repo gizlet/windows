@@ -9,6 +9,7 @@
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Sites/territories.tsv" LogicalName="Gizlet.Core.Sites.territories.tsv" />
+    <EmbeddedResource Include="Sites/rir-geoip.bin" LogicalName="Gizlet.Core.Sites.rir-geoip.bin" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="BouncyCastle.Cryptography" />

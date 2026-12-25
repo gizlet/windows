@@ -12,6 +12,7 @@ public sealed class SiteManager : IDisposable
     readonly HttpClient http;
     readonly Func<string?> readMirrorEnv;
     readonly Func<DateTimeOffset> clock;
+    readonly Func<CancellationToken, Task<PublicAddress>> lookupAddress;
     readonly bool watchNetwork;
     readonly Lock gate = new();
     readonly SemaphoreSlim refreshLock = new(1, 1);
@@ -29,12 +30,14 @@ public sealed class SiteManager : IDisposable
         HttpClient http,
         Func<string?>? mirrorEnv = null,
         Func<DateTimeOffset>? clock = null,
-        bool watchNetwork = true)
+        bool watchNetwork = true,
+        Func<CancellationToken, Task<PublicAddress>>? lookupAddress = null)
     {
         this.layout = layout ?? throw new ArgumentNullException(nameof(layout));
         this.http = http ?? throw new ArgumentNullException(nameof(http));
         readMirrorEnv = mirrorEnv ?? (() => Environment.GetEnvironmentVariable(GizletSite.MirrorEnvVar));
         this.clock = clock ?? (() => DateTimeOffset.UtcNow);
+        this.lookupAddress = lookupAddress ?? (ct => SiteLocation.LookupAddressAsync(cancellationToken: ct));
         this.watchNetwork = watchNetwork;
 
         preferences = SitePreferences.Load(layout.SitePreferences);
@@ -152,7 +155,7 @@ public sealed class SiteManager : IDisposable
                     ? MirrorTable.DiscoverAsync(http, cancellationToken)
                     : Task.FromResult<MirrorTable?>(diskMirrors);
                 var addressTask = needLocation
-                    ? SiteLocation.LookupAddressAsync(http, cancellationToken)
+                    ? lookupAddress(cancellationToken)
                     : Task.FromResult(new PublicAddress(cachedLocation?.Ip, cachedLocation?.Region));
 
                 await Task.WhenAll(mirrorTask, addressTask).ConfigureAwait(false);

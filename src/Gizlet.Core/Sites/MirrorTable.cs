@@ -15,11 +15,11 @@ public sealed class MirrorTable
     public const string TxtHost = "sites.gizlet.io";
     public const int MaxFileBytes = 32_768;
     public static readonly TimeSpan FreshTtl = TimeSpan.FromHours(1);
-    public static readonly TimeSpan LookupTimeout = TimeSpan.FromSeconds(2);
+    public static readonly TimeSpan LookupTimeout = TimeSpan.FromSeconds(3);
     public static readonly IReadOnlyList<Uri> Resolvers =
     [
-        new Uri("https://doh.pub/dns-query?name=sites.gizlet.io&type=TXT"),
-        new Uri("https://cloudflare-dns.com/dns-query?name=sites.gizlet.io&type=TXT"),
+        new Uri("https://223.5.5.5/resolve?name=sites.gizlet.io&type=TXT"),
+        new Uri("https://1.1.1.1/dns-query?name=sites.gizlet.io&type=TXT"),
     ];
 
     public static readonly MirrorTable Empty = new(discovered: false, text: "", domains: new Dictionary<string, string>(StringComparer.Ordinal));
@@ -190,17 +190,40 @@ public sealed class MirrorTable
         if (timestamp is { } modified) File.SetLastWriteTimeUtc(path, modified.UtcDateTime);
     }
 
-    /// <summary>Queries the DoH resolvers in order until one returns a valid TXT mirror table.</summary>
+    /// <summary>Races the IP-literal DoH resolvers in parallel and returns the first valid TXT mirror table.</summary>
     public static async Task<MirrorTable?> DiscoverAsync(HttpClient http, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(http);
-        foreach (var resolver in Resolvers)
+        if (Resolvers.Count == 0) return null;
+
+        using var raceCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var tasks = Resolvers
+            .Select(resolver => FetchResolverAsync(http, resolver, raceCts.Token))
+            .ToList();
+
+        while (tasks.Count > 0)
         {
-            var json = await SiteHttp.GetLimitedStringAsync(http, resolver, "application/dns-json", MaxFileBytes, LookupTimeout, cancellationToken)
-                .ConfigureAwait(false);
-            if (json is not null && ParseDnsJson(json) is { } table) return table;
+            var finished = await Task.WhenAny(tasks).ConfigureAwait(false);
+            tasks.Remove(finished);
+            var table = await finished.ConfigureAwait(false);
+            if (table is not null)
+            {
+                await raceCts.CancelAsync().ConfigureAwait(false);
+                foreach (var pending in tasks)
+                {
+                    _ = pending.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                }
+                return table;
+            }
         }
         return null;
+    }
+
+    static async Task<MirrorTable?> FetchResolverAsync(HttpClient http, Uri resolver, CancellationToken cancellationToken)
+    {
+        var json = await SiteHttp.GetLimitedStringAsync(http, resolver, "application/dns-json", MaxFileBytes, LookupTimeout, cancellationToken)
+            .ConfigureAwait(false);
+        return json is not null ? ParseDnsJson(json) : null;
     }
 
     sealed class DnsResponse
