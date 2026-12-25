@@ -848,6 +848,7 @@ public class LanTests
         Assert.Equal(before - 1, (await client.ProgramsAsync(Ct)).Programs.Count);
         Assert.Contains(folder.Entries, e => e.Dir && e.Name == "Screenshots");
         Assert.Contains("Wi-Fi access", await client.LogsAsync(cancellationToken: Ct), StringComparison.Ordinal);
+        Assert.Contains("[launcher] ready", await client.LogsAsync(unit: HandheldLogs.SessionUnit, cancellationToken: Ct), StringComparison.Ordinal);
         var devices = DemoHandhelds.Devices(DateTimeOffset.UnixEpoch);
         HandheldState State(string id) => HandheldStates.Of(devices.Single(d => d.Id == id), DemoHandhelds.Found.Presence.GetValueOrDefault(id));
         Assert.Equal([HandheldState.OnNetwork, HandheldState.NotOnNetwork, HandheldState.AccessOff, HandheldState.NeedsUpdate],
@@ -1134,6 +1135,67 @@ public class LanTests
         {
             File.Delete(file);
         }
+    }
+
+    [Fact]
+    public async Task HandheldLogsBuildsQueriesAndFiltersClearedHistory()
+    {
+        Assert.Equal("api/logs?unit=%2A&download=1&lines=500", HandheldLogs.QueryString(null));
+        Assert.Equal("api/logs?unit=%2A&download=1&lines=500", HandheldLogs.QueryString("   "));
+        Assert.Equal("api/logs?unit=session&download=1&lines=300", HandheldLogs.QueryString(HandheldLogs.SessionUnit, 300));
+        Assert.Equal("api/logs?unit=gizlet-power.service&download=1&lines=20000", HandheldLogs.QueryString(HandheldLogs.PowerUnit, 999_999));
+        Assert.Equal("gizlet-service-io.gizlet.tailscale.service", HandheldLogs.ServiceUnit(new HandheldProgram { Id = "io.gizlet.tailscale", Kind = "service" }));
+        Assert.Equal("custom.service", HandheldLogs.ServiceUnit(new HandheldProgram { Id = "io.gizlet.tailscale", Kind = "service", Unit = "custom.service" }));
+
+        // No checkpoint returns normalized lines as-is.
+        Assert.Equal("a\nb", HandheldLogs.AfterCheckpoint(null, "a\r\nb\r\n"));
+        // Unchanged snapshot stays empty after clear.
+        Assert.Equal("", HandheldLogs.AfterCheckpoint("a\nb\n", "a\nb\n"));
+        // Newly appended lines after clear are returned.
+        Assert.Equal("c\nd", HandheldLogs.AfterCheckpoint("a\nb\n", "a\nb\nc\nd\n"));
+        // Sliding journal window overlap returns only lines after the cleared tail.
+        Assert.Equal("d\ne", HandheldLogs.AfterCheckpoint("a\nb\nc\n", "b\nc\nd\ne\n"));
+        // Repeated lines prefer the longest suffix-prefix overlap.
+        Assert.Equal("x", HandheldLogs.AfterCheckpoint("x\nx\n", "x\nx\nx\n"));
+        // Shorter snapshot (such as /run/gizlet-session.log resetting on restart) shows fresh lines.
+        Assert.Equal("boot 2", HandheldLogs.AfterCheckpoint("line 1\nline 2\nline 3\n", "boot 2\n"));
+        // Full rollover with no overlap shows all current lines.
+        Assert.Equal("new 1\nnew 2", HandheldLogs.AfterCheckpoint("old 1\nold 2\n", "new 1\nnew 2\n"));
+
+        // Status change detection for lightweight polling.
+        var baseSystem = new HandheldSystem
+        {
+            Battery = new HandheldBattery { Percent = 80, Charging = false },
+            Storage = [new HandheldStorage { Id = "data", Path = "/data", Fs = "ext4", Free = 5000, Total = 8000 }],
+        };
+        var sameSystem = new HandheldSystem
+        {
+            Battery = new HandheldBattery { Percent = 80, Charging = false },
+            Storage = [new HandheldStorage { Id = "data", Path = "/data", Fs = "ext4", Free = 5000, Total = 8000 }],
+        };
+        Assert.False(HandheldLogs.StatusChanged(baseSystem, sameSystem));
+        Assert.True(HandheldLogs.StatusChanged(baseSystem, baseSystem with { Battery = new HandheldBattery { Percent = 79, Charging = false } }));
+        Assert.True(HandheldLogs.StatusChanged(baseSystem, baseSystem with { Battery = new HandheldBattery { Percent = 80, Charging = true } }));
+        Assert.True(HandheldLogs.StatusChanged(baseSystem, baseSystem with
+        {
+            Storage = [new HandheldStorage { Id = "data", Path = "/data", Fs = "ext4", Free = 4999, Total = 8000 }],
+        }));
+
+        // Client sends unit=session on /api/logs requests.
+        var handler = new FakeHandheld(asked => asked.Path switch
+        {
+            "/lan/v1/challenge" => FakeHandheld.Json("""{"nonce":"0123456789abcdef"}"""),
+            "/lan/v1/session" => FakeHandheld.Json("""{"token":"s1","expires_in":43200}"""),
+            "/api/logs" => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("[launcher] boot\n", Encoding.UTF8, "text/plain"),
+            },
+            _ => FakeHandheld.Json("""{"code":"not_found"}""", HttpStatusCode.NotFound),
+        });
+        using var client = handler.Client();
+        var sessionLog = await client.LogsAsync(250, HandheldLogs.SessionUnit, Ct);
+        Assert.Equal("[launcher] boot\n", sessionLog);
+        Assert.Equal(["?unit=session&download=1&lines=250"], handler.Requests.Where(r => r.Path == "/api/logs").Select(r => r.Query));
     }
 
     sealed class SyncProgress(Action<long> report) : IProgress<long>

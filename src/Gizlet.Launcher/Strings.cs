@@ -2301,6 +2301,19 @@ static class S
     public static string Done => T("Done.", "完成。", "完了しました。", "完成。");
     public static string HandheldLog => T("Log", "日志", "ログ", "日誌");
     public static string ShowLog => T("Show log", "显示日志", "ログを表示", "顯示日誌");
+    public static string LogSource => T("Log source", "日志来源", "ログソース", "日誌來源");
+    public static string LogSourceAll => T("All (this boot)", "全部（本次开机）", "すべて（今回の起動）", "全部（本次開機）");
+    public static string LogSourceSession => T("Launcher and apps (console)", "Launcher 和应用（控制台）", "Launcher とアプリ（コンソール）", "Launcher 與應用（主控台）");
+    public static string LogSourcePower => T("Power & sleep", "电源与休眠", "電源とスリープ", "電源與休眠");
+    public static string LogSourceRemote => T("Remote Connection", "远程连接", "リモート接続", "遠端連線");
+    public static string LogSourceAi => T("AI gateway", "AI 网关", "AI ゲートウェイ", "AI 閘道");
+    public static string LogSourceService(string name) => T($"Service · {name}", $"服务 · {name}", $"サービス · {name}", $"服務 · {name}");
+    public static string HandheldLogClearedHint => T(
+        "History cleared. Click Refresh to show new log lines only.",
+        "已清空历史日志，点击「刷新」仅显示之后的新日志。",
+        "履歴を消去しました。「更新」を押すと以降の新しいログのみ表示します。",
+        "已清空歷史日誌，點擊「重新整理」僅顯示之後的新日誌。");
+    public static string HandheldLogEmpty => T("No log lines yet.", "暂无日志。", "ログはまだありません。", "暫無日誌。");
 
     // USB reverse network sharing
     public static string ConnectedViaUsb => T("Connected via USB", "已通过 USB 连接", "USB で接続済み", "已透過 USB 連線");
