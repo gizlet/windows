@@ -79,6 +79,7 @@ public static class AppLaunch
         start.Environment.Remove("GIZLET_INPUT_CONFIG");
         start.Environment.Remove(AssetsJsonEnvVar);
         start.Environment.Remove(Sites.GizletSite.MirrorEnvVar);
+        start.Environment.Remove(Sites.StunClient.StunServersEnvVar);
         foreach (var (name, value) in Environment(app, profileId, layout, language, inputConfig, boundAssets)) start.Environment[name] = value;
         return start;
     }

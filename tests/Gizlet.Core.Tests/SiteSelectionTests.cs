@@ -1,4 +1,6 @@
+using System.Buffers.Binary;
 using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -87,24 +89,61 @@ public class SiteSelectionTests
     }
 
     [Fact]
-    public async Task FallsBackToCloudflareDohWhenDohPubFails()
+    public async Task RacesIpDohResolversInParallelAndFallsBackOnError()
     {
-        var handler = new StubHandler((request, _) =>
+        Assert.Equal(
+            [
+                new Uri("https://223.5.5.5/resolve?name=sites.gizlet.io&type=TXT"),
+                new Uri("https://1.1.1.1/dns-query?name=sites.gizlet.io&type=TXT"),
+            ],
+            MirrorTable.Resolvers);
+
+        // Fast responder wins immediately and cancels the slow peer.
+        using var cancelledGate = new ManualResetEventSlim();
+        var slowCancelled = false;
+        var raceHandler = new StubHandler(async (request, ct) =>
         {
-            if (request.RequestUri!.Host == "doh.pub")
+            if (request.RequestUri!.Host == "223.5.5.5")
             {
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadGateway));
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(10), ct);
+                    return JsonResponse("""{"Status":0,"Answer":[{"type":16,"name":"sites.gizlet.io.","data":"\"cn: slow.example\""}]}""");
+                }
+                catch (OperationCanceledException)
+                {
+                    slowCancelled = true;
+                    cancelledGate.Set();
+                    throw;
+                }
             }
-            return Task.FromResult(JsonResponse("""{"Status":0,"Answer":[{"type":16,"name":"sites.gizlet.io.","data":"\"cn: gizlet.cc\""}]}"""));
+            return JsonResponse("""{"Status":0,"Answer":[{"type":16,"name":"sites.gizlet.io.","data":"\"cn: gizlet.cc\""}]}""");
         });
-        using var http = new HttpClient(handler);
-        var table = await MirrorTable.DiscoverAsync(http);
-        Assert.NotNull(table);
-        Assert.Equal("gizlet.cc", table.Host("cn"));
-        Assert.Equal(2, handler.Requests.Count);
-        Assert.Equal("doh.pub", handler.Requests[0].Host);
-        Assert.Equal("cloudflare-dns.com", handler.Requests[1].Host);
-        Assert.All(handler.Accepts, accept => Assert.Equal("application/dns-json", accept));
+        using var raceHttp = new HttpClient(raceHandler);
+        var winner = await MirrorTable.DiscoverAsync(raceHttp);
+        Assert.NotNull(winner);
+        Assert.Equal("gizlet.cc", winner.Host("cn"));
+        Assert.True(cancelledGate.Wait(TimeSpan.FromSeconds(2)));
+        Assert.True(slowCancelled);
+        Assert.All(raceHandler.Accepts, accept => Assert.Equal("application/dns-json", accept));
+
+        // When one resolver fails immediately, the remaining resolver still succeeds.
+        var fallbackHandler = new StubHandler(async (request, ct) =>
+        {
+            if (request.RequestUri!.Host == "223.5.5.5")
+            {
+                return new HttpResponseMessage(HttpStatusCode.BadGateway);
+            }
+            await Task.Delay(TimeSpan.FromMilliseconds(20), ct);
+            return JsonResponse("""{"Status":0,"Answer":[{"type":16,"name":"sites.gizlet.io.","data":"\"cn: gizlet.cc\""}]}""");
+        });
+        using var fallbackHttp = new HttpClient(fallbackHandler);
+        var fallback = await MirrorTable.DiscoverAsync(fallbackHttp);
+        Assert.NotNull(fallback);
+        Assert.Equal("gizlet.cc", fallback.Host("cn"));
+        Assert.Equal(2, fallbackHandler.Requests.Count);
+        Assert.Contains(fallbackHandler.Requests, uri => uri.Host == "223.5.5.5");
+        Assert.Contains(fallbackHandler.Requests, uri => uri.Host == "1.1.1.1");
     }
 
     [Fact]
@@ -131,93 +170,222 @@ public class SiteSelectionTests
         Assert.Null(MirrorTable.Read(layout.Mirrors, now));
     }
 
-    [Theory]
-    [InlineData("""["中国","北京","北京","","联通"]""", "cn")]
-    [InlineData("""["中国大陆","上海"]""", "cn")]
-    [InlineData("""["中国","香港"]""", "hk")]
-    [InlineData("""["中国香港","香港"]""", "hk")]
-    [InlineData("""["香港特别行政区"]""", "hk")]
-    [InlineData("""["中国","澳门"]""", "mo")]
-    [InlineData("""["中国澳门特别行政区"]""", "mo")]
-    [InlineData("""["中国","台湾省"]""", "tw")]
-    [InlineData("""["台湾"]""", "tw")]
-    [InlineData("""["日本","东京"]""", "jp")]
-    [InlineData("""["美国","加利福尼亚"]""", "us")]
-    [InlineData("""["波黑"]""", "ba")]
-    [InlineData("""["刚果(金)"]""", "cd")]
-    [InlineData("""["刚果(布)"]""", "cg")]
-    [InlineData("""["多米尼加"]""", "do")]
-    [InlineData("""["马其顿"]""", "mk")]
-    [InlineData("""["巴勒斯坦"]""", "ps")]
-    public void MapsIpipLocationsAndChineseSubdivisionsToRegionCodes(string locationJson, string expected)
+    [Fact]
+    public void EmbeddedRirTableIsValidSortedAndMatchesKnownRegions()
     {
-        var json = $$$"""{"ret":"ok","data":{"ip":"2001:db8::42","location":{{{locationJson}}}}}""";
-        var address = SiteLocation.ParseIpipJson(json);
-        Assert.NotNull(address);
-        Assert.Equal("2001:db8::42", address.Ip);
-        Assert.Equal(expected, address.Region);
+        var table = RirGeoIp.Table;
+        Assert.True(RirGeoIp.SnapshotDate >= 20260101, $"snapshot_date={RirGeoIp.SnapshotDate}");
+        Assert.True(table.V4Start.Length > 50_000, $"v4={table.V4Start.Length}");
+        Assert.True(table.V6Start.Length > 10_000, $"v6={table.V6Start.Length}");
+
+        for (var i = 0; i < table.V4Start.Length; i++)
+        {
+            Assert.True(table.V4Start[i] <= table.V4End[i]);
+            if (i > 0) Assert.True(table.V4End[i - 1] < table.V4Start[i]);
+        }
+        for (var i = 0; i < table.V6Start.Length; i++)
+        {
+            Assert.True(table.V6Start[i] <= table.V6End[i]);
+            if (i > 0) Assert.True(table.V6End[i - 1] < table.V6Start[i]);
+        }
+        foreach (var code in table.Countries)
+        {
+            Assert.True(SiteRegions.IsKnown(code), $"RIR table code {code} missing from territories.tsv");
+        }
+
+        (string Ip, string? Expected)[] cases =
+        [
+            ("114.114.114.114", "cn"),
+            ("223.5.5.5", "cn"),
+            ("2400:3200::1", "cn"),
+            ("202.12.27.33", "jp"),
+            ("1.0.16.1", "jp"),
+            ("1.34.0.1", "tw"),
+            ("168.95.1.1", "tw"),
+            ("202.45.84.58", "hk"),
+            ("8.8.8.8", "us"),
+            ("2001:4860:4860::8888", "us"),
+            ("193.99.144.80", "de"),
+            ("::ffff:114.114.114.114", "cn"),
+            ("127.0.0.1", null),
+            ("10.0.0.1", null),
+            ("172.16.0.1", null),
+            ("192.168.1.1", null),
+            ("192.0.2.1", null),
+            ("::1", null),
+            ("fe80::1", null),
+        ];
+        foreach (var (ip, expected) in cases)
+        {
+            Assert.Equal(expected, RirGeoIp.Lookup(IPAddress.Parse(ip)));
+        }
+
+        Assert.Null(RirGeoIp.DecodeTable(ReadOnlySpan<byte>.Empty));
+        Assert.Null(RirGeoIp.DecodeTable("not-zlib"u8));
     }
 
     [Fact]
-    public void ParsesMyIpJsonAndRejectsInvalidIpsOrCodes()
+    public void StunRoundTripsRfc5389XorMappedMappedFallbackAndFiltersPublicIps()
     {
-        var ok = SiteLocation.ParseMyIpJson("""{"ip":"203.0.113.42","location":{"country_code":"JP"}}""");
-        Assert.NotNull(ok);
-        Assert.True(ok.IsComplete);
-        Assert.Equal("203.0.113.42", ok.Ip);
-        Assert.Equal("jp", ok.Region);
+        byte[] txid = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+        var v4 = new IPEndPoint(IPAddress.Parse("114.114.114.114"), 54321);
+        var resp4 = StunClient.BuildBindingResponse(txid, v4);
+        Assert.Equal(v4, StunClient.ParseBindingResponse(resp4, txid));
 
-        var partialIp = SiteLocation.ParseMyIpJson("""{"ip":"not an IP","location":{"country_code":"CN"}}""");
-        Assert.NotNull(partialIp);
-        Assert.Null(partialIp.Ip);
-        Assert.Equal("cn", partialIp.Region);
+        var v6 = new IPEndPoint(IPAddress.Parse("2400:3200::1"), 42310);
+        var resp6 = StunClient.BuildBindingResponse(txid, v6);
+        Assert.Equal(v6, StunClient.ParseBindingResponse(resp6, txid));
 
-        var partialCode = SiteLocation.ParseMyIpJson("""{"ip":"203.0.113.42","location":{"country_code":"invalid"}}""");
-        Assert.NotNull(partialCode);
-        Assert.Equal("203.0.113.42", partialCode.Ip);
-        Assert.Null(partialCode.Region);
+        byte[] wrongTxid = [9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9];
+        Assert.Null(StunClient.ParseBindingResponse(resp4, wrongTxid));
+        Assert.Null(StunClient.ParseBindingResponse(resp4.AsSpan(0, 19), txid));
 
+        // MAPPED-ADDRESS fallback when XOR-MAPPED-ADDRESS is absent.
+        var mapped = new byte[32];
+        BinaryPrimitives.WriteUInt16BigEndian(mapped.AsSpan(0, 2), 0x0101);
+        BinaryPrimitives.WriteUInt16BigEndian(mapped.AsSpan(2, 2), 12);
+        BinaryPrimitives.WriteUInt32BigEndian(mapped.AsSpan(4, 4), 0x2112_A442);
+        txid.CopyTo(mapped.AsSpan(8, 12));
+        BinaryPrimitives.WriteUInt16BigEndian(mapped.AsSpan(20, 2), 0x0001);
+        BinaryPrimitives.WriteUInt16BigEndian(mapped.AsSpan(22, 2), 8);
+        mapped[25] = 0x01;
+        BinaryPrimitives.WriteUInt16BigEndian(mapped.AsSpan(26, 2), 34567);
+        mapped[28] = 202; mapped[29] = 12; mapped[30] = 27; mapped[31] = 33;
+        Assert.Equal(new IPEndPoint(IPAddress.Parse("202.12.27.33"), 34567), StunClient.ParseBindingResponse(mapped, txid));
+
+        Assert.True(StunClient.IsUsablePublicIp(IPAddress.Parse("114.114.114.114")));
+        Assert.True(StunClient.IsUsablePublicIp(IPAddress.Parse("2400:3200::1")));
+        Assert.False(StunClient.IsUsablePublicIp(IPAddress.Parse("127.0.0.1")));
+        Assert.False(StunClient.IsUsablePublicIp(IPAddress.Parse("10.0.0.1")));
+        Assert.False(StunClient.IsUsablePublicIp(IPAddress.Parse("100.64.0.1")));
+        Assert.False(StunClient.IsUsablePublicIp(IPAddress.Parse("192.168.1.1")));
+        Assert.False(StunClient.IsUsablePublicIp(IPAddress.Parse("fe80::1")));
+        Assert.False(StunClient.IsUsablePublicIp(IPAddress.Parse("fc00::1")));
+
+        Assert.Equal(
+            ["127.0.0.1:3478", "[::1]:3478", "stun.miwifi.com:3478"],
+            StunClient.ParseServerList("127.0.0.1:3478, [::1]:3478, stun.miwifi.com:3478, bad, :3478, a:0"));
+        Assert.Empty(StunClient.ParseServerList("none"));
+
+        var v4a = new IPEndPoint(IPAddress.Parse("198.51.100.1"), 3478);
+        var v4b = new IPEndPoint(IPAddress.Parse("198.51.100.2"), 3478);
+        var v4c = new IPEndPoint(IPAddress.Parse("198.51.100.3"), 3478);
+        var v6a = new IPEndPoint(IPAddress.Parse("2001:db8::1"), 3478);
+        Assert.Equal([v4a, v6a], StunClient.SelectProbeTargets([v4a, v4b, v6a]));
+        Assert.Equal([v4a, v6a], StunClient.SelectProbeTargets([v6a, v4a, v4b]));
+        Assert.Equal([v4a, v4b], StunClient.SelectProbeTargets([v4a, v4b, v4c]));
         Assert.Null(SiteLocation.ParseIp("12345"));
         Assert.Null(SiteLocation.ParseIp("127.1"));
     }
 
     [Fact]
-    public async Task RacesIpipAndMyIpReturningFirstCompleteWithoutWaitingForSlowPeer()
+    public async Task RacesMockStunServersAndMapsDiscoveredIpViaRirTable()
     {
-        using var gate = new ManualResetEventSlim();
-        var slowCancelled = false;
-        var winner = await SiteLocation.RaceAddressesAsync(
-            async ct =>
+        using var fast = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        using var slow = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var fastEp = (IPEndPoint)fast.Client.LocalEndPoint!;
+        var slowEp = (IPEndPoint)slow.Client.LocalEndPoint!;
+        var jpMapped = new IPEndPoint(IPAddress.Parse("202.12.27.33"), 51234);
+        var cnMapped = new IPEndPoint(IPAddress.Parse("114.114.114.114"), 50000);
+
+        using var serverCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var fastServer = Task.Run(async () =>
+        {
+            var req = await fast.ReceiveAsync(serverCts.Token);
+            if (req.Buffer.Length >= 20)
             {
-                try
+                var resp = StunClient.BuildBindingResponse(req.Buffer.AsSpan(8, 12), jpMapped);
+                await fast.SendAsync(resp, req.RemoteEndPoint, serverCts.Token);
+            }
+        });
+        var slowServer = Task.Run(async () =>
+        {
+            try
+            {
+                var req = await slow.ReceiveAsync(serverCts.Token);
+                await Task.Delay(TimeSpan.FromMilliseconds(800), serverCts.Token);
+                if (req.Buffer.Length >= 20)
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(10), ct);
-                    return new PublicAddress("192.0.2.1", "cn");
+                    var resp = StunClient.BuildBindingResponse(req.Buffer.AsSpan(8, 12), cnMapped);
+                    await slow.SendAsync(resp, req.RemoteEndPoint, serverCts.Token);
                 }
-                catch (OperationCanceledException)
+            }
+            catch (OperationCanceledException) { }
+        });
+
+        var started = DateTimeOffset.UtcNow;
+        var address = await SiteLocation.LookupAddressAsync([slowEp.ToString(), fastEp.ToString()]);
+        Assert.Equal("202.12.27.33", address.Ip);
+        Assert.Equal("jp", address.Region);
+        Assert.True(DateTimeOffset.UtcNow - started < TimeSpan.FromMilliseconds(600));
+        await serverCts.CancelAsync();
+        await Task.WhenAll(fastServer, slowServer);
+
+        // Retransmits after packet loss and succeeds on the second Binding Request.
+        using var lossy = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var lossyEp = (IPEndPoint)lossy.Client.LocalEndPoint!;
+        using var lossyCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var seenPackets = 0;
+        var lossyServer = Task.Run(async () =>
+        {
+            while (!lossyCts.IsCancellationRequested)
+            {
+                var req = await lossy.ReceiveAsync(lossyCts.Token);
+                seenPackets++;
+                if (seenPackets == 1) continue; // drop first packet
+                if (req.Buffer.Length >= 20)
                 {
-                    slowCancelled = true;
-                    gate.Set();
-                    return null;
+                    var resp = StunClient.BuildBindingResponse(req.Buffer.AsSpan(8, 12), cnMapped);
+                    await lossy.SendAsync(resp, req.RemoteEndPoint, lossyCts.Token);
+                    break;
                 }
-            },
-            _ => Task.FromResult<PublicAddress?>(new PublicAddress("192.0.2.2", "jp")));
+            }
+        });
+        var retransmitted = await SiteLocation.LookupAddressAsync([lossyEp.ToString()]);
+        Assert.Equal("114.114.114.114", retransmitted.Ip);
+        Assert.Equal("cn", retransmitted.Region);
+        Assert.True(seenPackets >= 2);
+        await lossyCts.CancelAsync();
+        await lossyServer;
 
-        Assert.Equal("192.0.2.2", winner.Ip);
-        Assert.Equal("jp", winner.Region);
-        Assert.True(gate.Wait(TimeSpan.FromSeconds(2)));
-        Assert.True(slowCancelled);
-    }
-
-    [Fact]
-    public async Task FallsBackToPartialAddressWhenOtherProviderFails()
-    {
-        var result = await SiteLocation.RaceAddressesAsync(
-            _ => Task.FromResult(SiteLocation.ParseIpipJson("""{"ret":"ok","data":{"ip":"203.0.113.42","location":[""]}}""")),
-            _ => Task.FromResult<PublicAddress?>(null));
-
-        Assert.Equal("203.0.113.42", result.Ip);
-        Assert.Null(result.Region);
+        // Races resolved IPv4 and IPv6 targets in parallel so a silently dropped IPv4 target never starves a working IPv6/secondary target.
+        using var silentV4 = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var silentV4Ep = (IPEndPoint)silentV4.Client.LocalEndPoint!;
+        UdpClient? workingSecond = null;
+        try
+        {
+            workingSecond = new UdpClient(new IPEndPoint(IPAddress.IPv6Loopback, 0));
+        }
+        catch (SocketException)
+        {
+            workingSecond = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        }
+        using (workingSecond)
+        {
+            var workingEp = (IPEndPoint)workingSecond.Client.LocalEndPoint!;
+            using var raceCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var workingServer = Task.Run(async () =>
+            {
+                var req = await workingSecond.ReceiveAsync(raceCts.Token);
+                if (req.Buffer.Length >= 20)
+                {
+                    var resp = StunClient.BuildBindingResponse(req.Buffer.AsSpan(8, 12), jpMapped);
+                    await workingSecond.SendAsync(resp, req.RemoteEndPoint, raceCts.Token);
+                }
+            });
+            var raceStart = DateTimeOffset.UtcNow;
+            var raced = await StunClient.ProbeTargetsAsync(
+                "dualstack.test:3478",
+                [silentV4Ep, workingEp],
+                DateTimeOffset.UtcNow.AddSeconds(3),
+                ip => RirGeoIp.Lookup(ip) is not null,
+                CancellationToken.None);
+            Assert.NotNull(raced);
+            Assert.Equal(jpMapped, raced.Endpoint);
+            Assert.True(DateTimeOffset.UtcNow - raceStart < TimeSpan.FromMilliseconds(600));
+            await raceCts.CancelAsync();
+            await workingServer;
+        }
     }
 
     [Theory]
@@ -342,26 +510,31 @@ public class SiteSelectionTests
         var dohCalls = 0;
         var ipCalls = 0;
         var offline = false;
-        var country = "中国";
+        var detected = new PublicAddress("114.114.114.114", "cn");
         var txt = "cn: gizlet.cc, jp: jp.gizlet.io";
 
         var handler = new StubHandler((request, _) =>
         {
             if (offline) return Task.FromException<HttpResponseMessage>(new HttpRequestException("offline"));
-            if (request.RequestUri!.Host is "doh.pub" or "cloudflare-dns.com")
+            if (request.RequestUri!.Host is "223.5.5.5" or "1.1.1.1")
             {
                 Interlocked.Increment(ref dohCalls);
                 return Task.FromResult(JsonResponse($$"""{"Status":0,"Answer":[{"type":16,"name":"sites.gizlet.io.","data":"\"{{txt}}\""}]}"""));
             }
-            Interlocked.Increment(ref ipCalls);
-            if (request.RequestUri.Host == "myip.ipip.net")
-            {
-                return Task.FromResult(JsonResponse($$$"""{"ret":"ok","data":{"ip":"203.0.113.10","location":["{{{country}}}"]}}"""));
-            }
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
         });
         using var http = new HttpClient(handler);
-        using var manager = new SiteManager(layout, http, mirrorEnv: () => null, clock: () => now, watchNetwork: false);
+        using var manager = new SiteManager(
+            layout,
+            http,
+            mirrorEnv: () => null,
+            clock: () => now,
+            watchNetwork: false,
+            lookupAddress: _ =>
+            {
+                Interlocked.Increment(ref ipCalls);
+                return Task.FromResult(offline ? PublicAddress.Empty : detected);
+            });
 
         Assert.True(manager.NeedsInitialDetection);
         var siteChangedCount = 0;
@@ -373,27 +546,30 @@ public class SiteSelectionTests
         Assert.Equal(1, siteChangedCount);
         Assert.True(File.Exists(layout.Mirrors));
         Assert.True(File.Exists(layout.SiteLocation));
-        Assert.Equal(1, dohCalls);
+        Assert.True(dohCalls is >= 1 and <= 2);
 
         // Within 1 hour TTL, RefreshIfStaleAsync uses disk cache without hitting the network.
+        var dohAfterInit = dohCalls;
         now = now.AddMinutes(30);
         await manager.RefreshIfStaleAsync();
-        Assert.Equal(1, dohCalls);
-        Assert.Equal(2, ipCalls); // 1 IPIP + 1 MyIP from initial lookup
+        Assert.Equal(dohAfterInit, dohCalls);
+        Assert.Equal(1, ipCalls);
 
         // Network change re-detects IP while reusing fresh mirrors.txt.
-        country = "日本";
+        detected = new PublicAddress("202.12.27.33", "jp");
         await manager.HandleNetworkChangeAsync();
         Assert.Equal("https://jp.gizlet.io", manager.Current.OriginText);
         Assert.Equal("jp", manager.EffectiveRegion);
-        Assert.Equal(1, dohCalls);
+        Assert.Equal(dohAfterInit, dohCalls);
         Assert.Equal(2, siteChangedCount);
 
-        // Offline manual refresh keeps the last good mirrors.txt and marks location incomplete (30s retry).
+        // Offline manual refresh keeps the last good mirrors.txt and last known region, marking location incomplete (30s retry).
         offline = true;
         now = now.AddHours(2);
         await manager.RefreshAsync(forceMirrors: true, forceLocation: true);
         Assert.Equal("jp.gizlet.io", manager.Mirrors.Host("jp"));
+        Assert.Equal("jp", manager.EffectiveRegion);
+        Assert.Equal("https://jp.gizlet.io", manager.Current.OriginText);
         Assert.False(manager.Location!.Complete);
         Assert.True(manager.Location.IsFresh(now.AddSeconds(20)));
         Assert.False(manager.Location.IsFresh(now.AddSeconds(31)));
@@ -406,7 +582,12 @@ public class SiteSelectionTests
         var layout = new DataLayout(temp.Path);
         var handler = new StubHandler((_, _) => throw new InvalidOperationException("must not make network calls when GIZLET_MIRROR is set"));
         using var http = new HttpClient(handler);
-        using var manager = new SiteManager(layout, http, mirrorEnv: () => "http://127.0.0.1:8080/", watchNetwork: false);
+        using var manager = new SiteManager(
+            layout,
+            http,
+            mirrorEnv: () => "http://127.0.0.1:8080/",
+            watchNetwork: false,
+            lookupAddress: _ => throw new InvalidOperationException("must not run STUN when GIZLET_MIRROR is set"));
 
         Assert.False(manager.NeedsInitialDetection);
         Assert.True(manager.Current.IsOverride);
@@ -552,12 +733,14 @@ public class SiteSelectionTests
     }
 
     [Fact]
-    public void StripsGizletMirrorFromLaunchedAppEnvironment()
+    public void StripsGizletMirrorAndStunServersFromLaunchedAppEnvironment()
     {
-        var previous = Environment.GetEnvironmentVariable(GizletSite.MirrorEnvVar);
+        var previousMirror = Environment.GetEnvironmentVariable(GizletSite.MirrorEnvVar);
+        var previousStun = Environment.GetEnvironmentVariable(StunClient.StunServersEnvVar);
         try
         {
             Environment.SetEnvironmentVariable(GizletSite.MirrorEnvVar, "http://127.0.0.1:8080");
+            Environment.SetEnvironmentVariable(StunClient.StunServersEnvVar, "127.0.0.1:3478");
             var manifest = new PackageManifest
             {
                 Schema = 2, Kind = "app", Id = "io.gizlet.test", Name = "Test", Version = "1.0.0",
@@ -567,10 +750,12 @@ public class SiteSelectionTests
             using var temp = new TempDirectory();
             var start = AppLaunch.StartInfo(app, "0123456789ab", new DataLayout(temp.Path), "en");
             Assert.False(start.Environment.ContainsKey(GizletSite.MirrorEnvVar));
+            Assert.False(start.Environment.ContainsKey(StunClient.StunServersEnvVar));
         }
         finally
         {
-            Environment.SetEnvironmentVariable(GizletSite.MirrorEnvVar, previous);
+            Environment.SetEnvironmentVariable(GizletSite.MirrorEnvVar, previousMirror);
+            Environment.SetEnvironmentVariable(StunClient.StunServersEnvVar, previousStun);
         }
     }
 
@@ -589,38 +774,45 @@ public class SiteSelectionTests
     }
 
     [Fact]
-    public async Task PreservesCachedRegionWhenLocationRefreshFails()
+    public async Task PreservesCachedRegionWhenLocationRefreshFailsAndDefaultsToGizletIoWhenCold()
     {
         using var temp = new TempDirectory();
         var layout = new DataLayout(temp.Path);
         var now = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
-        var failIp = false;
+        var failIp = true;
         var handler = new StubHandler((request, _) =>
         {
             var host = request.RequestUri!.Host;
-            if (host is "doh.pub" or "cloudflare-dns.com")
+            if (host is "223.5.5.5" or "1.1.1.1")
             {
                 return Task.FromResult(JsonResponse("""{"Status":0,"Answer":[{"name":"sites.gizlet.io.","type":16,"data":"\"cn: gizlet.cc\""}]}"""));
-            }
-            if (failIp)
-            {
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
-            }
-            if (host == "api.myip.la")
-            {
-                return Task.FromResult(JsonResponse("""{"ip":"203.0.113.10","location":{"country_code":"CN"}}"""));
             }
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
         });
         using var http = new HttpClient(handler);
-        using var manager = new SiteManager(layout, http, mirrorEnv: () => null, clock: () => now, watchNetwork: false);
+        using var manager = new SiteManager(
+            layout,
+            http,
+            mirrorEnv: () => null,
+            clock: () => now,
+            watchNetwork: false,
+            lookupAddress: _ => Task.FromResult(failIp ? PublicAddress.Empty : new PublicAddress("114.114.114.114", "cn")));
 
+        // Cold start with no prior region and failed STUN cleanly defaults to gizlet.io.
         await manager.RefreshAsync(forceMirrors: true, forceLocation: true);
+        Assert.Null(manager.EffectiveRegion);
+        Assert.Equal("https://gizlet.io", manager.Current.OriginText);
+        Assert.False(manager.Location!.Complete);
+
+        // Once STUN succeeds, resolves to cn -> gizlet.cc.
+        failIp = false;
+        now = now.AddSeconds(35);
+        await manager.RefreshAsync(forceMirrors: false, forceLocation: true);
         Assert.Equal("cn", manager.EffectiveRegion);
         Assert.Equal("https://gizlet.cc", manager.Current.OriginText);
         Assert.True(manager.Location!.Complete);
 
-        // On a later refresh when both IP providers fail, preserve the last detected region and mark incomplete for retry.
+        // On a later refresh when STUN fails, preserve the last detected region and mark incomplete for retry.
         failIp = true;
         now = now.AddHours(2);
         await manager.RefreshAsync(forceMirrors: false, forceLocation: true);
@@ -639,18 +831,20 @@ public class SiteSelectionTests
         var handler = new StubHandler((request, _) =>
         {
             var host = request.RequestUri!.Host;
-            if (host is "doh.pub" or "cloudflare-dns.com")
+            if (host is "223.5.5.5" or "1.1.1.1")
             {
                 return Task.FromResult(JsonResponse($$"""{"Status":0,"Answer":[{"name":"sites.gizlet.io.","type":16,"data":"\"{{txt}}\""}]}"""));
-            }
-            if (host == "api.myip.la")
-            {
-                return Task.FromResult(JsonResponse("""{"ip":"203.0.113.10","location":{"country_code":"CN"}}"""));
             }
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
         });
         using var http = new HttpClient(handler);
-        using var manager = new SiteManager(layout, http, mirrorEnv: () => null, clock: () => now, watchNetwork: false);
+        using var manager = new SiteManager(
+            layout,
+            http,
+            mirrorEnv: () => null,
+            clock: () => now,
+            watchNetwork: false,
+            lookupAddress: _ => Task.FromResult(new PublicAddress("114.114.114.114", "cn")));
 
         await manager.RefreshAsync(forceMirrors: true, forceLocation: true);
         Assert.Equal("https://gizlet.cc", manager.Current.OriginText);
