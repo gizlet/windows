@@ -724,7 +724,7 @@ sealed class HandheldPage : LauncherPage
         if (Client is not { } client || info is not { } handheld) return;
         await TransferAsync(async token =>
         {
-            Say(S.InstallingOn(name, 0), InfoBarSeverity.Informational);
+            Say(S.Uploading(name, 0), InfoBarSeverity.Informational);
             try
             {
                 var companions = cachedPackage is not null
@@ -732,11 +732,35 @@ sealed class HandheldPage : LauncherPage
                     : await Task.Run(() => HandheldClient.ResolveSiblingCompanions(path), token);
                 var size = Math.Max(new FileInfo(path).Length + companions.Sum(c => new FileInfo(c.LocalPath).Length), 1);
                 long sent = 0;
-                var progress = new Progress<long>(n => Say(S.InstallingOn(name, (sent += n) / (double)size), InfoBarSeverity.Informational));
+                var installing = false;
+                var done = false;
+                var progress = new Progress<long>(n =>
+                {
+                    sent += n;
+                    if (done || installing) return;
+                    Say(S.Uploading(name, Math.Clamp(sent / (double)size, 0, 1)), InfoBarSeverity.Informational);
+                });
+                var stage = new Progress<HandheldInstallStage>(s =>
+                {
+                    if (done) return;
+                    if (s == HandheldInstallStage.Installing)
+                    {
+                        installing = true;
+                        Say(S.InstallingOnHandheldStage(name), InfoBarSeverity.Informational);
+                    }
+                });
                 var companionList = companions.Count > 0 ? companions : null;
-                var installed = store is { } origin
-                    ? await client.InstallStoreFileAsync(path, handheld.Uploads, LanHandhelds.DevicePlace(handheld), origin.Id, origin.Origin, companionList, progress, token)
-                    : await client.InstallFileAsync(path, handheld.Uploads, companionList, progress, token);
+                HandheldInstalled installed;
+                try
+                {
+                    installed = store is { } origin
+                        ? await client.InstallStoreFileAsync(path, handheld.Uploads, LanHandhelds.DevicePlace(handheld), origin.Id, origin.Origin, companionList, progress, stage, token)
+                        : await client.InstallFileAsync(path, handheld.Uploads, companionList, progress, stage, token);
+                }
+                finally
+                {
+                    done = true;
+                }
                 Say(S.InstalledOnHandheld(installed.Name, installed.Version));
             }
             catch (HandheldException e)
@@ -761,18 +785,43 @@ sealed class HandheldPage : LauncherPage
         if (Client is not { } client || !busy.Add(program.Id)) return;
         Render();
         Say(S.InstallingOn(program.Shown, 0), InfoBarSeverity.Informational);
+        var installing = false;
+        var done = false;
         try
         {
-            var installed = await lan.InstallFromStoreAsync(
-                client,
-                repo,
-                channel,
-                new Progress<double>(p => Say(S.InstallingOn(program.Shown, p), InfoBarSeverity.Informational)),
-                selectOptionalAssets: async pkg => await AppAssetsSection.SelectOptionalDlcsAsync(
-                    XamlRoot,
-                    program.Shown,
-                    pkg.OptionalHostedAssets,
-                    hasLocalAssets: pkg.LocalAssets.Count > 0));
+            var progress = new Progress<double>(p =>
+            {
+                if (done || installing) return;
+                Say(S.InstallingOn(program.Shown, p), InfoBarSeverity.Informational);
+            });
+            var stage = new Progress<HandheldInstallStage>(s =>
+            {
+                if (done) return;
+                if (s == HandheldInstallStage.Installing)
+                {
+                    installing = true;
+                    Say(S.InstallingOnHandheldStage(program.Shown), InfoBarSeverity.Informational);
+                }
+            });
+            HandheldInstalled installed;
+            try
+            {
+                installed = await lan.InstallFromStoreAsync(
+                    client,
+                    repo,
+                    channel,
+                    progress,
+                    selectOptionalAssets: async pkg => await AppAssetsSection.SelectOptionalDlcsAsync(
+                        XamlRoot,
+                        program.Shown,
+                        pkg.OptionalHostedAssets,
+                        hasLocalAssets: pkg.LocalAssets.Count > 0),
+                    stage: stage);
+            }
+            finally
+            {
+                done = true;
+            }
             updates.Remove(program.Id);
             Say(S.InstalledOnHandheld(installed.Name, installed.Version));
         }
@@ -1241,11 +1290,35 @@ sealed class HandheldPage : LauncherPage
         {
             var size = Math.Max(new FileInfo(path).Length, 1);
             long sent = 0;
+            var applying = false;
+            var done = false;
             Say(S.Uploading(name, 0), InfoBarSeverity.Informational);
             try
             {
-                var output = await client.UpdateSystemFromFileAsync(what, path, uploads,
-                    new Progress<long>(n => Say(S.Uploading(name, (sent += n) / (double)size), InfoBarSeverity.Informational)), token);
+                var progress = new Progress<long>(n =>
+                {
+                    sent += n;
+                    if (done || applying) return;
+                    Say(S.Uploading(name, Math.Clamp(sent / (double)size, 0, 1)), InfoBarSeverity.Informational);
+                });
+                var stage = new Progress<HandheldInstallStage>(s =>
+                {
+                    if (done) return;
+                    if (s == HandheldInstallStage.Installing)
+                    {
+                        applying = true;
+                        Say(S.ApplyingOnHandheld(name), InfoBarSeverity.Informational);
+                    }
+                });
+                string output;
+                try
+                {
+                    output = await client.UpdateSystemFromFileAsync(what, path, uploads, progress, stage, token);
+                }
+                finally
+                {
+                    done = true;
+                }
                 Say(output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).LastOrDefault() ?? S.Done);
                 info = await client.InfoAsync(token);
                 Render();

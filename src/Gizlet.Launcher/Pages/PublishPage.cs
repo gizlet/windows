@@ -753,13 +753,36 @@ sealed class PublishPage : LauncherPage
         var owner = publishing.Session;
         bool Current() => owner == publishing.Session && key == publishing.Selected;
         Say(S.InstallingOnHandheld(build.Tag, device.Shown, 0), InfoBarSeverity.Informational);
+        var installing = false;
+        var done = false;
         try
         {
             var client = await lan.ConnectAsync(device);
             if (owner != publishing.Session) return;
             // The row's own release, whether or not it is the newest on its channel.
-            var installed = await lan.InstallFromStoreAsync(client, key.ToString(), channel,
-                new Progress<double>(p => { if (Current()) Say(S.InstallingOnHandheld(build.Tag, device.Shown, p), InfoBarSeverity.Informational); }), build.Tag);
+            var progress = new Progress<double>(p =>
+            {
+                if (done || installing || !Current()) return;
+                Say(S.InstallingOnHandheld(build.Tag, device.Shown, p), InfoBarSeverity.Informational);
+            });
+            var stage = new Progress<Core.Lan.HandheldInstallStage>(s =>
+            {
+                if (done || !Current()) return;
+                if (s == Core.Lan.HandheldInstallStage.Installing)
+                {
+                    installing = true;
+                    Say(S.InstallingOnNamedHandheldStage(build.Tag, device.Shown), InfoBarSeverity.Informational);
+                }
+            });
+            Core.Lan.HandheldInstalled installed;
+            try
+            {
+                installed = await lan.InstallFromStoreAsync(client, key.ToString(), channel, progress, build.Tag, stage: stage);
+            }
+            finally
+            {
+                done = true;
+            }
             if (!Current()) return;
             Say(S.InstalledOnNamedHandheld(installed.Name, installed.Version, device.Shown));
         }

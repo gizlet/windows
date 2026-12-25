@@ -1068,8 +1068,81 @@ public class LanTests
         Assert.Equal(PresenceKind.Found, found.Presence["a"].Kind);
     }
 
+    [Fact]
+    public async Task RemoteInstallsAndSystemUpdatesReportInstallingStageBeforeApplyRequest()
+    {
+        var file = Path.Combine(Path.GetTempPath(), $"gizlet-stage-{Guid.NewGuid():N}.gzl");
+        var payload = new byte[4096];
+        await File.WriteAllBytesAsync(file, payload, Ct);
+        try
+        {
+            var events = new List<string>();
+            var handheld = new FakeHandheld(asked =>
+            {
+                events.Add($"{asked.Method.Method} {asked.Path}");
+                return (asked.Method.Method, asked.Path) switch
+                {
+                    ("POST", "/api/uploads") => FakeHandheld.Json($$"""{"id":"u1","path":"{{(string?)asked.Json!["path"]}}","offset":0}""", HttpStatusCode.Created),
+                    ("PUT", "/api/uploads/u1") => FakeHandheld.Json($$"""{"offset":{{payload.Length}},"done":true}"""),
+                    ("POST", "/api/install") => FakeHandheld.Json("""{"id":"io.gizlet.demo","name":"Demo","version":"1.0.0","kind":"app","updated":false,"origin_recorded":true}"""),
+                    ("POST", "/api/system/launcher") => FakeHandheld.Json("""{"output":"Updated"}"""),
+                    _ => Standard(asked),
+                };
+            });
+            using var client = handheld.Client();
+            client.Token = "s";
+
+            var progress = new SyncProgress(n => events.Add($"bytes:{n}"));
+            var stage = new SyncStageProgress(s => events.Add($"stage:{s}"));
+            await client.InstallFileAsync(file, "/data/device/remote-uploads", null, progress, stage, Ct);
+
+            Assert.Equal([
+                "stage:Uploading",
+                "POST /api/uploads",
+                "PUT /api/uploads/u1",
+                $"bytes:{payload.Length}",
+                "stage:Installing",
+                "POST /api/install",
+            ], events);
+
+            events.Clear();
+            var origin = new HandheldOrigin("github.com/gizlet/demo", 1, "1.0.0", "v1.0.0", new string('a', 64), Store.ReleaseChannel.Stable);
+            await client.InstallStoreFileAsync(file, "/data/device/remote-uploads", "/data/device", "io.gizlet.demo", origin, null, progress, stage, Ct);
+
+            Assert.Equal([
+                "stage:Uploading",
+                "POST /api/uploads",
+                "PUT /api/uploads/u1",
+                $"bytes:{payload.Length}",
+                "stage:Installing",
+                "POST /api/install",
+            ], events);
+
+            events.Clear();
+            var output = await client.UpdateSystemFromFileAsync("launcher", file, "/data/device/remote-uploads", progress, stage, Ct);
+            Assert.Equal("Updated", output);
+            Assert.Equal([
+                "stage:Uploading",
+                "POST /api/uploads",
+                "PUT /api/uploads/u1",
+                $"bytes:{payload.Length}",
+                "stage:Installing",
+                "POST /api/system/launcher",
+            ], events);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
     sealed class SyncProgress(Action<long> report) : IProgress<long>
     {
         public void Report(long value) => report(value);
+    }
+
+    sealed class SyncStageProgress(Action<HandheldInstallStage> report) : IProgress<HandheldInstallStage>
+    {
+        public void Report(HandheldInstallStage value) => report(value);
     }
 }

@@ -12,6 +12,13 @@ using System.Text.RegularExpressions;
 
 namespace Gizlet.Core.Lan;
 
+/// <summary>Stage of uploading and applying a package or system update on a handheld.</summary>
+public enum HandheldInstallStage
+{
+    Uploading,
+    Installing,
+}
+
 /// <summary>A request to a handheld that failed: its status and <c>code</c>, or <c>network</c> when nothing answered.</summary>
 public class HandheldException(int status, string code, string? message = null, Exception? inner = null)
     : Exception(message is { Length: > 0 } ? message : code, inner)
@@ -327,16 +334,21 @@ public sealed partial class HandheldClient : IDisposable
 
     /// <summary>Copies a <c>.gzl</c> from this PC into a folder of its own under <paramref name="uploads"/> and installs it.</summary>
     public Task<HandheldInstalled> InstallFileAsync(string file, string uploads, IProgress<long>? progress = null, CancellationToken cancellationToken = default) =>
-        InstallFileAsync(file, uploads, companionFiles: null, progress, cancellationToken);
+        InstallFileAsync(file, uploads, companionFiles: null, progress, stage: null, cancellationToken);
 
     /// <summary>Copies a <c>.gzl</c> and any companion <c>.gzla</c> packs into a folder of their own under <paramref name="uploads"/> and installs them.</summary>
+    public Task<HandheldInstalled> InstallFileAsync(string file, string uploads, IReadOnlyList<CompanionUpload>? companionFiles,
+        IProgress<long>? progress = null, CancellationToken cancellationToken = default) =>
+        InstallFileAsync(file, uploads, companionFiles, progress, stage: null, cancellationToken);
+
+    /// <summary>Copies a <c>.gzl</c> and any companion <c>.gzla</c> packs into a folder of their own under <paramref name="uploads"/> and installs them, reporting stage changes.</summary>
     public async Task<HandheldInstalled> InstallFileAsync(string file, string uploads, IReadOnlyList<CompanionUpload>? companionFiles,
-        IProgress<long>? progress = null, CancellationToken cancellationToken = default)
+        IProgress<long>? progress, IProgress<HandheldInstallStage>? stage, CancellationToken cancellationToken = default)
     {
         await EnterAsync(changing, cancellationToken).ConfigureAwait(false);
         try
         {
-            return await UploadAndInstallAsync(file, uploads, null, companionFiles, progress, cancellationToken).ConfigureAwait(false);
+            return await UploadAndInstallAsync(file, uploads, null, companionFiles, progress, stage, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -355,16 +367,20 @@ public sealed partial class HandheldClient : IDisposable
     /// <param name="device">The handheld's <c>device</c> place, such as <c>/data/device</c>.</param>
     public Task<HandheldInstalled> InstallStoreFileAsync(string file, string uploads, string device, string id, HandheldOrigin origin,
         IProgress<long>? progress = null, CancellationToken cancellationToken = default) =>
-        InstallStoreFileAsync(file, uploads, device, id, origin, companionFiles: null, progress, cancellationToken);
+        InstallStoreFileAsync(file, uploads, device, id, origin, companionFiles: null, progress, stage: null, cancellationToken);
+
+    public Task<HandheldInstalled> InstallStoreFileAsync(string file, string uploads, string device, string id, HandheldOrigin origin,
+        IReadOnlyList<CompanionUpload>? companionFiles, IProgress<long>? progress = null, CancellationToken cancellationToken = default) =>
+        InstallStoreFileAsync(file, uploads, device, id, origin, companionFiles, progress, stage: null, cancellationToken);
 
     public async Task<HandheldInstalled> InstallStoreFileAsync(string file, string uploads, string device, string id, HandheldOrigin origin,
-        IReadOnlyList<CompanionUpload>? companionFiles, IProgress<long>? progress = null, CancellationToken cancellationToken = default)
+        IReadOnlyList<CompanionUpload>? companionFiles, IProgress<long>? progress, IProgress<HandheldInstallStage>? stage, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(origin);
         await EnterAsync(changing, cancellationToken).ConfigureAwait(false);
         try
         {
-            var installed = await UploadAndInstallAsync(file, uploads, origin, companionFiles, progress, cancellationToken).ConfigureAwait(false);
+            var installed = await UploadAndInstallAsync(file, uploads, origin, companionFiles, progress, stage, cancellationToken).ConfigureAwait(false);
             if (installed.OriginRecorded || installed.Id != id) return installed;
             try
             {
@@ -383,7 +399,7 @@ public sealed partial class HandheldClient : IDisposable
     }
 
     async Task<HandheldInstalled> UploadAndInstallAsync(string file, string uploads, HandheldOrigin? origin,
-        IReadOnlyList<CompanionUpload>? companionFiles, IProgress<long>? progress, CancellationToken cancellationToken)
+        IReadOnlyList<CompanionUpload>? companionFiles, IProgress<long>? progress, IProgress<HandheldInstallStage>? stage, CancellationToken cancellationToken)
     {
         var name = Path.GetFileName(file);
         if (!HandheldPaths.IsName(name) || !name.EndsWith(".gzl", StringComparison.OrdinalIgnoreCase)) name = "package.gzl";
@@ -391,6 +407,7 @@ public sealed partial class HandheldClient : IDisposable
         var uploadedCompanions = new List<string>();
         try
         {
+            stage?.Report(HandheldInstallStage.Uploading);
             if (companionFiles is { Count: > 0 })
             {
                 foreach (var companion in companionFiles)
@@ -403,6 +420,7 @@ public sealed partial class HandheldClient : IDisposable
             }
             var remote = HandheldPaths.Join(remoteDir, name);
             var at = await UploadAsync(file, remote, replace: false, progress, cancellationToken).ConfigureAwait(false);
+            stage?.Report(HandheldInstallStage.Installing);
             return origin is null
                 ? await InstallAsync(at, cancellationToken).ConfigureAwait(false)
                 : await InstallAsync(at, origin, cancellationToken).ConfigureAwait(false);
@@ -497,12 +515,19 @@ public sealed partial class HandheldClient : IDisposable
     }
 
     /// <summary>Copies a runtime image or Launcher bundle from this PC to the handheld and applies it.</summary>
-    public async Task<string> UpdateSystemFromFileAsync(string what, string file, string uploads, IProgress<long>? progress = null, CancellationToken cancellationToken = default)
+    public Task<string> UpdateSystemFromFileAsync(string what, string file, string uploads, IProgress<long>? progress = null, CancellationToken cancellationToken = default) =>
+        UpdateSystemFromFileAsync(what, file, uploads, progress, stage: null, cancellationToken);
+
+    /// <summary>Copies a runtime image or Launcher bundle from this PC to the handheld and applies it, reporting stage changes.</summary>
+    public async Task<string> UpdateSystemFromFileAsync(string what, string file, string uploads, IProgress<long>? progress,
+        IProgress<HandheldInstallStage>? stage, CancellationToken cancellationToken = default)
     {
         var name = Path.GetFileName(file);
         if (!HandheldPaths.IsName(name)) name = what == "runtime" ? "runtime.sqfs" : "launcher.gizlet";
         var remote = HandheldPaths.Join(HandheldPaths.Join(uploads, Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8))), name);
+        stage?.Report(HandheldInstallStage.Uploading);
         var at = await UploadAsync(file, remote, replace: false, progress, cancellationToken).ConfigureAwait(false);
+        stage?.Report(HandheldInstallStage.Installing);
         return await UpdateSystemAsync(what, at, cancellationToken).ConfigureAwait(false);
     }
 

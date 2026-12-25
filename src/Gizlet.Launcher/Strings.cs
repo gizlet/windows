@@ -2133,6 +2133,11 @@ static class S
         string.Create(CultureInfo.CurrentCulture, $"正在把 {tag} 装到 {device}… {progress:P0}"),
         string.Create(CultureInfo.CurrentCulture, $"{tag} を {device} にインストール中… {progress:P0}"),
         string.Create(CultureInfo.CurrentCulture, $"正在把 {tag} 裝到 {device}… {progress:P0}"));
+    public static string InstallingOnNamedHandheldStage(string tag, string device) => T(
+        $"Installing {tag} on {device}…",
+        $"正在 {device} 上安装 {tag}…",
+        $"{device} で {tag} をインストール中…",
+        $"正在 {device} 上安裝 {tag}…");
     public static string InstalledOnNamedHandheld(string name, string version, string device) => T($"{name} {version} is installed on {device}.",
         $"已在 {device} 上安装 {name} {version}。", $"{device} に {name} {version} をインストールしました。", $"已在 {device} 上安裝 {name} {version}。");
     public static string InstallingOn(string name, double progress) => T(
@@ -2140,6 +2145,16 @@ static class S
         string.Create(CultureInfo.CurrentCulture, $"正在把 {name} 安装到掌机… {progress:P0}"),
         string.Create(CultureInfo.CurrentCulture, $"{name} を携帯ゲーム機にインストール中… {progress:P0}"),
         string.Create(CultureInfo.CurrentCulture, $"正在把 {name} 安裝到掌機… {progress:P0}"));
+    public static string InstallingOnHandheldStage(string name) => T(
+        $"Installing {name} on the handheld…",
+        $"正在掌机上安装 {name}…",
+        $"携帯ゲーム機で {name} をインストール中…",
+        $"正在掌機上安裝 {name}…");
+    public static string ApplyingOnHandheld(string name) => T(
+        $"Applying {name} on the handheld…",
+        $"正在掌机上应用 {name}…",
+        $"携帯ゲーム機で {name} を適用中…",
+        $"正在掌機上套用 {name}…");
     public static string InstalledOnHandheld(string name, string version) => T($"{name} {version} is installed on the handheld.",
         $"已在掌机上安装 {name} {version}。", $"携帯ゲーム機に {name} {version} をインストールしました。", $"已在掌機上安裝 {name} {version}。");
     public static string UninstalledFromHandheld(string name) => T($"{name} was uninstalled from the handheld.", $"已从掌机卸载 {name}。",
