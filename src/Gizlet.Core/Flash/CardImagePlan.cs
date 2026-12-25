@@ -260,12 +260,20 @@ public sealed class CardBoardDefaults
         {
             newSelectedBoard = null;
             if (deferred is not { } pending) return false;
-            deferred = null;
-            if (!string.Equals(currentCardKey, pending.CardKey, StringComparison.Ordinal)) return false;
-            if (!string.Equals(currentSelectedBoard, pending.BoardAtDefer, StringComparison.Ordinal)) return false;
+            if (!string.Equals(currentCardKey, pending.CardKey, StringComparison.Ordinal)
+                || !string.Equals(currentSelectedBoard, pending.BoardAtDefer, StringComparison.Ordinal))
+            {
+                deferred = null;
+                return false;
+            }
             var resolved = CardImagePlan.ResolveBoard(pending.DetectedBoard, released, cached);
             var hasRelease = released.Contains(resolved, StringComparer.Ordinal);
             var hasCached = OsImages.CompatibleBoards(resolved).Any(cached.ContainsKey);
+            if (!hasRelease && !hasCached && released.Count == 0)
+            {
+                return false;
+            }
+            deferred = null;
             if ((hasRelease || hasCached) && !string.Equals(currentSelectedBoard, resolved, StringComparison.Ordinal))
             {
                 newSelectedBoard = resolved;

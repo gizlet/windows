@@ -603,6 +603,10 @@ sealed partial class CardPage : LauncherPage
 
     void Build()
     {
+        if (running is null && Launcher.Flash.ApplyDeferredCardDefault())
+        {
+            _ = RefreshImageAsync("deferred card default applied");
+        }
         // The open card's changes, also while the page before this one is still writing them.
         var changes = Editor ?? Launcher.Flash.Card?.Session.Editor;
         inUse = new HashSet<string>(
@@ -1008,6 +1012,10 @@ sealed partial class CardPage : LauncherPage
         open.Session.BusyChanged += (_, _) => DispatcherQueue.TryEnqueue(() =>
         {
             if (card != open || running is not null || view != View.Manage) return;
+            if (!open.Session.Busy && Launcher.Flash.ApplyDeferredCardDefault())
+            {
+                _ = RefreshImageAsync("card became idle");
+            }
             // On the Files tab only Eject follows; the file browser stays where it is.
             if (filesTab && filesEject is not null) filesEject.IsEnabled = !open.Session.Busy;
             else Build();

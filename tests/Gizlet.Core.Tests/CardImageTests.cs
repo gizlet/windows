@@ -491,10 +491,14 @@ public class CardImageTests
         Assert.Equal(OsImages.H700, next);
 
         // 4. Deferred defaulting when releases are empty and H700Lpddr3 is not cached yet.
+        // Retrying while releases are still empty (e.g. during busy->idle rebuilds) keeps it pending
+        // until releases arrive, then applies when retried after becoming idle.
         var deferred = new CardBoardDefaults();
         Assert.False(deferred.TryApplyCardDefault("card-defer", OsImages.H700Lpddr3, null, [], cached, out _));
+        Assert.False(deferred.TryApplyDeferred("card-defer", null, [], cached, out _));
         Assert.True(deferred.TryApplyDeferred("card-defer", null, released, cached, out next));
         Assert.Equal(OsImages.H700Lpddr3, next);
+        Assert.False(deferred.TryApplyDeferred("card-defer", next, released, cached, out _));
 
         // 5. If the user manually switches before releases arrive, deferred default is dropped.
         var deferredManual = new CardBoardDefaults();
