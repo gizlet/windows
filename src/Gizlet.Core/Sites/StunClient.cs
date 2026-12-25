@@ -92,7 +92,7 @@ public static class StunClient
         var tasks = new List<Task<StunProbeResult?>>(Math.Min(servers.Count, MaxServers));
         foreach (var server in servers.Take(MaxServers))
         {
-            tasks.Add(SafeProbeOneAsync(server, deadline, raceCts.Token));
+            tasks.Add(SafeProbeOneAsync(server, deadline, isPreferred, raceCts.Token));
         }
 
         StunProbeResult? fallback = null;
@@ -117,11 +117,15 @@ public static class StunClient
         return fallback;
     }
 
-    static async Task<StunProbeResult?> SafeProbeOneAsync(string server, DateTimeOffset deadline, CancellationToken ct)
+    static async Task<StunProbeResult?> SafeProbeOneAsync(
+        string server,
+        DateTimeOffset deadline,
+        Func<IPAddress, bool> isPreferred,
+        CancellationToken ct)
     {
         try
         {
-            return await ProbeOneAsync(server, deadline, ct).ConfigureAwait(false);
+            return await ProbeOneAsync(server, deadline, isPreferred, ct).ConfigureAwait(false);
         }
         catch (Exception e) when (e is OperationCanceledException or SocketException or IOException or ObjectDisposedException)
         {
@@ -129,7 +133,11 @@ public static class StunClient
         }
     }
 
-    static async Task<StunProbeResult?> ProbeOneAsync(string server, DateTimeOffset deadline, CancellationToken ct)
+    static async Task<StunProbeResult?> ProbeOneAsync(
+        string server,
+        DateTimeOffset deadline,
+        Func<IPAddress, bool> isPreferred,
+        CancellationToken ct)
     {
         if (DateTimeOffset.UtcNow >= deadline || ct.IsCancellationRequested) return null;
         if (!TrySplitHostPort(server, out var host, out var port)) return null;
@@ -145,15 +153,61 @@ public static class StunClient
         }
 
         var targets = SelectProbeTargets(resolved.Select(ip => new IPEndPoint(ip, port)));
-        foreach (var target in targets)
+        if (targets.Count == 0) return null;
+        return await ProbeTargetsAsync(server, targets, deadline, isPreferred, ct).ConfigureAwait(false);
+    }
+
+    internal static async Task<StunProbeResult?> ProbeTargetsAsync(
+        string server,
+        IReadOnlyList<IPEndPoint> targets,
+        DateTimeOffset deadline,
+        Func<IPAddress, bool> isPreferred,
+        CancellationToken ct)
+    {
+        if (targets.Count == 0 || DateTimeOffset.UtcNow >= deadline || ct.IsCancellationRequested) return null;
+        if (targets.Count == 1)
         {
-            if (DateTimeOffset.UtcNow >= deadline || ct.IsCancellationRequested) break;
-            if (await QueryEndpointAsync(target, deadline, ct).ConfigureAwait(false) is { } endpoint)
-            {
-                return new StunProbeResult(endpoint, server);
-            }
+            var single = await SafeQueryEndpointAsync(targets[0], deadline, ct).ConfigureAwait(false);
+            return single is not null ? new StunProbeResult(single, server) : null;
         }
-        return null;
+
+        using var targetCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var tasks = targets
+            .Select(target => SafeQueryEndpointAsync(target, deadline, targetCts.Token))
+            .ToList();
+
+        StunProbeResult? fallback = null;
+        while (tasks.Count > 0)
+        {
+            var finished = await Task.WhenAny(tasks).ConfigureAwait(false);
+            tasks.Remove(finished);
+            var endpoint = await finished.ConfigureAwait(false);
+            if (endpoint is null) continue;
+            var candidate = new StunProbeResult(endpoint, server);
+            if (isPreferred(endpoint.Address))
+            {
+                await targetCts.CancelAsync().ConfigureAwait(false);
+                foreach (var pending in tasks)
+                {
+                    _ = pending.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                }
+                return candidate;
+            }
+            fallback ??= candidate;
+        }
+        return fallback;
+    }
+
+    static async Task<IPEndPoint?> SafeQueryEndpointAsync(IPEndPoint target, DateTimeOffset deadline, CancellationToken ct)
+    {
+        try
+        {
+            return await QueryEndpointAsync(target, deadline, ct).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is OperationCanceledException or SocketException or IOException or ObjectDisposedException)
+        {
+            return null;
+        }
     }
 
     /// <summary>

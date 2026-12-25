@@ -347,6 +347,45 @@ public class SiteSelectionTests
         Assert.True(seenPackets >= 2);
         await lossyCts.CancelAsync();
         await lossyServer;
+
+        // Races resolved IPv4 and IPv6 targets in parallel so a silently dropped IPv4 target never starves a working IPv6/secondary target.
+        using var silentV4 = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var silentV4Ep = (IPEndPoint)silentV4.Client.LocalEndPoint!;
+        UdpClient? workingSecond = null;
+        try
+        {
+            workingSecond = new UdpClient(new IPEndPoint(IPAddress.IPv6Loopback, 0));
+        }
+        catch (SocketException)
+        {
+            workingSecond = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        }
+        using (workingSecond)
+        {
+            var workingEp = (IPEndPoint)workingSecond.Client.LocalEndPoint!;
+            using var raceCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var workingServer = Task.Run(async () =>
+            {
+                var req = await workingSecond.ReceiveAsync(raceCts.Token);
+                if (req.Buffer.Length >= 20)
+                {
+                    var resp = StunClient.BuildBindingResponse(req.Buffer.AsSpan(8, 12), jpMapped);
+                    await workingSecond.SendAsync(resp, req.RemoteEndPoint, raceCts.Token);
+                }
+            });
+            var raceStart = DateTimeOffset.UtcNow;
+            var raced = await StunClient.ProbeTargetsAsync(
+                "dualstack.test:3478",
+                [silentV4Ep, workingEp],
+                DateTimeOffset.UtcNow.AddSeconds(3),
+                ip => RirGeoIp.Lookup(ip) is not null,
+                CancellationToken.None);
+            Assert.NotNull(raced);
+            Assert.Equal(jpMapped, raced.Endpoint);
+            Assert.True(DateTimeOffset.UtcNow - raceStart < TimeSpan.FromMilliseconds(600));
+            await raceCts.CancelAsync();
+            await workingServer;
+        }
     }
 
     [Theory]
