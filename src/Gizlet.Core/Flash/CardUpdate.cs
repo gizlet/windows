@@ -28,8 +28,12 @@ public static class CardUpdate
     const int DataEntry = 478;
     /// <summary>MBR disk signature at offset 440 of a Rockchip RK3326 Gizlet OS image.</summary>
     public const uint Rk3326DiskSignature = 0x36335030;
-    /// <summary>MBR disk signature at offset 440 of an Allwinner H700 Gizlet OS image.</summary>
+    /// <summary>MBR disk signature at offset 440 of a Rockchip RK3566 Gizlet OS image.</summary>
+    public const uint Rk3566DiskSignature = 0x33353636;
+    /// <summary>MBR disk signature at offset 440 of an Allwinner H700 (LPDDR4) Gizlet OS image.</summary>
     public const uint H700DiskSignature = 0x48373030;
+    /// <summary>MBR disk signature at offset 440 of an Allwinner H700 (LPDDR3) Gizlet OS image.</summary>
+    public const uint H700Lpddr3DiskSignature = 0x48373033;
     /// <summary>MBR disk signature at offset 440 of an Allwinner A133 Gizlet OS image.</summary>
     public const uint A133DiskSignature = 0x41313333;
     static ReadOnlySpan<byte> ProfilesUuid => [0xce, 0xf5, 0x8f, 0x4f, 0xa7, 0xa3, 0x40, 0xac, 0x9c, 0xb3, 0xbd, 0x8d, 0x89, 0xaa, 0xb6, 0x5f];
@@ -38,13 +42,23 @@ public static class CardUpdate
     public static string? BoardForDiskSignature(uint signature) => signature switch
     {
         Rk3326DiskSignature => OsImages.Rk3326,
+        Rk3566DiskSignature => OsImages.Rk3566,
         H700DiskSignature => OsImages.H700,
+        H700Lpddr3DiskSignature => OsImages.H700Lpddr3,
         A133DiskSignature => OsImages.A133,
         _ => null,
     };
 
     /// <summary>Whether <paramref name="signature"/> is a known Gizlet OS MBR disk signature.</summary>
     public static bool IsKnownDiskSignature(uint signature) => BoardForDiskSignature(signature) is not null;
+
+    /// <summary>
+    /// Whether two MBR disk signatures share the same <c>dtbs/</c> board family (so <c>dtbs/selection.txt</c>
+    /// stays valid across updates between them, such as H700 LPDDR4 ↔ H700 LPDDR3).
+    /// </summary>
+    public static bool SharesStartBoards(uint leftSignature, uint rightSignature) =>
+        leftSignature == rightSignature
+        || OsImages.SharesStartBoards(BoardForDiskSignature(leftSignature), BoardForDiskSignature(rightSignature));
 
     /// <summary>
     /// Prepares a keep-data system update that writes the target image's bootloader, boot partition,
@@ -92,15 +106,16 @@ public static class CardUpdate
         var preservedBootFiles = ReadPreservedBootFiles(card, bootStart, bootLength);
 
         // Explicit user board selection always wins; otherwise preserve existing dtbs/selection.txt
-        // (or migrate legacy force-* once) only when staying on the same SoC. When switching SoCs
-        // without an explicit selection, keep the target image's own default dtbs/selection.txt.
-        var sameSoC = U32(imageMbr, 440) == U32(cardMbr, 440);
+        // (or migrate legacy force-* once) when staying within the same DTB family (including H700
+        // LPDDR4 ↔ H700 LPDDR3). When switching across SoCs without an explicit selection, keep the
+        // target image's own default dtbs/selection.txt.
+        var sameDtbFamily = SharesStartBoards(U32(imageMbr, 440), U32(cardMbr, 440));
         string? effectiveSelection = null;
         if (!string.IsNullOrEmpty(boardSelection))
         {
             effectiveSelection = boardSelection;
         }
-        else if (sameSoC)
+        else if (sameDtbFamily)
         {
             if (Fat16Boot.ReadFile(card, bootStart, bootLength, "dtbs/selection.txt", limit: 4096) is { } existingSel)
             {

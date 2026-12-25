@@ -42,15 +42,42 @@ public sealed partial class OsImages
     public const string R36S = "gameconsole/r36s";
     public const string R36 = "gameconsole/r36";
     public const string Rk3326 = "rockchip/rk3326";
+    public const string Rk3566 = "rockchip/rk3566";
     public const string H700 = "allwinner/h700";
+    public const string H700Lpddr3 = "allwinner/h700-lpddr3";
     public const string A133 = "allwinner/a133";
 
-    /// <summary>Canonical SoC board identifier, collapsing legacy RK3326 board aliases.</summary>
+    /// <summary>
+    /// Canonical SoC board identifier, collapsing legacy RK3326 board aliases.
+    /// <see cref="H700"/> (LPDDR4) and <see cref="H700Lpddr3"/> (LPDDR3) stay distinct because their
+    /// 8 KiB SPL bootloaders are incompatible.
+    /// </summary>
     public static string CanonicalBoard(string board)
     {
         ArgumentNullException.ThrowIfNull(board);
         return board is R36 or R36S ? Rk3326 : board;
     }
+
+    /// <summary>
+    /// SoC DTB family whose <c>dtbs/</c> Start board files are interchangeable (<see cref="H700"/> and
+    /// <see cref="H700Lpddr3"/> share the same kernel and DTBs while keeping distinct canonical OS images).
+    /// </summary>
+    public static string DtbFamily(string board)
+    {
+        var canonical = CanonicalBoard(board);
+        return canonical == H700Lpddr3 ? H700 : canonical;
+    }
+
+    /// <summary>Whether two OS boards share the same <c>dtbs/</c> Start board family.</summary>
+    public static bool SharesStartBoards(string? left, string? right) =>
+        left is not null && right is not null
+        && string.Equals(DtbFamily(left), DtbFamily(right), StringComparison.Ordinal);
+
+    /// <summary>Whether two OS boards are incompatible memory variants of the same SoC family (e.g. H700 LPDDR4 vs LPDDR3).</summary>
+    public static bool IsMemoryVariantMismatch(string? cardBoard, string? targetBoard) =>
+        cardBoard is not null && targetBoard is not null
+        && !string.Equals(CanonicalBoard(cardBoard), CanonicalBoard(targetBoard), StringComparison.Ordinal)
+        && SharesStartBoards(cardBoard, targetBoard);
 
     /// <summary>Board identifiers compatible with <paramref name="board"/>, preferred name first.</summary>
     public static IReadOnlyList<string> CompatibleBoards(string board)

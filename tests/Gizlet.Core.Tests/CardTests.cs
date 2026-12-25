@@ -864,6 +864,67 @@ public class CardTests
         Assert.Equal("bad/path", badCfg.InvalidToken);
     }
 
+    [Fact]
+    public void DetectsCardSoCAndH700MemoryVariantFromBootPartition()
+    {
+        // 1. dtbs/boards.json PARTUUID root distinguishes H700 LPDDR4 (48373030) vs LPDDR3 (48373033),
+        //    A133 (41313333), RK3566 (33353636), and RK3326 (36335030, even with /dev/mmcblk1p2 mixed in).
+        using (var lpddr3 = new TempDirectory())
+        {
+            var dtbs = Directory.CreateDirectory(lpddr3.Combine("dtbs"));
+            File.WriteAllText(Path.Combine(dtbs.FullName, "boards.json"),
+                """{"schema_version":1,"supports_auto":false,"default_dtb":"sun50i-h700-anbernic-rg35xx-plus.dtb","boards":[{"id":"rg35xx-pro","dtb":"sun50i-h700-anbernic-rg35xx-pro.dtb","name":"Anbernic RG35XX Pro","root":"PARTUUID=48373033-02"}]}""");
+            File.WriteAllText(Path.Combine(dtbs.FullName, "selection.txt"), "sun50i-h700-anbernic-rg35xx-pro.dtb\n");
+            File.WriteAllBytes(Path.Combine(dtbs.FullName, "sun50i-h700-anbernic-rg35xx-pro.dtb"), [0]);
+            var boot = BootInfo.Read(lpddr3.Path);
+            Assert.Equal(OsImages.H700Lpddr3, boot.Board);
+            Assert.Equal(OsImages.H700Lpddr3, boot.BoardConfig?.Catalog?.DetectedBoard);
+
+            // MatchingCardSelection preserves H700 DTBs across LPDDR4 <-> LPDDR3, but returns null cross-SoC.
+            var lpddr4Catalog = BoardCatalog.TryParse("""{"schema_version":1,"supports_auto":false,"default_dtb":"sun50i-h700-anbernic-rg35xx-plus.dtb","boards":[{"id":"rg35xx-plus","dtb":"sun50i-h700-anbernic-rg35xx-plus.dtb","name":"Anbernic RG35XX Plus","root":"PARTUUID=48373030-02"},{"id":"rg35xx-pro","dtb":"sun50i-h700-anbernic-rg35xx-pro.dtb","name":"Anbernic RG35XX Pro","root":"PARTUUID=48373030-02"}]}"""u8)!;
+            var rkCatalog = BoardCatalog.TryParse("""{"schema_version":1,"supports_auto":true,"default_dtb":"r36s-v30.dtb","boards":[{"id":"r36s-v30","dtb":"r36s-v30.dtb","name":"R36S V30","root":"PARTUUID=36335030-02"}]}"""u8)!;
+            Assert.Equal("sun50i-h700-anbernic-rg35xx-pro.dtb", lpddr4Catalog.MatchingCardSelection(boot.BoardConfig, boot.Board));
+            Assert.Null(rkCatalog.MatchingCardSelection(boot.BoardConfig, boot.Board));
+        }
+
+        var rkCatalogMixed = BoardCatalog.TryParse("""{"schema_version":1,"supports_auto":true,"default_dtb":"r36s-v30.dtb","boards":[{"id":"r36max2","dtb":"r36max-1024.dtb","name":"R36MAX2","root":"/dev/mmcblk1p2"},{"id":"r36s-v30","dtb":"r36s-v30.dtb","name":"R36S V30","root":"PARTUUID=36335030-02"}]}"""u8)!;
+        Assert.Equal(OsImages.Rk3326, rkCatalogMixed.DetectedBoard);
+
+        var rk3566Catalog = BoardCatalog.TryParse("""{"schema_version":1,"supports_auto":false,"default_dtb":"rg353v.dtb","boards":[{"id":"rg353v","dtb":"rg353v.dtb","name":"Anbernic RG353V","root":"PARTUUID=33353636-02"}]}"""u8)!;
+        Assert.Equal(OsImages.Rk3566, rk3566Catalog.DetectedBoard);
+
+        // 2. Binary U-Boot header + ASCII PARTUUID in boot.scr.
+        using (var scrDir = new TempDirectory())
+        {
+            byte[] header = [0x27, 0x05, 0x19, 0x56, 0xFF, 0xFE, 0x00, 0x80];
+            File.WriteAllBytes(scrDir.Combine("boot.scr"), [.. header, .. Encoding.UTF8.GetBytes("setenv gizlet_root PARTUUID=48373033-02\n")]);
+            Assert.Equal(OsImages.H700Lpddr3, BootInfo.Read(scrDir.Path).Board);
+
+            File.WriteAllBytes(scrDir.Combine("boot.scr"), [.. header, .. Encoding.UTF8.GetBytes("setenv gizlet_root PARTUUID=48373030-02\n")]);
+            Assert.Equal(OsImages.H700, BootInfo.Read(scrDir.Path).Board);
+        }
+
+        // 3. DTB filenames: dtbs/ takes precedence over root, conflicting SoCs yield null.
+        using (var dtbDir = new TempDirectory())
+        {
+            var nested = Directory.CreateDirectory(dtbDir.Combine("dtbs"));
+            File.WriteAllBytes(Path.Combine(nested.FullName, "sun50i-a133-trimui-brick-pro.dtb"), [0]);
+            File.WriteAllBytes(dtbDir.Combine("rk3326-r35s-linux.dtb"), [0]);
+            Assert.Equal(OsImages.A133, BootInfo.Read(dtbDir.Path).Board);
+        }
+        Assert.Null(BootInfo.BoardFromDtbNames(["sun50i-a133-trimui-brick-pro.dtb", "sun50i-h700-anbernic-rg35xx-plus.dtb"]));
+
+        // 4. Machine model fallback from gizlet.log.
+        using (var logDir = new TempDirectory())
+        {
+            File.WriteAllText(logDir.Combine("gizlet.log"), "[    0.000000] Machine model: TRIMUI Brick Pro\n");
+            Assert.Equal(OsImages.A133, BootInfo.Read(logDir.Path).Board);
+        }
+        Assert.Equal(OsImages.H700, BootInfo.BoardFromMachineModel("Anbernic RG35XX Plus"));
+        Assert.Equal(OsImages.Rk3566, BootInfo.BoardFromMachineModel("Anbernic RG353V"));
+        Assert.Equal(OsImages.Rk3326, BootInfo.BoardFromMachineModel("Game Console R36S V30"));
+    }
+
     /// <summary>An image whose FAT16 boot partition holds <c>features</c>, two clusters long.</summary>
     static byte[] ImageWithFeatures(string? features)
     {

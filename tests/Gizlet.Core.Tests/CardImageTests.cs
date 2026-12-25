@@ -454,4 +454,58 @@ public class CardImageTests
         Assert.Equal(new CardImageStatus(CardImageState.UpdateAvailable, "v0.17.2", null), images.Status(OsImages.H700));
         Assert.Null(images.Work(OsImages.H700));
     }
+
+    [Fact]
+    public void H700VariantsStayDistinctAndCardDefaultsPreserveManualSwitches()
+    {
+        // H700 LPDDR4 and H700 LPDDR3 remain distinct canonical boards while sharing the H700 DTB family.
+        Assert.Equal(OsImages.H700, OsImages.CanonicalBoard(OsImages.H700));
+        Assert.Equal(OsImages.H700Lpddr3, OsImages.CanonicalBoard(OsImages.H700Lpddr3));
+        Assert.Equal([OsImages.H700], OsImages.CompatibleBoards(OsImages.H700));
+        Assert.Equal([OsImages.H700Lpddr3], OsImages.CompatibleBoards(OsImages.H700Lpddr3));
+        Assert.True(OsImages.SharesStartBoards(OsImages.H700, OsImages.H700Lpddr3));
+        Assert.False(OsImages.SharesStartBoards(OsImages.H700, OsImages.A133));
+        Assert.True(OsImages.IsMemoryVariantMismatch(OsImages.H700, OsImages.H700Lpddr3));
+        Assert.True(OsImages.IsMemoryVariantMismatch(OsImages.H700Lpddr3, OsImages.H700));
+        Assert.False(OsImages.IsMemoryVariantMismatch(OsImages.H700, OsImages.H700));
+        Assert.False(OsImages.IsMemoryVariantMismatch(OsImages.H700, OsImages.Rk3326));
+
+        var cached = new Dictionary<string, CardImage>(StringComparer.Ordinal)
+        {
+            [OsImages.Rk3326] = new("rk.img", 1, new string('0', 64), true, "v0.35.1"),
+            [OsImages.H700] = new("h700.img", 1, new string('1', 64), true, "v0.35.1"),
+        };
+        string[] released = [OsImages.Rk3326, OsImages.Rk3566, OsImages.A133, OsImages.H700, OsImages.H700Lpddr3];
+
+        // 1. Inserting an H700 LPDDR3 card when releases are loaded defaults to H700Lpddr3 (never H700).
+        var defaults = new CardBoardDefaults();
+        Assert.True(defaults.TryApplyCardDefault("card-lpddr3", OsImages.H700Lpddr3, null, released, cached, out var next));
+        Assert.Equal(OsImages.H700Lpddr3, next);
+
+        // 2. Manual user switch on the same card is never overwritten by subsequent polls.
+        defaults.OnUserSelectedBoard("card-lpddr3");
+        Assert.False(defaults.TryApplyCardDefault("card-lpddr3", OsImages.H700Lpddr3, OsImages.H700, released, cached, out _));
+
+        // 3. Switching to an H700 LPDDR4 card resets per-card state and defaults to H700.
+        Assert.True(defaults.TryApplyCardDefault("card-lpddr4", OsImages.H700, OsImages.H700Lpddr3, released, cached, out next));
+        Assert.Equal(OsImages.H700, next);
+
+        // 4. Deferred defaulting when releases are empty and H700Lpddr3 is not cached yet.
+        var deferred = new CardBoardDefaults();
+        Assert.False(deferred.TryApplyCardDefault("card-defer", OsImages.H700Lpddr3, null, [], cached, out _));
+        Assert.True(deferred.TryApplyDeferred("card-defer", null, released, cached, out next));
+        Assert.Equal(OsImages.H700Lpddr3, next);
+
+        // 5. If the user manually switches before releases arrive, deferred default is dropped.
+        var deferredManual = new CardBoardDefaults();
+        Assert.False(deferredManual.TryApplyCardDefault("card-defer-2", OsImages.H700Lpddr3, null, [], cached, out _));
+        deferredManual.OnUserSelectedBoard("card-defer-2");
+        Assert.False(deferredManual.TryApplyDeferred("card-defer-2", OsImages.H700, released, cached, out _));
+
+        // 6. Delayed GIZLETBOOT mount (board null initially, then populated) still defaults once mounted.
+        var delayed = new CardBoardDefaults();
+        Assert.False(delayed.TryApplyCardDefault("card-delayed", null, null, released, cached, out _));
+        Assert.True(delayed.TryApplyCardDefault("card-delayed", OsImages.H700Lpddr3, null, released, cached, out next));
+        Assert.Equal(OsImages.H700Lpddr3, next);
+    }
 }

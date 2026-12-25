@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
+using System.Security;
 using System.Text;
 using System.Text.RegularExpressions;
+using Gizlet.Core.Flash;
 
 namespace Gizlet.Core.Card;
 
@@ -30,6 +32,13 @@ public sealed partial record BootInfo(string? Model, DateTimeOffset? LastBoot, I
 
     /// <summary>Board selection metadata from <c>GIZLETBOOT/dtbs/</c>, or <see langword="null"/> on older OS cards.</summary>
     public CardBoardConfig? BoardConfig { get; init; }
+
+    /// <summary>
+    /// Canonical SoC board detected from the card's boot partition (<c>dtbs/boards.json</c> <c>PARTUUID=</c>,
+    /// <c>boot.scr</c> <c>PARTUUID=</c>, DTB filenames, or <c>gizlet.log</c> <c>Machine model:</c>).
+    /// Used only as a non-locking initial default when selecting a card.
+    /// </summary>
+    public string? Board { get; init; }
 
     /// <summary>Whether the desktop may change the card's apps and files.</summary>
     public bool Manageable => Features.Contains(CardInbox);
@@ -70,7 +79,225 @@ public sealed partial record BootInfo(string? Model, DateTimeOffset? LastBoot, I
         {
         }
         var boardConfig = CardBootLogs.ReadBoardConfig(new BootLogVolume(root, null, CardBootLogs.GizletBootLabel));
-        return new BootInfo(model, lastBoot, features) { MachineModel = machine, BoardConfig = boardConfig };
+        var board = DetectBoard(root, boardConfig, machine);
+        return new BootInfo(model, lastBoot, features) { MachineModel = machine, BoardConfig = boardConfig, Board = board };
+    }
+
+    /// <summary>
+    /// Detects the canonical SoC board of a mounted <c>GIZLETBOOT</c> volume from <c>dtbs/boards.json</c>,
+    /// <c>boot.scr</c> <c>PARTUUID=</c>, DTB filenames, or <c>gizlet.log</c> <c>Machine model:</c>.
+    /// Ignores symlinks and reparse points.
+    /// </summary>
+    public static string? DetectBoard(string root, CardBoardConfig? boardConfig = null, string? machineModel = null)
+    {
+        if (boardConfig?.Catalog?.DetectedBoard is { } fromCatalog)
+        {
+            return fromCatalog;
+        }
+        if (!string.IsNullOrWhiteSpace(root) && Directory.Exists(root))
+        {
+            if (CardBootLogs.TryResolveSafeFile(root, "boot.scr", out var bootScrPath)
+                && TryReadHeadBytes(bootScrPath, 64 << 10) is { } bootScrBytes
+                && BoardFromPartUuid(bootScrBytes) is { } fromBootScr)
+            {
+                return fromBootScr;
+            }
+        }
+        if (boardConfig is { AvailableDtbs.Count: > 0 }
+            && BoardFromDtbNames(boardConfig.AvailableDtbs) is { } fromDtbs)
+        {
+            return fromDtbs;
+        }
+        if (!string.IsNullOrWhiteSpace(root) && Directory.Exists(root)
+            && BoardFromDtbNames(ListRegularDtbNames(root)) is { } fromRootDtbs)
+        {
+            return fromRootDtbs;
+        }
+        return BoardFromMachineModel(machineModel);
+    }
+
+    /// <summary>Parses known Gizlet OS <c>PARTUUID=&lt;8-hex&gt;-...</c> disk signatures from UTF-8 text.</summary>
+    public static string? BoardFromPartUuid(string? text) =>
+        string.IsNullOrEmpty(text) ? null : BoardFromPartUuid(Encoding.UTF8.GetBytes(text));
+
+    /// <summary>
+    /// Scans raw bytes (such as <c>boot.scr</c> with its binary U-Boot header) for known
+    /// <c>PARTUUID=&lt;8-hex&gt;</c> disk signatures. Returns <see langword="null"/> if none match or multiple SoCs conflict.
+    /// </summary>
+    public static string? BoardFromPartUuid(ReadOnlySpan<byte> bytes)
+    {
+        ReadOnlySpan<byte> prefix = "partuuid="u8;
+        if (bytes.Length < prefix.Length + 8) return null;
+        var matched = new HashSet<string>(StringComparer.Ordinal);
+        var limit = bytes.Length - prefix.Length - 8;
+        var i = 0;
+        while (i <= limit)
+        {
+            var isMatch = true;
+            for (var j = 0; j < prefix.Length; j++)
+            {
+                var b = bytes[i + j];
+                var lower = b is >= (byte)'A' and <= (byte)'Z' ? (byte)(b + 32) : b;
+                if (lower != prefix[j])
+                {
+                    isMatch = false;
+                    break;
+                }
+            }
+            if (isMatch)
+            {
+                var hexStart = i + prefix.Length;
+                uint sig = 0;
+                var validHex = true;
+                for (var k = 0; k < 8; k++)
+                {
+                    var nibble = HexValue(bytes[hexStart + k]);
+                    if (nibble < 0)
+                    {
+                        validHex = false;
+                        break;
+                    }
+                    sig = (sig << 4) | (uint)nibble;
+                }
+                var nextIndex = hexStart + 8;
+                var boundaryOk = nextIndex == bytes.Length || HexValue(bytes[nextIndex]) < 0;
+                if (validHex && boundaryOk && CardUpdate.BoardForDiskSignature(sig) is { } found)
+                {
+                    matched.Add(found);
+                }
+                i = nextIndex;
+            }
+            else
+            {
+                i++;
+            }
+        }
+        return matched.Count == 1 ? matched.First() : null;
+    }
+
+    /// <summary>
+    /// Infers a canonical SoC board from <c>*.dtb</c> filenames (<c>dtbs/</c> or boot root).
+    /// Returns <see langword="null"/> when unrecognized or when names from multiple distinct SoCs are mixed.
+    /// </summary>
+    public static string? BoardFromDtbNames(IEnumerable<string> names)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+        var matched = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var raw in names)
+        {
+            if (string.IsNullOrEmpty(raw)) continue;
+            var slash = raw.AsSpan().LastIndexOfAny('/', '\\');
+            var name = (slash >= 0 ? raw[(slash + 1)..] : raw).ToLowerInvariant();
+            if (!name.EndsWith(".dtb", StringComparison.Ordinal)) continue;
+            if (name.StartsWith("sun50i-a133-", StringComparison.Ordinal))
+            {
+                matched.Add(OsImages.A133);
+            }
+            else if (name.StartsWith("sun50i-h700-", StringComparison.Ordinal))
+            {
+                matched.Add(OsImages.H700);
+            }
+            else if (name.StartsWith("rk3566-", StringComparison.Ordinal) || name.StartsWith("rg353", StringComparison.Ordinal))
+            {
+                matched.Add(OsImages.Rk3566);
+            }
+            else if (name.StartsWith("rk3326-", StringComparison.Ordinal)
+                || name.StartsWith("r36s-", StringComparison.Ordinal)
+                || name.StartsWith("r36max-", StringComparison.Ordinal)
+                || name.StartsWith("rg351", StringComparison.Ordinal)
+                || name is "k36.dtb" or "g80c.dtb" or "rgb10x.dtb" or "rgb20s.dtb")
+            {
+                matched.Add(OsImages.Rk3326);
+            }
+        }
+        return matched.Count == 1 ? matched.First() : null;
+    }
+
+    /// <summary>Fallback canonical SoC board inference from the kernel <c>Machine model:</c> string.</summary>
+    public static string? BoardFromMachineModel(string? model)
+    {
+        if (string.IsNullOrEmpty(model)) return null;
+        var lower = model.ToLowerInvariant();
+        if (lower.Contains("a133", StringComparison.Ordinal) || lower.Contains("trimui brick", StringComparison.Ordinal))
+        {
+            return OsImages.A133;
+        }
+        if (lower.Contains("h700", StringComparison.Ordinal)
+            || lower.Contains("rg35xx", StringComparison.Ordinal)
+            || lower.Contains("rg40xx", StringComparison.Ordinal)
+            || lower.Contains("rg28xx", StringComparison.Ordinal)
+            || lower.Contains("rgcubexx", StringComparison.Ordinal)
+            || lower.Contains("rg34xx", StringComparison.Ordinal))
+        {
+            return OsImages.H700;
+        }
+        if (lower.Contains("rk3566", StringComparison.Ordinal) || lower.Contains("rg353", StringComparison.Ordinal))
+        {
+            return OsImages.Rk3566;
+        }
+        if (lower.Contains("rk3326", StringComparison.Ordinal)
+            || lower.Contains("r36s", StringComparison.Ordinal)
+            || lower.Contains("r36max", StringComparison.Ordinal)
+            || lower.Contains("k36", StringComparison.Ordinal)
+            || lower.Contains("g80c", StringComparison.Ordinal)
+            || lower.Contains("rg351", StringComparison.Ordinal)
+            || lower.Contains("rgb10x", StringComparison.Ordinal)
+            || lower.Contains("rgb20s", StringComparison.Ordinal))
+        {
+            return OsImages.Rk3326;
+        }
+        return null;
+    }
+
+    static int HexValue(byte b) => b switch
+    {
+        >= (byte)'0' and <= (byte)'9' => b - (byte)'0',
+        >= (byte)'a' and <= (byte)'f' => b - (byte)'a' + 10,
+        >= (byte)'A' and <= (byte)'F' => b - (byte)'A' + 10,
+        _ => -1,
+    };
+
+    static byte[]? TryReadHeadBytes(string path, int limit)
+    {
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var toRead = (int)Math.Min(stream.Length, limit);
+            if (toRead <= 0) return null;
+            var buffer = new byte[toRead];
+            var read = stream.ReadAtLeast(buffer, toRead, throwOnEndOfStream: false);
+            return read == toRead ? buffer : buffer[..read];
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            return null;
+        }
+    }
+
+    static List<string> ListRegularDtbNames(string root)
+    {
+        var names = new List<string>();
+        try
+        {
+            var options = new EnumerationOptions
+            {
+                RecurseSubdirectories = false,
+                AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.System,
+                IgnoreInaccessible = true,
+                MatchCasing = MatchCasing.CaseInsensitive,
+            };
+            foreach (var fullPath in Directory.EnumerateFiles(root, "*.dtb", options))
+            {
+                var name = Path.GetFileName(fullPath);
+                if (string.IsNullOrEmpty(name) || name.StartsWith('.')) continue;
+                if (!CardBootLogs.TryResolveSafeFile(root, name, out _)) continue;
+                names.Add(name.ToLowerInvariant());
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SecurityException)
+        {
+        }
+        return names;
     }
 
     /// <summary>The first <c>[ &lt;time&gt;] Machine model: &lt;model&gt;</c> line's model, as <c>flash.sh</c> reads it.</summary>

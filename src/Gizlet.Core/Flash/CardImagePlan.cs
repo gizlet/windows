@@ -97,6 +97,183 @@ public sealed record CardImagePlan(CardImageAction Action, string? Tag)
         var sortedCached = OsImages.SortBoards(cached);
         return sortedCached.Count > 0 ? sortedCached[0] : null;
     }
+
+    /// <summary>
+    /// Maps a detected card SoC/memory board (e.g. <c>rockchip/rk3326</c>, <c>allwinner/h700</c>,
+    /// <c>allwinner/h700-lpddr3</c>, <c>allwinner/a133</c>) to the concrete board key in
+    /// <paramref name="released"/> or <paramref name="cached"/>, handling legacy RK3326 aliases
+    /// without ever crossing to a different SoC or memory variant.
+    /// </summary>
+    public static string ResolveBoard(string detected, IReadOnlyCollection<string> released, IReadOnlyDictionary<string, CardImage> cached)
+    {
+        ArgumentNullException.ThrowIfNull(detected);
+        ArgumentNullException.ThrowIfNull(released);
+        ArgumentNullException.ThrowIfNull(cached);
+        var candidates = OsImages.CompatibleBoards(detected);
+        foreach (var candidate in candidates)
+        {
+            if (released.Contains(candidate, StringComparer.Ordinal)) return candidate;
+        }
+        string? best = null;
+        string? bestTag = null;
+        foreach (var candidate in candidates)
+        {
+            if (!cached.TryGetValue(candidate, out var image)) continue;
+            if (best is null || (image.Tag is not null && (bestTag is null || GizletVersion.Compare(image.Tag, bestTag) > 0)))
+            {
+                best = candidate;
+                bestTag = image.Tag;
+            }
+        }
+        return best ?? detected;
+    }
+}
+
+/// <summary>
+/// Tracks per-card OS image and Start board defaulting so selecting or opening a Gizlet OS card
+/// defaults the OS image once per card to that card's detected SoC/memory variant without ever
+/// locking or overwriting explicit user switches on the same card.
+/// </summary>
+public sealed class CardBoardDefaults
+{
+    readonly Lock gate = new();
+    string? activeCardKey;
+    string? lastDefaultedCardKey;
+    string? userChoseImageCardKey;
+    (string CardKey, string DetectedBoard, string? BoardAtDefer)? deferred;
+    bool userChoseEraseDtb;
+
+    /// <summary>Whether the user explicitly picked a Start board in Erase and Write for the active card.</summary>
+    public bool UserChoseEraseDtb
+    {
+        get { lock (gate) return userChoseEraseDtb; }
+    }
+
+    /// <summary>Resets per-card state when switching to a different card; no-op for the same card.</summary>
+    public void SelectCard(string? cardKey)
+    {
+        lock (gate) SelectCardLocked(cardKey);
+    }
+
+    void SelectCardLocked(string? cardKey)
+    {
+        if (string.Equals(activeCardKey, cardKey, StringComparison.Ordinal)) return;
+        activeCardKey = cardKey;
+        lastDefaultedCardKey = null;
+        userChoseImageCardKey = null;
+        userChoseEraseDtb = false;
+        if (deferred is { } pending && !string.Equals(pending.CardKey, cardKey, StringComparison.Ordinal))
+        {
+            deferred = null;
+        }
+    }
+
+    /// <summary>Records an explicit OS image switch by the user for the current card.</summary>
+    public void OnUserSelectedBoard(string? cardKey)
+    {
+        lock (gate)
+        {
+            deferred = null;
+            if (cardKey is not null) userChoseImageCardKey = cardKey;
+        }
+    }
+
+    /// <summary>Records an explicit Start board selection by the user in Erase and Write.</summary>
+    public void OnUserSelectedEraseDtb()
+    {
+        lock (gate) userChoseEraseDtb = true;
+    }
+
+    /// <summary>
+    /// Applies <paramref name="detectedBoard"/> once for <paramref name="cardKey"/> when the user has
+    /// not explicitly chosen another image for this card. When <paramref name="released"/> is empty and
+    /// the board is not cached locally yet, defers until <see cref="TryApplyDeferred"/> runs after
+    /// the release list loads.
+    /// </summary>
+    public bool TryApplyCardDefault(
+        string cardKey,
+        string? detectedBoard,
+        string? currentSelectedBoard,
+        IReadOnlyCollection<string> released,
+        IReadOnlyDictionary<string, CardImage> cached,
+        out string? newSelectedBoard)
+    {
+        ArgumentNullException.ThrowIfNull(cardKey);
+        ArgumentNullException.ThrowIfNull(released);
+        ArgumentNullException.ThrowIfNull(cached);
+        lock (gate)
+        {
+            newSelectedBoard = null;
+            SelectCardLocked(cardKey);
+            if (string.Equals(lastDefaultedCardKey, cardKey, StringComparison.Ordinal)) return false;
+            if (string.Equals(userChoseImageCardKey, cardKey, StringComparison.Ordinal))
+            {
+                lastDefaultedCardKey = cardKey;
+                deferred = null;
+                return false;
+            }
+            if (string.IsNullOrEmpty(detectedBoard))
+            {
+                deferred = null;
+                return false;
+            }
+            lastDefaultedCardKey = cardKey;
+            var resolved = CardImagePlan.ResolveBoard(detectedBoard, released, cached);
+            var hasRelease = released.Contains(resolved, StringComparer.Ordinal);
+            var hasCached = OsImages.CompatibleBoards(resolved).Any(cached.ContainsKey);
+            if (hasRelease || hasCached)
+            {
+                deferred = null;
+                if (!string.Equals(currentSelectedBoard, resolved, StringComparison.Ordinal))
+                {
+                    newSelectedBoard = resolved;
+                    return true;
+                }
+                return false;
+            }
+            if (released.Count == 0)
+            {
+                deferred = (cardKey, detectedBoard, currentSelectedBoard);
+            }
+            else
+            {
+                deferred = null;
+            }
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Applies a deferred card default right after the release list finishes loading, unless the user
+    /// already switched cards or changed the OS image manually.
+    /// </summary>
+    public bool TryApplyDeferred(
+        string? currentCardKey,
+        string? currentSelectedBoard,
+        IReadOnlyCollection<string> released,
+        IReadOnlyDictionary<string, CardImage> cached,
+        out string? newSelectedBoard)
+    {
+        ArgumentNullException.ThrowIfNull(released);
+        ArgumentNullException.ThrowIfNull(cached);
+        lock (gate)
+        {
+            newSelectedBoard = null;
+            if (deferred is not { } pending) return false;
+            deferred = null;
+            if (!string.Equals(currentCardKey, pending.CardKey, StringComparison.Ordinal)) return false;
+            if (!string.Equals(currentSelectedBoard, pending.BoardAtDefer, StringComparison.Ordinal)) return false;
+            var resolved = CardImagePlan.ResolveBoard(pending.DetectedBoard, released, cached);
+            var hasRelease = released.Contains(resolved, StringComparer.Ordinal);
+            var hasCached = OsImages.CompatibleBoards(resolved).Any(cached.ContainsKey);
+            if ((hasRelease || hasCached) && !string.Equals(currentSelectedBoard, resolved, StringComparison.Ordinal))
+            {
+                newSelectedBoard = resolved;
+                return true;
+            }
+            return false;
+        }
+    }
 }
 
 public enum CardImageWorkKind

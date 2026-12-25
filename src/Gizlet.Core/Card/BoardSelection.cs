@@ -66,6 +66,69 @@ public sealed record BoardCatalog
                     ? Boards[0].Dtb.ToLowerInvariant()
                     : BoardSelection.Auto;
 
+    /// <summary>Canonical SoC board inferred from <c>boards[].root</c> (<c>PARTUUID=&lt;sig&gt;-...</c>) or board DTB filenames.</summary>
+    [JsonIgnore]
+    public string? DetectedBoard
+    {
+        get
+        {
+            var matched = new HashSet<string>(StringComparer.Ordinal);
+            if (Boards is not null)
+            {
+                foreach (var board in Boards)
+                {
+                    if (board is not null && BootInfo.BoardFromPartUuid(board.Root) is { } found)
+                    {
+                        matched.Add(found);
+                    }
+                }
+            }
+            if (matched.Count == 1) return matched.First();
+            if (matched.Count > 1) return null;
+            var dtbs = new List<string>();
+            if (Boards is not null)
+            {
+                foreach (var board in Boards)
+                {
+                    if (board is not null && !string.IsNullOrEmpty(board.Dtb)) dtbs.Add(board.Dtb);
+                }
+            }
+            if (!string.IsNullOrEmpty(DefaultDtb)) dtbs.Add(DefaultDtb);
+            return BootInfo.BoardFromDtbNames(dtbs);
+        }
+    }
+
+    /// <summary>
+    /// Returns the card's current Start board selection if it belongs to this catalog's DTB family
+    /// and is valid in this catalog (or a custom DTB on a same-DTB-family card when <paramref name="allowCustom"/> is true).
+    /// </summary>
+    public string? MatchingCardSelection(CardBoardConfig? config, string? cardBoard, string? fallbackTargetBoard = null, bool allowCustom = false)
+    {
+        if (config is null || config.InvalidToken is not null) return null;
+        var targetBoard = DetectedBoard ?? fallbackTargetBoard;
+        if (cardBoard is not null && targetBoard is not null && !Flash.OsImages.SharesStartBoards(cardBoard, targetBoard))
+        {
+            return null;
+        }
+        if (string.Equals(config.Selection, BoardSelection.Auto, StringComparison.OrdinalIgnoreCase))
+        {
+            return SupportsAuto ? BoardSelection.Auto : null;
+        }
+        if (Boards is not null)
+        {
+            foreach (var board in Boards)
+            {
+                if (board is not null && string.Equals(board.Dtb, config.Selection, StringComparison.OrdinalIgnoreCase))
+                {
+                    return board.Dtb.ToLowerInvariant();
+                }
+            }
+        }
+        return allowCustom && config.HasSelectionFile && BoardSelection.IsValidDtbFileName(config.Selection)
+            ? config.Selection.ToLowerInvariant()
+            : null;
+    }
+
     /// <summary>Normalizes a user-requested selection (for Erase and Write) against this catalog's capabilities and listed DTBs.</summary>
     public string ResolveSelection(string? requested)
     {

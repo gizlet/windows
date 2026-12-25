@@ -494,6 +494,10 @@ sealed partial class CardPage
         if (card != open) return;
         var selection = catalog?.ResolveUpdateSelection(UpdateSelectedDtb);
         var confirmBody = S.UpdateCardBodyWithTarget(DescribeTargetImage(targetBoard, found.Image.Tag!, catalog, selection));
+        if (open.Disk.Boot.Board is { } cardBoard && OsImages.IsMemoryVariantMismatch(cardBoard, targetBoard))
+        {
+            confirmBody += "\n\n" + S.MemoryVariantMismatchWarning(S.BoardModelName(cardBoard), S.BoardModelName(targetBoard));
+        }
         if (!await Ui.ConfirmAsync(XamlRoot, S.UpdateCard, confirmBody, S.Update)) return;
         // Asked again: the card may have gone, a write started or a newer image come while the dialog was up.
         if (card != open) return;
@@ -524,7 +528,7 @@ sealed partial class CardPage
                 using var image = File.OpenRead(found.Image.Path);
                 return BootInfo.ImageFeatures(image);
             }, CancellationToken.None);
-            open.Disk = open.Disk with { Boot = open.Disk.Boot with { Features = features } };
+            open.Disk = open.Disk with { Boot = open.Disk.Boot with { Features = features, Board = targetBoard } };
             StepTo(1);
             var rawFreshInfo = open.Disk.Boot.Manageable && systemDir is not null ? await open.Client.InfoAsync(CancellationToken.None) : null;
             var freshInfo = rawFreshInfo is not null && open.UserData is { } userData ? rawFreshInfo.WithUserData(userData) : rawFreshInfo;
@@ -620,6 +624,10 @@ sealed partial class CardPage
             if (Editor != edit || card != open) return;
             var selection = catalog?.ResolveUpdateSelection(UpdateSelectedDtb);
             var confirmBody = S.UpdateCardBodyWithTarget(DescribeTargetImage(targetBoard, found.Image.Tag!, catalog, selection));
+            if (open.Disk.Boot.Board is { } cardBoard && OsImages.IsMemoryVariantMismatch(cardBoard, targetBoard))
+            {
+                confirmBody += "\n\n" + S.MemoryVariantMismatchWarning(S.BoardModelName(cardBoard), S.BoardModelName(targetBoard));
+            }
             if (!await Ui.ConfirmAsync(XamlRoot, S.UpdateCard, confirmBody, S.Update) || Editor != edit || card != open) return;
             // Right before writing: a newer image may have come, or started coming, while the dialog was up.
             if (UpdateImageChange(targetBoard, found.Image) is { } changed)
