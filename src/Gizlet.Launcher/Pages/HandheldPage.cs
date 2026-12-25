@@ -3,7 +3,6 @@ using Gizlet.Core.Lan;
 using Gizlet.Core.Publish;
 using Gizlet.Core.Store;
 using Gizlet.Launcher.Services;
-using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -43,7 +42,7 @@ sealed class HandheldPage : LauncherPage
     bool closed;
     bool pageVisible;
     bool pollingInfo;
-    DispatcherQueueTimer? statusTimer;
+    Microsoft.UI.Dispatching.DispatcherQueueTimer? statusTimer;
     Panel? headerChips;
     Exception? failure;
     string tab = "apps";
@@ -1377,15 +1376,20 @@ sealed class HandheldPage : LauncherPage
         unitPicker.SelectionChanged += (_, _) =>
         {
             if (unitPicker.SelectedItem is not ComboBoxItem { Tag: string chosen } || string.Equals(chosen, logUnit, StringComparison.Ordinal)) return;
+            var wasLoading = logsLoading;
             logUnit = chosen;
             clearedLogSnapshot = null;
             rawLogs = null;
+            logsLoading = false;
             logLoads++;
-            if (logs is not null)
+            if (logs is not null || wasLoading)
             {
-                logs = "";
-                pendingLogScrollToBottom = false;
-                if (logBox is not null) logBox.Text = "";
+                if (logs is not null)
+                {
+                    logs = "";
+                    pendingLogScrollToBottom = false;
+                    if (logBox is not null) logBox.Text = "";
+                }
                 UpdateLogControls();
                 DispatcherQueue.TryEnqueue(() => _ = LoadLogsAsync());
             }
@@ -1648,7 +1652,7 @@ sealed class HandheldPage : LauncherPage
     {
         void TryScroll(int retriesLeft)
         {
-            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
             {
                 if (!pageVisible || !ReferenceEquals(logBox, box) || !box.IsLoaded) return;
                 box.UpdateLayout();
