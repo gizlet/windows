@@ -549,7 +549,8 @@ sealed class LanHandhelds : IDisposable
     /// </summary>
     /// <param name="tag">The release to install, such as a spare development build: one the Store no longer keeps throws <see cref="ReleaseMovedException"/>.</param>
     public async Task<HandheldInstalled> InstallFromStoreAsync(HandheldClient client, string repo, ReleaseChannel channel, IProgress<double>? progress = null,
-        string? tag = null, Func<StorePackage, Task<IReadOnlySet<string>?>>? selectOptionalAssets = null, CancellationToken cancellationToken = default)
+        string? tag = null, Func<StorePackage, Task<IReadOnlySet<string>?>>? selectOptionalAssets = null,
+        IProgress<HandheldInstallStage>? stage = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(client);
         Interlocked.Increment(ref activeTransfers);
@@ -617,10 +618,15 @@ sealed class LanHandhelds : IDisposable
                 long sent = 0;
                 var originAssets = hostedToTransfer.Count > 0 ? hostedToTransfer.Select(a => a.ToManifestAsset().ToOriginAsset()).ToList() : null;
                 // Kept as a Store install, so it is offered updates on its channel.
+                IProgress<long>? uploadProgress = progress is null ? null : new DirectProgress<long>(n =>
+                {
+                    var now = Interlocked.Add(ref sent, n);
+                    progress.Report(0.5 + 0.5 * Math.Clamp((double)now / Math.Max(size, 1), 0, 1));
+                });
                 var installed = await client.InstallStoreFileAsync(file, info.Uploads, DevicePlace(info), package.Id,
                     new HandheldOrigin(install.Repo, install.RepositoryId, package.Version, install.Tag, package.Sha256, channel, package.Category, originAssets),
                     companionFiles.Count > 0 ? companionFiles : null,
-                    progress is null ? null : new Progress<long>(n => progress.Report(0.5 + 0.5 * (sent += n) / Math.Max(size, 1))), cancellationToken);
+                    uploadProgress, stage, cancellationToken);
                 App.Log($"Installed {installed.Id} {installed.Version} on a handheld from the Store ({channel.Name()}){(installed.OriginRecorded ? "" : ", its Store origin not recorded")}.");
                 return installed;
             }
@@ -643,6 +649,11 @@ sealed class LanHandhelds : IDisposable
 
     /// <summary>The handheld's <c>device</c> place, where its Store keeps <c>origins.json</c>.</summary>
     public static string DevicePlace(HandheldInfo info) => info?.Places.FirstOrDefault(p => p.Id == "device")?.Path ?? "/data/device";
+
+    sealed class DirectProgress<T>(Action<T> report) : IProgress<T>
+    {
+        public void Report(T value) => report(value);
+    }
 
     /// <summary>
     /// The version the Store has for a program installed on a handheld from it, when that is newer, on the
