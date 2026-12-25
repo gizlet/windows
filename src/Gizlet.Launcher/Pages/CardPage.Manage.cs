@@ -356,6 +356,7 @@ sealed partial class CardPage
         {
             var pickerEnabled = running is null && (open.Disk.Boot.Manageable ? Manageable : Writable && !open.Session.Busy);
             if (BuildOsImagePicker(pickerEnabled, "CardBoard") is { } osPicker) content.Children.Add(osPicker);
+            if (BuildMemoryVariantWarning(open.Disk, board) is { } mismatchWarning) content.Children.Add(mismatchWarning);
             if (BuildImageStartBoardPanel(pickerEnabled, "CardManageStartBoard", forUpdate: true) is { } dtbPicker) content.Children.Add(dtbPicker);
         }
         // The newest being looked for or downloaded, with its progress, or why it could not be had, with Try again.

@@ -57,6 +57,61 @@ sealed partial class CardPage : LauncherPage
     /// <summary>The OS image board currently selected on the TF card page (RK3326 by default).</summary>
     string? ImageBoard() => Launcher.Flash.ActiveBoard();
 
+    static string? CardKey(CardDisk? disk)
+    {
+        if (disk is null) return null;
+        var id = DiskIdentity.Of(disk.Disk);
+        return $"{id.Number}|{id.DevicePath.ToLowerInvariant()}|{id.Size}|{id.Serial}|{id.MediaChangeCount}|{id.ArrivedAt}";
+    }
+
+    CardDisk? ActiveCardDisk() => card?.Disk ?? selected;
+
+    /// <summary>
+    /// Updates per-card defaulting when the selected or opened card changes, defaulting the OS image
+    /// once per card to that card's detected SoC/memory variant without locking manual switches.
+    /// </summary>
+    bool SyncActiveCardDefaults(CardDisk? disk)
+    {
+        var key = CardKey(disk);
+        var changed = !string.Equals(Launcher.Flash.ActiveCardKey, key, StringComparison.Ordinal);
+        Launcher.Flash.ActiveCardKey = key;
+        if (changed)
+        {
+            UpdateSelectedDtb = null;
+            Launcher.Flash.SelectedDtb = activeCatalog?.DefaultSelection;
+            Launcher.Flash.BoardDefaults.SelectCard(key);
+        }
+        if (disk is null || !disk.IsGizlet) return false;
+        if (running is not null || Launcher.Flash.Busy || Editor?.System is not null) return false;
+        var defaulted = key is not null && Launcher.Flash.ApplyCardDefaults(key, disk.Boot.Board);
+        if (!Launcher.Flash.BoardDefaults.UserChoseEraseDtb
+            && activeCatalog is not null
+            && activeCatalog.MatchingCardSelection(disk.Boot.BoardConfig, disk.Boot.Board, ImageBoard()) is { } matched)
+        {
+            SelectedDtb = matched;
+        }
+        return defaulted;
+    }
+
+    static InfoBar? BuildMemoryVariantWarning(CardDisk? cardDisk, string? targetBoard)
+    {
+        if (cardDisk?.Boot.Board is not { } cardBoard
+            || targetBoard is null
+            || !OsImages.IsMemoryVariantMismatch(cardBoard, targetBoard))
+        {
+            return null;
+        }
+        var bar = new InfoBar
+        {
+            Severity = InfoBarSeverity.Warning,
+            Message = S.MemoryVariantMismatchWarning(S.BoardModelName(cardBoard), S.BoardModelName(targetBoard)),
+            IsOpen = true,
+            IsClosable = false,
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(bar, "CardMemoryVariantWarning");
+        return bar;
+    }
+
     /// <summary>The download shown now, updated as it goes without building the page again.</summary>
     TextBlock? imageText;
     ProgressBar? imageBar;
@@ -395,7 +450,11 @@ sealed partial class CardPage : LauncherPage
                 activeCatalog = loaded;
                 if (loaded is not null)
                 {
-                    SelectedDtb = loaded.ResolveSelection(SelectedDtb);
+                    var seeded = !Launcher.Flash.BoardDefaults.UserChoseEraseDtb
+                        && ActiveCardDisk() is { IsGizlet: true } activeDisk
+                        ? loaded.MatchingCardSelection(activeDisk.Boot.BoardConfig, activeDisk.Boot.Board, ImageBoard())
+                        : null;
+                    SelectedDtb = seeded ?? loaded.ResolveSelection(SelectedDtb);
                     UpdateSelectedDtb = loaded.ResolveUpdateSelection(UpdateSelectedDtb);
                 }
                 if (running is null && (view is View.Pick or View.New || (view == View.Manage && (!filesTab || files is null)))) Build();
@@ -457,6 +516,7 @@ sealed partial class CardPage : LauncherPage
         combo.SelectionChanged += (_, _) =>
         {
             if (combo.SelectedValue is not string picked || picked == ImageBoard()) return;
+            Launcher.Flash.BoardDefaults.OnUserSelectedBoard(CardKey(ActiveCardDisk()));
             Launcher.Flash.SelectedBoard = picked;
             _ = RefreshImageAsync($"{picked} chosen");
             DispatcherQueue.TryEnqueue(Build);
@@ -478,7 +538,11 @@ sealed partial class CardPage : LauncherPage
         var items = new List<BoardSelectionItem>();
         if (forUpdate)
         {
-            items.Add(new BoardSelectionItem("", S.StartBoardKeepCard(DefaultBoardDisplayName(catalog))));
+            var keepLabel = ActiveCardDisk() is { IsGizlet: true } activeDisk
+                && catalog.MatchingCardSelection(activeDisk.Boot.BoardConfig, activeDisk.Boot.Board, ImageBoard(), allowCustom: true) is { } cardSel
+                ? S.StartBoardKeepCardCurrent(BoardDisplayName(catalog, cardSel) ?? cardSel)
+                : S.StartBoardKeepCard(DefaultBoardDisplayName(catalog));
+            items.Add(new BoardSelectionItem("", keepLabel));
         }
         if (catalog.SupportsAuto)
         {
@@ -514,8 +578,9 @@ sealed partial class CardPage : LauncherPage
             {
                 UpdateSelectedDtb = chosen.Value.Length == 0 ? null : chosen.Value;
             }
-            else
+            else if (!string.Equals(SelectedDtb, chosen.Value, StringComparison.OrdinalIgnoreCase))
             {
+                Launcher.Flash.BoardDefaults.OnUserSelectedEraseDtb();
                 SelectedDtb = chosen.Value;
             }
             hintText.Text = HintFor(chosen.Value, forUpdate);
@@ -538,6 +603,10 @@ sealed partial class CardPage : LauncherPage
 
     void Build()
     {
+        if (running is null && Launcher.Flash.ApplyDeferredCardDefault())
+        {
+            _ = RefreshImageAsync("deferred card default applied");
+        }
         // The open card's changes, also while the page before this one is still writing them.
         var changes = Editor ?? Launcher.Flash.Card?.Session.Editor;
         inUse = new HashSet<string>(
@@ -596,17 +665,19 @@ sealed partial class CardPage : LauncherPage
         try
         {
             var found = await source.ListAsync();
-            var same = found.Count == disks.Count && found.Zip(disks).All(p => p.First.SameCard(p.Second) && p.First.Disk.VolumeNames == p.Second.Disk.VolumeNames);
+            var same = found.Count == disks.Count && found.Zip(disks).All(p =>
+                p.First.SameCard(p.Second)
+                && p.First.Disk.VolumeNames == p.Second.Disk.VolumeNames
+                && string.Equals(p.First.Boot.Board, p.Second.Boot.Board, StringComparison.Ordinal)
+                && string.Equals(p.First.Boot.BoardConfig?.Selection, p.Second.Boot.BoardConfig?.Selection, StringComparison.Ordinal));
             if (same && !force) return;
             var previousSelected = selected;
             disks = found;
             selected = (selected is null ? null : disks.FirstOrDefault(d => d.SameCard(selected)) ?? disks.FirstOrDefault(d => d.SameMedia(selected))) ?? (disks.Count > 0 ? disks[0] : null);
-            if (previousSelected is not null && (selected is null || !selected.SameMedia(previousSelected)))
-            {
-                UpdateSelectedDtb = null;
-            }
-            // Refresh the active OS image once a Gizlet OS card appears.
-            if (selected is { IsGizlet: true } shown && !imageRefreshedOnSelect)
+            var selectedChanged = previousSelected is null ? selected is not null : (selected is null || !selected.SameMedia(previousSelected));
+            var boardDefaulted = card is null && SyncActiveCardDefaults(selected);
+            // Refresh the active OS image once a Gizlet OS card appears or changes.
+            if (selected is { IsGizlet: true } shown && (!imageRefreshedOnSelect || selectedChanged || boardDefaulted))
             {
                 imageRefreshedOnSelect = true;
                 _ = RefreshImageAsync($"disk {shown.Disk.Number} selected");
@@ -655,8 +726,8 @@ sealed partial class CardPage : LauncherPage
             {
                 if (selected is not null && selected.SameCard(disk)) return;
                 selected = disk;
-                UpdateSelectedDtb = null;
-                if (view == View.Pick && disk.IsGizlet && !imageRefreshedOnSelect)
+                SyncActiveCardDefaults(disk);
+                if (view == View.Pick && disk.IsGizlet)
                 {
                     imageRefreshedOnSelect = true;
                     _ = RefreshImageAsync($"disk {disk.Disk.Number} selected");
@@ -725,6 +796,7 @@ sealed partial class CardPage : LauncherPage
         var osControlsEnabled = running is null && !Launcher.Flash.Busy;
         var osContent = new StackPanel { Spacing = 8 };
         if (BuildOsImagePicker(osControlsEnabled, "CardPickBoard") is { } osPicker) osContent.Children.Add(osPicker);
+        if (BuildMemoryVariantWarning(current, ImageBoard()) is { } mismatchWarning) osContent.Children.Add(mismatchWarning);
         if (ImageStatusView(ImageBoard()) is { } imageStatus) osContent.Children.Add(imageStatus);
         if (BuildImageStartBoardPanel(osControlsEnabled, "CardPickImageStartBoard", forUpdate: true) is { } startBoardPicker) osContent.Children.Add(startBoardPicker);
         if (osContent.Children.Count == 0) osContent.Children.Add(Ui.Secondary(S.NoImageYet));
@@ -912,6 +984,7 @@ sealed partial class CardPage : LauncherPage
             openState = open.State = await open.Client.OpenAsync(running.Token);
             App.Log($"Card: data partition {openState.State}, {(openState.Writable ? "writable" : "read-only")}.");
             await LoadAsync(open);
+            SyncActiveCardDefaults(open.Disk);
             view = View.Manage;
             filesTab = false;
             _ = RefreshImageAsync($"disk {disk.Disk.Number} opened");
@@ -939,6 +1012,10 @@ sealed partial class CardPage : LauncherPage
         open.Session.BusyChanged += (_, _) => DispatcherQueue.TryEnqueue(() =>
         {
             if (card != open || running is not null || view != View.Manage) return;
+            if (!open.Session.Busy && Launcher.Flash.ApplyDeferredCardDefault())
+            {
+                _ = RefreshImageAsync("card became idle");
+            }
             // On the Files tab only Eject follows; the file browser stays where it is.
             if (filesTab && filesEject is not null) filesEject.IsEnabled = !open.Session.Busy;
             else Build();

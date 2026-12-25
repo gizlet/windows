@@ -740,7 +740,15 @@ public class FlashTests
     [Fact]
     public void SupportsMultiSoCAndCrossSoCKeepDataUpdates()
     {
-        foreach (var signature in new[] { CardUpdate.Rk3326DiskSignature, CardUpdate.H700DiskSignature, CardUpdate.A133DiskSignature, 0x12345678u })
+        foreach (var signature in new[]
+        {
+            CardUpdate.Rk3326DiskSignature,
+            CardUpdate.Rk3566DiskSignature,
+            CardUpdate.H700DiskSignature,
+            CardUpdate.H700Lpddr3DiskSignature,
+            CardUpdate.A133DiskSignature,
+            0x12345678u,
+        })
         {
             var image = UpdateImage(signature);
             Assert.Equal(DataOffset, CardUpdate.DataOffset(image, image.Length));
@@ -796,6 +804,31 @@ public class FlashTests
         Assert.Equal(CardUpdate.H700DiskSignature, BinaryPrimitives.ReadUInt32LittleEndian(a133Card.Data.AsSpan(440)));
         Assert.True(a133Card.Data.AsSpan(DataOffset).SequenceEqual(savedA133Data));
         Assert.Equal("sun50i-h700-anbernic-rg40xx-h.dtb\n", Encoding.UTF8.GetString(Fat16Boot.ReadFile(a133Card, 64 * 512, 128 * 512, "dtbs/selection.txt")!));
+
+        // Switching between H700 LPDDR4 (0x48373030) and H700 LPDDR3 (0x48373033) without an explicit
+        // boardSelection updates the MBR disk signature while preserving dtbs/selection.txt and data.
+        Assert.Equal(OsImages.Rk3566, CardUpdate.BoardForDiskSignature(CardUpdate.Rk3566DiskSignature));
+        Assert.Equal(OsImages.H700, CardUpdate.BoardForDiskSignature(CardUpdate.H700DiskSignature));
+        Assert.Equal(OsImages.H700Lpddr3, CardUpdate.BoardForDiskSignature(CardUpdate.H700Lpddr3DiskSignature));
+        Assert.True(CardUpdate.SharesStartBoards(CardUpdate.H700DiskSignature, CardUpdate.H700Lpddr3DiskSignature));
+        Assert.False(CardUpdate.SharesStartBoards(CardUpdate.H700DiskSignature, CardUpdate.A133DiskSignature));
+
+        var h700Lpddr4Card = new MemoryDisk(5 << 20);
+        UpdateImageWithDtbs("sun50i-h700-anbernic-rg35xx-pro.dtb\n", diskSignature: CardUpdate.H700DiskSignature).CopyTo(h700Lpddr4Card.Data, 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(h700Lpddr4Card.Data.AsSpan(490), 6144);
+        h700Lpddr4Card.Data.AsSpan(DataOffset + 2048).Fill(0x55);
+        var savedH700Data = h700Lpddr4Card.Data.AsSpan(DataOffset).ToArray();
+        var h700Lpddr3Image = UpdateImageWithDtbs("sun50i-h700-anbernic-rg35xx-plus.dtb\n", diskSignature: CardUpdate.H700Lpddr3DiskSignature);
+        using (var lpddr3Stream = new MemoryStream(h700Lpddr3Image))
+        {
+            var plan = CardUpdate.Prepare(lpddr3Stream, h700Lpddr4Card);
+            Assert.NotNull(plan.SelectionPatch);
+            CardWriter.Write(plan, lpddr3Stream, h700Lpddr4Card);
+            CardWriter.Verify(plan, lpddr3Stream, h700Lpddr4Card);
+        }
+        Assert.Equal(CardUpdate.H700Lpddr3DiskSignature, BinaryPrimitives.ReadUInt32LittleEndian(h700Lpddr4Card.Data.AsSpan(440)));
+        Assert.True(h700Lpddr4Card.Data.AsSpan(DataOffset).SequenceEqual(savedH700Data));
+        Assert.Equal("sun50i-h700-anbernic-rg35xx-pro.dtb\n", Encoding.UTF8.GetString(Fat16Boot.ReadFile(h700Lpddr4Card, 64 * 512, 128 * 512, "dtbs/selection.txt")!));
 
         // Fat16Boot reads catalogs on non-RK3326 and future Gizlet OS signatures too.
         var catalogJson = """{"schema_version":1,"default_dtb":"sun50i-a133-trimui-brick.dtb","supports_auto":false,"boards":[{"id":"trimui-brick","dtb":"sun50i-a133-trimui-brick.dtb","name":"Trimui Brick","root":"PARTUUID=41313333-02"}]}""";

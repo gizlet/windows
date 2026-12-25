@@ -493,10 +493,16 @@ static class S
     public static string DeleteOsImageProtectedTip => T("In use by a pending card system update.", "正被卡上待执行的系统更新使用。", "カードで待機中のシステム更新が使用中です。", "正被卡上待執行的系統更新使用。");
     public static string DeleteOsImageBusyTip => T("Wait until the card operation finishes.", "请等待卡片操作完成。", "カードの操作が終わるまでお待ちください。", "請等待卡片操作完成。");
     public static string NotDownloaded => T("Not downloaded", "尚未下载", "未ダウンロード", "尚未下載");
+    public static string BoardModelName(string board) => board switch
+    {
+        Core.Flash.OsImages.H700 => "H700 LPDDR4",
+        Core.Flash.OsImages.H700Lpddr3 => "H700 LPDDR3",
+        _ => board.Split('/')[^1].ToUpperInvariant(),
+    };
     public static string BoardName(string board)
     {
         if (board.Length == 0) return T("Gizlet OS", "质子 OS", "Gizlet OS", "質子 OS");
-        var model = board.Split('/')[^1].ToUpperInvariant();
+        var model = BoardModelName(board);
         return T($"Gizlet OS ({model})", $"质子 OS（{model}）", $"Gizlet OS ({model})", $"質子 OS（{model}）");
     }
     public static string AvailableImage(string name, string tag) => T($"{name} {tag} is available", $"{name} {tag} 可下载", $"{name} {tag}をダウンロードできます", $"{name} {tag} 可下載");
@@ -672,10 +678,10 @@ static class S
     public static string UpdateDevBuild => T("this is a development build", "这是开发版本", "開発ビルドです", "這是開發版本");
 
     // Flash
-    public static string FlashIntro => T("Write Gizlet OS to the TF card of an R36S or R36MAX2, or open a Gizlet OS card to manage its apps and files.",
-        "为 R36S 或 R36MAX2 的 TF 卡写入质子 OS，或打开一张质子 OS 卡，管理上面的应用和文件。",
-        "R36S・R36MAX2のTFカードにGizlet OSを書き込むか、Gizlet OSのカードを開いてアプリとファイルを管理します。",
-        "為 R36S 或 R36MAX2 的 TF 卡寫入質子 OS，或開啟一張質子 OS 卡，管理上面的應用和檔案。");
+    public static string FlashIntro => T("Write Gizlet OS to a handheld's TF card, or open a Gizlet OS card to manage its apps and files.",
+        "为掌机的 TF 卡写入质子 OS，或打开一张质子 OS 卡，管理上面的应用和文件。",
+        "携帯ゲーム機のTFカードにGizlet OSを書き込むか、Gizlet OSのカードを開いてアプリとファイルを管理します。",
+        "為掌機的 TF 卡寫入質子 OS，或開啟一張質子 OS 卡，管理上面的應用和檔案。");
     public static string ChooseCard => T("1. Card", "1. 选择 TF 卡", "1. カード", "1. 選擇 TF 卡");
     public static string NoCards => T("Insert the TF card in a card reader. Only USB and SD card readers are listed; this PC's own disks never are.",
         "请把 TF 卡插入读卡器。这里只列出 USB 和 SD 读卡器，电脑自身的磁盘不会出现。", "TFカードをカードリーダーに挿入してください。USBまたはSDカードリーダーのみが表示され、このPCのディスクは表示されません。", "請把 TF 卡插入讀卡機。這裡只列出 USB 和 SD 讀卡機，電腦自身的磁碟不會出現。");
@@ -1296,6 +1302,16 @@ static class S
         $"保留卡片当前设置（默认：{defaultName}）",
         $"カードの現在の設定を保持（既定：{defaultName}）",
         $"保留卡片目前設定（預設：{defaultName}）");
+    public static string StartBoardKeepCardCurrent(string boardName) => T(
+        $"Keep card setting ({boardName})",
+        $"保留卡片当前设置（{boardName}）",
+        $"カードの現在の設定を保持（{boardName}）",
+        $"保留卡片目前設定（{boardName}）");
+    public static string MemoryVariantMismatchWarning(string cardBoard, string targetBoard) => T(
+        $"Warning: This card currently uses {cardBoard}, while the selected image is {targetBoard}. Writing the wrong memory variant will prevent the handheld from booting.",
+        $"注意：这张卡当前为 {cardBoard}，所选镜像为 {targetBoard}。写入错误的内存版本会导致掌机无法开机。",
+        $"注意：このカードは現在 {cardBoard} ですが、選択されたイメージは {targetBoard} です。メモリ仕様が異なるイメージを書き込むと携帯機が起動しません。",
+        $"注意：這張卡目前為 {cardBoard}，所選映像檔為 {targetBoard}。寫入錯誤的記憶體版本會導致掌機無法開機。");
     public static string StartBoardUpdateKeepHint => T(
         "Keeps this card's current Start board when updating the same SoC; uses the image's default when switching SoCs.",
         "同芯片更新时保留这张卡当前的启动主板设置；跨芯片更新时使用目标镜像默认设置。",

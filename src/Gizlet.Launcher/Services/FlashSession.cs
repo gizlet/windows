@@ -71,8 +71,14 @@ sealed class FlashSession : ICardImageSource
     /// </summary>
     public HashSet<string> CardDownloads { get; } = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>The OS image board chosen on the TF card page (e.g. <c>rockchip/rk3326</c>, <c>allwinner/h700</c>, <c>allwinner/a133</c>), kept when the page is built again.</summary>
+    /// <summary>The OS image board chosen on the TF card page (e.g. <c>rockchip/rk3326</c>, <c>allwinner/h700</c>, <c>allwinner/h700-lpddr3</c>, <c>allwinner/a133</c>), kept when the page is built again.</summary>
     public string? SelectedBoard { get; set; }
+
+    /// <summary>Tracks per-card OS image and Start board defaulting across page rebuilds without locking manual switches.</summary>
+    public CardBoardDefaults BoardDefaults { get; } = new();
+
+    /// <summary>Stable media identity key of the card currently selected or open on the TF card page.</summary>
+    public string? ActiveCardKey { get; set; }
 
     /// <summary>The Start board (DTB or <c>"auto"</c>) chosen for Erase and Write, kept when the page is built again.</summary>
     public string? SelectedDtb { get; set; }
@@ -164,6 +170,7 @@ sealed class FlashSession : ICardImageSource
             CheckedAt = DateTimeOffset.Now;
             ReleaseCheckFailed = false;
             ReleaseError = null;
+            ApplyDeferredCardDefault();
             if (releaseErrorGate.RecordSuccess()) App.Log("Gizlet OS update check recovered.");
             answered = true;
         }
@@ -423,6 +430,33 @@ sealed class FlashSession : ICardImageSource
 
     /// <summary>The boards of the newest release, when the last check reached the site.</summary>
     List<string> Released => ReleaseError is null ? [.. Releases.Keys] : [];
+
+    /// <summary>
+    /// Applies a card's detected SoC/memory board once per card unless the user already switched images,
+    /// a write is active, or a system update is already staged.
+    /// </summary>
+    public bool ApplyCardDefaults(string cardKey, string? detectedBoard)
+    {
+        if (Busy || Card?.Session.Editor?.System is not null) return false;
+        if (BoardDefaults.TryApplyCardDefault(cardKey, detectedBoard, SelectedBoard, Released, Cached, out var next))
+        {
+            SelectedBoard = next;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Applies any deferred per-card OS image default once the release list arrives.</summary>
+    public bool ApplyDeferredCardDefault()
+    {
+        if (Busy || Card?.Session.Editor?.System is not null) return false;
+        if (BoardDefaults.TryApplyDeferred(ActiveCardKey, SelectedBoard, Released, Cached, out var next))
+        {
+            SelectedBoard = next;
+            return true;
+        }
+        return false;
+    }
 
     /// <summary>The OS image board currently selected on the TF card page, defaulting to RK3326 first.</summary>
     public string? ActiveBoard() => CardImagePlan.EraseBoard(Cached.Keys.ToList(), Released, SelectedBoard);

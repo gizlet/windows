@@ -108,6 +108,7 @@ sealed partial class CardPage
         cachedCombo.SelectionChanged += (_, _) =>
         {
             if (cachedCombo.SelectedValue is not string picked || picked == EraseBoard()) return;
+            Launcher.Flash.BoardDefaults.OnUserSelectedBoard(CardKey(ActiveCardDisk()));
             Launcher.Flash.SelectedBoard = picked;
             // The board picked gets its newest image too.
             _ = RefreshImageAsync($"{picked} chosen for Erase and write");
