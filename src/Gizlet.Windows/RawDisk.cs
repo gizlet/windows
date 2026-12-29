@@ -12,7 +12,7 @@ namespace Gizlet.Windows;
 /// </summary>
 public sealed unsafe class RawDisk : IBlockDevice, IDisposable
 {
-    const int BufferBytes = 4 << 20;
+    const int BufferBytes = 1 << 20;
     readonly SafeFileHandle handle;
     readonly byte* buffer;
 
@@ -31,15 +31,23 @@ public sealed unsafe class RawDisk : IBlockDevice, IDisposable
     /// <summary>Opens the disk at a device interface path (<c>\\?\usbstor#...</c>), the one the user confirmed.</summary>
     public static RawDisk Open(string devicePath)
     {
+        ArgumentNullException.ThrowIfNull(devicePath);
         if (!devicePath.StartsWith(@"\\?\", StringComparison.Ordinal)) throw new ArgumentException("Not a device interface path", nameof(devicePath));
         var handle = Native.CreateFile(devicePath, Native.GenericRead | Native.GenericWrite,
             Native.FileShareRead | Native.FileShareWrite, 0, Native.OpenExisting, Native.FileFlagNoBuffering | Native.FileFlagWriteThrough, 0);
-        if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastPInvokeError());
+        if (handle.IsInvalid)
+        {
+            var openError = Marshal.GetLastPInvokeError();
+            handle.Dispose();
+            throw new Win32Exception(openError, $"open disk failed (Win32 {openError})");
+        }
+        // Best-effort: allow writing past partition boundaries on drivers that enforce them.
+        Native.Ioctl(handle, Native.FsctlAllowExtendedDasdIo, [], [], out _);
         Span<byte> geometry = stackalloc byte[256];
         if (Native.Ioctl(handle, Native.IoctlDiskGetDriveGeometryEx, [], geometry, out var error) < 32)
         {
             handle.Dispose();
-            throw new Win32Exception(error);
+            throw new Win32Exception(error, $"query disk geometry failed (Win32 {error})");
         }
         return new RawDisk(handle, BinaryPrimitives.ReadInt64LittleEndian(geometry[24..]), BinaryPrimitives.ReadInt32LittleEndian(geometry[20..]));
     }
@@ -51,7 +59,14 @@ public sealed unsafe class RawDisk : IBlockDevice, IDisposable
         {
             var length = Math.Min(BufferBytes, data.Length - done);
             data.Slice(done, length).CopyTo(new Span<byte>(buffer, length));
-            RandomAccess.Write(handle, new ReadOnlySpan<byte>(buffer, length), offset + done);
+            try
+            {
+                RandomAccess.Write(handle, new ReadOnlySpan<byte>(buffer, length), offset + done);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception)
+            {
+                throw new IOException($"write at offset {offset + done} ({length} bytes) failed: {DescribeOsError(e)}", e);
+            }
             done += length;
         }
     }
@@ -62,8 +77,16 @@ public sealed unsafe class RawDisk : IBlockDevice, IDisposable
         for (var done = 0; done < data.Length;)
         {
             var length = Math.Min(BufferBytes, data.Length - done);
-            var read = RandomAccess.Read(handle, new Span<byte>(buffer, length), offset + done);
-            if (read != length) throw new IOException($"Read {read} of {length} bytes at {offset + done}");
+            int read;
+            try
+            {
+                read = RandomAccess.Read(handle, new Span<byte>(buffer, length), offset + done);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception)
+            {
+                throw new IOException($"read at offset {offset + done} ({length} bytes) failed: {DescribeOsError(e)}", e);
+            }
+            if (read != length) throw new IOException($"read {read} of {length} bytes at offset {offset + done}");
             new ReadOnlySpan<byte>(buffer, length).CopyTo(data.Slice(done, length));
             done += length;
         }
@@ -71,8 +94,16 @@ public sealed unsafe class RawDisk : IBlockDevice, IDisposable
 
     public void Flush()
     {
-        if (!Native.FlushFileBuffers(handle)) throw new Win32Exception(Marshal.GetLastPInvokeError());
+        if (Native.FlushFileBuffers(handle)) return;
+        var error = Marshal.GetLastPInvokeError();
+        // Handle is opened with FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH; some USB card readers
+        // do not implement SCSI SYNCHRONIZE CACHE and report ERROR_INVALID_FUNCTION or ERROR_NOT_SUPPORTED.
+        if (error is VolumeLockPolicy.ErrorInvalidFunction or VolumeLockPolicy.ErrorNotSupported) return;
+        throw new Win32Exception(error, $"flush disk failed (Win32 {error})");
     }
+
+    /// <summary>Clears the partition table and removes stale Windows partition objects before a full erase. Best-effort.</summary>
+    public bool DeleteDriveLayout() => Native.Ioctl(handle, Native.IoctlDiskDeleteDriveLayout, [], [], out _) >= 0;
 
     /// <summary>Asks Windows to read the new partition table.</summary>
     public void UpdateProperties() => Native.IoctlOrThrow(handle, Native.IoctlDiskUpdateProperties);
@@ -109,12 +140,37 @@ public sealed unsafe class RawDisk : IBlockDevice, IDisposable
         Native.GetHandleInformation(handle, out var flags) ? (flags & Native.HandleFlagInherit) != 0 : throw new Win32Exception(Marshal.GetLastPInvokeError());
 
     /// <summary>The reader's media change count, as <see cref="DiskInfo.MediaChangeCount"/> reads it.</summary>
-    public uint? MediaChangeCount()
+    public uint? MediaChangeCount() => QueryMediaChangeCount().Count;
+
+    /// <summary>The reader's media change count and Win32 error code (0 on success).</summary>
+    public (uint? Count, int Error) QueryMediaChangeCount() => QueryMediaChangeCount(handle);
+
+    /// <summary>The reader's media change count via a non-blocking query handle, avoiding contention with synchronous writes.</summary>
+    public static (uint? Count, int Error) QueryMediaChangeCount(string devicePath)
+    {
+        ArgumentNullException.ThrowIfNull(devicePath);
+        using var queryHandle = Native.OpenForQuery(devicePath);
+        if (queryHandle.IsInvalid) return (null, Marshal.GetLastPInvokeError());
+        return QueryMediaChangeCount(queryHandle);
+    }
+
+    static (uint? Count, int Error) QueryMediaChangeCount(SafeFileHandle diskHandle)
     {
         Span<byte> changes = stackalloc byte[4];
-        return Native.Ioctl(handle, Native.IoctlStorageCheckVerify2, [], changes, out _) >= 4
-            ? BinaryPrimitives.ReadUInt32LittleEndian(changes)
-            : null;
+        return Native.Ioctl(diskHandle, Native.IoctlStorageCheckVerify2, [], changes, out var error) >= 4
+            ? (BinaryPrimitives.ReadUInt32LittleEndian(changes), 0)
+            : (null, error);
+    }
+
+    static string DescribeOsError(Exception e)
+    {
+        if (e is Win32Exception w) return $"{w.Message} (Win32 {w.NativeErrorCode})";
+        var hr = e.HResult;
+        if ((hr & unchecked((int)0xFFFF0000)) == unchecked((int)0x80070000))
+        {
+            return $"{e.Message} (Win32 {hr & 0xFFFF})";
+        }
+        return e.Message;
     }
 
     void Check(long offset, int length)
@@ -133,32 +189,26 @@ public sealed unsafe class RawDisk : IBlockDevice, IDisposable
 }
 
 /// <summary>
-/// The volumes of a disk, locked and dismounted so Windows lets their sectors be written; released
-/// when disposed.
+/// The volumes of a disk, locked and dismounted (and offlined if needed) so Windows lets their
+/// sectors be written; released when disposed.
 /// </summary>
 public sealed class LockedVolumes : IDisposable
 {
-    readonly List<SafeFileHandle> handles = [];
+    sealed record HeldVolume(string GuidPath, SafeFileHandle Handle, bool Locked, bool Offlined);
+
+    readonly List<HeldVolume> held = [];
+    readonly HashSet<string> guids = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The volume GUID paths (<c>\\?\Volume{GUID}\</c>) currently held by this instance.</summary>
+    public IReadOnlySet<string> VolumeGuids => guids;
 
     public static LockedVolumes Lock(IEnumerable<DiskVolume> volumes, TimeSpan timeout)
     {
+        ArgumentNullException.ThrowIfNull(volumes);
         var locked = new LockedVolumes();
         try
         {
-            foreach (var volume in volumes)
-            {
-                var handle = Native.CreateFile(volume.GuidPath.TrimEnd('\\'), Native.GenericRead | Native.GenericWrite,
-                    Native.FileShareRead | Native.FileShareWrite, 0, Native.OpenExisting, 0, 0);
-                if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastPInvokeError(), volume.GuidPath);
-                locked.handles.Add(handle);
-                var deadline = DateTime.UtcNow + timeout;
-                while (Native.Ioctl(handle, Native.FsctlLockVolume, [], [], out var error) < 0)
-                {
-                    if (DateTime.UtcNow > deadline) throw new Win32Exception(error, $"{volume.MountPoint ?? volume.GuidPath} is in use");
-                    Thread.Sleep(250);
-                }
-                Native.IoctlOrThrow(handle, Native.FsctlDismountVolume);
-            }
+            locked.LockAdditional(volumes, timeout);
             return locked;
         }
         catch
@@ -168,13 +218,72 @@ public sealed class LockedVolumes : IDisposable
         }
     }
 
+    /// <summary>Locks and dismounts any volumes in <paramref name="volumes"/> not already held.</summary>
+    public void LockAdditional(IEnumerable<DiskVolume> volumes, TimeSpan timeout)
+    {
+        ArgumentNullException.ThrowIfNull(volumes);
+        var delay = TimeSpan.FromMilliseconds(250);
+        // Spend up to ~2s politely retrying FSCTL_LOCK_VOLUME (bounded by timeout), then escalate
+        // to forced FSCTL_DISMOUNT_VOLUME + retry lock + IOCTL_VOLUME_OFFLINE fallback.
+        var politeMs = Math.Min(2000.0, Math.Max(250.0, timeout.TotalMilliseconds));
+        var politeAttempts = Math.Max(1, (int)Math.Ceiling(politeMs / delay.TotalMilliseconds));
+
+        foreach (var volume in volumes)
+        {
+            if (guids.Contains(volume.GuidPath)) continue;
+            var label = volume.MountPoint ?? volume.GuidPath;
+            var handle = Native.CreateFile(
+                volume.GuidPath.TrimEnd('\\'),
+                Native.GenericRead | Native.GenericWrite,
+                Native.FileShareRead | Native.FileShareWrite | Native.FileShareDelete,
+                0,
+                Native.OpenExisting,
+                0,
+                0);
+            if (handle.IsInvalid)
+            {
+                var openError = Marshal.GetLastPInvokeError();
+                handle.Dispose();
+                throw new Win32Exception(openError, $"open volume {label} failed (Win32 {openError})");
+            }
+            VolumeLockOutcome outcome;
+            try
+            {
+                outcome = VolumeLockPolicy.Acquire(
+                    lockVolume: () => Native.Ioctl(handle, Native.FsctlLockVolume, [], [], out var err) >= 0 ? 0 : err,
+                    dismountVolume: () => Native.Ioctl(handle, Native.FsctlDismountVolume, [], [], out var err) >= 0 ? 0 : err,
+                    offlineVolume: () => Native.Ioctl(handle, Native.IoctlVolumeOffline, [], [], out var err) >= 0 ? 0 : err,
+                    sleep: Thread.Sleep,
+                    politeAttempts: politeAttempts,
+                    retryAfterDismountAttempts: 4,
+                    retryDelay: delay);
+            }
+            catch
+            {
+                handle.Dispose();
+                throw;
+            }
+            if (!outcome.Acquired)
+            {
+                if (outcome.Offlined) Native.Ioctl(handle, Native.IoctlVolumeOnline, [], [], out _);
+                if (outcome.Locked) Native.Ioctl(handle, Native.FsctlUnlockVolume, [], [], out _);
+                handle.Dispose();
+                throw new Win32Exception(outcome.LastError, $"{label} {outcome.Stage} failed (Win32 {outcome.LastError})");
+            }
+            held.Add(new HeldVolume(volume.GuidPath, handle, outcome.Locked, outcome.Offlined));
+            guids.Add(volume.GuidPath);
+        }
+    }
+
     public void Dispose()
     {
-        foreach (var handle in handles)
+        foreach (var volume in held)
         {
-            Native.Ioctl(handle, Native.FsctlUnlockVolume, [], [], out _);
-            handle.Dispose();
+            if (volume.Offlined) Native.Ioctl(volume.Handle, Native.IoctlVolumeOnline, [], [], out _);
+            if (volume.Locked) Native.Ioctl(volume.Handle, Native.FsctlUnlockVolume, [], [], out _);
+            volume.Handle.Dispose();
         }
-        handles.Clear();
+        held.Clear();
+        guids.Clear();
     }
 }

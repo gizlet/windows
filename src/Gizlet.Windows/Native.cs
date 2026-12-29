@@ -50,10 +50,14 @@ static unsafe partial class Native
     public const uint IoctlDiskGetDriveLayoutEx = 0x00070050;
     public const uint IoctlDiskGetPartitionInfoEx = 0x00070048;
     public const uint IoctlDiskUpdateProperties = 0x00070140;
+    public const uint IoctlDiskDeleteDriveLayout = 0x0007C100;
     public const uint IoctlVolumeGetVolumeDiskExtents = 0x00560000;
+    public const uint IoctlVolumeOnline = 0x0056C008;
+    public const uint IoctlVolumeOffline = 0x0056C00C;
     public const uint FsctlLockVolume = 0x00090018;
     public const uint FsctlUnlockVolume = 0x0009001C;
     public const uint FsctlDismountVolume = 0x00090020;
+    public const uint FsctlAllowExtendedDasdIo = 0x00090083;
     public const uint FsctlSetReparsePoint = 0x000900A4;
     public const uint FsctlDeleteReparsePoint = 0x000900AC;
     public const uint IoReparseTagMountPoint = 0xA0000003;

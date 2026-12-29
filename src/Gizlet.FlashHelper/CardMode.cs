@@ -105,6 +105,7 @@ sealed class CardHost : IDisposable
     readonly string tool;
     readonly Lock gate = new();
     readonly AbortSignal aborts = new();
+    readonly CardWatchdog cardWatchdog;
     readonly Timer watchdog;
     readonly StringBuilder errors = new();
     DiskIdentity confirmed;
@@ -113,6 +114,8 @@ sealed class CardHost : IDisposable
     CancellationTokenSource? imageWrite;
     /// <summary>gizlet-card has a request: what an abort stops by ending it. Set and read under <see cref="gate"/>.</summary>
     bool exchanging;
+    bool partitionTableDirty;
+    int watching;
     volatile bool diskChanged;
 
     CardHost(DiskIdentity confirmed, Lines output, UserFiles user, AdminFolder folder, RawDisk disk, string tool)
@@ -123,6 +126,7 @@ sealed class CardHost : IDisposable
         this.folder = folder;
         this.disk = disk;
         this.tool = tool;
+        cardWatchdog = new CardWatchdog(confirmed.MediaChangeCount, confirmed.ArrivedAt);
         watchdog = new Timer(_ => Watch(), null, 1000, 1000);
     }
 
@@ -253,7 +257,7 @@ sealed class CardHost : IDisposable
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception or ArgumentException)
         {
-            output.Send(CardRelay.Error(request.Id, diskChanged ? CardToolException.DiskChanged : CardToolException.Io, e.Message));
+            output.Send(CardRelay.Error(request.Id, diskChanged ? CardToolException.DiskChanged : CardToolException.Io, ImageWrite.FormatWriteError(e)));
         }
     }
 
@@ -491,14 +495,21 @@ sealed class CardHost : IDisposable
     }
 
     /// <summary>
-    /// Locks and dismounts every volume of the card, held while gizlet-card runs, so no filesystem
-    /// driver of Windows has its partitions mounted while it writes. A volume that cannot be locked
-    /// refuses the request.
+    /// Locks and dismounts every volume of the card, held while gizlet-card runs or while an image
+    /// is written, so no filesystem driver of Windows has its partitions mounted while raw sectors
+    /// are written. A volume that cannot be locked or dismounted refuses the request.
     /// </summary>
     void HoldVolumes()
     {
-        if (locks is not null) return;
-        locks = LockedVolumes.Lock(DiskEnumerator.VolumesOf(confirmed.Number), TimeSpan.FromSeconds(10));
+        var current = DiskEnumerator.VolumesOf(confirmed.Number);
+        if (locks is null)
+        {
+            locks = LockedVolumes.Lock(current, TimeSpan.FromSeconds(10));
+        }
+        else
+        {
+            locks.LockAdditional(current, TimeSpan.FromSeconds(10));
+        }
         CheckCard();
     }
 
@@ -529,7 +540,25 @@ sealed class CardHost : IDisposable
     /// <summary>The card is the one confirmed, still in the reader.</summary>
     void CheckCard()
     {
-        if (diskChanged || disk.MediaChangeCount() != confirmed.MediaChangeCount || DiskEnumerator.ArrivalOf(confirmed.DevicePath) != confirmed.ArrivedAt)
+        if (diskChanged || DiskEnumerator.ArrivalOf(confirmed.DevicePath) != confirmed.ArrivedAt)
+        {
+            diskChanged = true;
+            Kill();
+            throw new CardToolException(CardToolException.DiskChanged, "the card was taken out or changed");
+        }
+        var (count, error) = disk.QueryMediaChangeCount();
+        if (count is null && !CardWatchdog.IsDefiniteMediaLossError(error))
+        {
+            Thread.Sleep(100);
+            if (DiskEnumerator.ArrivalOf(confirmed.DevicePath) != confirmed.ArrivedAt)
+            {
+                diskChanged = true;
+                Kill();
+                throw new CardToolException(CardToolException.DiskChanged, "the card was taken out or changed");
+            }
+            (count, _) = disk.QueryMediaChangeCount();
+        }
+        if (count != confirmed.MediaChangeCount)
         {
             // gizlet-card stops at once: the watchdog no longer looks once this is set.
             diskChanged = true;
@@ -540,14 +569,35 @@ sealed class CardHost : IDisposable
 
     void Watch()
     {
-        if (diskChanged) return;
+        if (diskChanged || Interlocked.Exchange(ref watching, 1) != 0) return;
         try
         {
-            if (disk.MediaChangeCount() == confirmed.MediaChangeCount && DiskEnumerator.ArrivalOf(confirmed.DevicePath) == confirmed.ArrivedAt) return;
+            if (diskChanged) return;
+            var arrived = DiskEnumerator.ArrivalOf(confirmed.DevicePath);
+            if (arrived != confirmed.ArrivedAt)
+            {
+                TripDiskChanged();
+                return;
+            }
+            // Query via an independent access=0 handle so periodic checks never block on the
+            // synchronous write handle during heavy sector I/O.
+            var (count, error) = RawDisk.QueryMediaChangeCount(confirmed.DevicePath);
+            arrived = DiskEnumerator.ArrivalOf(confirmed.DevicePath);
+            if (cardWatchdog.Observe(count, error, arrived)) return;
+            TripDiskChanged();
         }
         catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or ObjectDisposedException)
         {
+            TripDiskChanged();
         }
+        finally
+        {
+            Volatile.Write(ref watching, 0);
+        }
+    }
+
+    void TripDiskChanged()
+    {
         // Another card in the same reader must never get this one's writes.
         diskChanged = true;
         lock (gate)
@@ -565,8 +615,6 @@ sealed class CardHost : IDisposable
         {
             case "system" or "write":
                 StopTool();
-                // The write locks the volumes itself, after reading the card's model from its boot partition.
-                lock (gate) ReleaseVolumes();
                 CardPlan writtenPlan;
                 using (var cancel = CancellationTokenSource.CreateLinkedTokenSource(stop))
                 {
@@ -576,17 +624,20 @@ sealed class CardHost : IDisposable
                         var path = request.Text("image_path")!;
                         var size = request.Number("image_size")!.Value;
                         using var image = user.AsUser(() => Images.Open(path, size));
-                        writtenPlan = ImageWrite.Run(confirmed, image, size, request.Text("image_sha256")!, keepData: request.Op == "system",
-                            _ => { },
-                            stage => new Progress(output, request.Id, stage.ToString().ToLowerInvariant()),
-                            request.Text("board_selection"), cancel.Token);
+                        writtenPlan = WriteImageOnCard(
+                            image,
+                            size,
+                            request.Text("image_sha256")!,
+                            keepData: request.Op == "system",
+                            request.Id,
+                            request.Text("board_selection"),
+                            cancel.Token);
                     }
                     finally
                     {
                         lock (gate) imageWrite = null;
                     }
                 }
-                Rebaseline();
                 var writeResult = new JsonObject();
                 if (writtenPlan.UserDataFreeBytes is { } userFree) writeResult["user_data_free_bytes"] = userFree;
                 if (writtenPlan.UserDataTotalBytes is { } userTotal) writeResult["user_data_total_bytes"] = userTotal;
@@ -607,6 +658,7 @@ sealed class CardHost : IDisposable
                     // A reader busy for a moment refuses the eject: tried again for about two seconds, the card
                     // checked to be the confirmed one before every try, so a card swapped in is never ejected.
                     ejected = EjectAttempts.Run(SameCard, disk.Eject, () => Thread.Sleep(500), attempts: 5) == EjectOutcome.Ejected;
+                    if (ejected) partitionTableDirty = false;
                 }
                 catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or CardToolException)
                 {
@@ -614,11 +666,74 @@ sealed class CardHost : IDisposable
                 finally
                 {
                     lock (gate) ReleaseVolumes();
+                    if (!ejected && partitionTableDirty && !diskChanged)
+                    {
+                        ImageWrite.TryUpdateProperties(disk);
+                        partitionTableDirty = false;
+                    }
                 }
                 // Not ejected is an error: the Launcher keeps the card open to try again.
                 if (!ejected) throw new CardToolException(diskChanged ? CardToolException.DiskChanged : CardToolException.NotEjected, "Windows could not eject the card");
                 output.Send(CardRelay.Ok(request.Id, new JsonObject { ["ejected"] = true }));
                 break;
+        }
+    }
+
+    CardPlan WriteImageOnCard(FileStream image, long size, string sha256, bool keepData, long requestId, string? boardSelection, CancellationToken cancellationToken)
+    {
+        string[] protectedPaths = [image.Name, AppContext.BaseDirectory];
+        var checking = new Progress(output, requestId, FlashStage.Checking.ToString().ToLowerInvariant());
+        bool volumesLocked;
+        lock (gate) volumesLocked = locks is not null;
+        var info = ImageWrite.Identify(confirmed, protectedPaths, size, volumesLocked);
+        CardPlan? erasePlan = null;
+        if (keepData)
+            CardWriter.CheckImage(image, size, sha256, info.Size, checking, cancellationToken);
+        else
+            erasePlan = CardWriter.Prepare(image, size, sha256, info.Size, checking, boardSelection, cancellationToken);
+
+        // The checks again, as late as possible: the card may have been swapped while the image was hashed.
+        lock (gate) volumesLocked = locks is not null;
+        _ = ImageWrite.Identify(confirmed, protectedPaths, size, volumesLocked);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        AdminFolder? backupFolder = null;
+        try
+        {
+            IReadOnlySet<string> lockedGuids;
+            lock (gate)
+            {
+                HoldVolumes();
+                lockedGuids = locks!.VolumeGuids;
+            }
+            var plan = ImageWrite.WriteAndVerifyOnLockedDisk(
+                disk,
+                confirmed,
+                lockedGuids,
+                image,
+                erasePlan,
+                keepData,
+                _ => { },
+                stage => new Progress(output, requestId, stage.ToString().ToLowerInvariant()),
+                boardSelection,
+                ref backupFolder,
+                onBeforeWrite: () => partitionTableDirty = true,
+                cancellationToken);
+
+            if (plan.PreservedBootFiles.Count > 0)
+            {
+                // Restoring preserved boot files needs Windows to mount GIZLETBOOT briefly.
+                lock (gate) ReleaseVolumes();
+                ImageWrite.TryUpdateProperties(disk);
+                partitionTableDirty = false;
+                ImageWrite.RestorePreservedBootFiles(confirmed, plan.PreservedBootFiles, protectedPaths, backupFolder);
+                Rebaseline();
+            }
+            return plan;
+        }
+        finally
+        {
+            backupFolder?.Dispose();
         }
     }
 
@@ -692,6 +807,11 @@ sealed class CardHost : IDisposable
         StopTool();
         aborts.Dispose();
         lock (gate) ReleaseVolumes();
+        if (partitionTableDirty && !diskChanged)
+        {
+            ImageWrite.TryUpdateProperties(disk);
+            partitionTableDirty = false;
+        }
         disk.Dispose();
         folder.Dispose();
         user.Dispose();

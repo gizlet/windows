@@ -65,7 +65,7 @@ static class Program
         }
         catch (Exception e)
         {
-            report.Send(new FlashEvent { Stage = FlashStage.Failed, Error = GizletError.DiskWriteFailed, Detail = e.Message });
+            report.Send(new FlashEvent { Stage = FlashStage.Failed, Error = GizletError.DiskWriteFailed, Detail = ImageWrite.FormatWriteError(e) });
             return 1;
         }
         finally

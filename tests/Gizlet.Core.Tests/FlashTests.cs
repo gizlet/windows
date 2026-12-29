@@ -839,4 +839,159 @@ public class FlashTests
         Assert.False(catalog.SupportsAuto);
         Assert.Single(catalog.Boards);
     }
+
+    [Fact]
+    public void VolumeLockPolicyRecoversWhenPoliteRetrySucceeds()
+    {
+        var lockCalls = 0;
+        var dismountCalls = 0;
+        var offlineCalls = 0;
+        var sleeps = 0;
+        var outcome = VolumeLockPolicy.Acquire(
+            lockVolume: () => ++lockCalls < 3 ? VolumeLockPolicy.ErrorAccessDenied : 0,
+            dismountVolume: () => { dismountCalls++; return 0; },
+            offlineVolume: () => { offlineCalls++; return 0; },
+            sleep: _ => sleeps++,
+            politeAttempts: 4,
+            retryAfterDismountAttempts: 2);
+        Assert.True(outcome.Acquired);
+        Assert.True(outcome.Locked);
+        Assert.True(outcome.Dismounted);
+        Assert.False(outcome.Offlined);
+        Assert.Equal(3, lockCalls);
+        Assert.Equal(1, dismountCalls);
+        Assert.Equal(0, offlineCalls);
+        Assert.Equal(2, sleeps);
+    }
+
+    [Fact]
+    public void VolumeLockPolicyEscalatesToForcedDismountThenRelocks()
+    {
+        var lockCalls = 0;
+        var dismountCalls = 0;
+        var dismounted = false;
+        var outcome = VolumeLockPolicy.Acquire(
+            lockVolume: () =>
+            {
+                lockCalls++;
+                return dismounted ? 0 : VolumeLockPolicy.ErrorAccessDenied;
+            },
+            dismountVolume: () =>
+            {
+                dismountCalls++;
+                dismounted = true;
+                return 0;
+            },
+            offlineVolume: () => 0,
+            sleep: _ => { },
+            politeAttempts: 3,
+            retryAfterDismountAttempts: 2);
+        Assert.True(outcome.Acquired);
+        Assert.True(outcome.Locked);
+        Assert.True(outcome.Dismounted);
+        Assert.False(outcome.Offlined);
+        Assert.Equal(4, lockCalls);
+        Assert.Equal(2, dismountCalls);
+    }
+
+    [Fact]
+    public void VolumeLockPolicyKeepsDismountedAndOfflinedWhenRelockStaysBusy()
+    {
+        var offlineCalls = 0;
+        var outcome = VolumeLockPolicy.Acquire(
+            lockVolume: () => VolumeLockPolicy.ErrorSharingViolation,
+            dismountVolume: () => 0,
+            offlineVolume: () => { offlineCalls++; return 0; },
+            sleep: _ => { },
+            politeAttempts: 2,
+            retryAfterDismountAttempts: 2);
+        Assert.True(outcome.Acquired);
+        Assert.False(outcome.Locked);
+        Assert.True(outcome.Dismounted);
+        Assert.True(outcome.Offlined);
+        Assert.Equal(1, offlineCalls);
+    }
+
+    [Fact]
+    public void VolumeLockPolicyAcceptsUnmountedRawOrLinuxVolumes()
+    {
+        foreach (var err in new[]
+        {
+            VolumeLockPolicy.ErrorInvalidFunction,
+            VolumeLockPolicy.ErrorNotReady,
+            VolumeLockPolicy.ErrorNotSupported,
+            VolumeLockPolicy.ErrorUnrecognizedVolume,
+        })
+        {
+            var outcome = VolumeLockPolicy.Acquire(
+                lockVolume: () => err,
+                dismountVolume: () => VolumeLockPolicy.ErrorUnrecognizedVolume,
+                offlineVolume: () => VolumeLockPolicy.ErrorAccessDenied,
+                sleep: _ => { },
+                politeAttempts: 3);
+            Assert.True(outcome.Acquired);
+            Assert.False(outcome.Locked);
+            Assert.False(outcome.Dismounted);
+        }
+    }
+
+    [Fact]
+    public void VolumeLockPolicyFallsBackToOfflineWhenDismountFailsAndRefusesIfAllFail()
+    {
+        var offlined = VolumeLockPolicy.Acquire(
+            lockVolume: () => VolumeLockPolicy.ErrorAccessDenied,
+            dismountVolume: () => VolumeLockPolicy.ErrorAccessDenied,
+            offlineVolume: () => 0,
+            sleep: _ => { },
+            politeAttempts: 2);
+        Assert.True(offlined.Acquired);
+        Assert.False(offlined.Locked);
+        Assert.False(offlined.Dismounted);
+        Assert.True(offlined.Offlined);
+
+        var refused = VolumeLockPolicy.Acquire(
+            lockVolume: () => VolumeLockPolicy.ErrorAccessDenied,
+            dismountVolume: () => VolumeLockPolicy.ErrorAccessDenied,
+            offlineVolume: () => VolumeLockPolicy.ErrorAccessDenied,
+            sleep: _ => { },
+            politeAttempts: 2);
+        Assert.False(refused.Acquired);
+        Assert.Equal(VolumeLockPolicy.ErrorAccessDenied, refused.LastError);
+        Assert.Equal("dismount", refused.Stage);
+
+        // Non-busy hardware failure stops immediately without forcing dismount.
+        var dismountCalled = false;
+        var hardwareErr = VolumeLockPolicy.Acquire(
+            lockVolume: () => 1117,
+            dismountVolume: () => { dismountCalled = true; return 0; },
+            offlineVolume: () => 0,
+            sleep: _ => { },
+            politeAttempts: 4);
+        Assert.False(hardwareErr.Acquired);
+        Assert.False(dismountCalled);
+        Assert.Equal(1117, hardwareErr.LastError);
+    }
+
+    [Fact]
+    public void CardWatchdogToleratesBriefTransientErrorsButTripsImmediatelyOnMediaChangeOrLoss()
+    {
+        var watchdog = new Gizlet.Core.Card.CardWatchdog(expectedMediaChangeCount: 5, expectedArrivedAt: 1000L, maxTransientFailures: 3);
+        Assert.True(watchdog.Observe(5, 0, 1000L));
+        // Two transient bus timeouts while arrival time is unchanged do not abort the write, and a healthy reading resets the streak.
+        Assert.True(watchdog.Observe(null, 121, 1000L));
+        Assert.True(watchdog.Observe(null, 170, 1000L));
+        Assert.True(watchdog.Observe(5, 0, 1000L));
+        // Three consecutive transient failures trip.
+        Assert.True(watchdog.Observe(null, 121, 1000L));
+        Assert.True(watchdog.Observe(null, 121, 1000L));
+        Assert.False(watchdog.Observe(null, 121, 1000L));
+
+        // Definite media loss, media change count change, or arrival time change trips immediately.
+        Assert.False(new Gizlet.Core.Card.CardWatchdog(5, 1000L).Observe(6, 0, 1000L));
+        Assert.False(new Gizlet.Core.Card.CardWatchdog(5, 1000L).Observe(5, 0, 1001L));
+        Assert.False(new Gizlet.Core.Card.CardWatchdog(5, 1000L).Observe(5, 0, null));
+        Assert.False(new Gizlet.Core.Card.CardWatchdog(5, 1000L).Observe(null, Gizlet.Core.Card.CardWatchdog.ErrorNoMediaInDrive, 1000L));
+        Assert.False(new Gizlet.Core.Card.CardWatchdog(5, 1000L).Observe(null, Gizlet.Core.Card.CardWatchdog.ErrorMediaChanged, 1000L));
+        Assert.False(new Gizlet.Core.Card.CardWatchdog(5, 1000L).Observe(null, Gizlet.Core.Card.CardWatchdog.ErrorNotReady, 1000L));
+    }
 }
