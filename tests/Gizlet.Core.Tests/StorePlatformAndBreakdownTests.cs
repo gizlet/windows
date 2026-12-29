@@ -637,6 +637,127 @@ public class StorePlatformAndBreakdownTests
         Assert.True(uncachedBreakdown.HasMissingRuntimes);
     }
 
+    [Fact]
+    public async Task PlatformCatalogSyncsWithETagPersistsAndFiltersRequiresLocalAssets()
+    {
+        var builtIn = StorePlatformCatalog.BuiltIn;
+        Assert.Equal(36, builtIn.Platforms.Count);
+        Assert.Equal("nes", builtIn.CanonicalId("FC"));
+        Assert.Equal("psx", builtIn.CanonicalId("PS1"));
+        Assert.Equal("md", builtIn.CanonicalId("MegaDrive"));
+        Assert.False(builtIn.Resolve("portmaster")!.Enabled);
+        Assert.DoesNotContain(builtIn.Filterable, p => p.Id == "portmaster");
+
+        var call = 0;
+        string? seenIfNoneMatch = null;
+        var handler = new Server(request =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/api/v1/platforms")
+            {
+                call++;
+                if (request.Headers.TryGetValues("If-None-Match", out var vals))
+                {
+                    seenIfNoneMatch = vals.FirstOrDefault();
+                }
+                if (call == 1)
+                {
+                    var resp = Json("""
+                        {
+                          "platforms": [
+                            {"id":"native","name":"Gizlet","names":{"zh-CN":"原生"},"color":"#16a2a0","aliases":[],"folder_hints":[],"sort_order":10,"enabled":true,"system":true},
+                            {"id":"coleco","name":"ColecoVision","names":{"zh-CN":"科莱科"},"color":"#336699","aliases":["colecovision"],"folder_hints":["coleco"],"sort_order":410,"enabled":true,"system":false}
+                          ]
+                        }
+                        """);
+                    resp.Headers.TryAddWithoutValidation("ETag", "W/\"plat-v1\"");
+                    return resp;
+                }
+                if (call == 2)
+                {
+                    return new HttpResponseMessage(HttpStatusCode.NotModified);
+                }
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            }
+            if (request.RequestUri.AbsolutePath == "/api/v1/gizlets")
+            {
+                return Json("""
+                    {
+                      "gizlets": [
+                        {"repo":"github.com/gizlet/self-port","id":"io.gizlet.self-port","name":"Self Port","kind":"app","category":"game","platform":"port","hero":true,"requires_local_assets":false},
+                        {"repo":"github.com/gizlet/rom-shell","id":"io.gizlet.rom-shell","name":"ROM Shell","kind":"app","category":"game","platform":"nes","hero":true,"requires_local_assets":true},
+                        {"repo":"github.com/gizlet/nes-homebrew","id":"io.gizlet.nes-hb","name":"Micro Mages","kind":"app","category":"game","platform":"nes","requires_local_assets":false}
+                      ]
+                    }
+                    """);
+            }
+            if (request.RequestUri.AbsolutePath == "/api/v1/featured")
+            {
+                return Json("""
+                    {
+                      "hero": [
+                        {"repo":"github.com/gizlet/self-port","id":"io.gizlet.self-port","name":"Self Port","kind":"app","category":"game","platform":"port","requires_local_assets":false},
+                        {"repo":"github.com/gizlet/rom-shell","id":"io.gizlet.rom-shell","name":"ROM Shell","kind":"app","category":"game","platform":"nes","requires_local_assets":true}
+                      ],
+                      "sections": [
+                        {
+                          "id": "games",
+                          "title": "Games",
+                          "gizlets": [
+                            {"repo":"github.com/gizlet/nes-homebrew","id":"io.gizlet.nes-hb","name":"Micro Mages","kind":"app","category":"game","platform":"nes","requires_local_assets":false},
+                            {"repo":"github.com/gizlet/rom-shell","id":"io.gizlet.rom-shell","name":"ROM Shell","kind":"app","category":"game","platform":"nes","requires_local_assets":true}
+                          ]
+                        }
+                      ]
+                    }
+                    """);
+            }
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        var store = new StoreClient(new HttpClient(handler), new WindowsTarget(Architecture.X64));
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"gizlet-win-plat-{Guid.NewGuid():N}");
+        try
+        {
+            var layout = new DataLayout(tempRoot);
+            var first = await store.PlatformsAsync(cancellationToken: Ct);
+            Assert.Equal(StorePlatformSyncOutcome.Updated, first.Outcome);
+            Assert.NotNull(first.Catalog);
+            Assert.Equal("W/\"plat-v1\"", first.Catalog!.Etag);
+            Assert.Equal("科莱科", first.Catalog.DisplayName("colecovision", "zh-CN"));
+            Assert.Equal("ColecoVision", first.Catalog.DisplayName("coleco", "en"));
+
+            first.Catalog.Save(layout);
+            var reloaded = StorePlatformCatalog.Load(layout);
+            Assert.Equal("W/\"plat-v1\"", reloaded.Etag);
+            Assert.Equal("coleco", reloaded.CanonicalId("colecovision"));
+
+            var second = await store.PlatformsAsync(reloaded.Etag, Ct);
+            Assert.Equal(StorePlatformSyncOutcome.NotModified, second.Outcome);
+            Assert.Equal("W/\"plat-v1\"", seenIfNoneMatch);
+
+            var third = await store.PlatformsAsync(reloaded.Etag, Ct);
+            Assert.Equal(StorePlatformSyncOutcome.Unsupported, third.Outcome);
+
+            var browsed = await store.BrowseAsync(category: "game", cancellationToken: Ct);
+            Assert.Equal(["github.com/gizlet/self-port", "github.com/gizlet/nes-homebrew"], browsed.Gizlets.Select(g => g.Repo).ToList());
+
+            var searched = await store.SearchAsync("game", cancellationToken: Ct);
+            Assert.Equal(["github.com/gizlet/self-port", "github.com/gizlet/nes-homebrew"], searched.Gizlets.Select(g => g.Repo).ToList());
+
+            var featured = await store.FeaturedAsync(Ct);
+            Assert.Equal(["github.com/gizlet/self-port"], featured.Hero.Select(g => g.Repo).ToList());
+            Assert.Equal(["github.com/gizlet/nes-homebrew"], featured.Sections[0].Gizlets.Select(g => g.Repo).ToList());
+
+            var discover = await store.DiscoverAsync(Ct);
+            Assert.Equal(["github.com/gizlet/self-port"], discover.Hero.Select(g => g.Repo).ToList());
+            Assert.Equal(["github.com/gizlet/self-port", "github.com/gizlet/nes-homebrew"], discover.Sections[0].Gizlets.Select(g => g.Repo).ToList());
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
     sealed class Server(Func<HttpRequestMessage, HttpResponseMessage> answer) : HttpMessageHandler
     {
         public List<Uri> Requests { get; } = [];

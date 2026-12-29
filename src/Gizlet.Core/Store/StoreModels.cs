@@ -274,6 +274,8 @@ public sealed record StoreGizlet
     public string? License { get; init; }
     public string? Owner { get; init; }
     public bool Hero { get; init; }
+    [JsonPropertyName("requires_local_assets")]
+    public bool RequiresLocalAssets { get; init; }
     public Uri? ShareUrl { get; init; }
     public Uri? GithubUrl { get; init; }
 
@@ -447,6 +449,8 @@ public sealed record StoreUpdate
     public string? Version { get; init; }
     public string? Tag { get; init; }
     public string? Platform { get; init; }
+    [JsonPropertyName("requires_local_assets")]
+    public bool RequiresLocalAssets { get; init; }
     public StorePackage? Package { get; init; }
     public List<StoreRuntimePackage> Runtimes { get; init; } = [];
 

@@ -335,23 +335,14 @@ static class S
     public static string RequiredRuntimes => T("Required runtimes", "所需运行时", "必要なランタイム", "所需執行時期");
     public static string NoGamesOnPlatform(string platform) => T($"No {platform} games yet.", $"还没有 {platform} 游戏。", $"{platform} のゲームはまだありません。", $"還沒有 {platform} 遊戲。");
     public static string NoAppsOnPlatform(string platform) => T($"No {platform} apps yet.", $"还没有 {platform} 应用。", $"{platform} のアプリはまだありません。", $"還沒有 {platform} 應用。");
-    public static string GamePlatform(string platform) => platform.ToLowerInvariant() switch
+    public static string GamePlatform(string platform)
     {
-        StoreGamePlatforms.Native => T("Native", "原生", "ネイティブ", "原生"),
-        StoreGamePlatforms.Port => T("Port", "移植", "移植", "移植"),
-        StoreGamePlatforms.PortMaster => "PortMaster",
-        StoreGamePlatforms.Nes => "NES",
-        StoreGamePlatforms.Snes => "SNES",
-        StoreGamePlatforms.Gb => "GB",
-        StoreGamePlatforms.Gba => "GBA",
-        StoreGamePlatforms.Pce => "PCE",
-        StoreGamePlatforms.WSwan => "WonderSwan",
-        StoreGamePlatforms.Psp => "PSP",
-        StoreGamePlatforms.Dc => "DC",
-        StoreGamePlatforms.Naomi => "NAOMI",
-        StoreGamePlatforms.Atomiswave => "Atomiswave",
-        _ => platform,
-    };
+        if (string.IsNullOrWhiteSpace(platform)) return platform;
+        var normalized = platform.Trim().ToLowerInvariant();
+        if (normalized == StoreGamePlatforms.Native) return T("Native", "原生", "ネイティブ", "原生");
+        if (normalized == StoreGamePlatforms.Port) return T("Port", "移植", "移植", "移植");
+        return StorePlatformCatalog.Current.DisplayName(platform, Language);
+    }
 
     public static string SubcategoriesLabel => T("Subcategories", "子分类", "サブカテゴリ", "子分類");
     public static string Subcategory(string subcategory) => subcategory.Trim().ToLowerInvariant() switch

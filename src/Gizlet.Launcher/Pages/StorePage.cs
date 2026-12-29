@@ -69,6 +69,7 @@ sealed class StorePage : LauncherPage
         Content = Ui.Page(Ui.Stack(16, header, status, content));
         launcher.AppsChanged += OnAppsChanged;
         launcher.SiteChanged += OnSiteChanged;
+        launcher.PlatformsChanged += OnPlatformsChanged;
         launcher.Handhelds.Changed += OnHandheldsChanged;
         _ = LoadModeAsync();
     }
@@ -121,6 +122,12 @@ sealed class StorePage : LauncherPage
         Refresh();
     });
 
+    void OnPlatformsChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (!visible || detail is not null || query.Length > 0) return;
+        if (mode is StoreMode.Games or StoreMode.Apps) _ = LoadShelfAsync();
+    });
+
     public override void Hidden()
     {
         visible = false;
@@ -129,6 +136,7 @@ sealed class StorePage : LauncherPage
         Launcher.AppsChanged -= OnAppsChanged;
         Launcher.StoreDownloadsChanged -= OnDownloadsChanged;
         Launcher.SiteChanged -= OnSiteChanged;
+        Launcher.PlatformsChanged -= OnPlatformsChanged;
     }
 
     public override void Shown()
@@ -142,6 +150,8 @@ sealed class StorePage : LauncherPage
         Launcher.StoreDownloadsChanged += OnDownloadsChanged;
         Launcher.SiteChanged -= OnSiteChanged;
         Launcher.SiteChanged += OnSiteChanged;
+        Launcher.PlatformsChanged -= OnPlatformsChanged;
+        Launcher.PlatformsChanged += OnPlatformsChanged;
         if (source != Launcher.Store)
         {
             source = Launcher.Store;
@@ -260,7 +270,10 @@ sealed class StorePage : LauncherPage
             row.Children.Add(button);
         }
         AddPill(null, S.AllPlatforms);
-        foreach (var platform in StoreGamePlatforms.Filterable) AddPill(platform, S.GamePlatform(platform));
+        foreach (var platform in StorePlatformCatalog.Current.Filterable)
+        {
+            AddPill(platform.Id, S.GamePlatform(platform.Id));
+        }
         return new ScrollViewer
         {
             Content = row,
@@ -334,7 +347,14 @@ sealed class StorePage : LauncherPage
                 IEnumerable<StoreGizlet> items = page.Gizlets;
                 if (browsingShelf && platform is not null)
                 {
-                    items = items.Where(g => string.Equals(g.EffectiveGamePlatform, platform, StringComparison.OrdinalIgnoreCase));
+                    var canonicalSelected = StorePlatformCatalog.Current.CanonicalId(platform) ?? platform;
+                    items = items.Where(g =>
+                    {
+                        var itemPlat = g.EffectiveGamePlatform;
+                        if (itemPlat is null) return false;
+                        var canonicalItem = StorePlatformCatalog.Current.CanonicalId(itemPlat) ?? itemPlat;
+                        return string.Equals(canonicalItem, canonicalSelected, StringComparison.OrdinalIgnoreCase);
+                    });
                 }
                 foreach (var gizlet in items)
                 {
