@@ -18,6 +18,7 @@ public sealed record ManifestAsset(string Name, string Mount, long Size = 0, str
     public string Kind { get; init; } = AssetKind.Dir;
     public bool Download { get; init; } = true;
     public bool Required { get; init; } = true;
+    public bool Generic { get; init; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Title { get; init; }
@@ -49,6 +50,7 @@ public sealed record ManifestAsset(string Name, string Mount, long Size = 0, str
         !string.Equals(Kind, AssetKind.Dir, StringComparison.Ordinal)
         || !Download
         || !Required
+        || Generic
         || Title is not null
         || Titles.Count > 0
         || Detect.Count > 0;
@@ -78,12 +80,13 @@ public sealed record ManifestAsset(string Name, string Mount, long Size = 0, str
             && string.Equals(Kind, other.Kind, StringComparison.Ordinal)
             && Download == other.Download
             && Required == other.Required
+            && Generic == other.Generic
             && string.Equals(Title, other.Title, StringComparison.Ordinal)
             && TitlesEqual(Titles, other.Titles)
             && DetectEqual(Detect, other.Detect);
     }
 
-    public override int GetHashCode() => HashCode.Combine(Name, Mount, Size, Sha256, Kind, Download, Required, Title);
+    public override int GetHashCode() => HashCode.Combine(Name, Mount, Size, Sha256, Kind, Download, Required, Generic);
 
     static bool TitlesEqual(IReadOnlyDictionary<string, string> a, IReadOnlyDictionary<string, string> b)
     {
@@ -122,6 +125,7 @@ public sealed record ManifestAsset(string Name, string Mount, long Size = 0, str
             obj["kind"] = Kind;
             obj["download"] = Download;
             obj["required"] = Required;
+            if (Generic) obj["generic"] = true;
             if (Title is not null) obj["title"] = Title;
             if (Titles.Count > 0)
             {
@@ -511,6 +515,24 @@ public sealed partial record PackageManifest
                 }
             }
             if (manifest.Runtime < 1) throw Bad("runtime must be at least 1");
+            var genericAssets = manifest.Assets.Where(a => a.Generic).ToList();
+            if (genericAssets.Count > 1) throw Bad("at most one asset slot may set generic=true");
+            if (genericAssets.Count == 1)
+            {
+                var g = genericAssets[0];
+                if (manifest.Kind != "app")
+                    throw Bad($"asset `{g.Name}` generic=true is only allowed for apps");
+                if (string.IsNullOrWhiteSpace(manifest.Platform) || string.Equals(manifest.Platform.Trim(), "native", StringComparison.OrdinalIgnoreCase))
+                    throw Bad($"asset `{g.Name}` generic=true requires a non-native platform");
+                if (!g.IsFile || g.Download || !g.Required || g.Detect.Count == 0)
+                    throw Bad($"asset `{g.Name}` generic=true requires kind=\"file\", download=false, required=true, and detect rules");
+                if (!manifest.HasRunner)
+                    throw Bad($"asset `{g.Name}` generic=true requires runner");
+                if (!string.Equals(manifest.Entry, g.Mount, StringComparison.Ordinal))
+                    throw Bad($"asset `{g.Name}` entry must match generic mount `{g.Mount}`");
+                if (manifest.Rootfs is not null || manifest.Payload is not null)
+                    throw Bad($"asset `{g.Name}` generic=true must not declare rootfs or payload");
+            }
             return manifest;
         }
     }
@@ -534,6 +556,7 @@ public sealed partial record PackageManifest
                 var kind = AssetKind.Dir;
                 var download = true;
                 var required = true;
+                var generic = false;
                 string? title = null;
                 IReadOnlyDictionary<string, string> titles = new Dictionary<string, string>(StringComparer.Ordinal);
                 List<AssetDetectRule> detect = [];
@@ -551,6 +574,7 @@ public sealed partial record PackageManifest
                             throw Bad($"asset `{name}` with kind=\"file\" requires a non-empty mount");
                     }
                     required = OptionalBool(item, "required", defaultValue: true);
+                    generic = OptionalBool(item, "generic", defaultValue: false);
                     title = OptionalString(item, "title");
                     if (title is { Length: > 80 }) throw Bad($"asset `{name}` title exceeds 80 characters");
                     var parsedTitles = Languages(item, "titles");
@@ -564,7 +588,7 @@ public sealed partial record PackageManifest
                         if (detectEl.ValueKind != JsonValueKind.Array) throw Bad($"asset `{name}` detect must be an array");
                         foreach (var ruleEl in detectEl.EnumerateArray())
                         {
-                            detect.Add(AssetDetectRule.Parse(ruleEl, kind));
+                            detect.Add(AssetDetectRule.Parse(ruleEl, kind, generic));
                         }
                         if (detect.Count > AssetDetectRule.MaxRulesPerAsset)
                             throw Bad($"asset `{name}` allows at most {AssetDetectRule.MaxRulesPerAsset} detect rules");
@@ -597,6 +621,7 @@ public sealed partial record PackageManifest
                     Kind = kind,
                     Download = download,
                     Required = required,
+                    Generic = generic,
                     Title = title,
                     Titles = titles,
                     Detect = detect,

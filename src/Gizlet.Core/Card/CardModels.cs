@@ -469,6 +469,7 @@ public sealed record CardInfo
             if (!Gizlet.Core.Packages.AssetKind.IsValid(kind)) continue;
             var download = item["download"] is null || Nodes.Bool(item["download"]);
             var required = item["required"] is null || Nodes.Bool(item["required"]);
+            var generic = item["generic"] is not null && Nodes.Bool(item["generic"]);
             var title = Nodes.Text(item["title"]);
             var titles = new Dictionary<string, string>(StringComparer.Ordinal);
             if (item["titles"] is JsonObject titlesObj)
@@ -502,7 +503,7 @@ public sealed record CardInfo
                     try
                     {
                         using var doc = JsonDocument.Parse(rawRule.ToJsonString());
-                        detect.Add(Gizlet.Core.Packages.AssetDetectRule.Parse(doc.RootElement, kind));
+                        detect.Add(Gizlet.Core.Packages.AssetDetectRule.Parse(doc.RootElement, kind, generic));
                     }
                     catch (Exception e) when (e is GizletException or JsonException)
                     {
@@ -514,6 +515,7 @@ public sealed record CardInfo
                 Kind = kind,
                 Download = download,
                 Required = required,
+                Generic = generic,
                 Title = title,
                 Titles = titles,
                 Detect = detect,

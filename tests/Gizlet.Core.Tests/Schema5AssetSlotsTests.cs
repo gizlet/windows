@@ -2067,6 +2067,109 @@ public sealed class Schema5AssetSlotsTests : IDisposable
         Assert.Equal(Path.GetFullPath(arcadeZip), binding.Path);
     }
 
+    [Fact]
+    public void PackageManifestAcceptsValidGenericRomDescriptorAndRejectsInvalidOnes()
+    {
+        const string validJson = """
+            {
+              "schema": 5,
+              "kind": "app",
+              "runtime": 1,
+              "id": "io.gizlet.platform.nes",
+              "name": "NES ROM Runner",
+              "version": "0.1.0",
+              "platform": "nes",
+              "target": "aarch64-unknown-linux-gnu",
+              "tier": "lite",
+              "runner": "github.com/gizlet/runtime-rag",
+              "args": ["--core", "nestopia"],
+              "entry": "rom/game.nes",
+              "assets": [{
+                "name": "rom",
+                "mount": "rom/game.nes",
+                "kind": "file",
+                "download": false,
+                "required": true,
+                "generic": true,
+                "detect": [{
+                  "extensions": [".nes", ".unf"],
+                  "dirs": ["nes", "fc"],
+                  "exclude": ["bios.nes", "bios/disksys.nes"]
+                }]
+              }]
+            }
+            """;
+        var manifest = PackageManifest.Parse(Encoding.UTF8.GetBytes(validJson));
+        var slot = Assert.Single(manifest.Assets);
+        Assert.True(slot.Generic);
+        Assert.True(slot.NeedsSchema5);
+        Assert.Equal(["nes", "fc"], slot.Detect[0].Dirs);
+        Assert.Equal(["bios.nes", "bios/disksys.nes"], slot.Detect[0].Exclude);
+        Assert.True(slot.ToJsonObject(schema5: true)["generic"]?.GetValue<bool>());
+
+        // Non-generic file slot still rejects dirs/exclude.
+        var badNonGeneric = validJson.Replace("\"generic\": true,", "\"generic\": false,");
+        Assert.Throws<GizletException>(() => PackageManifest.Parse(Encoding.UTF8.GetBytes(badNonGeneric)));
+
+        // Native platform rejected for generic descriptor.
+        var badNative = validJson.Replace("\"platform\": \"nes\"", "\"platform\": \"native\"");
+        Assert.Throws<GizletException>(() => PackageManifest.Parse(Encoding.UTF8.GetBytes(badNative)));
+
+        // sha256 rejected on generic descriptor.
+        var badSha = validJson.Replace("\"exclude\": [\"bios.nes\", \"bios/disksys.nes\"]", "\"sha256\": [\"" + new string('a', 64) + "\"]");
+        Assert.Throws<GizletException>(() => PackageManifest.Parse(Encoding.UTF8.GetBytes(badSha)));
+
+        // Publish Console ResolvedBuildAsset preserves generic = true through ToManifestAsset().
+        var resolved = new ResolvedBuildAsset
+        {
+            Name = "rom",
+            Mount = "rom/game.nes",
+            Kind = AssetKind.File,
+            Download = false,
+            Required = true,
+            Generic = true,
+            Detect = [.. slot.Detect],
+        };
+        var converted = resolved.ToManifestAsset();
+        Assert.True(converted.Generic);
+        Assert.True(converted.NeedsSchema5);
+        Assert.Equal(["nes", "fc"], converted.Detect[0].Dirs);
+        Assert.Equal(["bios.nes", "bios/disksys.nes"], converted.Detect[0].Exclude);
+        Assert.True(converted.ToJsonObject(schema5: true)["generic"]?.GetValue<bool>());
+
+        // CollectSources skips generic platform descriptors so single-slot desktop scanning does not
+        // auto-bind them, while CompiledRuleTree itself honors dirs/exclude on file & zip rules.
+        Assert.Empty(CompiledRuleTree.CollectSources(catalog: null, installedManifests: [manifest]));
+
+        var tree = CompiledRuleTree.Compile([new RuleSource(manifest.Id, slot.Name, slot.Kind, slot.Detect)]);
+        var nesDir = temp.Combine("roms", "nes");
+        var otherDir = temp.Combine("roms", "snes");
+        var biosSubDir = Path.Combine(nesDir, "bios");
+        Directory.CreateDirectory(biosSubDir);
+        Directory.CreateDirectory(otherDir);
+
+        var okRom = Path.Combine(nesDir, "mario.nes");
+        var excludedBase = Path.Combine(nesDir, "bios.nes");
+        var excludedSub = Path.Combine(biosSubDir, "disksys.nes");
+        var wrongDirRom = Path.Combine(otherDir, "mario.nes");
+        var okZip = Path.Combine(nesDir, "zelda.zip");
+        var excludedZip = Path.Combine(nesDir, "bios-pack.zip");
+        var romBytes = Encoding.ASCII.GetBytes("NES\u001aPAYLOAD");
+        File.WriteAllBytes(okRom, romBytes);
+        File.WriteAllBytes(excludedBase, romBytes);
+        File.WriteAllBytes(excludedSub, romBytes);
+        File.WriteAllBytes(wrongDirRom, romBytes);
+        File.WriteAllBytes(okZip, CreateZip(("zelda.nes", romBytes, 0u)));
+        File.WriteAllBytes(excludedZip, CreateZip(("bios.nes", romBytes, 0u)));
+
+        Assert.Single(tree.MatchFile(okRom));
+        Assert.Single(tree.MatchFile(okZip));
+        Assert.Empty(tree.MatchFile(excludedBase));
+        Assert.Empty(tree.MatchFile(excludedSub));
+        Assert.Empty(tree.MatchFile(wrongDirRom));
+        Assert.Empty(tree.MatchFile(excludedZip));
+    }
+
     static void CreateDirLinkOrJunction(string linkPath, string targetPath)
     {
         try

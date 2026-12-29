@@ -160,6 +160,7 @@ public sealed record StoreAsset
     public string Kind { get; init; } = AssetKind.Dir;
     public bool Download { get; init; } = true;
     public bool Required { get; init; } = true;
+    public bool Generic { get; init; }
     public string? Title { get; init; }
     public Dictionary<string, string> Titles { get; init; } = [];
     public List<AssetDetectRule> Detect { get; init; } = [];
@@ -189,6 +190,7 @@ public sealed record StoreAsset
         Kind = AssetKind.IsValid(Kind) ? Kind : AssetKind.Dir,
         Download = Download,
         Required = Required,
+        Generic = Generic,
         Title = Title,
         Titles = Titles,
         Detect = Detect,

@@ -353,7 +353,7 @@ public sealed record AssetDetectRule
         return obj;
     }
 
-    public static AssetDetectRule Parse(JsonElement element, string kind)
+    public static AssetDetectRule Parse(JsonElement element, string kind, bool generic = false)
     {
         if (element.ValueKind != JsonValueKind.Object)
             throw Bad("detect rule must be an object");
@@ -404,11 +404,11 @@ public sealed record AssetDetectRule
             Sha256 = sha256,
             Checks = checks,
         };
-        rule.Validate(kind);
+        rule.Validate(kind, generic);
         return rule;
     }
 
-    public void Validate(string kind)
+    public void Validate(string kind, bool generic = false)
     {
         var isFile = string.Equals(kind, AssetKind.File, StringComparison.Ordinal);
         if (Checks is { Count: > AssetCheck.MaxChecksPerRule })
@@ -416,10 +416,52 @@ public sealed record AssetDetectRule
 
         if (isFile)
         {
-            if (SteamAppId.HasValue || Dirs is { Count: > 0 } || Files is { Count: > 0 }
-                || Exclude is { Count: > 0 } || !string.IsNullOrEmpty(Root))
+            if (SteamAppId.HasValue || Files is { Count: > 0 } || !string.IsNullOrEmpty(Root))
             {
                 throw Bad("dir-only detect fields are forbidden when kind=\"file\"");
+            }
+            if (generic)
+            {
+                if (Sha256 is { Count: > 0 })
+                    throw Bad("detect.sha256 is forbidden when generic=true");
+                if (Dirs is not null)
+                {
+                    if (Dirs.Count > MaxDirs) throw Bad($"detect.dirs allows at most {MaxDirs} entries");
+                    foreach (var d in Dirs)
+                    {
+                        if (string.IsNullOrEmpty(d) || d.Length > 128 || d is "." or ".."
+                            || d.IndexOfAny(['/', '\\', '\0', ':']) >= 0 || d.Any(char.IsControl))
+                        {
+                            throw Bad($"detect.dirs `{d}` must be a single directory name");
+                        }
+                    }
+                }
+                if (Exclude is not null)
+                {
+                    if (Exclude.Count > MaxExclude) throw Bad($"detect.exclude allows at most {MaxExclude} entries");
+                    foreach (var ex in Exclude)
+                    {
+                        if (!Card.HandheldPackage.IsCanonical(ex) || ex.Any(char.IsControl))
+                            throw Bad($"detect.exclude `{ex}` is not a canonical relative path");
+                    }
+                }
+            }
+            else
+            {
+                if (Dirs is { Count: > 0 } || Exclude is { Count: > 0 })
+                {
+                    throw Bad("dir-only detect fields are forbidden when kind=\"file\"");
+                }
+                if (Sha256 is not null)
+                {
+                    if (Sha256.Count > MaxSha256)
+                        throw Bad($"detect.sha256 allows at most {MaxSha256} hashes");
+                    foreach (var h in Sha256)
+                    {
+                        if (!PackageManifest.IsSha256Hex(h))
+                            throw Bad($"detect.sha256 `{h}` is invalid");
+                    }
+                }
             }
             if (Extensions is null || Extensions.Count is 0 or > MaxExtensions)
                 throw Bad($"detect.extensions must have 1..{MaxExtensions} entries for kind=\"file\"");
@@ -427,16 +469,6 @@ public sealed record AssetDetectRule
             {
                 if (!IsValidExtension(ext))
                     throw Bad($"detect.extensions `{ext}` must be a lowercase dot-prefixed extension");
-            }
-            if (Sha256 is not null)
-            {
-                if (Sha256.Count > MaxSha256)
-                    throw Bad($"detect.sha256 allows at most {MaxSha256} hashes");
-                foreach (var h in Sha256)
-                {
-                    if (!PackageManifest.IsSha256Hex(h))
-                        throw Bad($"detect.sha256 `{h}` is invalid");
-                }
             }
             if (Checks is not null)
             {

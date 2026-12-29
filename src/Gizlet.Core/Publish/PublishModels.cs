@@ -85,6 +85,7 @@ public sealed record TomlAsset
     public string Kind { get; init; } = Packages.AssetKind.Dir;
     public bool Download { get; init; } = true;
     public bool Required { get; init; } = true;
+    public bool Generic { get; init; }
     public string? Title { get; init; }
     public Dictionary<string, string>? Titles { get; init; }
     public List<Packages.AssetDetectRule>? Detect { get; init; }
@@ -94,6 +95,7 @@ public sealed record TomlAsset
         Kind = Packages.AssetKind.IsValid(Kind) ? Kind : Packages.AssetKind.Dir,
         Download = Download,
         Required = Required,
+        Generic = Generic,
         Title = Title,
         Titles = Titles is { Count: > 0 } ? new Dictionary<string, string>(Titles, StringComparer.Ordinal) : new Dictionary<string, string>(StringComparer.Ordinal),
         Detect = Detect is { Count: > 0 } ? Detect : [],
@@ -438,6 +440,7 @@ public sealed record ResolvedBuildAsset
     public string? Kind { get; init; }
     public bool? Download { get; init; }
     public bool? Required { get; init; }
+    public bool? Generic { get; init; }
     public string? Title { get; init; }
     public Dictionary<string, string>? Titles { get; init; }
     public List<Packages.AssetDetectRule>? Detect { get; init; }
@@ -447,6 +450,7 @@ public sealed record ResolvedBuildAsset
         var download = Download ?? fallback?.Download ?? true;
         var kind = Kind ?? fallback?.Kind ?? Packages.AssetKind.Dir;
         var required = Required ?? fallback?.Required ?? true;
+        var generic = Generic ?? fallback?.Generic ?? false;
         var title = Title ?? fallback?.Title;
         var titles = Titles is { Count: > 0 } ? Titles : fallback?.Titles;
         var detect = Detect is { Count: > 0 } ? Detect : fallback?.Detect;
@@ -455,6 +459,7 @@ public sealed record ResolvedBuildAsset
             Kind = Packages.AssetKind.IsValid(kind) ? kind : Packages.AssetKind.Dir,
             Download = download,
             Required = required,
+            Generic = generic,
             Title = title,
             Titles = titles is { Count: > 0 } ? new Dictionary<string, string>(titles, StringComparer.Ordinal) : new Dictionary<string, string>(StringComparer.Ordinal),
             Detect = detect is { Count: > 0 } ? detect : [],

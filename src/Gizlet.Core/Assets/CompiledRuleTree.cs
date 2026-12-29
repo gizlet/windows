@@ -119,7 +119,7 @@ public sealed class CompiledRuleTree
             {
                 foreach (var slot in manifest.Assets)
                 {
-                    if (slot.Detect.Count == 0) continue;
+                    if (slot.Generic || slot.Detect.Count == 0) continue;
                     if (seen.Add((manifest.Id, slot.Name)))
                     {
                         list.Add(new RuleSource(manifest.Id, slot.Name, slot.Kind, slot.Detect));
@@ -469,12 +469,77 @@ public sealed class CompiledRuleTree
         foreach (var candidate in candidates)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (!MatchesFilePathFilters(path, zipEntry, candidate.Rule)) continue;
             if (VerifyFileRule(probe, candidate.Rule, cancellationToken))
             {
                 results.Add(new RuleMatch(candidate, path, "", zipEntry));
             }
         }
         return results;
+    }
+
+    static bool MatchesFilePathFilters(string path, string? zipEntry, AssetDetectRule rule)
+    {
+        if (rule.Dirs is { Count: > 0 })
+        {
+            var dirNorm = (Path.GetDirectoryName(path) ?? "").Replace('\\', '/');
+            var segments = dirNorm.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            var matchedDir = false;
+            foreach (var dir in rule.Dirs)
+            {
+                var pattern = dir.Replace('\\', '/').Trim('/');
+                if (string.IsNullOrEmpty(pattern)) continue;
+                if (pattern.Contains('/'))
+                {
+                    if (string.Equals(dirNorm, pattern, StringComparison.OrdinalIgnoreCase)
+                        || dirNorm.EndsWith("/" + pattern, StringComparison.OrdinalIgnoreCase)
+                        || dirNorm.Contains("/" + pattern + "/", StringComparison.OrdinalIgnoreCase))
+                    {
+                        matchedDir = true;
+                        break;
+                    }
+                }
+                else if (segments.Any(s => string.Equals(s, pattern, StringComparison.OrdinalIgnoreCase)))
+                {
+                    matchedDir = true;
+                    break;
+                }
+            }
+            if (!matchedDir) return false;
+        }
+
+        if (rule.Exclude is { Count: > 0 })
+        {
+            var fileNorm = path.Replace('\\', '/');
+            var fileBase = Path.GetFileName(fileNorm);
+            var zipNorm = zipEntry?.Replace('\\', '/');
+            var zipBase = zipNorm is not null ? Path.GetFileName(zipNorm) : null;
+            foreach (var ex in rule.Exclude)
+            {
+                var pattern = ex.Replace('\\', '/').Trim('/');
+                if (string.IsNullOrEmpty(pattern)) continue;
+                if (pattern.Contains('/'))
+                {
+                    var suffix = "/" + pattern;
+                    if (string.Equals(fileNorm, pattern, StringComparison.OrdinalIgnoreCase)
+                        || fileNorm.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)
+                        || (zipNorm is not null && (string.Equals(zipNorm, pattern, StringComparison.OrdinalIgnoreCase)
+                            || zipNorm.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))))
+                    {
+                        return false;
+                    }
+                }
+                else
+                {
+                    if (string.Equals(fileBase, pattern, StringComparison.OrdinalIgnoreCase)
+                        || (zipBase is not null && string.Equals(zipBase, pattern, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
     }
 
     static bool VerifyFileRule(IFileProbe probe, AssetDetectRule rule, CancellationToken cancellationToken)
