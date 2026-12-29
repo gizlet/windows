@@ -579,7 +579,8 @@ sealed class FlashSession : ICardImageSource
                 while (await reader.ReadLineAsync(CancellationToken.None) is { } line)
                 {
                     if (FlashEvent.FromLine(line) is not { } flashEvent) continue;
-                    if (last?.Stage != flashEvent.Stage) App.Log($"Flash helper: {flashEvent.Stage}.");
+                    if (flashEvent.Stage == FlashStage.Failed) App.Log($"Flash helper failed: {flashEvent.Error} {flashEvent.Detail}".Trim());
+                    else if (last?.Stage != flashEvent.Stage) App.Log($"Flash helper: {flashEvent.Stage}.");
                     last = flashEvent;
                     progress(flashEvent);
                     if (flashEvent.Stage is FlashStage.Done or FlashStage.Failed) break;

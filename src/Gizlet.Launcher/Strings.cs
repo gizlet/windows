@@ -2011,6 +2011,7 @@ static class S
         Core.Card.CardToolException { Code: Core.Card.CardToolException.NoSpace, Needed: { } needed, Free: { } free } => SpaceShort(Math.Max(0, needed - free)),
         Core.Card.CardToolException { Code: Core.Card.CardToolException.Verify, Offset: var verifyOffset } => CardVerifyFailed(verifyOffset),
         Core.Card.CardToolException { Code: Core.Card.CardToolException.Write, Gizlet: GizletError.DiskVerifyFailed, Offset: var writeOffset } => CardVerifyFailed(writeOffset),
+        Core.Card.CardToolException { Code: Core.Card.CardToolException.Write, Gizlet: GizletError.DiskWriteFailed, Message: var writeDetail } => DiskWriteFailed(writeDetail),
         Core.Card.CardToolException { Code: Core.Card.CardToolException.Write, Gizlet: GizletError.CardUpdateBootFilesRestoreFailed, Message: var restoreDetail } => CardBootFilesRestoreFailed(restoreDetail),
         Core.Card.CardToolException { Code: Core.Card.CardToolException.Write, Gizlet: { } error } => Error(error),
         Core.Card.CardToolException c => c.Code switch
@@ -2373,6 +2374,8 @@ static class S
     public static string Error(Exception e) => e switch
     {
         GizletException { Error: GizletError.DiskVerifyFailed, Offset: var offset } => CardVerifyFailed(offset),
+        GizletException { Error: GizletError.DiskWriteFailed, Detail: var detail } => DiskWriteFailed(detail),
+        GizletException { Error: GizletError.CardUpdateBootFilesRestoreFailed, Detail: var detail } => CardBootFilesRestoreFailed(detail),
         GizletException g => Error(g.Error),
         HttpRequestException or TaskCanceledException => T("the network did not answer", "网络没有响应", "ネットワークから応答がありません", "網路沒有響應"),
         _ => e.Message,
@@ -2419,7 +2422,7 @@ static class S
         GizletError.ImageTooLarge => T("the image is larger than the card", "镜像比卡还大", "イメージがカードの容量を超えています", "映像檔比卡還大"),
         GizletError.DiskChanged => T("the card changed or was taken out; nothing was written", "卡被更换或拔出，未写入任何内容", "カードが交換または取り外されたため、書き込みは行われませんでした", "卡被更換或拔出，未寫入任何內容"),
         GizletError.DiskNotEligible => T("this disk may not be written", "不允许写入这个磁盘", "このディスクには書き込めません", "不允許寫入這個磁碟"),
-        GizletError.DiskWriteFailed => T("writing failed; the card may need to be written again", "写入失败，可能需要重新写卡", "書き込みに失敗しました。カードに書き込み直す必要がある場合があります", "寫入失敗，可能需要重新寫卡"),
+        GizletError.DiskWriteFailed => DiskWriteFailed(null),
         GizletError.DiskVerifyFailed => CardVerifyFailed(null),
         GizletError.CardUpdateIncompatible => T("The card and image need matching Gizlet OS partitions and the local profiles layout. Nothing was written.",
             "卡片与镜像须使用相同的质子 OS 分区及本地用户资料布局。没有写入任何内容。",
@@ -2444,6 +2447,20 @@ static class S
             "這張卡已使用新版 4 分割區（storage-v2）儲存配置，無法用舊版質子 OS 映像檔保留資料更新。請改用新版質子 OS 映像檔，或選擇「清除並寫入…」重新刷卡。沒有寫入任何內容。"),
         _ => error.ToString(),
     };
+
+    public static string DiskWriteFailed(string? detail)
+    {
+        var trimmed = detail?.Trim();
+        return trimmed is { Length: > 0 }
+            ? T($"writing failed ({trimmed}); the card may need to be written again",
+                $"写入失败（{trimmed}），可能需要重新写卡",
+                $"書き込みに失敗しました（{trimmed}）。カードに書き込み直す必要がある場合があります",
+                $"寫入失敗（{trimmed}），可能需要重新寫卡")
+            : T("writing failed; the card may need to be written again",
+                "写入失败，可能需要重新写卡",
+                "書き込みに失敗しました。カードに書き込み直す必要がある場合があります",
+                "寫入失敗，可能需要重新寫卡");
+    }
 
     public static string CardBootFilesRestoreFailed(string? detail) => detail is { Length: > 0 }
         ? T($"The system was updated, but setup.ini or authorized_keys could not be written back and verified on GIZLETBOOT ({detail}). Copy them back to GIZLETBOOT manually. Details were saved to device/launcher.log.",
