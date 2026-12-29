@@ -2067,6 +2067,77 @@ public sealed class Schema5AssetSlotsTests : IDisposable
         Assert.Equal(Path.GetFullPath(arcadeZip), binding.Path);
     }
 
+    [Fact]
+    public void PackageManifestAcceptsValidGenericRomDescriptorAndRejectsInvalidOnes()
+    {
+        const string validJson = """
+            {
+              "schema": 5,
+              "kind": "app",
+              "runtime": 1,
+              "id": "io.gizlet.platform.nes",
+              "name": "NES ROM Runner",
+              "version": "0.1.0",
+              "platform": "nes",
+              "target": "aarch64-unknown-linux-gnu",
+              "tier": "lite",
+              "runner": "github.com/gizlet/runtime-rag",
+              "args": ["--core", "nestopia"],
+              "entry": "rom/game.nes",
+              "assets": [{
+                "name": "rom",
+                "mount": "rom/game.nes",
+                "kind": "file",
+                "download": false,
+                "required": true,
+                "generic": true,
+                "detect": [{
+                  "extensions": [".nes", ".unf"],
+                  "dirs": ["nes", "fc"],
+                  "exclude": ["bios.nes", "bios/disksys.rom"]
+                }]
+              }]
+            }
+            """;
+        var manifest = PackageManifest.Parse(Encoding.UTF8.GetBytes(validJson));
+        var slot = Assert.Single(manifest.Assets);
+        Assert.True(slot.Generic);
+        Assert.True(slot.NeedsSchema5);
+        Assert.Equal(["nes", "fc"], slot.Detect[0].Dirs);
+        Assert.Equal(["bios.nes", "bios/disksys.rom"], slot.Detect[0].Exclude);
+        Assert.True(slot.ToJsonObject(schema5: true)["generic"]?.GetValue<bool>());
+
+        // Non-generic file slot still rejects dirs/exclude.
+        var badNonGeneric = validJson.Replace("\"generic\": true,", "\"generic\": false,");
+        Assert.Throws<GizletException>(() => PackageManifest.Parse(Encoding.UTF8.GetBytes(badNonGeneric)));
+
+        // Native platform rejected for generic descriptor.
+        var badNative = validJson.Replace("\"platform\": \"nes\"", "\"platform\": \"native\"");
+        Assert.Throws<GizletException>(() => PackageManifest.Parse(Encoding.UTF8.GetBytes(badNative)));
+
+        // sha256 rejected on generic descriptor.
+        var badSha = validJson.Replace("\"exclude\": [\"bios.nes\", \"bios/disksys.rom\"]", "\"sha256\": [\"" + new string('a', 64) + "\"]");
+        Assert.Throws<GizletException>(() => PackageManifest.Parse(Encoding.UTF8.GetBytes(badSha)));
+
+        // Publish Console ResolvedBuildAsset preserves generic = true through ToManifestAsset().
+        var resolved = new ResolvedBuildAsset
+        {
+            Name = "rom",
+            Mount = "rom/game.nes",
+            Kind = AssetKind.File,
+            Download = false,
+            Required = true,
+            Generic = true,
+            Detect = slot.Detect,
+        };
+        var converted = resolved.ToManifestAsset();
+        Assert.True(converted.Generic);
+        Assert.True(converted.NeedsSchema5);
+        Assert.Equal(["nes", "fc"], converted.Detect[0].Dirs);
+        Assert.Equal(["bios.nes", "bios/disksys.rom"], converted.Detect[0].Exclude);
+        Assert.True(converted.ToJsonObject(schema5: true)["generic"]?.GetValue<bool>());
+    }
+
     static void CreateDirLinkOrJunction(string linkPath, string targetPath)
     {
         try
