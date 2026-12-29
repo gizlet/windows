@@ -125,6 +125,8 @@ public sealed class DataLayout(string root)
     /// <summary>Each Virtual LAN's subnet number on this PC, kept from the first time it hosted the LAN.</summary>
     public string LanSettings => Path.Combine(Settings, "lan.json");
     public string Origins => Path.Combine(Store, "origins.json");
+    /// <summary>Cached DB-configured platform catalog (<c>device/store/platforms.json</c>).</summary>
+    public string Platforms => Path.Combine(Store, "platforms.json");
     /// <summary>Local Schema 2 asset detection rules (<c>device/store/asset-rules.json</c>), maintained offline from installed apps and preserved external entries.</summary>
     public string AssetRules => Path.Combine(Store, "asset-rules.json");
     /// <summary>Volume-keyed local asset index (<c>device/store/asset-index.json</c>), preserved across updates.</summary>

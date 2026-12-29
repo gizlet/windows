@@ -70,6 +70,7 @@ sealed class Launcher : IDisposable
         Profiles = new ProfileStore(Layout);
         Sites = new SiteManager(Layout, Http, watchNetwork: true);
         Store = new StoreClient(Http, Target, Sites.Current);
+        StorePlatformCatalog.LoadIntoCurrent(Layout);
         LocalAssets = new LocalAssetsService(this);
         Runner = new AppRunner(this);
         _ = Task.Run(Runner.Rediscover);
@@ -108,6 +109,7 @@ sealed class Launcher : IDisposable
     public event EventHandler? StoreDownloadsChanged;
     public event EventHandler? SiteChanged;
     public event EventHandler? SiteStateChanged;
+    public event EventHandler? PlatformsChanged;
 
     internal sealed class StoreDownload(string repo, string name)
     {
@@ -326,6 +328,7 @@ sealed class Launcher : IDisposable
             ready.TrySetResult();
         }
         Updates.Start();
+        _ = SyncPlatformsAsync();
         _ = SyncLocalAssetsRulesAsync();
         _ = CheckAppUpdatesAsync();
         _ = Handhelds.RefreshAsync();
@@ -341,6 +344,24 @@ sealed class Launcher : IDisposable
         try
         {
             await Sites.RefreshAsync(forceMirrors: true, forceLocation: true);
+        }
+        catch (Exception e)
+        {
+            App.Log(e);
+        }
+    }
+
+    async Task SyncPlatformsAsync()
+    {
+        try
+        {
+            var result = await Store.PlatformsAsync(StorePlatformCatalog.Current.Etag).ConfigureAwait(false);
+            if (result.Outcome == StorePlatformSyncOutcome.Updated && result.Catalog is { } fresh)
+            {
+                StorePlatformCatalog.SetCurrent(fresh);
+                fresh.Save(Layout);
+                OnUiThread(() => PlatformsChanged?.Invoke(this, EventArgs.Empty));
+            }
         }
         catch (Exception e)
         {
@@ -412,7 +433,11 @@ sealed class Launcher : IDisposable
         Flash.ResetForSiteChange();
         SiteChanged?.Invoke(this, EventArgs.Empty);
         RaiseAppsChanged();
-        if (started) _ = CheckAppUpdatesAsync();
+        if (started)
+        {
+            _ = SyncPlatformsAsync();
+            _ = CheckAppUpdatesAsync();
+        }
     }
 
     void OnUiThread(Action action)

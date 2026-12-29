@@ -57,6 +57,55 @@ public sealed class StoreClient
     const string ListChannel = "channel=dev&hosted=1&split=2";
 
     /// <summary>
+    /// Fetches DB-configured runtime platforms (<c>GET /v1/platforms</c>) with conditional <c>If-None-Match</c>.
+    /// </summary>
+    public async Task<StorePlatformSyncResult> PlatformsAsync(string? ifNoneMatch = null, CancellationToken cancellationToken = default)
+    {
+        var requestUri = new Uri(api, "v1/platforms");
+        EnsureAllowed(requestUri);
+        using var request = new HttpRequestMessage(HttpMethod.Get, requestUri);
+        if (!string.IsNullOrWhiteSpace(ifNoneMatch))
+        {
+            request.Headers.TryAddWithoutValidation("If-None-Match", ifNoneMatch.Trim());
+        }
+        HttpResponseMessage response;
+        try
+        {
+            response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+        catch (HttpRequestException e)
+        {
+            throw new GizletException(GizletError.StoreUnavailable, e.Message, e);
+        }
+        using (response)
+        {
+            EnsureAllowed(response.RequestMessage?.RequestUri);
+            if (response.StatusCode == HttpStatusCode.NotModified)
+            {
+                return new(StorePlatformSyncOutcome.NotModified);
+            }
+            if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed)
+            {
+                return new(StorePlatformSyncOutcome.Unsupported);
+            }
+            await EnsureSuccess(response).ConfigureAwait(false);
+            var payload = await response.Content.ReadFromJsonAsync<PlatformsAnswer>(JsonFile.Options, cancellationToken).ConfigureAwait(false);
+            if (payload is null || payload.Platforms.Count == 0)
+            {
+                return new(StorePlatformSyncOutcome.Unsupported);
+            }
+            var etag = response.Headers.ETag?.ToString();
+            if (string.IsNullOrWhiteSpace(etag) && response.Headers.TryGetValues("ETag", out var vals))
+            {
+                etag = vals.FirstOrDefault();
+            }
+            return new(StorePlatformSyncOutcome.Updated, StorePlatformCatalog.Normalize(payload.Platforms, etag));
+        }
+    }
+
+    static bool IsStoreVisible(StoreGizlet gizlet) => !gizlet.IsRuntime && !gizlet.RequiresLocalAssets;
+
+    /// <summary>
     /// The whole catalogue, apps, games and services alike, not only what this PC runs: the Store
     /// page marks those without a package for this PC Handheld (<see cref="Runs"/>), and any can be
     /// starred to write it to a handheld's card.
@@ -66,9 +115,9 @@ public sealed class StoreClient
         var featured = await GetAsync<StoreFeatured>($"v1/featured?{ListChannel}", cancellationToken).ConfigureAwait(false);
         return featured with
         {
-            Hero = featured.Hero.Where(g => !g.IsRuntime).Select(Rewrite).ToList(),
+            Hero = featured.Hero.Where(IsStoreVisible).Select(Rewrite).ToList(),
             Sections = featured.Sections
-                .Select(s => s with { Gizlets = s.Gizlets.Where(g => !g.IsRuntime).Select(Rewrite).ToList() })
+                .Select(s => s with { Gizlets = s.Gizlets.Where(IsStoreVisible).Select(Rewrite).ToList() })
                 .Where(s => s.Gizlets.Count > 0)
                 .ToList(),
         };
@@ -138,19 +187,19 @@ public sealed class StoreClient
         ArgumentNullException.ThrowIfNull(featured);
         ArgumentNullException.ThrowIfNull(games);
         ArgumentNullException.ThrowIfNull(apps);
-        var cleanGames = games.Where(g => !g.IsRuntime).ToList();
-        var cleanApps = apps.Where(g => !g.IsRuntime).ToList();
+        var cleanGames = games.Where(IsStoreVisible).ToList();
+        var cleanApps = apps.Where(IsStoreVisible).ToList();
 
         List<StoreGizlet> hero = [];
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in explicitHero.Where(g => !g.IsRuntime))
+        foreach (var item in explicitHero.Where(IsStoreVisible))
         {
             if (seen.Add(item.Repo)) hero.Add(item);
         }
         if (hero.Count == 0)
         {
-            var fallbackSource = featured.Any(g => !g.IsRuntime)
-                ? featured.Where(g => !g.IsRuntime)
+            var fallbackSource = featured.Any(IsStoreVisible)
+                ? featured.Where(IsStoreVisible)
                 : cleanGames.Concat(cleanApps);
             hero.AddRange(fallbackSource.Where(item => seen.Add(item.Repo)).Take(3));
         }
@@ -194,13 +243,13 @@ public sealed class StoreClient
         var path = $"v1/gizlets?q={Uri.EscapeDataString(query.Trim())}&limit={limit}&{ListChannel}";
         if (cursor is not null) path += $"&cursor={Uri.EscapeDataString(cursor)}";
         var search = await GetAsync<StoreSearch>(path, cancellationToken).ConfigureAwait(false);
-        return search with { Gizlets = search.Gizlets.Where(g => !g.IsRuntime).Select(Rewrite).ToList() };
+        return search with { Gizlets = search.Gizlets.Where(IsStoreVisible).Select(Rewrite).ToList() };
     }
 
     /// <summary>
     /// Browses listed Store gizlets (optionally filtered by <paramref name="category"/>, game
     /// <paramref name="platform"/>, <paramref name="mark"/> such as <c>scanned</c>, or <paramref name="hero"/>)
-    /// in the Store's unified <c>default</c> order, hiding shared runtime entries defensively.
+    /// in the Store's unified <c>default</c> order, hiding shared runtime and local-asset entries defensively.
     /// </summary>
     public async Task<StoreSearch> BrowseAsync(string? category = null, string? platform = null, string? cursor = null, int limit = 48, string? mark = null, bool? hero = null, CancellationToken cancellationToken = default)
     {
@@ -211,7 +260,7 @@ public sealed class StoreClient
         if (hero is { } h) parts.Add(h ? "hero=1" : "hero=0");
         if (cursor is not null) parts.Add($"cursor={Uri.EscapeDataString(cursor)}");
         var search = await GetAsync<StoreSearch>($"v1/gizlets?{string.Join('&', parts)}", cancellationToken).ConfigureAwait(false);
-        return search with { Gizlets = search.Gizlets.Where(g => !g.IsRuntime).Select(Rewrite).ToList() };
+        return search with { Gizlets = search.Gizlets.Where(IsStoreVisible).Select(Rewrite).ToList() };
     }
 
     public async Task<StoreGizlet> GizletAsync(string repo, CancellationToken cancellationToken = default) =>
@@ -599,5 +648,10 @@ public sealed class StoreClient
     sealed record UpdatesAnswer
     {
         public List<StoreUpdate> Gizlets { get; init; } = [];
+    }
+
+    sealed record PlatformsAnswer
+    {
+        public List<StorePlatform> Platforms { get; init; } = [];
     }
 }
