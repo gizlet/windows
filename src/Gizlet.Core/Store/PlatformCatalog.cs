@@ -62,14 +62,14 @@ public sealed record StorePlatformCatalog
 {
     public const int CurrentSchema = 1;
 
-    static StorePlatformCatalog current = BuiltIn;
+    static StorePlatformCatalog? current;
 
     public int Schema { get; init; } = CurrentSchema;
     public string? Etag { get; init; }
     public List<StorePlatform> Platforms { get; init; } = [];
 
     /// <summary>Current active platform catalog snapshot shared by UI formatters and Store filters.</summary>
-    public static StorePlatformCatalog Current => Volatile.Read(ref current);
+    public static StorePlatformCatalog Current => Volatile.Read(ref current) ?? BuiltIn;
 
     /// <summary>Replaces the active in-process platform catalog snapshot.</summary>
     public static StorePlatformCatalog SetCurrent(StorePlatformCatalog catalog)

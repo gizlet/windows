@@ -39,6 +39,7 @@ sealed class StorePage : LauncherPage
     /// <summary>The channel chosen on the detail page for an install, until another gizlet is opened.</summary>
     ReleaseChannel? chosenChannel;
     StoreClient source;
+    StorePlatformCatalog builtPlatforms = StorePlatformCatalog.Current;
     readonly List<(StoreGizlet Gizlet, ContentControl Holder)> holders = [];
     /// <summary>Icons and badges that show how an app is installed, built again when apps change.</summary>
     readonly List<(StoreGizlet Gizlet, ContentControl Holder, Func<StoreGizlet, UIElement> Build)> marks = [];
@@ -158,6 +159,11 @@ sealed class StorePage : LauncherPage
             detail = null;
             Refresh();
         }
+        else if (detail is null && query.Length == 0 && mode is StoreMode.Games or StoreMode.Apps
+            && !ReferenceEquals(builtPlatforms, StorePlatformCatalog.Current))
+        {
+            _ = LoadShelfAsync();
+        }
         // Apps may have changed, or changed channel, while this page was hidden.
         else
         {
@@ -254,6 +260,7 @@ sealed class StorePage : LauncherPage
 
     ScrollViewer PlatformFilterBar()
     {
+        builtPlatforms = StorePlatformCatalog.Current;
         var row = Ui.Row(6);
         void AddPill(string? platform, string label)
         {
