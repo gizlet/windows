@@ -910,6 +910,21 @@ public class FlashTests
         Assert.True(outcome.Dismounted);
         Assert.True(outcome.Offlined);
         Assert.Equal(1, offlineCalls);
+
+        // If both relock and offline fail after forced dismount, refuse raw writes so Windows cannot remount mid-write.
+        var refused = VolumeLockPolicy.Acquire(
+            lockVolume: () => VolumeLockPolicy.ErrorSharingViolation,
+            dismountVolume: () => 0,
+            offlineVolume: () => VolumeLockPolicy.ErrorAccessDenied,
+            sleep: _ => { },
+            politeAttempts: 2,
+            retryAfterDismountAttempts: 2);
+        Assert.False(refused.Acquired);
+        Assert.False(refused.Locked);
+        Assert.True(refused.Dismounted);
+        Assert.False(refused.Offlined);
+        Assert.Equal(VolumeLockPolicy.ErrorSharingViolation, refused.LastError);
+        Assert.Equal("lock", refused.Stage);
     }
 
     [Fact]

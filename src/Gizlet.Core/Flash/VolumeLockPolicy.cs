@@ -86,35 +86,60 @@ public static class VolumeLockPolicy
         var forcedDismountError = dismountVolume();
         if (forcedDismountError == 0)
         {
+            var lastRetryLockError = 0;
             for (var attempt = 0; attempt < maxAfterDismount; attempt++)
             {
-                var retryLockError = lockVolume();
-                if (retryLockError == 0)
+                lastRetryLockError = lockVolume();
+                if (lastRetryLockError == 0)
                 {
                     // Re-dismount under the lock so the filesystem stays detached while the handle is held.
                     _ = dismountVolume();
                     return new VolumeLockOutcome(true, Locked: true, Dismounted: true, Offlined: false, 0, "lock");
                 }
-                if (IsUnmountedVolumeError(retryLockError))
+                if (IsUnmountedVolumeError(lastRetryLockError))
                 {
                     return new VolumeLockOutcome(true, Locked: false, Dismounted: true, Offlined: false, 0, "dismount");
                 }
-                if (!IsBusyError(retryLockError))
+                if (!IsBusyError(lastRetryLockError))
                 {
                     break;
                 }
                 if (attempt + 1 < maxAfterDismount) sleep(delay);
             }
-            // The dismounted handle itself keeps the volume detached until closed; taking it offline
-            // adds an extra guard against Windows auto-remounting during raw writes.
-            var offlined = offlineVolume() == 0;
-            return new VolumeLockOutcome(true, Locked: false, Dismounted: true, Offlined: offlined, 0, "dismount");
+            // FSCTL_DISMOUNT_VOLUME alone does not stop Windows from remounting the filesystem on
+            // subsequent volume queries (e.g. CheckOpenDisk -> VolumesOf -> GetVolumeInformation).
+            // Require IOCTL_VOLUME_OFFLINE to succeed when relocking failed; otherwise refuse raw writes.
+            var postDismountOfflineError = offlineVolume();
+            if (postDismountOfflineError == 0)
+            {
+                return new VolumeLockOutcome(true, Locked: false, Dismounted: true, Offlined: true, 0, "offline");
+            }
+            return new VolumeLockOutcome(
+                false,
+                Locked: false,
+                Dismounted: true,
+                Offlined: false,
+                lastRetryLockError != 0 ? lastRetryLockError : postDismountOfflineError,
+                "lock");
         }
 
         if (IsUnmountedVolumeError(forcedDismountError))
         {
-            var offlined = offlineVolume() == 0;
-            return new VolumeLockOutcome(true, Locked: false, Dismounted: false, Offlined: offlined, 0, "dismount");
+            if (offlineVolume() == 0)
+            {
+                return new VolumeLockOutcome(true, Locked: false, Dismounted: false, Offlined: true, 0, "offline");
+            }
+            var confirmLockError = lockVolume();
+            if (confirmLockError == 0)
+            {
+                _ = dismountVolume();
+                return new VolumeLockOutcome(true, Locked: true, Dismounted: false, Offlined: false, 0, "lock");
+            }
+            if (IsUnmountedVolumeError(confirmLockError))
+            {
+                return new VolumeLockOutcome(true, Locked: false, Dismounted: false, Offlined: false, 0, "dismount");
+            }
+            return new VolumeLockOutcome(false, Locked: false, Dismounted: false, Offlined: false, confirmLockError, "lock");
         }
 
         // 3. Final fallback: take the volume offline when neither lock nor dismount succeeded.
