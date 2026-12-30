@@ -134,3 +134,31 @@ public static class DiskRules
         return null;
     }
 }
+
+/// <summary>
+/// Matches a user's typed disk confirmation against the displayed disk label (e.g. <c>"磁盘 2"</c>,
+/// <c>"Disk 2"</c>, <c>"ディスク 2"</c>), ignoring whitespace (including full-width spaces) and
+/// normalizing full-width ASCII characters so <c>"磁盘2"</c> and <c>"磁盘２"</c> match <c>"磁盘 2"</c>.
+/// </summary>
+public static class DiskConfirmation
+{
+    public static bool Matches(string? typed, string expected)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        var normalizedExpected = Normalize(expected);
+        if (normalizedExpected.Length == 0 || string.IsNullOrEmpty(typed)) return false;
+        return string.Equals(Normalize(typed), normalizedExpected, StringComparison.OrdinalIgnoreCase);
+    }
+
+    static string Normalize(string text)
+    {
+        var chars = new char[text.Length];
+        var count = 0;
+        foreach (var ch in text)
+        {
+            if (char.IsWhiteSpace(ch)) continue;
+            chars[count++] = ch is >= '\uFF01' and <= '\uFF5E' ? (char)(ch - 0xFEE0) : ch;
+        }
+        return new string(chars, 0, count);
+    }
+}

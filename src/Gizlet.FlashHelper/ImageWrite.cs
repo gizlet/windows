@@ -14,7 +14,7 @@ namespace Gizlet.FlashHelper;
 static class ImageWrite
 {
     public static CardPlan Run(DiskIdentity confirmed, FileStream image, long imageSize, string imageSha256, bool keepData,
-        Action<FlashStage> stage, Func<FlashStage, IProgress<(long Done, long Total)>> progress, string? boardSelection = null, CancellationToken cancellationToken = default)
+        Action<FlashStage> stage, Func<FlashStage, IProgress<(long Done, long Total)>> progress, string? boardSelection = null, Action<string>? log = null, CancellationToken cancellationToken = default)
     {
         stage(FlashStage.Checking);
         var disk = Identify(confirmed, [image.Name, AppContext.BaseDirectory], imageSize);
@@ -49,7 +49,9 @@ static class ImageWrite
                         boardSelection,
                         ref backupFolder,
                         onBeforeWrite: null,
-                        cancellationToken);
+                        lockSummary: locked.FormatSummary(),
+                        log: log,
+                        cancellationToken: cancellationToken);
                     if (!keepData)
                     {
                         // Eject while volumes remain locked/dismounted so Windows does not immediately mount
@@ -90,7 +92,9 @@ static class ImageWrite
         string? boardSelection,
         ref AdminFolder? backupFolder,
         Action? onBeforeWrite,
-        CancellationToken cancellationToken)
+        string? lockSummary = null,
+        Action<string>? log = null,
+        CancellationToken cancellationToken = default)
     {
         CheckOpenDisk(device, confirmed, lockedVolumeGuids);
         var plan = erasePlan ?? CardUpdate.Prepare(image, device, boardSelection);
@@ -109,6 +113,7 @@ static class ImageWrite
                 throw new GizletException(GizletError.CardUpdateBootFiles, $"could not save recovery backup before updating: {e.Message}", e);
             }
         }
+        int? deleteLayoutError = null;
         // From here a stop would leave a broken card: the write runs to its end.
         try
         {
@@ -117,8 +122,13 @@ static class ImageWrite
             {
                 // Best-effort: remove stale Windows partition objects on the disk before writing the new image.
                 // Runs strictly after CheckOpenDisk confirmed the target holds no system partitions.
-                device.DeleteDriveLayout();
+                deleteLayoutError = device.DeleteDriveLayout();
+                if (deleteLayoutError == 0)
+                {
+                    TryUpdateProperties(device);
+                }
             }
+            log?.Invoke($"disk {confirmed.Number} ready (keep_data={keepData}): locks=[{lockSummary ?? "unknown"}]{(deleteLayoutError is { } rc ? $", delete_layout={rc}" : "")}");
             stage(FlashStage.Writing);
             CardWriter.Write(plan, image, device, progress(FlashStage.Writing), CancellationToken.None);
             stage(FlashStage.Verifying);
@@ -133,8 +143,23 @@ static class ImageWrite
         catch (Exception e) when (backupFolder is not null)
         {
             backupFolder.Keep();
-            throw new GizletException(GizletError.DiskWriteFailed, $"{FormatWriteError(e)} (backup saved at {backupFolder.Path})", e);
+            var diag = FormatDiagnostics(lockSummary, deleteLayoutError);
+            throw new GizletException(GizletError.DiskWriteFailed, $"{FormatWriteError(e)}{diag} (backup saved at {backupFolder.Path})", e);
         }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            var diag = FormatDiagnostics(lockSummary, deleteLayoutError);
+            throw new GizletException(GizletError.DiskWriteFailed, $"{FormatWriteError(e)}{diag}", e);
+        }
+    }
+
+    static string FormatDiagnostics(string? lockSummary, int? deleteLayoutError)
+    {
+        if (string.IsNullOrWhiteSpace(lockSummary) && deleteLayoutError is null) return "";
+        var parts = new List<string>(2);
+        if (!string.IsNullOrWhiteSpace(lockSummary)) parts.Add($"locks: {lockSummary}");
+        if (deleteLayoutError is { } rc) parts.Add($"delete_layout={rc}");
+        return $" [{string.Join("; ", parts)}]";
     }
 
     public static void RestorePreservedBootFiles(DiskIdentity confirmed, IReadOnlyList<PreservedBootFile> files, IEnumerable<string> protectedPaths, AdminFolder? backupFolder)
@@ -175,7 +200,7 @@ static class ImageWrite
     /// <summary>The disk the user confirmed, read again here; anything different is refused.</summary>
     public static DiskInfo Identify(DiskIdentity confirmed, IEnumerable<string> protectedPaths, long imageBytes, bool volumesLocked = false)
     {
-        var disks = DiskEnumerator.List(protectedPaths);
+        var disks = DiskEnumerator.List(protectedPaths, queryFileSystemInfo: !volumesLocked);
         var disk = disks.FirstOrDefault(d => d.Number == confirmed.Number);
         var matches = disk is not null && (volumesLocked ? DiskIdentity.Of(disk).SameMedia(confirmed) : DiskIdentity.Of(disk).SameAs(confirmed));
         if (disk is null || !matches) throw new GizletException(GizletError.DiskChanged, $"disk {confirmed.Number}");

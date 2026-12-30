@@ -47,7 +47,7 @@ public sealed record FlashRequest
     }
 }
 
-public enum FlashStage { Checking, Writing, Verifying, Done = 4, Failed }
+public enum FlashStage { Checking, Writing, Verifying, Done = 4, Failed, Log }
 
 /// <summary>One line of progress from the helper, as JSON.</summary>
 public sealed record FlashEvent

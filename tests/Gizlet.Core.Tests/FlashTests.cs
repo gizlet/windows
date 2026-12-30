@@ -1009,4 +1009,272 @@ public class FlashTests
         Assert.False(new Gizlet.Core.Card.CardWatchdog(5, 1000L).Observe(null, Gizlet.Core.Card.CardWatchdog.ErrorMediaChanged, 1000L));
         Assert.False(new Gizlet.Core.Card.CardWatchdog(5, 1000L).Observe(null, Gizlet.Core.Card.CardWatchdog.ErrorNotReady, 1000L));
     }
+
+    [Fact]
+    public void VolumeLockPolicyReopensDeadHandleAfterForcedDismountAndRelocks()
+    {
+        // Models Windows fastfat.sys: an unlocked FSCTL_DISMOUNT_VOLUME leaves handle #1 bound to
+        // VcbNotMounted, so subsequent lock/offline calls on handle #1 fail with ERROR_NOT_READY (21)
+        // until a fresh handle (#2) is opened.
+        var handleGeneration = 1;
+        var currentHandleDead = false;
+        var dismountedOnce = false;
+        var reopenCalls = 0;
+
+        var outcome = VolumeLockPolicy.Acquire(
+            lockVolume: () =>
+            {
+                if (currentHandleDead) return VolumeLockPolicy.ErrorNotReady;
+                return handleGeneration == 1 ? VolumeLockPolicy.ErrorAccessDenied : 0;
+            },
+            dismountVolume: () =>
+            {
+                if (currentHandleDead) return VolumeLockPolicy.ErrorNotReady;
+                if (handleGeneration == 1)
+                {
+                    dismountedOnce = true;
+                    currentHandleDead = true;
+                }
+                return 0;
+            },
+            offlineVolume: () => currentHandleDead ? VolumeLockPolicy.ErrorNotReady : VolumeLockPolicy.ErrorInvalidFunction,
+            sleep: _ => { },
+            politeAttempts: 2,
+            retryAfterDismountAttempts: 3,
+            reopenHandle: () =>
+            {
+                reopenCalls++;
+                handleGeneration++;
+                currentHandleDead = false;
+                return 0;
+            });
+
+        Assert.True(dismountedOnce);
+        Assert.Equal(1, reopenCalls);
+        Assert.True(outcome.Acquired);
+        Assert.True(outcome.Locked);
+        Assert.True(outcome.Dismounted);
+        Assert.False(outcome.Offlined);
+        Assert.Equal("locked+dismounted(lock)", outcome.FormatSummary());
+    }
+
+    [Fact]
+    public void VolumeLockPolicyNeverReturnsUnlockedOnlineAfterBusyDismount()
+    {
+        // Regression test for #226: after Phase 1 saw busy errors and Phase 2 forced dismount,
+        // an ErrorNotReady / ErrorUnrecognizedVolume from retry lock must NOT be treated as an
+        // acquired unlocked/online volume; it must either offline or refuse raw writes.
+        var refused = VolumeLockPolicy.Acquire(
+            lockVolume: () => VolumeLockPolicy.ErrorAccessDenied,
+            dismountVolume: () => 0,
+            offlineVolume: () => VolumeLockPolicy.ErrorInvalidFunction,
+            sleep: _ => { },
+            politeAttempts: 2,
+            retryAfterDismountAttempts: 2,
+            reopenHandle: () => 0);
+        Assert.False(refused.Acquired);
+        Assert.False(refused.Locked);
+        Assert.False(refused.Offlined);
+
+        var dismounted = false;
+        var refusedNotReady = VolumeLockPolicy.Acquire(
+            lockVolume: () => dismounted ? VolumeLockPolicy.ErrorNotReady : VolumeLockPolicy.ErrorAccessDenied,
+            dismountVolume: () =>
+            {
+                dismounted = true;
+                return 0;
+            },
+            offlineVolume: () => VolumeLockPolicy.ErrorNotSupported,
+            sleep: _ => { },
+            politeAttempts: 2,
+            retryAfterDismountAttempts: 2,
+            reopenHandle: () => 0);
+        Assert.False(refusedNotReady.Acquired);
+        Assert.False(refusedNotReady.Locked);
+        Assert.False(refusedNotReady.Offlined);
+        Assert.Equal(VolumeLockPolicy.ErrorNotReady, refusedNotReady.LastError);
+
+        // If Phase 2 retry lock hits ErrorNotReady but offline succeeds on the fresh handle, allow raw write.
+        dismounted = false;
+        var offlined = VolumeLockPolicy.Acquire(
+            lockVolume: () => dismounted ? VolumeLockPolicy.ErrorNotReady : VolumeLockPolicy.ErrorAccessDenied,
+            dismountVolume: () =>
+            {
+                dismounted = true;
+                return 0;
+            },
+            offlineVolume: () => 0,
+            sleep: _ => { },
+            politeAttempts: 2,
+            retryAfterDismountAttempts: 2,
+            reopenHandle: () => 0);
+        Assert.True(offlined.Acquired);
+        Assert.False(offlined.Locked);
+        Assert.True(offlined.Dismounted);
+        Assert.True(offlined.Offlined);
+
+        // If Phase 1 attempt 0 sees busy and attempt 1 suddenly returns ErrorNotReady, escalate instead of accepting unlocked.
+        var politeCall = 0;
+        var escalated = VolumeLockPolicy.Acquire(
+            lockVolume: () => ++politeCall == 1 ? VolumeLockPolicy.ErrorAccessDenied : VolumeLockPolicy.ErrorNotReady,
+            dismountVolume: () => VolumeLockPolicy.ErrorNotReady,
+            offlineVolume: () => VolumeLockPolicy.ErrorNotSupported,
+            sleep: _ => { },
+            politeAttempts: 3,
+            retryAfterDismountAttempts: 2,
+            reopenHandle: () => 0);
+        Assert.False(escalated.Acquired);
+
+        // If Phase 1 attempt 0 returns ErrorNotReady, dismount succeeds, reopen succeeds (potentially
+        // remounting the volume), and both relock and offline fail, refuse raw writes instead of failing open.
+        var reopened = false;
+        var initialDismountRefused = VolumeLockPolicy.Acquire(
+            lockVolume: () => reopened ? VolumeLockPolicy.ErrorAccessDenied : VolumeLockPolicy.ErrorNotReady,
+            dismountVolume: () => 0,
+            offlineVolume: () => VolumeLockPolicy.ErrorInvalidFunction,
+            sleep: _ => { },
+            politeAttempts: 3,
+            reopenHandle: () =>
+            {
+                reopened = true;
+                return 0;
+            });
+        Assert.False(initialDismountRefused.Acquired);
+        Assert.False(initialDismountRefused.Locked);
+        Assert.True(initialDismountRefused.Dismounted);
+        Assert.False(initialDismountRefused.Offlined);
+        Assert.Equal(VolumeLockPolicy.ErrorAccessDenied, initialDismountRefused.LastError);
+        Assert.Equal("relock", initialDismountRefused.Stage);
+    }
+
+    [Fact]
+    public void VolumeLockPolicyRetriesDismountAndReopenWhenRelockRacesBusy()
+    {
+        var handleGen = 1;
+        var dismounts = 0;
+        var reopens = 0;
+        var outcome = VolumeLockPolicy.Acquire(
+            lockVolume: () => handleGen >= 3 ? 0 : VolumeLockPolicy.ErrorSharingViolation,
+            dismountVolume: () =>
+            {
+                dismounts++;
+                return 0;
+            },
+            offlineVolume: () => VolumeLockPolicy.ErrorNotSupported,
+            sleep: _ => { },
+            politeAttempts: 2,
+            retryAfterDismountAttempts: 3,
+            reopenHandle: () =>
+            {
+                reopens++;
+                handleGen++;
+                return 0;
+            });
+        Assert.True(outcome.Acquired);
+        Assert.True(outcome.Locked);
+        Assert.True(outcome.Dismounted);
+        Assert.Equal(2, reopens);
+        Assert.Equal(3, dismounts); // initial forced dismount + retry dismount + final dismount-under-lock
+
+        var logLine = new FlashEvent { Stage = FlashStage.Log, Detail = "locks=[GIZLETBOOT=locked+dismounted(lock)]" }.ToLine();
+        var parsed = FlashEvent.FromLine(logLine);
+        Assert.Equal(FlashStage.Log, parsed?.Stage);
+        Assert.Equal("locks=[GIZLETBOOT=locked+dismounted(lock)]", parsed?.Detail);
+    }
+
+    [Fact]
+    public async Task LocalImagePathRejectsUncWslNetworkDrivesAndSymlinks()
+    {
+        foreach (var nonLocal in new[]
+        {
+            "",
+            "   ",
+            "relative/card.img",
+            @"\\wsl$\Ubuntu\home\dev\gizlet-os-rk3566.img",
+            @"\\wsl.localhost\Ubuntu\home\dev\gizlet-os-rk3566.img",
+            @"\\server\share\card.img",
+            "//server/share/card.img",
+        })
+        {
+            Assert.Equal(GizletError.ImageNotLocal, Assert.Throws<GizletException>(() => LocalImagePath.Validate(nonLocal)).Error);
+        }
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "gizlet-localimg-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var regular = Path.Combine(tempDir, "card.img");
+            File.WriteAllBytes(regular, [1, 2, 3, 4]);
+
+            // Regular local file succeeds.
+            LocalImagePath.Validate(regular);
+
+            // Mapped network drive fails with ImageNotLocal.
+            Assert.Equal(GizletError.ImageNotLocal, Assert.Throws<GizletException>(() => LocalImagePath.Validate(regular, isNetworkDrive: _ => true)).Error);
+
+            // Missing file and directory fail with ImageNotRegularFile.
+            Assert.Equal(GizletError.ImageNotRegularFile, Assert.Throws<GizletException>(() => LocalImagePath.Validate(Path.Combine(tempDir, "missing.img"))).Error);
+            Assert.Equal(GizletError.ImageNotRegularFile, Assert.Throws<GizletException>(() => LocalImagePath.Validate(tempDir)).Error);
+
+            // Symbolic link fails with ImageNotRegularFile (when OS permits symlink creation).
+            var symlink = Path.Combine(tempDir, "card-link.img");
+            var createdLink = false;
+            try
+            {
+                File.CreateSymbolicLink(symlink, regular);
+                createdLink = true;
+            }
+            catch (Exception e) when (e is UnauthorizedAccessException or IOException)
+            {
+            }
+            if (createdLink)
+            {
+                Assert.Equal(GizletError.ImageNotRegularFile, Assert.Throws<GizletException>(() => LocalImagePath.Validate(symlink)).Error);
+            }
+
+            // OsImages.LocalAsync fails fast before hashing/UAC on UNC paths and symlinks, while regular files succeed.
+            using var http = new HttpClient();
+            var images = new OsImages(http, Gizlet.Core.Signing.SshPublicKey.Parse(OsImages.ReleaseKey), tempDir);
+            var wslEx = await Assert.ThrowsAsync<GizletException>(() => images.LocalAsync(@"\\wsl$\Ubuntu\out\gizlet-os-rk3566.img"));
+            Assert.Equal(GizletError.ImageNotLocal, wslEx.Error);
+            if (createdLink)
+            {
+                var linkEx = await Assert.ThrowsAsync<GizletException>(() => images.LocalAsync(symlink));
+                Assert.Equal(GizletError.ImageNotRegularFile, linkEx.Error);
+            }
+            var ok = await images.LocalAsync(regular);
+            Assert.Equal(4, ok.Size);
+            Assert.False(ok.Official);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void DiskConfirmationIgnoresWhitespaceCaseAndFullWidthDigits()
+    {
+        Assert.True(DiskConfirmation.Matches("磁盘2", "磁盘 2"));
+        Assert.True(DiskConfirmation.Matches("磁盘 2", "磁盘 2"));
+        Assert.True(DiskConfirmation.Matches("  磁盘  2  ", "磁盘 2"));
+        Assert.True(DiskConfirmation.Matches("磁盘\u30002", "磁盘 2"));
+        Assert.True(DiskConfirmation.Matches("磁盘２", "磁盘 2"));
+        Assert.True(DiskConfirmation.Matches("磁盘\u3000２", "磁盘 2"));
+        Assert.True(DiskConfirmation.Matches("磁碟2", "磁碟 2"));
+        Assert.True(DiskConfirmation.Matches("disk2", "Disk 2"));
+        Assert.True(DiskConfirmation.Matches("DISK  2", "Disk 2"));
+        Assert.True(DiskConfirmation.Matches("ｄｉｓｋ２", "Disk 2"));
+        Assert.True(DiskConfirmation.Matches("ディスク2", "ディスク 2"));
+        Assert.True(DiskConfirmation.Matches("ディスク２", "ディスク 2"));
+
+        Assert.False(DiskConfirmation.Matches(null, "磁盘 2"));
+        Assert.False(DiskConfirmation.Matches("", "磁盘 2"));
+        Assert.False(DiskConfirmation.Matches("   ", "磁盘 2"));
+        Assert.False(DiskConfirmation.Matches("2", "磁盘 2"));
+        Assert.False(DiskConfirmation.Matches("磁盘", "磁盘 2"));
+        Assert.False(DiskConfirmation.Matches("磁盘 3", "磁盘 2"));
+        Assert.False(DiskConfirmation.Matches("磁盘 12", "磁盘 2"));
+        Assert.False(DiskConfirmation.Matches("Disk 3", "Disk 2"));
+    }
 }

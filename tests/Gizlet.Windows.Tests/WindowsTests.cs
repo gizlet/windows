@@ -601,4 +601,32 @@ public class WindowsTests
             if (Directory.Exists(root)) Gizlet.Core.Packages.PackageReader.SafeDeleteDirectory(root);
         }
     }
+
+    [Fact]
+    public void DiskEnumeratorVolumesOfAndNoFsInfoKeepSystemSafetyWithoutQueryingFileSystem()
+    {
+        OnlyOnWindows();
+        var system = Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.Windows))!;
+        var lightDisks = DiskEnumerator.List(queryFileSystemInfo: false);
+        Assert.NotEmpty(lightDisks);
+        var windows = lightDisks.Single(d => d.Volumes.Any(v => string.Equals(v.MountPoint, system, StringComparison.OrdinalIgnoreCase)));
+        Assert.True(windows.HoldsSystem);
+        Assert.NotNull(DiskRules.Refusal(windows));
+        Assert.All(lightDisks.SelectMany(d => d.Volumes), v =>
+        {
+            Assert.Null(v.Label);
+            Assert.Null(v.FileSystem);
+            Assert.Null(v.Serial);
+        });
+
+        var volumesOfWindows = DiskEnumerator.VolumesOf(windows.Number);
+        Assert.NotEmpty(volumesOfWindows);
+        Assert.Contains(volumesOfWindows, v => string.Equals(v.MountPoint, system, StringComparison.OrdinalIgnoreCase));
+        Assert.All(volumesOfWindows, v =>
+        {
+            Assert.Null(v.Label);
+            Assert.Null(v.FileSystem);
+            Assert.Null(v.Serial);
+        });
+    }
 }

@@ -32,6 +32,10 @@ public enum GizletError
     UpdatePublisher,
     ImageBadChecksum,
     ImageBadLayout,
+    /// <summary>The chosen image path is not on a local drive (for example a UNC, <c>\\wsl$</c>, or network drive path).</summary>
+    ImageNotLocal,
+    /// <summary>The chosen image path is missing, a directory, or a symbolic link / reparse point rather than a regular file.</summary>
+    ImageNotRegularFile,
     ImageTooLarge,
     DiskChanged,
     DiskNotEligible,

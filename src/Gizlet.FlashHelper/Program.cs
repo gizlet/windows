@@ -146,7 +146,9 @@ sealed class Flasher(FlashRequest request, Reporter report)
             {
                 if (stage == FlashStage.Checking) report.Send(new FlashEvent { Stage = stage });
             },
-            report.Progress, request.BoardSelection, cancellationToken);
+            report.Progress, request.BoardSelection,
+            log: message => report.Send(new FlashEvent { Stage = FlashStage.Log, Detail = message }),
+            cancellationToken: cancellationToken);
     }
 
     /// <summary>The image, open so that nothing can change it until the write is done.</summary>
@@ -158,12 +160,7 @@ static class Images
     /// <summary>A local image file, open and denying writes, of the size the Launcher named.</summary>
     public static FileStream Open(string path, long size)
     {
-        if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal)) throw new GizletException(GizletError.ImageBadLayout, "image path must be a local file");
-        var info = new FileInfo(path);
-        if (!info.Exists || info.Attributes.HasFlag(FileAttributes.ReparsePoint) || info.Attributes.HasFlag(FileAttributes.Directory))
-        {
-            throw new GizletException(GizletError.ImageBadLayout, "image is not a regular file");
-        }
+        LocalImagePath.Validate(path);
         var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, FileOptions.SequentialScan);
         if (stream.Length != size)
         {

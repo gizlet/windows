@@ -2003,6 +2003,7 @@ static class S
         Core.Card.CardToolException { Code: Core.Card.CardToolException.Verify, Offset: var verifyOffset } => CardVerifyFailed(verifyOffset),
         Core.Card.CardToolException { Code: Core.Card.CardToolException.Write, Gizlet: GizletError.DiskVerifyFailed, Offset: var writeOffset } => CardVerifyFailed(writeOffset),
         Core.Card.CardToolException { Code: Core.Card.CardToolException.Write, Gizlet: GizletError.DiskWriteFailed, Message: var writeDetail } => DiskWriteFailed(writeDetail),
+        Core.Card.CardToolException { Code: Core.Card.CardToolException.Write, Gizlet: GizletError.ImageBadLayout, Message: var layoutDetail } => ImageBadLayout(layoutDetail),
         Core.Card.CardToolException { Code: Core.Card.CardToolException.Write, Gizlet: GizletError.CardUpdateBootFilesRestoreFailed, Message: var restoreDetail } => CardBootFilesRestoreFailed(restoreDetail),
         Core.Card.CardToolException { Code: Core.Card.CardToolException.Write, Gizlet: { } error } => Error(error),
         Core.Card.CardToolException c => c.Code switch
@@ -2366,6 +2367,7 @@ static class S
     {
         GizletException { Error: GizletError.DiskVerifyFailed, Offset: var offset } => CardVerifyFailed(offset),
         GizletException { Error: GizletError.DiskWriteFailed, Detail: var detail } => DiskWriteFailed(detail),
+        GizletException { Error: GizletError.ImageBadLayout, Detail: var detail } => ImageBadLayout(detail),
         GizletException { Error: GizletError.CardUpdateBootFilesRestoreFailed, Detail: var detail } => CardBootFilesRestoreFailed(detail),
         GizletException g => Error(g.Error),
         HttpRequestException or TaskCanceledException => T("the network did not answer", "网络没有响应", "ネットワークから応答がありません", "網路沒有響應"),
@@ -2409,7 +2411,17 @@ static class S
         GizletError.UpdateDownloadMismatch => T("the downloaded installer does not match", "下载的安装程序校验不一致", "ダウンロードしたインストーラーが一致しません", "下載的安裝程式驗證不一致"),
         GizletError.UpdatePublisher => T("the installer is not signed by Gizlet", "安装程序没有 Gizlet 的签名", "インストーラーにはGizletの署名がありません", "安裝程式沒有 Gizlet 的簽名"),
         GizletError.ImageBadChecksum => T("the image does not match its checksum", "镜像校验不一致", "イメージのチェックサムが一致しません", "映像檔驗證不一致"),
-        GizletError.ImageBadLayout => T("the file is not an R36S or R36MAX2 card image", "这个文件不是 R36S 或 R36MAX2 的镜像", "このファイルはR36S・R36MAX2用のカードイメージではありません", "這個檔案不是 R36S 或 R36MAX2 的映像檔"),
+        GizletError.ImageBadLayout => ImageBadLayout(null),
+        GizletError.ImageNotLocal => T(
+            @"the image must be on a local drive (network and \\wsl$ paths are not supported); copy it to a local folder and try again",
+            @"镜像文件必须位于本机磁盘（不支持网络路径或 \\wsl$ 路径），请先复制到本地文件夹再试",
+            @"イメージはローカルドライブに置く必要があります（ネットワークや \\wsl$ パスは非対応）。ローカルフォルダーにコピーしてからやり直してください",
+            @"映像檔必須位於本機磁碟（不支援網路路徑或 \\wsl$ 路徑），請先複製到本機資料夾再試"),
+        GizletError.ImageNotRegularFile => T(
+            "the image must be a regular local file (not a symbolic link or folder); copy the file to a local folder and try again",
+            "镜像必须是本地常规文件（不能是符号链接或文件夹），请先复制实体文件到本地再试",
+            "イメージは通常のローカルファイルである必要があります（シンボリックリンクやフォルダー不可）。実体ファイルをローカルにコピーしてからやり直してください",
+            "映像檔必須是本機一般檔案（不能是符號連結或資料夾），請先複製實體檔案到本機再試"),
         GizletError.ImageTooLarge => T("the image is larger than the card", "镜像比卡还大", "イメージがカードの容量を超えています", "映像檔比卡還大"),
         GizletError.DiskChanged => T("the card changed or was taken out; nothing was written", "卡被更换或拔出，未写入任何内容", "カードが交換または取り外されたため、書き込みは行われませんでした", "卡被更換或拔出，未寫入任何內容"),
         GizletError.DiskNotEligible => T("this disk may not be written", "不允许写入这个磁盘", "このディスクには書き込めません", "不允許寫入這個磁碟"),
@@ -2438,6 +2450,20 @@ static class S
             "這張卡已使用新版 4 分割區（storage-v2）儲存配置，無法用舊版質子 OS 映像檔保留資料更新。請改用新版質子 OS 映像檔，或選擇「清除並寫入…」重新刷卡。沒有寫入任何內容。"),
         _ => error.ToString(),
     };
+
+    public static string ImageBadLayout(string? detail)
+    {
+        var trimmed = detail?.Trim();
+        return trimmed is { Length: > 0 }
+            ? T($"the file is not a valid Gizlet OS image ({trimmed})",
+                $"这个文件不是有效的质子 OS 镜像（{trimmed}）",
+                $"有効な Gizlet OS イメージではありません（{trimmed}）",
+                $"這個檔案不是有效的質子 OS 映像檔（{trimmed}）")
+            : T("the file is not a valid Gizlet OS image",
+                "这个文件不是有效的质子 OS 镜像",
+                "有効な Gizlet OS イメージではありません",
+                "這個檔案不是有效的質子 OS 映像檔");
+    }
 
     public static string DiskWriteFailed(string? detail)
     {

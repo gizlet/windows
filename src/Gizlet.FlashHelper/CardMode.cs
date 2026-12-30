@@ -701,10 +701,12 @@ sealed class CardHost : IDisposable
         try
         {
             IReadOnlySet<string> lockedGuids;
+            string lockSummary;
             lock (gate)
             {
                 HoldVolumes();
                 lockedGuids = locks!.VolumeGuids;
+                lockSummary = locks.FormatSummary();
             }
             var plan = ImageWrite.WriteAndVerifyOnLockedDisk(
                 disk,
@@ -718,7 +720,9 @@ sealed class CardHost : IDisposable
                 boardSelection,
                 ref backupFolder,
                 onBeforeWrite: () => partitionTableDirty = true,
-                cancellationToken);
+                lockSummary: lockSummary,
+                log: msg => output.Send(CardRelay.Event("log", msg)),
+                cancellationToken: cancellationToken);
 
             if (plan.PreservedBootFiles.Count > 0)
             {
