@@ -531,11 +531,16 @@ sealed partial class CardPage
             Content = body,
             PrimaryButtonText = keepData ? S.Update : S.Erase,
             CloseButtonText = S.Cancel,
-            DefaultButton = ContentDialogButton.Close,
+            DefaultButton = ContentDialogButton.None,
             IsPrimaryButtonEnabled = false,
         };
-        typed.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = string.Equals(typed.Text.Trim(), name, StringComparison.OrdinalIgnoreCase);
+        typed.TextChanged += (_, _) =>
+        {
+            var matched = DiskConfirmation.Matches(typed.Text, name);
+            dialog.IsPrimaryButtonEnabled = matched;
+            dialog.DefaultButton = matched ? ContentDialogButton.Primary : ContentDialogButton.None;
+        };
         return await dialog.ShowAsync() == ContentDialogResult.Primary
-            && string.Equals(typed.Text.Trim(), name, StringComparison.OrdinalIgnoreCase);
+            && DiskConfirmation.Matches(typed.Text, name);
     }
 }

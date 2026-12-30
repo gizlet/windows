@@ -102,8 +102,8 @@ public sealed unsafe class RawDisk : IBlockDevice, IDisposable
         throw new Win32Exception(error, $"flush disk failed (Win32 {error})");
     }
 
-    /// <summary>Clears the partition table and removes stale Windows partition objects before a full erase. Best-effort.</summary>
-    public bool DeleteDriveLayout() => Native.Ioctl(handle, Native.IoctlDiskDeleteDriveLayout, [], [], out _) >= 0;
+    /// <summary>Clears the partition table and removes stale Windows partition objects before a full erase. Returns 0 on success or the Win32 error code.</summary>
+    public int DeleteDriveLayout() => Native.Ioctl(handle, Native.IoctlDiskDeleteDriveLayout, [], [], out var error) >= 0 ? 0 : error;
 
     /// <summary>Asks Windows to read the new partition table.</summary>
     public void UpdateProperties() => Native.IoctlOrThrow(handle, Native.IoctlDiskUpdateProperties);
@@ -194,13 +194,28 @@ public sealed unsafe class RawDisk : IBlockDevice, IDisposable
 /// </summary>
 public sealed class LockedVolumes : IDisposable
 {
-    sealed record HeldVolume(string GuidPath, SafeFileHandle Handle, bool Locked, bool Offlined);
+    sealed record HeldVolume(string GuidPath, string Label, SafeFileHandle Handle, bool Locked, bool Offlined, VolumeLockOutcome Outcome);
 
     readonly List<HeldVolume> held = [];
     readonly HashSet<string> guids = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The volume GUID paths (<c>\\?\Volume{GUID}\</c>) currently held by this instance.</summary>
     public IReadOnlySet<string> VolumeGuids => guids;
+
+    /// <summary>Compact diagnostic summary of all held volumes and how each was locked/dismounted/offlined.</summary>
+    public string FormatSummary() =>
+        held.Count == 0
+            ? "none"
+            : string.Join(", ", held.Select(v => $"{v.Label}={v.Outcome.FormatSummary()}"));
+
+    static SafeFileHandle OpenVolume(string guidPath) => Native.CreateFile(
+        guidPath.TrimEnd('\\'),
+        Native.GenericRead | Native.GenericWrite,
+        Native.FileShareRead | Native.FileShareWrite | Native.FileShareDelete,
+        0,
+        Native.OpenExisting,
+        0,
+        0);
 
     public static LockedVolumes Lock(IEnumerable<DiskVolume> volumes, TimeSpan timeout)
     {
@@ -224,39 +239,47 @@ public sealed class LockedVolumes : IDisposable
         ArgumentNullException.ThrowIfNull(volumes);
         var delay = TimeSpan.FromMilliseconds(250);
         // Spend up to ~2s politely retrying FSCTL_LOCK_VOLUME (bounded by timeout), then escalate
-        // to forced FSCTL_DISMOUNT_VOLUME + retry lock + IOCTL_VOLUME_OFFLINE fallback.
+        // to forced FSCTL_DISMOUNT_VOLUME + reopen live handle + retry lock + IOCTL_VOLUME_OFFLINE fallback.
         var politeMs = Math.Min(2000.0, Math.Max(250.0, timeout.TotalMilliseconds));
         var politeAttempts = Math.Max(1, (int)Math.Ceiling(politeMs / delay.TotalMilliseconds));
 
         foreach (var volume in volumes)
         {
             if (guids.Contains(volume.GuidPath)) continue;
-            var label = volume.MountPoint ?? volume.GuidPath;
-            var handle = Native.CreateFile(
-                volume.GuidPath.TrimEnd('\\'),
-                Native.GenericRead | Native.GenericWrite,
-                Native.FileShareRead | Native.FileShareWrite | Native.FileShareDelete,
-                0,
-                Native.OpenExisting,
-                0,
-                0);
+            var label = volume.Label is { Length: > 0 } volLabel && volume.MountPoint is { Length: > 0 } mp
+                ? $"{volLabel}({mp})"
+                : volume.MountPoint ?? (volume.Label is { Length: > 0 } name ? name : volume.GuidPath);
+            var handle = OpenVolume(volume.GuidPath);
             if (handle.IsInvalid)
             {
                 var openError = Marshal.GetLastPInvokeError();
                 handle.Dispose();
                 throw new Win32Exception(openError, $"open volume {label} failed (Win32 {openError})");
             }
+            int Reopen()
+            {
+                handle.Dispose();
+                handle = OpenVolume(volume.GuidPath);
+                if (handle.IsInvalid)
+                {
+                    var err = Marshal.GetLastPInvokeError();
+                    handle.Dispose();
+                    return err;
+                }
+                return 0;
+            }
             VolumeLockOutcome outcome;
             try
             {
                 outcome = VolumeLockPolicy.Acquire(
-                    lockVolume: () => Native.Ioctl(handle, Native.FsctlLockVolume, [], [], out var err) >= 0 ? 0 : err,
-                    dismountVolume: () => Native.Ioctl(handle, Native.FsctlDismountVolume, [], [], out var err) >= 0 ? 0 : err,
-                    offlineVolume: () => Native.Ioctl(handle, Native.IoctlVolumeOffline, [], [], out var err) >= 0 ? 0 : err,
+                    lockVolume: () => handle.IsInvalid || handle.IsClosed ? VolumeLockPolicy.ErrorNotReady : (Native.Ioctl(handle, Native.FsctlLockVolume, [], [], out var err) >= 0 ? 0 : err),
+                    dismountVolume: () => handle.IsInvalid || handle.IsClosed ? VolumeLockPolicy.ErrorNotReady : (Native.Ioctl(handle, Native.FsctlDismountVolume, [], [], out var err) >= 0 ? 0 : err),
+                    offlineVolume: () => handle.IsInvalid || handle.IsClosed ? VolumeLockPolicy.ErrorNotReady : (Native.Ioctl(handle, Native.IoctlVolumeOffline, [], [], out var err) >= 0 ? 0 : err),
                     sleep: Thread.Sleep,
                     politeAttempts: politeAttempts,
                     retryAfterDismountAttempts: 4,
-                    retryDelay: delay);
+                    retryDelay: delay,
+                    reopenHandle: Reopen);
             }
             catch
             {
@@ -265,12 +288,15 @@ public sealed class LockedVolumes : IDisposable
             }
             if (!outcome.Acquired)
             {
-                if (outcome.Offlined) Native.Ioctl(handle, Native.IoctlVolumeOnline, [], [], out _);
-                if (outcome.Locked) Native.Ioctl(handle, Native.FsctlUnlockVolume, [], [], out _);
+                if (!handle.IsInvalid && !handle.IsClosed)
+                {
+                    if (outcome.Offlined) Native.Ioctl(handle, Native.IoctlVolumeOnline, [], [], out _);
+                    if (outcome.Locked) Native.Ioctl(handle, Native.FsctlUnlockVolume, [], [], out _);
+                }
                 handle.Dispose();
-                throw new Win32Exception(outcome.LastError, $"{label} {outcome.Stage} failed (Win32 {outcome.LastError})");
+                throw new Win32Exception(outcome.LastError, $"{label} {outcome.Stage} failed (Win32 {outcome.LastError}) [{outcome.FormatSummary()}]");
             }
-            held.Add(new HeldVolume(volume.GuidPath, handle, outcome.Locked, outcome.Offlined));
+            held.Add(new HeldVolume(volume.GuidPath, label, handle, outcome.Locked, outcome.Offlined, outcome));
             guids.Add(volume.GuidPath);
         }
     }
@@ -279,8 +305,11 @@ public sealed class LockedVolumes : IDisposable
     {
         foreach (var volume in held)
         {
-            if (volume.Offlined) Native.Ioctl(volume.Handle, Native.IoctlVolumeOnline, [], [], out _);
-            if (volume.Locked) Native.Ioctl(volume.Handle, Native.FsctlUnlockVolume, [], [], out _);
+            if (!volume.Handle.IsInvalid && !volume.Handle.IsClosed)
+            {
+                if (volume.Offlined) Native.Ioctl(volume.Handle, Native.IoctlVolumeOnline, [], [], out _);
+                if (volume.Locked) Native.Ioctl(volume.Handle, Native.FsctlUnlockVolume, [], [], out _);
+            }
             volume.Handle.Dispose();
         }
         held.Clear();

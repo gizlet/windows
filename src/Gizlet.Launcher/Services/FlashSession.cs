@@ -579,6 +579,11 @@ sealed class FlashSession : ICardImageSource
                 while (await reader.ReadLineAsync(CancellationToken.None) is { } line)
                 {
                     if (FlashEvent.FromLine(line) is not { } flashEvent) continue;
+                    if (flashEvent.Stage == FlashStage.Log)
+                    {
+                        if (!string.IsNullOrWhiteSpace(flashEvent.Detail)) App.Log($"Flash helper: {flashEvent.Detail}");
+                        continue;
+                    }
                     if (flashEvent.Stage == FlashStage.Failed) App.Log($"Flash helper failed: {flashEvent.Error} {flashEvent.Detail}".Trim());
                     else if (last?.Stage != flashEvent.Stage) App.Log($"Flash helper: {flashEvent.Stage}.");
                     last = flashEvent;
@@ -707,6 +712,9 @@ sealed class FlashSession : ICardImageSource
                     case "disk_changed":
                         App.Log("Card helper: the card was taken out or changed.");
                         opened?.RaiseDiskChanged();
+                        break;
+                    case "log":
+                        if (Core.Card.Nodes.Text(line["detail"]) is { Length: > 0 } logLine) App.Log($"Card helper: {logLine}");
                         break;
                 }
             }

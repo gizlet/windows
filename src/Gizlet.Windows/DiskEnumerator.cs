@@ -17,9 +17,10 @@ public static unsafe class DiskEnumerator
     static readonly Guid WindowsRecovery = new("de94bba4-06d1-4d40-a16a-bfd50179d6ac");
 
     /// <param name="protectedPaths">Folders whose disks must never be written, besides Windows' own.</param>
-    public static IReadOnlyList<DiskInfo> List(IEnumerable<string>? protectedPaths = null)
+    /// <param name="queryFileSystemInfo">Whether to call <c>GetVolumeInformation</c> for volume label/filesystem/serial. Pass <see langword="false"/> when volumes are locked/dismounted to avoid triggering Windows remounts.</param>
+    public static IReadOnlyList<DiskInfo> List(IEnumerable<string>? protectedPaths = null, bool queryFileSystemInfo = true)
     {
-        var volumes = Volumes();
+        var volumes = Volumes(queryFileSystemInfo);
         var protectedVolumes = ProtectedVolumes(protectedPaths ?? []);
         var disks = new List<DiskInfo>();
         foreach (var (path, arrived) in DiskInterfaces())
@@ -71,9 +72,9 @@ public static unsafe class DiskEnumerator
             size, sector, mediaChanges);
     }
 
-    /// <summary>The volumes Windows has on a disk.</summary>
+    /// <summary>The volumes Windows has on a disk, enumerated without calling <c>GetVolumeInformation</c> so dismounted volumes are never remounted.</summary>
     public static IReadOnlyList<DiskVolume> VolumesOf(int number) =>
-        Volumes().Where(v => v.Disks.Contains(number)).Select(v => v.Volume).ToList();
+        Volumes(queryFileSystemInfo: false).Where(v => v.Disks.Contains(number)).Select(v => v.Volume).ToList();
 
     static DiskInfo? Describe(string path, List<(DiskVolume Volume, HashSet<int> Disks, bool System)> volumes, HashSet<string> protectedVolumes)
     {
@@ -188,7 +189,7 @@ public static unsafe class DiskEnumerator
         DiskInterfaces().FirstOrDefault(d => string.Equals(d.Path, devicePath, StringComparison.OrdinalIgnoreCase)).Arrived;
 
     /// <summary>Every volume, the disks it lies on, and whether it is a system volume.</summary>
-    static List<(DiskVolume Volume, HashSet<int> Disks, bool System)> Volumes()
+    static List<(DiskVolume Volume, HashSet<int> Disks, bool System)> Volumes(bool queryFileSystemInfo)
     {
         var result = new List<(DiskVolume, HashSet<int>, bool)>();
         var systemLetters = SystemLetters();
@@ -227,7 +228,7 @@ public static unsafe class DiskEnumerator
                 }
                 uint? serial = null;
                 string? labelText = null, fileSystemText = null;
-                if (Native.GetVolumeInformation(guidPath, label, 261, out var s, out _, out _, fileSystem, 261))
+                if (queryFileSystemInfo && Native.GetVolumeInformation(guidPath, label, 261, out var s, out _, out _, fileSystem, 261))
                 {
                     serial = s;
                     labelText = new string(label);
