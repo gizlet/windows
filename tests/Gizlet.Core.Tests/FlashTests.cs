@@ -1124,6 +1124,27 @@ public class FlashTests
             retryAfterDismountAttempts: 2,
             reopenHandle: () => 0);
         Assert.False(escalated.Acquired);
+
+        // If Phase 1 attempt 0 returns ErrorNotReady, dismount succeeds, reopen succeeds (potentially
+        // remounting the volume), and both relock and offline fail, refuse raw writes instead of failing open.
+        var reopened = false;
+        var initialDismountRefused = VolumeLockPolicy.Acquire(
+            lockVolume: () => reopened ? VolumeLockPolicy.ErrorAccessDenied : VolumeLockPolicy.ErrorNotReady,
+            dismountVolume: () => 0,
+            offlineVolume: () => VolumeLockPolicy.ErrorInvalidFunction,
+            sleep: _ => { },
+            politeAttempts: 3,
+            reopenHandle: () =>
+            {
+                reopened = true;
+                return 0;
+            });
+        Assert.False(initialDismountRefused.Acquired);
+        Assert.False(initialDismountRefused.Locked);
+        Assert.True(initialDismountRefused.Dismounted);
+        Assert.False(initialDismountRefused.Offlined);
+        Assert.Equal(VolumeLockPolicy.ErrorAccessDenied, initialDismountRefused.LastError);
+        Assert.Equal("relock", initialDismountRefused.Stage);
     }
 
     [Fact]

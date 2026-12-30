@@ -146,8 +146,9 @@ sealed class Flasher(FlashRequest request, Reporter report)
             {
                 if (stage == FlashStage.Checking) report.Send(new FlashEvent { Stage = stage });
             },
-            report.Progress, request.BoardSelection, cancellationToken,
-            log: message => report.Send(new FlashEvent { Stage = FlashStage.Log, Detail = message }));
+            report.Progress, request.BoardSelection,
+            log: message => report.Send(new FlashEvent { Stage = FlashStage.Log, Detail = message }),
+            cancellationToken: cancellationToken);
     }
 
     /// <summary>The image, open so that nothing can change it until the write is done.</summary>

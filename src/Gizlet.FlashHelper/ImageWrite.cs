@@ -14,7 +14,7 @@ namespace Gizlet.FlashHelper;
 static class ImageWrite
 {
     public static CardPlan Run(DiskIdentity confirmed, FileStream image, long imageSize, string imageSha256, bool keepData,
-        Action<FlashStage> stage, Func<FlashStage, IProgress<(long Done, long Total)>> progress, string? boardSelection = null, CancellationToken cancellationToken = default, Action<string>? log = null)
+        Action<FlashStage> stage, Func<FlashStage, IProgress<(long Done, long Total)>> progress, string? boardSelection = null, Action<string>? log = null, CancellationToken cancellationToken = default)
     {
         stage(FlashStage.Checking);
         var disk = Identify(confirmed, [image.Name, AppContext.BaseDirectory], imageSize);
@@ -49,9 +49,9 @@ static class ImageWrite
                         boardSelection,
                         ref backupFolder,
                         onBeforeWrite: null,
-                        cancellationToken,
                         lockSummary: locked.FormatSummary(),
-                        log: log);
+                        log: log,
+                        cancellationToken: cancellationToken);
                     if (!keepData)
                     {
                         // Eject while volumes remain locked/dismounted so Windows does not immediately mount
@@ -92,9 +92,9 @@ static class ImageWrite
         string? boardSelection,
         ref AdminFolder? backupFolder,
         Action? onBeforeWrite,
-        CancellationToken cancellationToken,
         string? lockSummary = null,
-        Action<string>? log = null)
+        Action<string>? log = null,
+        CancellationToken cancellationToken = default)
     {
         CheckOpenDisk(device, confirmed, lockedVolumeGuids);
         var plan = erasePlan ?? CardUpdate.Prepare(image, device, boardSelection);

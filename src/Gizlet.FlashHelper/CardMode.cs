@@ -720,9 +720,9 @@ sealed class CardHost : IDisposable
                 boardSelection,
                 ref backupFolder,
                 onBeforeWrite: () => partitionTableDirty = true,
-                cancellationToken,
                 lockSummary: lockSummary,
-                log: msg => output.Send(CardRelay.Event("log", msg)));
+                log: msg => output.Send(CardRelay.Event("log", msg)),
+                cancellationToken: cancellationToken);
 
             if (plan.PreservedBootFiles.Count > 0)
             {

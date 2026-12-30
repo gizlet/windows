@@ -95,7 +95,8 @@ public static class VolumeLockPolicy
                 if (dismountError == 0)
                 {
                     // A filesystem actually dismounted on an unexpected unmounted lock code; reopen and
-                    // lock or offline so Windows cannot silently remount it before raw writes begin.
+                    // require either a held lock or IOCTL_VOLUME_OFFLINE so Windows cannot remount it.
+                    var relockError = 0;
                     if (reopenHandle is not null)
                     {
                         var reopenError = reopenHandle();
@@ -103,17 +104,25 @@ public static class VolumeLockPolicy
                         {
                             return new VolumeLockOutcome(false, Locked: false, Dismounted: true, Offlined: false, reopenError, "reopen");
                         }
-                        if (lockVolume() == 0)
+                        relockError = lockVolume();
+                        if (relockError == 0)
                         {
                             _ = dismountVolume();
                             return new VolumeLockOutcome(true, Locked: true, Dismounted: true, Offlined: false, 0, "relock");
                         }
                     }
-                    if (offlineVolume() == 0)
+                    var postDismountOfflineError = offlineVolume();
+                    if (postDismountOfflineError == 0)
                     {
                         return new VolumeLockOutcome(true, Locked: false, Dismounted: true, Offlined: true, 0, "offline");
                     }
-                    return new VolumeLockOutcome(true, Locked: false, Dismounted: true, Offlined: false, 0, "dismount");
+                    return new VolumeLockOutcome(
+                        false,
+                        Locked: false,
+                        Dismounted: true,
+                        Offlined: false,
+                        relockError != 0 ? relockError : postDismountOfflineError,
+                        relockError != 0 ? "relock" : "offline");
                 }
                 if (IsUnmountedVolumeError(dismountError))
                 {
