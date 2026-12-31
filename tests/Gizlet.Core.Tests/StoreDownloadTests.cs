@@ -254,6 +254,112 @@ public sealed class StoreDownloadTests : IDisposable
             Assert.True(splitSamples[i] >= splitSamples[i - 1], $"split progress regressed at {i}: {splitSamples[i - 1]} -> {splitSamples[i]}");
     }
 
+    [Fact]
+    public async Task LegacyCachedRuntimeWithoutRecordedDepsStillResolvesTransitiveDependencies()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "gizlet-legacy-rt-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var layout = new DataLayout(dir);
+            var cache = new HandheldCache(layout);
+
+            // Build a valid runtime archive r1 whose manifest declares transitive dependency r2,
+            // then cache it with RuntimeDeps = null to simulate an older cache record.
+            var r1Pkg = new TestPackage
+            {
+                Schema = 3,
+                Kind = "runtime",
+                Id = "io.gizlet.runtime.r1",
+                Version = "1.0.0",
+                Target = HandheldTarget.Gnu,
+                Tier = "lite",
+                Entry = "",
+                Rootfs = "rootfs.sqfs",
+                Runtimes = ["io.gizlet.runtime.r2"],
+                Machine = 0,
+            };
+            r1Pkg.Files["rootfs.sqfs"] = new byte[4096];
+            var r1Path = r1Pkg.WriteTo(dir);
+            var r1Bytes = File.ReadAllBytes(r1Path);
+            var r1Sha = Convert.ToHexStringLower(SHA256.HashData(r1Bytes));
+            cache.Add(r1Path, new CachedPackage
+            {
+                Id = "io.gizlet.runtime.r1",
+                Kind = "runtime",
+                Version = "1.0.0",
+                Size = r1Bytes.Length,
+                Sha256 = r1Sha,
+                Repo = "github.com/gizlet/r1",
+                Channel = "stable",
+                File = PlanChange.PackageFile("io.gizlet.runtime.r1", "1.0.0", HandheldTarget.Gnu, "lite"),
+                Target = HandheldTarget.Gnu,
+                Tier = "lite",
+                UnpackedBytes = r1Bytes.Length * 2,
+                Name = "R1",
+                RuntimeDeps = null, // Legacy cache entry without recorded RuntimeDeps.
+            });
+
+            // RuntimeResolver.Check does not open archives and reports 0 missing for legacy records.
+            var check = RuntimeResolver.Check(["io.gizlet.runtime.r1"], [], cache, HandheldTarget.R36, onCard: null, staged: null, "en");
+            Assert.Empty(check.Missing);
+
+            // RuntimeResolver.ResolveAsync must inspect the archive and still fetch transitive r2.
+            var fetched = new List<string>();
+            var resolved = await RuntimeResolver.ResolveAsync(
+                ["io.gizlet.runtime.r1"],
+                [new StoreRuntimePackage { Id = "io.gizlet.runtime.r2", Repo = "github.com/gizlet/r2", Version = "1.0.0" }],
+                cache,
+                HandheldTarget.R36,
+                onCard: null,
+                staged: null,
+                fetch: (spec, offer, _, _) =>
+                {
+                    fetched.Add(spec);
+                    var r2Pkg = new TestPackage
+                    {
+                        Schema = 3,
+                        Kind = "runtime",
+                        Id = "io.gizlet.runtime.r2",
+                        Version = "1.0.0",
+                        Target = HandheldTarget.Gnu,
+                        Tier = "lite",
+                        Entry = "",
+                        Rootfs = "base.sqfs",
+                        Machine = 0,
+                    };
+                    r2Pkg.Files["base.sqfs"] = new byte[4096];
+                    var r2Path = r2Pkg.WriteTo(dir);
+                    var r2Bytes = File.ReadAllBytes(r2Path);
+                    return Task.FromResult(cache.Add(r2Path, new CachedPackage
+                    {
+                        Id = "io.gizlet.runtime.r2",
+                        Kind = "runtime",
+                        Version = "1.0.0",
+                        Size = r2Bytes.Length,
+                        Sha256 = Convert.ToHexStringLower(SHA256.HashData(r2Bytes)),
+                        Repo = "github.com/gizlet/r2",
+                        Channel = "stable",
+                        File = PlanChange.PackageFile("io.gizlet.runtime.r2", "1.0.0", HandheldTarget.Gnu, "lite"),
+                        Target = HandheldTarget.Gnu,
+                        Tier = "lite",
+                        UnpackedBytes = r2Bytes.Length * 2,
+                        Name = "R2",
+                        RuntimeDeps = [],
+                    }));
+                },
+                language: "en",
+                cancellationToken: TestContext.Current.CancellationToken);
+
+            Assert.Equal(["io.gizlet.runtime.r2"], fetched);
+            Assert.Equal(["io.gizlet.runtime.r2", "io.gizlet.runtime.r1"], resolved.Select(r => r.Id));
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
     sealed class SyncProgress<T>(Action<T> onReport) : IProgress<T>
     {
         public void Report(T value) => onReport(value);

@@ -249,7 +249,7 @@ sealed class Handhelds(Launcher launcher)
         {
             lock (gate)
             {
-                if (launcher.CardFavorites().ContainsKey(id) && Cache.Find(id) is null)
+                if (launcher.CardFavorites().ContainsKey(id))
                     states[id] = new Entry(Status.Cancelled, null, null);
                 else
                     states.Remove(id);
@@ -301,10 +301,9 @@ sealed class Handhelds(Launcher launcher)
     {
         if (specs.Count == 0 && offers.Count == 0) return null;
         var plan = RuntimeResolver.Check(specs, offers, Cache, HandheldTarget.R36, onCard: null, staged: null, S.Language);
-        if (plan.Missing.Count == 0) return null;
 
         var knownIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        long? initialTotal = 0;
+        long? initialTotal = plan.Missing.Count > 0 ? 0 : null;
         foreach (var (spec, offer) in plan.Missing)
         {
             if (offer is { Size: > 0 } sized)
@@ -323,13 +322,20 @@ sealed class Handhelds(Launcher launcher)
 
         var runtimeTotal = plan.Missing.Count;
         var runtimeIndex = 0;
-        var firstName = RuntimeDisplayName(plan.Missing[0].Spec, plan.Missing[0].Offer);
-        download.Tracker.BeginPrefetchingRuntimes(initialTotal, runtimeTotal, firstName);
-        launcher.NotifyDownloadChanged(download, immediate: true);
-        Changed?.Invoke(this, EventArgs.Empty);
+        var prefetchStarted = false;
+        if (plan.Missing.Count > 0)
+        {
+            prefetchStarted = true;
+            var firstName = RuntimeDisplayName(plan.Missing[0].Spec, plan.Missing[0].Offer);
+            download.Tracker.BeginPrefetchingRuntimes(initialTotal, runtimeTotal, firstName);
+            launcher.NotifyDownloadChanged(download, immediate: true);
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
 
         try
         {
+            // Always run RuntimeResolver.ResolveAsync even when Check reports 0 missing so older cached
+            // runtimes with RuntimeDeps == null still have their archives inspected for transitive deps.
             await RuntimeResolver.ResolveAsync(specs, offers, Cache, HandheldTarget.R36, onCard: null, staged: null,
                 (spec, offer, target, ct) => EnsureRuntimeAsync(
                     spec,
@@ -339,7 +345,15 @@ sealed class Handhelds(Launcher launcher)
                     {
                         runtimeIndex++;
                         if (runtimeIndex > runtimeTotal) runtimeTotal = runtimeIndex;
-                        if (initialTotal is not null && !knownIds.Contains(rtId) && !knownIds.Contains(spec))
+                        var displayName = RuntimeDisplayName(rtId, offer);
+                        if (!prefetchStarted)
+                        {
+                            prefetchStarted = true;
+                            initialTotal = rtSize is > 0 ? rtSize.Value : null;
+                            if (initialTotal is not null) knownIds.Add(rtId);
+                            download.Tracker.BeginPrefetchingRuntimes(initialTotal, runtimeTotal, displayName);
+                        }
+                        else if (initialTotal is not null && !knownIds.Contains(rtId) && !knownIds.Contains(spec))
                         {
                             if (rtSize is > 0)
                             {
@@ -359,7 +373,7 @@ sealed class Handhelds(Launcher launcher)
                             knownIds.Add(rtId);
                             download.Tracker.SetTotalBytes(rtSize.Value);
                         }
-                        download.Tracker.BeginItem(runtimeIndex, RuntimeDisplayName(rtId, offer), runtimeTotal);
+                        download.Tracker.BeginItem(runtimeIndex, displayName, runtimeTotal);
                         launcher.NotifyDownloadChanged(download, immediate: true);
                         Changed?.Invoke(this, EventArgs.Empty);
                     },
