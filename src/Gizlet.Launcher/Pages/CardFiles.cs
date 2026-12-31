@@ -1,19 +1,22 @@
+using Gizlet.Core;
 using Gizlet.Core.Card;
+using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.Windows.Storage.Pickers;
+using Windows.ApplicationModel.DataTransfer;
 
 namespace Gizlet.Launcher.Pages;
 
 /// <summary>
 /// The files of each profile's home folder on an open card (<c>/home</c> on the handheld), and
-/// nothing else of the card: copy files or folders in, export to this PC, delete. Each operation goes
-/// to the card at once. Links and special files are never shown; copies skip them and say how many.
-/// Each operation holds the card (<see cref="CardSession.RunAsync"/>) for its whole length, so the page's
-/// Eject, Write changes and closing wait for it; after a copy in or a delete the card's info is read
-/// again, so the free space shown here, on the Apps tab and in its space check follows. The first profile
-/// is chosen at once; a card without profiles says so, and one whose files cannot be changed says why at
-/// the top, with what to do (an older card's Update system).
+/// nothing else of the card: copy files or folders in (via picker or drag-and-drop), export to this
+/// PC, delete. Each operation goes to the card at once. Links and special files are never shown;
+/// copies skip them and say how many. Each operation holds the card (<see cref="CardSession.RunAsync"/>)
+/// for its whole length, so the page's Eject, Write changes and closing wait for it; after a copy in
+/// or a delete the card's info is read again, so the free space shown here, on the Apps tab and in its
+/// space check follows. Transfer progress is reported to the page's viewport-pinned <see cref="TransferBar"/>.
 /// </summary>
 sealed class CardFiles : UserControl
 {
@@ -23,6 +26,7 @@ sealed class CardFiles : UserControl
     readonly bool writable;
     readonly Func<Task<bool>> checkBeforeWrite;
     readonly Func<Task<long?>> changed;
+    readonly Action<TransferBarState?, bool> reportTransfer;
     readonly ListView profileList = new() { SelectionMode = ListViewSelectionMode.Single, MinWidth = 160 };
     readonly ListView entries = new() { SelectionMode = ListViewSelectionMode.Extended, IsMultiSelectCheckBoxEnabled = false };
     /// <summary>The path's parts, the profile first: each goes there, and the last lists it again.</summary>
@@ -32,9 +36,8 @@ sealed class CardFiles : UserControl
     readonly TextBlock empty = Ui.Secondary(S.EmptyFolder, "BodyTextBlockStyle");
     readonly Grid emptyRow = new() { ColumnSpacing = 12, Visibility = Visibility.Collapsed };
     readonly InfoBar result = Ui.InfoBar();
-    readonly ProgressBar progress = new() { Visibility = Visibility.Collapsed, Maximum = 100 };
-    readonly TextBlock progressText = Ui.Secondary("");
-    readonly StackPanel progressPanel;
+    readonly Border dropOverlay;
+    readonly TextBlock dropCaption;
     readonly Button up;
     readonly DropDownButton add;
     readonly Button export;
@@ -63,6 +66,7 @@ sealed class CardFiles : UserControl
     sealed record Listing(CardProfile Profile, IReadOnlyList<string> Path, IReadOnlyList<CardEntry> Entries)
     {
         public string At(params string[] more) => Profile.Home([.. Path, .. more]);
+        public string DisplayPath => Path.Count == 0 ? Profile.Name : $"{Profile.Name}/{string.Join('/', Path)}";
     }
 
     /// <summary>Why the card's files cannot be changed, shown at the top, with a button that does something about it.</summary>
@@ -70,7 +74,16 @@ sealed class CardFiles : UserControl
 
     /// <param name="changed">After files were copied in or deleted: reads the card's info again and gives its free bytes.</param>
     /// <param name="notice">Why files cannot be changed on this card, when they cannot.</param>
-    public CardFiles(CardSession session, IReadOnlyList<CardProfile> profiles, long freeBytes, bool writable, Notice? notice, Func<Task<bool>> checkBeforeWrite, Func<Task<long?>> changed)
+    /// <param name="reportTransfer">Updates or clears the page's viewport-pinned transfer bar.</param>
+    public CardFiles(
+        CardSession session,
+        IReadOnlyList<CardProfile> profiles,
+        long freeBytes,
+        bool writable,
+        Notice? notice,
+        Func<Task<bool>> checkBeforeWrite,
+        Func<Task<long?>> changed,
+        Action<TransferBarState?, bool> reportTransfer)
     {
         this.session = session;
         client = session.Client;
@@ -78,6 +91,7 @@ sealed class CardFiles : UserControl
         this.writable = writable;
         this.checkBeforeWrite = checkBeforeWrite;
         this.changed = changed;
+        this.reportTransfer = reportTransfer;
         free.Text = S.PartitionFree(freeBytes);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(free, "CardFilesFree");
         up = Ui.Button(S.Up, () =>
@@ -166,7 +180,7 @@ sealed class CardFiles : UserControl
         var foot = new Grid { ColumnSpacing = 12 };
         foot.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         foot.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        foot.Children.Add(Ui.Secondary(S.DoubleClickHint));
+        foot.Children.Add(Ui.Secondary(writable ? S.CardDoubleClickOrDropHint : S.DoubleClickHint));
         Grid.SetColumn(free, 1);
         foot.Children.Add(free);
 
@@ -179,9 +193,60 @@ sealed class CardFiles : UserControl
         retry.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(retry, 1);
         emptyRow.Children.Add(retry);
-        progressPanel = Ui.Stack(4, progressText, progress);
-        progressPanel.Visibility = Visibility.Collapsed;
-        var main = Ui.Stack(8, toolbar, header, entries, emptyRow, progressPanel, foot);
+
+        dropOverlay = TransferBar.CreateDropOverlay("", out dropCaption);
+        var listSurface = new Grid
+        {
+            AllowDrop = true,
+            Background = new SolidColorBrush(Colors.Transparent),
+        };
+        listSurface.Children.Add(Ui.Stack(8, entries, emptyRow));
+        listSurface.Children.Add(dropOverlay);
+        listSurface.DragOver += (_, e) =>
+        {
+            if (writable && !busy && !locked && !session.Busy && listed is { } into && e.DataView.Contains(StandardDataFormats.StorageItems))
+            {
+                var caption = S.DropToCopyToCard(into.DisplayPath);
+                dropCaption.Text = caption;
+                e.AcceptedOperation = DataPackageOperation.Copy;
+                e.DragUIOverride.Caption = caption;
+                e.DragUIOverride.IsCaptionVisible = true;
+                e.DragUIOverride.IsGlyphVisible = true;
+                dropOverlay.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                e.AcceptedOperation = DataPackageOperation.None;
+                dropOverlay.Visibility = Visibility.Collapsed;
+            }
+        };
+        listSurface.DragLeave += (_, _) => dropOverlay.Visibility = Visibility.Collapsed;
+        listSurface.Drop += async (_, e) =>
+        {
+            dropOverlay.Visibility = Visibility.Collapsed;
+            if (!writable || busy || locked || session.Busy || listed is not { } into || !e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+            var deferral = e.GetDeferral();
+            List<string> sources = [];
+            try
+            {
+                var items = await e.DataView.GetStorageItemsAsync();
+                foreach (var item in items)
+                {
+                    if (item.Path is { Length: > 0 } p) sources.Add(p);
+                }
+            }
+            catch (Exception ex)
+            {
+                App.Log("Reading dropped files failed", ex);
+            }
+            finally
+            {
+                deferral.Complete();
+            }
+            if (sources.Count > 0 && ReferenceEquals(listed, into)) _ = AddSourcesAsync(sources, into);
+        };
+
+        var main = Ui.Stack(8, toolbar, header, listSurface, foot);
         var side = Ui.Stack(8, Ui.Strong(S.Profiles_), profileList);
         var layout = new Grid { ColumnSpacing = 16 };
         layout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -374,9 +439,10 @@ sealed class CardFiles : UserControl
                 {
                     Say(InfoBarSeverity.Error, S.CardError(e));
                 }
-                progress.Visibility = Visibility.Collapsed;
-                progressText.Text = "";
-                progressPanel.Visibility = Visibility.Collapsed;
+                finally
+                {
+                    reportTransfer(null, true);
+                }
                 if (changes)
                 {
                     try
@@ -393,6 +459,7 @@ sealed class CardFiles : UserControl
         }
         finally
         {
+            reportTransfer(null, true);
             busy = false;
             Update();
         }
@@ -405,14 +472,22 @@ sealed class CardFiles : UserControl
         result.IsOpen = true;
     }
 
-    Progress<CardProgress> Progress(string name) => new Progress<CardProgress>(p =>
+    static long RootExpectedBytes(LocalTransferPlan plan, string root)
     {
-        progressPanel.Visibility = Visibility.Visible;
-        progress.Visibility = Visibility.Visible;
-        progress.IsIndeterminate = p.Total <= 0;
-        if (p.Total > 0) progress.Value = Math.Clamp((double)p.Done / p.Total * 100, 0, 100);
-        progressText.Text = S.Copying(p.Name is { Length: > 0 } n && n is not ("preparing" or "copying") ? n : name);
-    });
+        var prefix = root.EndsWith(Path.DirectorySeparatorChar) || root.EndsWith(Path.AltDirectorySeparatorChar)
+            ? root
+            : root + Path.DirectorySeparatorChar;
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        long sum = 0;
+        foreach (var file in plan.Files)
+        {
+            if (string.Equals(file.LocalPath, root, comparison) || file.LocalPath.StartsWith(prefix, comparison))
+            {
+                sum += file.Size;
+            }
+        }
+        return sum;
+    }
 
     /// <summary>Copies files, or a folder, of this PC into the folder shown. A name taken gets " (2)".</summary>
     async Task AddAsync(bool folder)
@@ -431,19 +506,87 @@ sealed class CardFiles : UserControl
             picker.FileTypeFilter.Add("*");
             sources = (await picker.PickMultipleFilesAsync()).Select(f => f.Path).Where(p => p.Length > 0).ToList();
         }
-        if (sources.Count == 0) return;
+        if (sources.Count == 0 || !ReferenceEquals(listed, into)) return;
+        await AddSourcesAsync(sources, into);
+    }
+
+    /// <summary>Copies local files and/or folders into <paramref name="into"/> with full progress, speed and ETA.</summary>
+    async Task AddSourcesAsync(List<string> sources, Listing into)
+    {
+        if (!writable || sources.Count == 0) return;
         await RunAsync(async () =>
         {
             if (!await checkBeforeWrite()) return;
+            reportTransfer(new TransferBarState(S.ScanningFiles, null, null, null, null, null, null, null, null), true);
+            var plan = await Task.Run(() => LocalTransferScan.Build(sources));
+            var roots = plan.Roots;
+            if (roots.Count == 0)
+            {
+                Say(InfoBarSeverity.Informational, S.NothingCopied);
+                return;
+            }
+
+            var itemTotal = plan.Files.Count > 0 ? plan.Files.Count : roots.Count;
+            var meter = new TransferMeter(plan.TotalBytes, itemTotal);
+            long completedBeforeRoot = 0;
+            var currentItem = 0;
             long files = 0;
             int links = 0, other = 0;
-            foreach (var source in sources)
+
+            for (var rootIndex = 0; rootIndex < roots.Count; rootIndex++)
             {
-                var copied = await client.PutAsync(source, into.At(), Progress(Path.GetFileName(source)));
+                var source = roots[rootIndex];
+                var rootName = Path.GetFileName(source);
+                var expectedBytes = RootExpectedBytes(plan, source);
+                long currentRootDone = 0;
+                long currentRootTotal = 0;
+                string? lastReportedName = null;
+
+                if (plan.Files.Count == 0)
+                {
+                    meter.BeginItem(rootIndex + 1, rootName, roots.Count);
+                }
+                else
+                {
+                    meter.BeginItem(Math.Min(plan.Files.Count, Math.Max(1, currentItem + 1)), rootName);
+                }
+                reportTransfer(TransferBarState.From(S.CopyingToCard(rootName), meter.Snapshot()), true);
+
+                var progress = new Progress<CardProgress>(p =>
+                {
+                    var activeName = p.Name is { Length: > 0 } n && n is not ("preparing" or "copying") ? n : rootName;
+                    if (!string.Equals(activeName, lastReportedName, StringComparison.Ordinal))
+                    {
+                        lastReportedName = activeName;
+                        if (plan.Files.Count > 0)
+                        {
+                            currentItem = Math.Min(plan.Files.Count, currentItem + 1);
+                            meter.BeginItem(currentItem, activeName);
+                        }
+                        else
+                        {
+                            meter.BeginItem(rootIndex + 1, activeName, roots.Count);
+                        }
+                    }
+                    if (p.Done > currentRootDone) currentRootDone = p.Done;
+                    if (p.Total > currentRootTotal) currentRootTotal = p.Total;
+                    meter.SetBytesDone(completedBeforeRoot + currentRootDone);
+                    reportTransfer(TransferBarState.From(S.CopyingToCard(activeName), meter.Snapshot()), false);
+                });
+
+                var copied = await client.PutAsync(source, into.At(), progress);
+                var rootSize = Math.Max(currentRootDone, Math.Max(currentRootTotal, expectedBytes));
+                completedBeforeRoot += rootSize;
+                meter.SetBytesDone(completedBeforeRoot);
+                if (plan.Files.Count == 0) meter.CompleteItem();
+                reportTransfer(TransferBarState.From(S.CopyingToCard(rootName), meter.Snapshot()), false);
+
                 files += copied.Files;
                 links += copied.Skipped.Count(s => s.Reason is "link" or "special");
                 other += copied.Skipped.Count(s => s.Reason is not ("link" or "special"));
             }
+
+            meter.SetBytesDone(plan.TotalBytes);
             Say(links + other > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success, $"{S.CopiedFiles(files)} {S.SkippedFiles(links, other)}".Trim());
         }, changes: true);
     }
@@ -456,11 +599,39 @@ sealed class CardFiles : UserControl
         if (picked?.Path is not { Length: > 0 } folder) return;
         await RunAsync(async () =>
         {
+            long? totalBytes = chosen.All(e => !e.IsDirectory) ? chosen.Sum(e => e.Bytes) : null;
+            var meter = new TransferMeter(totalBytes, chosen.Count);
+            long completedBeforeEntry = 0;
             long files = 0, skipped = 0;
-            foreach (var entry in chosen)
+
+            for (var i = 0; i < chosen.Count; i++)
             {
+                var entry = chosen[i];
                 var destination = Core.Card.HostNames.Unique(folder, Core.Card.HostNames.ForWindows(entry.Name));
-                var copied = await client.GetAsync(from.At(entry.Name), destination, Progress(entry.Name));
+                long currentEntryDone = 0;
+                long currentEntryTotal = entry.IsDirectory ? 0 : entry.Bytes;
+                meter.BeginItem(i + 1, entry.Name);
+                reportTransfer(TransferBarState.From(S.ExportingFromCard(entry.Name), meter.Snapshot()), true);
+
+                var progress = new Progress<CardProgress>(p =>
+                {
+                    var activeName = p.Name is { Length: > 0 } n && n is not ("preparing" or "copying") ? n : entry.Name;
+                    if (p.Done > currentEntryDone) currentEntryDone = p.Done;
+                    if (p.Total > currentEntryTotal)
+                    {
+                        currentEntryTotal = p.Total;
+                        if (chosen.Count == 1 && entry.IsDirectory) meter.SetTotalBytes(p.Total);
+                    }
+                    meter.SetBytesDone(completedBeforeEntry + currentEntryDone);
+                    reportTransfer(TransferBarState.From(S.ExportingFromCard(activeName), meter.Snapshot()), false);
+                });
+
+                var copied = await client.GetAsync(from.At(entry.Name), destination, progress);
+                completedBeforeEntry += Math.Max(currentEntryDone, currentEntryTotal);
+                meter.SetBytesDone(completedBeforeEntry);
+                meter.CompleteItem();
+                reportTransfer(TransferBarState.From(S.ExportingFromCard(entry.Name), meter.Snapshot()), false);
+
                 files += copied.Files;
                 skipped += copied.Skipped.Count;
             }

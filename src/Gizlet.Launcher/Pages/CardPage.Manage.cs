@@ -144,7 +144,7 @@ sealed partial class CardPage
             var foot = WithHint(eject, S.EjectHint);
             // The card's profiles are read again (a page built again before it): said, never an empty pane.
             if (info is null) return Ui.Stack(16, tabs, Ui.Card(Ui.LeadingRow(12, new ProgressRing { IsActive = true, Width = 20, Height = 20 }, Ui.Secondary(S.Loading, "BodyTextBlockStyle")), 20), foot);
-            files ??= new CardFiles(open.Session, info.Profiles, info.FreeBytes, Writable && open.Disk.Boot.Manageable, FilesNotice(open), CheckBeforeWriteAsync, FilesChangedAsync);
+            files ??= new CardFiles(open.Session, info.Profiles, info.FreeBytes, Writable && open.Disk.Boot.Manageable, FilesNotice(open), CheckBeforeWriteAsync, FilesChangedAsync, (state, immediate) => transferBar.Update(state, immediate));
             files.Locked = running is not null;
             // The same browser, where it was, when the page is built again: an element has one parent.
             if (files.Parent is Panel previous) previous.Children.Remove(files);

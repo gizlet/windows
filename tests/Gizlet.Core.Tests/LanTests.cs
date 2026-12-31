@@ -1100,8 +1100,8 @@ public class LanTests
             Assert.Equal([
                 "stage:Uploading",
                 "POST /api/uploads",
-                "PUT /api/uploads/u1",
                 $"bytes:{payload.Length}",
+                "PUT /api/uploads/u1",
                 "stage:Installing",
                 "POST /api/install",
             ], events);
@@ -1113,8 +1113,8 @@ public class LanTests
             Assert.Equal([
                 "stage:Uploading",
                 "POST /api/uploads",
-                "PUT /api/uploads/u1",
                 $"bytes:{payload.Length}",
+                "PUT /api/uploads/u1",
                 "stage:Installing",
                 "POST /api/install",
             ], events);
@@ -1125,8 +1125,8 @@ public class LanTests
             Assert.Equal([
                 "stage:Uploading",
                 "POST /api/uploads",
-                "PUT /api/uploads/u1",
                 $"bytes:{payload.Length}",
+                "PUT /api/uploads/u1",
                 "stage:Installing",
                 "POST /api/system/launcher",
             ], events);
@@ -1196,6 +1196,96 @@ public class LanTests
         var sessionLog = await client.LogsAsync(250, HandheldLogs.SessionUnit, Ct);
         Assert.Equal("[launcher] boot\n", sessionLog);
         Assert.Equal(["?unit=session&download=1&lines=250"], handler.Requests.Where(r => r.Path == "/api/logs").Select(r => r.Query));
+    }
+
+    [Fact]
+    public async Task UploadStreamsSubChunkProgressMonotonicallyAcrossRetriesAndRewinds()
+    {
+        const int size = 256 * 1024; // 4 x 64 KiB slices within a single 8 MiB chunk.
+        var payload = RandomNumberGenerator.GetBytes(size);
+        var putAttempts = 0;
+        var sessions = 0;
+        var handheld = new FakeHandheld(asked => (asked.Method.Method, asked.Path) switch
+        {
+            ("GET", "/lan/v1/challenge") => FakeHandheld.Json($$"""{"nonce":"{{Nonce}}"}"""),
+            ("POST", "/lan/v1/session") => FakeHandheld.Json($$"""{"token":"s-{{++sessions}}","expires_in":43200}"""),
+            ("POST", "/api/uploads") => FakeHandheld.Json("""{"id":"u-stream","path":"/home/big.bin","offset":0}""", HttpStatusCode.Created),
+            ("PUT", "/api/uploads/u-stream") => ++putAttempts switch
+            {
+                // First attempt hits 401 session expiry -> SendAsync refreshes session and retries body.
+                1 => FakeHandheld.Json("""{"code":"unauthorized"}""", HttpStatusCode.Unauthorized),
+                // Second attempt hits 409 offset rewind -> UploadAsync resends from 0.
+                2 => FakeHandheld.Json("""{"code":"offset","offset":0}""", HttpStatusCode.Conflict),
+                // Third attempt completes cleanly.
+                _ => FakeHandheld.Json($$"""{"offset":{{size}},"done":true}"""),
+            },
+            _ => Standard(asked),
+        });
+
+        using var client = handheld.Client((_, _) => Task.FromResult("ticket"));
+        client.Token = "s-0";
+        var deltas = new List<long>();
+        using var stream = new MemoryStream(payload, writable: false);
+        var remote = await client.UploadAsync(stream, size, "/home/big.bin", replace: false, new SyncProgress(d => deltas.Add(d)), Ct);
+
+        Assert.Equal("/home/big.bin", remote);
+        Assert.Equal(3, putAttempts);
+        // Must have reported in 64 KiB sub-chunk steps, never double-counting across 401/409 retries.
+        Assert.Equal([65536L, 65536L, 65536L, 65536L], deltas);
+        Assert.Equal(size, deltas.Sum());
+    }
+
+    [Fact]
+    public async Task EnsureDirectoryCreatesMissingSegmentsVerifiesExistingDirsAndRejectsFileConflicts()
+    {
+        var dirs = new HashSet<string>(StringComparer.Ordinal) { "/", "/home", "/home/existing" };
+        var files = new HashSet<string>(StringComparer.Ordinal) { "/home/file.txt" };
+        var mkdirCalls = new List<string>();
+        var listCalls = new List<string>();
+
+        var handheld = new FakeHandheld(asked =>
+        {
+            if (asked.Method == HttpMethod.Post && asked.Path == "/api/mkdir")
+            {
+                var path = (string)asked.Json!["path"]!;
+                mkdirCalls.Add(path);
+                if (dirs.Contains(path) || files.Contains(path))
+                    return FakeHandheld.Json("""{"code":"exists","message":"already exists"}""", HttpStatusCode.Conflict);
+                dirs.Add(path);
+                return FakeHandheld.Json("{}");
+            }
+            if (asked.Method == HttpMethod.Get && asked.Path == "/api/list")
+            {
+                var path = System.Web.HttpUtility.ParseQueryString(asked.Query)["path"]!;
+                listCalls.Add(path);
+                if (dirs.Contains(path))
+                    return FakeHandheld.Json($$"""{"path":"{{path}}","entries":[]}""");
+                return FakeHandheld.Json("""{"code":"not_dir","message":"not a directory"}""", HttpStatusCode.BadRequest);
+            }
+            return Standard(asked);
+        });
+
+        using var client = handheld.Client();
+        client.Token = "s";
+
+        var known = new HashSet<string>(StringComparer.Ordinal) { "/", "/home" };
+        await client.EnsureDirectoryAsync("/home/existing/sub/leaf", known, Ct);
+
+        Assert.Equal(["/home/existing", "/home/existing/sub", "/home/existing/sub/leaf"], mkdirCalls);
+        Assert.Equal(["/home/existing"], listCalls);
+        Assert.Contains("/home/existing/sub/leaf", known);
+
+        // Second call hits cache and makes zero RPCs.
+        mkdirCalls.Clear();
+        listCalls.Clear();
+        await client.EnsureDirectoryAsync("/home/existing/sub/leaf", known, Ct);
+        Assert.Empty(mkdirCalls);
+        Assert.Empty(listCalls);
+
+        // Existing regular file at segment path must fail with 409 exists.
+        var conflict = await Assert.ThrowsAsync<HandheldException>(() => client.EnsureDirectoryAsync("/home/file.txt/sub", known, Ct));
+        Assert.Equal(409, conflict.Status);
+        Assert.Equal(HandheldException.Exists, conflict.Code);
     }
 
     sealed class SyncProgress(Action<long> report) : IProgress<long>

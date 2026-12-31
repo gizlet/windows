@@ -264,6 +264,50 @@ public sealed partial class HandheldClient : IDisposable
     public Task MkdirAsync(string path, CancellationToken cancellationToken = default) =>
         JsonAsync<JsonElement>(HttpMethod.Post, "api/mkdir", () => Json(new { path }), cancellationToken);
 
+    /// <summary>
+    /// Ensures POSIX directory <paramref name="remotePath"/> and any missing parent segments exist on the handheld.
+    /// Segments already present in <paramref name="knownDirs"/> are skipped; when <c>POST /api/mkdir</c> returns
+    /// <c>409 exists</c>, verifies via <see cref="ListAsync"/> that the path is a directory and rethrows if a file occupies it.
+    /// </summary>
+    public async Task EnsureDirectoryAsync(string remotePath, ISet<string>? knownDirs = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(remotePath);
+        var normalized = "/" + remotePath.Trim('/');
+        if (normalized == "/")
+        {
+            knownDirs?.Add("/");
+            return;
+        }
+        if (knownDirs?.Contains(normalized) == true) return;
+
+        var segments = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var current = "";
+        foreach (var segment in segments)
+        {
+            current = current.Length == 0 ? "/" + segment : $"{current}/{segment}";
+            if (knownDirs?.Contains(current) == true) continue;
+            try
+            {
+                await MkdirAsync(current, cancellationToken).ConfigureAwait(false);
+                knownDirs?.Add(current);
+            }
+            catch (HandheldException e) when (e.Status == 409 && e.Code == HandheldException.Exists)
+            {
+                try
+                {
+                    await ListAsync(current, cancellationToken).ConfigureAwait(false);
+                    knownDirs?.Add(current);
+                }
+                catch (HandheldException listError) when (listError.Code != HandheldException.Network
+                    && listError.Code != HandheldException.Closed
+                    && !listError.IsUnauthorized)
+                {
+                    throw e;
+                }
+            }
+        }
+    }
+
     public async Task<int> DeleteAsync(IReadOnlyList<string> paths, CancellationToken cancellationToken = default) =>
         (await JsonAsync<Deleted>(HttpMethod.Post, "api/delete", () => Json(new { paths }), cancellationToken).ConfigureAwait(false)).Count;
 
@@ -659,7 +703,17 @@ public sealed partial class HandheldClient : IDisposable
                 {
                     answer = await JsonAsync<UploadState>(HttpMethod.Put, $"api/uploads/{Uri.EscapeDataString(id)}", () =>
                     {
-                        var content = new ByteArrayContent(buffer, 0, length);
+                        var attemptOffset = chunkStart;
+                        var content = new ChunkProgressContent(buffer, 0, length, progress is null ? null : step =>
+                        {
+                            attemptOffset += step;
+                            var clamped = Math.Min(attemptOffset, size);
+                            if (clamped > reported)
+                            {
+                                progress.Report(clamped - reported);
+                                reported = clamped;
+                            }
+                        });
                         content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
                         content.Headers.ContentRange = new ContentRangeHeaderValue(chunkStart, chunkStart + length - 1, size);
                         return content;
@@ -673,7 +727,11 @@ public sealed partial class HandheldClient : IDisposable
                 offset = answer.Offset;
                 if (answer.Done == true)
                 {
-                    if (size > reported) progress?.Report(size - reported);
+                    if (size > reported)
+                    {
+                        progress?.Report(size - reported);
+                        reported = size;
+                    }
                     finished = true;
                     return path;
                 }
@@ -825,6 +883,36 @@ public sealed partial class HandheldClient : IDisposable
     sealed class OffsetException(long offset, string? message) : HandheldException(409, "offset", message)
     {
         public long Offset { get; } = offset;
+    }
+
+    /// <summary>
+    /// Streams an in-memory chunk buffer in 64 KiB slices so upload progress advances smoothly within
+    /// each 8 MiB chunk without altering the wire protocol or hurting throughput.
+    /// </summary>
+    sealed class ChunkProgressContent(byte[] buffer, int offset, int count, Action<int>? onBytesWritten) : HttpContent
+    {
+        internal const int Slice = 1 << 16;
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            SerializeToStreamAsync(stream, context, CancellationToken.None);
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
+        {
+            var written = 0;
+            while (written < count)
+            {
+                var step = Math.Min(Slice, count - written);
+                await stream.WriteAsync(buffer.AsMemory(offset + written, step), cancellationToken).ConfigureAwait(false);
+                written += step;
+                onBytesWritten?.Invoke(step);
+            }
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = count;
+            return true;
+        }
     }
 
     [GeneratedRegex("^[A-Za-z0-9_-]{16,128}$")]

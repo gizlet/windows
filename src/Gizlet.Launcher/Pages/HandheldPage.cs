@@ -3,6 +3,7 @@ using Gizlet.Core.Lan;
 using Gizlet.Core.Publish;
 using Gizlet.Core.Store;
 using Gizlet.Launcher.Services;
+using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -31,6 +32,7 @@ sealed class HandheldPage : LauncherPage
     readonly LanHandhelds lan;
     readonly StackPanel body = new() { Spacing = 16 };
     readonly InfoBar message = Ui.InfoBar();
+    readonly TransferBar transferBar = new();
     readonly Dictionary<string, (string Version, ReleaseChannel Channel)> updates = new(StringComparer.Ordinal);
     /// <summary>The channel the handheld follows for each Store install, from its <c>origins.json</c>.</summary>
     Dictionary<string, ReleaseChannel> channels = new(StringComparer.Ordinal);
@@ -68,7 +70,7 @@ sealed class HandheldPage : LauncherPage
     int loads;
     int listings;
 
-    /// <summary>The upload or download running, which Cancel in the message stops.</summary>
+    /// <summary>The upload or download running, which Cancel on the transfer bar stops.</summary>
     CancellationTokenSource? transfer;
 
     public HandheldPage(Services.Launcher launcher, string id) : base(launcher)
@@ -77,7 +79,14 @@ sealed class HandheldPage : LauncherPage
         lan = launcher.Lan;
         var page = Ui.Page(Ui.Stack(16, message, body));
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(page, "HandheldScroll");
-        Content = page;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(transferBar, "HandheldTransferBar");
+        var root = new Grid();
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.Children.Add(page);
+        Grid.SetRow(transferBar, 1);
+        root.Children.Add(transferBar);
+        Content = root;
         Unloaded += (_, _) =>
         {
             pageVisible = false;
@@ -227,11 +236,13 @@ sealed class HandheldPage : LauncherPage
     {
         message.Severity = severity;
         message.Message = text;
-        message.ActionButton = transfer is { } running && severity == InfoBarSeverity.Informational ? Ui.Button(S.Cancel, running.Cancel) : null;
+        message.ActionButton = null;
         message.IsOpen = true;
     }
 
-    /// <summary>Runs an upload or download that Cancel can stop; one at a time.</summary>
+    void CancelTransfer() => transfer?.Cancel();
+
+    /// <summary>Runs an upload or download that Cancel on the transfer bar can stop; one at a time.</summary>
     async Task TransferAsync(Func<CancellationToken, Task> run)
     {
         if (transfer is not null) return;
@@ -247,10 +258,8 @@ sealed class HandheldPage : LauncherPage
         }
         finally
         {
-            // Its Cancel goes with it; a progress line nothing replaced (every file skipped) goes too.
             transfer = null;
-            message.ActionButton = null;
-            if (message.Severity == InfoBarSeverity.Informational) message.IsOpen = false;
+            transferBar.Update(null, immediate: true);
         }
     }
 
@@ -287,6 +296,7 @@ sealed class HandheldPage : LauncherPage
 
     async Task DisconnectAsync()
     {
+        transfer?.Cancel();
         closed = true;
         StopStatusPolling();
         info = null;
@@ -848,21 +858,23 @@ sealed class HandheldPage : LauncherPage
         if (Client is not { } client || info is not { } handheld) return;
         await TransferAsync(async token =>
         {
-            Say(S.Uploading(name, 0), InfoBarSeverity.Informational);
+            transferBar.Update(new TransferBarState(S.UploadingFileTitle(name), null, null, null, null, null, null, null, null, CancelTransfer), immediate: true);
             try
             {
                 var companions = cachedPackage is not null
                     ? HandheldClient.CompanionsFor(cachedPackage)
                     : await Task.Run(() => HandheldClient.ResolveSiblingCompanions(path), token);
-                var size = Math.Max(new FileInfo(path).Length + companions.Sum(c => new FileInfo(c.LocalPath).Length), 1);
-                long sent = 0;
+                var size = new FileInfo(path).Length + companions.Sum(c => new FileInfo(c.LocalPath).Length);
+                var meter = new TransferMeter(size, 1 + companions.Count);
+                meter.BeginItem(1, name);
                 var installing = false;
                 var done = false;
+                transferBar.Update(TransferBarState.From(S.UploadingFileTitle(name), meter.Snapshot(), CancelTransfer), immediate: true);
                 var progress = new Progress<long>(n =>
                 {
-                    sent += n;
+                    meter.Advance(n);
                     if (done || installing) return;
-                    Say(S.Uploading(name, Math.Clamp(sent / (double)size, 0, 1)), InfoBarSeverity.Informational);
+                    transferBar.Update(TransferBarState.From(S.UploadingFileTitle(name), meter.Snapshot(), CancelTransfer));
                 });
                 var stage = new Progress<HandheldInstallStage>(s =>
                 {
@@ -870,7 +882,7 @@ sealed class HandheldPage : LauncherPage
                     if (s == HandheldInstallStage.Installing)
                     {
                         installing = true;
-                        Say(S.InstallingOnHandheldStage(name), InfoBarSeverity.Informational);
+                        transferBar.Update(new TransferBarState(S.InstallingOnHandheldStage(name), null, null, null, null, null, null, null, null, CancelTransfer), immediate: true);
                     }
                 });
                 var companionList = companions.Count > 0 ? companions : null;
@@ -1058,8 +1070,23 @@ sealed class HandheldPage : LauncherPage
         location.Children.Add(space);
 
         var writable = folder is { Readonly: false };
-        var upload = Ui.Button(S.AddFiles, () => _ = UploadAsync(), "\uE898");
-        upload.IsEnabled = writable;
+        var addMenu = new MenuFlyout();
+        var addFilesItem = new MenuFlyoutItem { Text = S.AddFilesMenu, Icon = new FontIcon { Glyph = "\uE8E5" } };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(addFilesItem, "HandheldAddFilesItem");
+        addFilesItem.Click += (_, _) => _ = UploadPickerAsync(folderMode: false);
+        var addFolderItem = new MenuFlyoutItem { Text = S.AddFolderMenu, Icon = new FontIcon { Glyph = "\uE8F4" } };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(addFolderItem, "HandheldAddFolderItem");
+        addFolderItem.Click += (_, _) => _ = UploadPickerAsync(folderMode: true);
+        addMenu.Items.Add(addFilesItem);
+        addMenu.Items.Add(addFolderItem);
+        var upload = new DropDownButton
+        {
+            Content = Ui.Row(8, Ui.Glyph("\uE898", 14), new TextBlock { Text = S.AddFiles }),
+            Flyout = addMenu,
+            IsEnabled = writable,
+        };
+        Ui.AutomationName(upload, S.AddFiles);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(upload, "HandheldAddFiles");
         var mkdir = Ui.Button(S.NewFolder, () => _ = NewFolderAsync(), "\uE8F4");
         mkdir.IsEnabled = writable;
         var download = Ui.Button(S.DownloadTo, () => _ = DownloadAsync(), "\uE896");
@@ -1096,13 +1123,75 @@ sealed class HandheldPage : LauncherPage
             e.Handled = true;
             _ = OpenFolderAsync(HandheldPaths.Join(listed.Path, only.Name));
         };
+
+        var dropOverlay = TransferBar.CreateDropOverlay(S.DropToUpload(listed.Path), out _);
+        Border surfaceCard;
         if (entries.Items.Count == 0)
         {
-            stack.Children.Add(Ui.Card(Ui.Secondary(S.FolderEmpty, "BodyTextBlockStyle")));
-            return stack;
+            var emptyText = Ui.Secondary(listed.Readonly ? S.FolderEmpty : S.FolderEmptyDropHint, "BodyTextBlockStyle");
+            emptyText.VerticalAlignment = VerticalAlignment.Center;
+            surfaceCard = Ui.Card(emptyText);
+            surfaceCard.MinHeight = 140;
         }
-        stack.Children.Add(Ui.Card(entries, 4));
-        stack.Children.Add(Ui.Secondary(S.OpenFolderHint));
+        else
+        {
+            surfaceCard = Ui.Card(entries, 4);
+        }
+
+        var dropZone = new Grid
+        {
+            AllowDrop = true,
+            Background = new SolidColorBrush(Colors.Transparent),
+        };
+        dropZone.Children.Add(surfaceCard);
+        dropZone.Children.Add(dropOverlay);
+        dropZone.DragOver += (_, e) =>
+        {
+            if (!listed.Readonly && transfer is null && e.DataView.Contains(StandardDataFormats.StorageItems))
+            {
+                e.AcceptedOperation = DataPackageOperation.Copy;
+                e.DragUIOverride.Caption = S.DropToUpload(listed.Path);
+                e.DragUIOverride.IsCaptionVisible = true;
+                e.DragUIOverride.IsGlyphVisible = true;
+                dropOverlay.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                e.AcceptedOperation = DataPackageOperation.None;
+                dropOverlay.Visibility = Visibility.Collapsed;
+            }
+        };
+        dropZone.DragLeave += (_, _) => dropOverlay.Visibility = Visibility.Collapsed;
+        dropZone.Drop += async (_, e) =>
+        {
+            dropOverlay.Visibility = Visibility.Collapsed;
+            if (listed.Readonly || transfer is not null || !e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+            var deferral = e.GetDeferral();
+            List<string> paths = [];
+            try
+            {
+                var items = await e.DataView.GetStorageItemsAsync();
+                foreach (var item in items)
+                {
+                    if (item.Path is { Length: > 0 } p) paths.Add(p);
+                }
+            }
+            catch (Exception ex)
+            {
+                App.Log("Reading dropped files failed", ex);
+            }
+            finally
+            {
+                deferral.Complete();
+            }
+            if (paths.Count > 0 && Showing(listed)) _ = UploadPathsAsync(paths, listed);
+        };
+
+        stack.Children.Add(dropZone);
+        if (entries.Items.Count > 0)
+        {
+            stack.Children.Add(Ui.Secondary(listed.Readonly ? S.OpenFolderHint : S.OpenFolderOrDropHint));
+        }
         return stack;
     }
 
@@ -1134,53 +1223,224 @@ sealed class HandheldPage : LauncherPage
 
     List<HandheldEntry> Selected() => entries?.SelectedItems.OfType<FrameworkElement>().Select(e => e.Tag).OfType<HandheldEntry>().ToList() ?? [];
 
-    async Task UploadAsync()
+    enum ConflictDecision { Replace, Skip, Cancel }
+    enum ConflictPolicy { Ask, ReplaceAll, SkipAll }
+
+    static void SeedAncestors(HashSet<string> knownDirs, string posixPath)
     {
-        if (Client is not { } client || folder is not { } into) return;
-        var picker = new FileOpenPicker(Window.AppWindow.Id);
-        picker.FileTypeFilter.Add("*");
-        var files = (await picker.PickMultipleFilesAsync()).Select(f => f.Path).Where(p => p.Length > 0).ToList();
-        if (files.Count == 0 || !Showing(into)) return;
-        var done = 0;
+        var current = "/" + posixPath.Trim('/');
+        while (true)
+        {
+            knownDirs.Add(current);
+            if (current == "/") break;
+            current = HandheldPaths.Parent(current);
+        }
+    }
+
+    async Task<(ConflictDecision Decision, bool ApplyToAll)> AskConflictAsync(string remotePath, bool showApplyAll, CancellationToken cancellationToken)
+    {
+        var leaf = remotePath.Contains('/') ? remotePath[(remotePath.LastIndexOf('/') + 1)..] : remotePath;
+        var applyAll = new CheckBox { Content = S.ApplyToRemainingConflicts };
+        var content = showApplyAll
+            ? Ui.Stack(12, Ui.Text(S.ReplaceConflictBody(remotePath)), applyAll)
+            : (UIElement)Ui.Text(S.ReplaceConflictBody(remotePath));
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            RequestedTheme = Ui.ThemeOf(XamlRoot),
+            Title = S.ReplaceTitle(leaf),
+            Content = content,
+            PrimaryButtonText = S.Replace,
+            SecondaryButtonText = S.Skip,
+            CloseButtonText = S.Cancel,
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        using var cancelRegistration = cancellationToken.Register(() => DispatcherQueue.TryEnqueue(dialog.Hide));
+        var result = await dialog.ShowAsync();
+        var decision = result switch
+        {
+            ContentDialogResult.Primary => ConflictDecision.Replace,
+            ContentDialogResult.Secondary => ConflictDecision.Skip,
+            _ => ConflictDecision.Cancel,
+        };
+        return (decision, showApplyAll && applyAll.IsChecked == true);
+    }
+
+    async Task UploadPickerAsync(bool folderMode)
+    {
+        if (Client is null || folder is not { Readonly: false } into || transfer is not null) return;
+        List<string> paths;
+        if (folderMode)
+        {
+            var picked = await new FolderPicker(Window.AppWindow.Id).PickSingleFolderAsync();
+            paths = picked?.Path is { Length: > 0 } p ? [p] : [];
+        }
+        else
+        {
+            var picker = new FileOpenPicker(Window.AppWindow.Id);
+            picker.FileTypeFilter.Add("*");
+            paths = (await picker.PickMultipleFilesAsync()).Select(f => f.Path).Where(p => p.Length > 0).ToList();
+        }
+        if (paths.Count == 0 || !Showing(into)) return;
+        await UploadPathsAsync(paths, into);
+    }
+
+    async Task UploadPathsAsync(List<string> paths, HandheldFolder into)
+    {
+        if (Client is not { } client || into.Readonly || transfer is not null) return;
+        long uploadedFiles = 0;
+        var createdFolders = 0;
+        var skippedConflicts = 0;
+        var skippedLinks = 0;
+        var skippedOther = 0;
+        var failed = false;
+        var cancelled = false;
+
         await TransferAsync(async token =>
         {
-            foreach (var file in files)
+            transferBar.Update(new TransferBarState(S.ScanningFiles, null, null, null, null, null, null, null, null, CancelTransfer), immediate: true);
+            LocalTransferPlan plan;
+            try
             {
-                var name = Path.GetFileName(file);
-                var remote = HandheldPaths.Join(into.Path, name);
-                var size = Math.Max(new FileInfo(file).Length, 1);
-                long sent = 0;
-                var progress = new Progress<long>(n => Say(S.Uploading(name, (sent += n) / (double)size), InfoBarSeverity.Informational));
-                // Cancel shows before anything goes out, not only once the first piece is taken.
-                Say(S.Uploading(name, 0), InfoBarSeverity.Informational);
-                try
+                plan = await Task.Run(() => LocalTransferScan.Build(paths, token), token);
+            }
+            catch (OperationCanceledException)
+            {
+                cancelled = true;
+                throw;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Say(e.Message, InfoBarSeverity.Error);
+                failed = true;
+                return;
+            }
+
+            skippedLinks = plan.Skipped.Count(s => s.Reason is LocalTransferScan.ReasonLink or LocalTransferScan.ReasonSpecial);
+            skippedOther = plan.Skipped.Count - skippedLinks;
+            if (plan.IsEmpty) return;
+
+            var meter = new TransferMeter(plan.TotalBytes, plan.Files.Count);
+            var knownDirs = new HashSet<string>(StringComparer.Ordinal);
+            SeedAncestors(knownDirs, into.Path);
+            var policy = ConflictPolicy.Ask;
+
+            try
+            {
+                for (var i = 0; i < plan.Files.Count; i++)
                 {
+                    token.ThrowIfCancellationRequested();
+                    var item = plan.Files[i];
+                    var remote = HandheldPaths.Join(into.Path, item.RelativePath);
+                    meter.BeginItem(i + 1, item.RelativePath);
+                    void Publish(bool immediate = false) =>
+                        transferBar.Update(TransferBarState.From(S.UploadingFileTitle(item.RelativePath), meter.Snapshot(), CancelTransfer), immediate);
+                    Publish(immediate: true);
+                    var progress = new Progress<long>(delta =>
+                    {
+                        meter.Advance(delta);
+                        Publish();
+                    });
+
+                    var replace = policy == ConflictPolicy.ReplaceAll;
                     try
                     {
-                        await client.UploadAsync(file, remote, replace: false, progress, token);
+                        await client.UploadAsync(item.LocalPath, remote, replace, progress, token);
                     }
-                    catch (HandheldException e) when (e.Code == HandheldException.Exists)
+                    catch (HandheldException e) when (e.Code == HandheldException.Exists && !replace)
                     {
-                        if (!await Ui.ConfirmAsync(XamlRoot, S.ReplaceTitle(name), S.ReplaceBody(into.Path), S.Replace)) continue;
-                        sent = 0;
-                        await client.UploadAsync(file, remote, replace: true, progress, token);
+                        if (policy == ConflictPolicy.SkipAll)
+                        {
+                            meter.AdjustTotalBytes(-item.Size);
+                            meter.CompleteItem();
+                            skippedConflicts++;
+                            Publish(immediate: true);
+                            continue;
+                        }
+                        meter.Pause();
+                        var (decision, applyAll) = await AskConflictAsync(remote, showApplyAll: plan.Files.Count > 1 && i < plan.Files.Count - 1, token);
+                        meter.Resume();
+                        token.ThrowIfCancellationRequested();
+                        if (decision == ConflictDecision.Cancel)
+                        {
+                            cancelled = true;
+                            CancelTransfer();
+                            token.ThrowIfCancellationRequested();
+                        }
+                        if (decision == ConflictDecision.Skip)
+                        {
+                            if (applyAll) policy = ConflictPolicy.SkipAll;
+                            meter.AdjustTotalBytes(-item.Size);
+                            meter.CompleteItem();
+                            skippedConflicts++;
+                            Publish(immediate: true);
+                            continue;
+                        }
+                        if (applyAll) policy = ConflictPolicy.ReplaceAll;
+                        await client.UploadAsync(item.LocalPath, remote, replace: true, progress, token);
                     }
-                    done++;
+
+                    meter.CompleteItem();
+                    uploadedFiles++;
+                    SeedAncestors(knownDirs, HandheldPaths.Parent(remote));
+                    Publish();
                 }
-                catch (HandheldException e)
+
+                for (var i = 0; i < plan.EmptyDirectories.Count; i++)
                 {
-                    Say(S.HandheldError(e), InfoBarSeverity.Error);
-                    break;
-                }
-                catch (IOException e)
-                {
-                    Say(e.Message, InfoBarSeverity.Error);
-                    break;
+                    token.ThrowIfCancellationRequested();
+                    var emptyDir = plan.EmptyDirectories[i];
+                    var remoteDir = HandheldPaths.Join(into.Path, emptyDir);
+                    if (plan.Files.Count == 0)
+                    {
+                        meter.BeginItem(i + 1, emptyDir, plan.EmptyDirectories.Count);
+                    }
+                    transferBar.Update(TransferBarState.From(S.UploadingFileTitle(emptyDir), meter.Snapshot(), CancelTransfer), immediate: true);
+                    await client.EnsureDirectoryAsync(remoteDir, knownDirs, token);
+                    if (plan.Files.Count == 0) meter.CompleteItem();
+                    createdFolders++;
                 }
             }
+            catch (OperationCanceledException)
+            {
+                cancelled = true;
+                throw;
+            }
+            catch (HandheldException e)
+            {
+                failed = true;
+                Lost(e);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                failed = true;
+                Say(e.Message, InfoBarSeverity.Error);
+            }
         });
-        if (message.Severity != InfoBarSeverity.Error && message.Severity != InfoBarSeverity.Warning) Say(done > 0 ? S.CopiedFiles(done) : S.NothingCopied, done > 0 ? InfoBarSeverity.Success : InfoBarSeverity.Informational);
-        await OpenFolderAsync(into.Path);
+
+        if (!failed && !cancelled)
+        {
+            var parts = new List<string>(3);
+            if (uploadedFiles > 0 && createdFolders > 0) parts.Add(S.CopiedFilesAndFolders(uploadedFiles, createdFolders));
+            else if (uploadedFiles > 0) parts.Add(S.CopiedFiles(uploadedFiles));
+            else if (createdFolders > 0) parts.Add(S.CreatedFolders(createdFolders));
+            if (skippedConflicts > 0) parts.Add(S.SkippedConflictFiles(skippedConflicts));
+            var skippedScanText = S.SkippedFiles(skippedLinks, skippedOther);
+            if (skippedScanText.Length > 0) parts.Add(skippedScanText);
+            if (parts.Count == 0)
+            {
+                Say(S.NothingCopied, InfoBarSeverity.Informational);
+            }
+            else
+            {
+                var hasWarnings = skippedConflicts > 0 || skippedLinks + skippedOther > 0;
+                Say(string.Join(" ", parts), hasWarnings ? InfoBarSeverity.Warning : InfoBarSeverity.Success);
+            }
+        }
+        if (Client is not null && string.Equals(folderPath, into.Path, StringComparison.Ordinal))
+        {
+            await OpenFolderAsync(into.Path);
+        }
         _ = PollStatusAsync();
     }
 
@@ -1219,15 +1479,25 @@ sealed class HandheldPage : LauncherPage
         if (picked?.Path is not { Length: > 0 } target || !Showing(from)) return;
         var done = 0;
         var failed = false;
+        var cancelled = false;
         await TransferAsync(async token =>
         {
-            foreach (var entry in chosen)
+            long? totalBytes = chosen.All(e => !e.Dir && e.Size is >= 0) ? chosen.Sum(e => e.Size!.Value) : null;
+            var meter = new TransferMeter(totalBytes, chosen.Count);
+            for (var i = 0; i < chosen.Count; i++)
             {
+                var entry = chosen[i];
                 var name = Core.Card.HostNames.ForWindows(entry.Dir ? entry.Name + ".zip" : entry.Name);
                 var path = Unique(Path.Combine(target, name));
-                long received = 0;
-                var progress = new Progress<long>(n => Say(S.DownloadingFile(entry.Name, received += n), InfoBarSeverity.Informational));
-                Say(S.DownloadingFile(entry.Name, 0), InfoBarSeverity.Informational);
+                meter.BeginItem(i + 1, entry.Name);
+                void Publish(bool immediate = false) =>
+                    transferBar.Update(TransferBarState.From(S.DownloadingFileTitle(entry.Name), meter.Snapshot(), CancelTransfer), immediate);
+                Publish(immediate: true);
+                var progress = new Progress<long>(n =>
+                {
+                    meter.Advance(n);
+                    Publish();
+                });
                 // Only a file this download made is taken away again when it fails: never one made meanwhile by something else.
                 var created = false;
                 try
@@ -1239,19 +1509,26 @@ sealed class HandheldPage : LauncherPage
                         if (entry.Dir) await client.ZipAsync(source, output, progress, token);
                         else await client.DownloadAsync(source, output, progress, token);
                     }
+                    meter.CompleteItem();
                     done++;
+                    Publish();
                 }
                 catch (Exception e) when (e is HandheldException or IOException or UnauthorizedAccessException or OperationCanceledException)
                 {
                     if (created) DeleteQuietly(path);
-                    if (e is OperationCanceledException) throw;
-                    Say(e is HandheldException h ? S.HandheldError(h) : e.Message, InfoBarSeverity.Error);
+                    if (e is OperationCanceledException)
+                    {
+                        cancelled = true;
+                        throw;
+                    }
+                    if (e is HandheldException h) Lost(h);
+                    else Say(e.Message, InfoBarSeverity.Error);
                     failed = true;
                     return;
                 }
             }
         });
-        if (!failed && done > 0) Say(S.CopiedFiles(done));
+        if (!failed && !cancelled && done > 0) Say(S.CopiedFiles(done));
     }
 
     static void DeleteQuietly(string path)
@@ -1520,18 +1797,19 @@ sealed class HandheldPage : LauncherPage
         var uploads = info.Uploads;
         await TransferAsync(async token =>
         {
-            var size = Math.Max(new FileInfo(path).Length, 1);
-            long sent = 0;
+            var size = new FileInfo(path).Length;
+            var meter = new TransferMeter(size, 1);
+            meter.BeginItem(1, name);
             var applying = false;
             var done = false;
-            Say(S.Uploading(name, 0), InfoBarSeverity.Informational);
+            transferBar.Update(TransferBarState.From(S.UploadingFileTitle(name), meter.Snapshot(), CancelTransfer), immediate: true);
             try
             {
                 var progress = new Progress<long>(n =>
                 {
-                    sent += n;
+                    meter.Advance(n);
                     if (done || applying) return;
-                    Say(S.Uploading(name, Math.Clamp(sent / (double)size, 0, 1)), InfoBarSeverity.Informational);
+                    transferBar.Update(TransferBarState.From(S.UploadingFileTitle(name), meter.Snapshot(), CancelTransfer));
                 });
                 var stage = new Progress<HandheldInstallStage>(s =>
                 {
@@ -1539,7 +1817,7 @@ sealed class HandheldPage : LauncherPage
                     if (s == HandheldInstallStage.Installing)
                     {
                         applying = true;
-                        Say(S.ApplyingOnHandheld(name), InfoBarSeverity.Informational);
+                        transferBar.Update(new TransferBarState(S.ApplyingOnHandheld(name), null, null, null, null, null, null, null, null, CancelTransfer), immediate: true);
                     }
                 });
                 string output;
@@ -1557,7 +1835,7 @@ sealed class HandheldPage : LauncherPage
             }
             catch (HandheldException e)
             {
-                Say(S.HandheldError(e), InfoBarSeverity.Error);
+                Lost(e);
             }
             catch (IOException e)
             {
