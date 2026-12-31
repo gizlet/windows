@@ -76,7 +76,9 @@ sealed class StorePage : LauncherPage
         search.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(search, 1);
         header.Children.Add(search);
-        Content = Ui.Page(Ui.Stack(16, header, status, content), PageWidth.Wide);
+        var page = Ui.Page(Ui.Stack(16, header, status, content), PageWidth.Wide);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(page, "StoreScroll");
+        Content = page;
         launcher.AppsChanged += OnAppsChanged;
         launcher.SiteChanged += OnSiteChanged;
         launcher.PlatformsChanged += OnPlatformsChanged;
@@ -666,7 +668,8 @@ sealed class StorePage : LauncherPage
             foot.Children.Add(star);
 
             var icon = Marked(gizlet, g => Icon(g, 96));
-            icon.Margin = new Thickness(0, 4, 0, 6);
+            icon.HorizontalAlignment = HorizontalAlignment.Center;
+            icon.Margin = new Thickness(0, 6, 0, 8);
 
             var body = new Grid { RowSpacing = 4 };
             body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });

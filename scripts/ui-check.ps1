@@ -766,6 +766,10 @@ try {
     Show-ChannelMenu $running '1-apps-channel'
     Press $running '^2' 10; Snap $running '2-store'
     Assert-StoreCardsInWindow $running '2-store'
+    Scroll-Page $running 'StoreScroll' 60
+    Snap $running '2-store-shelves'
+    Assert-StoreCardsInWindow $running '2-store-shelves'
+    Scroll-Page $running 'StoreScroll' 0
     $storeWindow = Window $running
     $storeRect = New-Object Gizlet.Win+RECT
     if (-not [Gizlet.Win]::GetWindowRect($storeWindow, [ref]$storeRect)) { throw 'Cannot read the Store window bounds' }
@@ -832,6 +836,9 @@ try {
     Snap $running '6-apps-zh-dark'
     Show-ChannelMenu $running '6-apps-channel-zh-dark'
     Press $running '^2' 10; Snap $running '7-store-zh-dark'
+    Scroll-Page $running 'StoreScroll' 60
+    Snap $running '7-store-shelves-zh-dark'
+    Assert-StoreCardsInWindow $running '7-store-shelves-zh-dark'
     Walk-Card $running '-zh-dark' @('浅色', '深色')
     Press $running '^4' 4; Snap $running '8-logs-zh-dark'
     Press $running '^5' 4; Snap $running 'updates-zh-dark'
