@@ -682,7 +682,7 @@ public sealed record AssetRulesCatalog
 }
 
 /// <summary>A curated MP4 gameplay preview clip returned by the Store detail API.</summary>
-public sealed class StoreVideo
+public sealed record StoreVideo
 {
     public string Id { get; init; } = "";
     public Uri? Url { get; init; }

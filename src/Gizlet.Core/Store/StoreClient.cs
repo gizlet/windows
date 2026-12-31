@@ -629,6 +629,13 @@ public sealed class StoreClient
         IconUrl = RewriteAllowed(gizlet.IconUrl),
         CoverUrl = RewriteAllowed(gizlet.CoverUrl),
         Screenshots = gizlet.Screenshots.Select(RewriteAllowed).OfType<Uri>().ToList(),
+        VideoUrl = RewriteAllowed(gizlet.VideoUrl),
+        Videos = gizlet.Videos.Count == 0
+            ? gizlet.Videos
+            : gizlet.Videos
+                .Select(v => v with { Url = RewriteAllowed(v.Url) })
+                .Where(v => v.Url is not null)
+                .ToList(),
         AboutUrls = gizlet.AboutUrls
             .Select(pair => (pair.Key, Url: RewriteAllowed(pair.Value)))
             .Where(pair => pair.Url is not null)
