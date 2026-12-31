@@ -365,11 +365,9 @@ static class Ui
     {
         readonly double maxWidth = PageLayout.MaxWidthFor(pageWidth);
 
-        double RasterizationScale() => XamlRoot?.RasterizationScale ?? 1.0;
-
         protected override global::Windows.Foundation.Size MeasureOverride(global::Windows.Foundation.Size available)
         {
-            var metrics = PageLayout.ComputeFrame(available.Width, maxWidth, RasterizationScale());
+            var metrics = PageLayout.ComputeFrame(available.Width, maxWidth, XamlRoot?.RasterizationScale ?? 1.0);
             var height = 0.0;
             foreach (var child in Children)
             {
@@ -381,7 +379,7 @@ static class Ui
 
         protected override global::Windows.Foundation.Size ArrangeOverride(global::Windows.Foundation.Size final)
         {
-            var metrics = PageLayout.ComputeFrame(final.Width, maxWidth, RasterizationScale());
+            var metrics = PageLayout.ComputeFrame(final.Width, maxWidth, XamlRoot?.RasterizationScale ?? 1.0);
             foreach (var child in Children)
             {
                 child.Arrange(new global::Windows.Foundation.Rect(metrics.OffsetX, 0, metrics.ContentWidth, final.Height));
@@ -401,8 +399,6 @@ static class Ui
         double rowSpacing,
         int maxColumns = int.MaxValue) : Panel
     {
-        double RasterizationScale() => XamlRoot?.RasterizationScale ?? 1.0;
-
         protected override global::Windows.Foundation.Size MeasureOverride(global::Windows.Foundation.Size available)
         {
             var visible = new List<UIElement>(Children.Count);
@@ -413,7 +409,7 @@ static class Ui
             var finite = double.IsFinite(available.Width);
             if (visible.Count == 0) return new global::Windows.Foundation.Size(finite ? Math.Max(0, available.Width) : 0, 0);
 
-            var scale = RasterizationScale();
+            var scale = XamlRoot?.RasterizationScale ?? 1.0;
             var metrics = PageLayout.ComputeGrid(available.Width, minItemWidth, columnSpacing, scale, maxColumns);
             var totalHeight = 0.0;
             var rowCount = 0;
@@ -447,7 +443,7 @@ static class Ui
             }
             if (visible.Count == 0) return final;
 
-            var scale = RasterizationScale();
+            var scale = XamlRoot?.RasterizationScale ?? 1.0;
             var metrics = PageLayout.ComputeGrid(final.Width, minItemWidth, columnSpacing, scale, maxColumns);
             var y = 0.0;
             for (var i = 0; i < visible.Count; i += metrics.Columns)
