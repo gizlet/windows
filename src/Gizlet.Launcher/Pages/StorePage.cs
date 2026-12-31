@@ -1277,12 +1277,12 @@ sealed class StorePage : LauncherPage
         {
             IsMuted = true,
             IsLoopingEnabled = true,
-            AutoPlay = true,
+            AutoPlay = visible,
         };
         var element = new MediaPlayerElement
         {
             AreTransportControlsEnabled = true,
-            AutoPlay = true,
+            AutoPlay = visible,
             MaxHeight = 360,
             MinHeight = 240,
             Stretch = Stretch.Uniform,
@@ -1305,14 +1305,14 @@ sealed class StorePage : LauncherPage
             try
             {
                 player.Source = global::Windows.Media.Core.MediaSource.CreateFromUri(clip.Url);
-                player.Play();
+                if (visible) player.Play();
             }
             catch
             {
             }
         }
 
-        PlayClip(videos[0]);
+        if (visible) PlayClip(videos[0]);
 
         var frame = new Border
         {
