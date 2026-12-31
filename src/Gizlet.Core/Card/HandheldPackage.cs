@@ -94,10 +94,14 @@ public static class HandheldPackage
     const long MaxManifestBytes = 64 << 10;
     const long MaxChecksumsBytes = 4 << 20;
 
-    public static HandheldPackageInfo Read(string path, HandheldTarget target, CancellationToken cancellationToken = default)
+    public static HandheldPackageInfo Read(string path, HandheldTarget target, CancellationToken cancellationToken = default) =>
+        Read(path, target, verifyProgress: null, cancellationToken);
+
+    /// <summary>Reads and verifies a handheld <c>.gzl</c>, reporting monotonic <c>0..1</c> verification progress.</summary>
+    public static HandheldPackageInfo Read(string path, HandheldTarget target, IProgress<double>? verifyProgress, CancellationToken cancellationToken = default)
     {
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
-        return Read(file, target, cancellationToken);
+        return Read(file, target, verifyProgress, cancellationToken);
     }
 
     /// <summary>
@@ -156,14 +160,40 @@ public static class HandheldPackage
         IReadOnlyList<Packages.AssetInput>? assets,
         HandheldTarget target,
         bool resolveSiblingAssets = false,
+        CancellationToken cancellationToken = default) =>
+        ReadWithAssets(packagePath, assets, target, verifyProgress: null, resolveSiblingAssets, cancellationToken);
+
+    /// <summary>
+    /// Checks a handheld <c>.gzl</c> together with its companion Schema 1 <c>.gzla</c> asset packs,
+    /// reporting monotonic <c>0..1</c> verification progress across the code archive and all local asset packs.
+    /// </summary>
+    public static HandheldPackageInfo ReadWithAssets(
+        string packagePath,
+        IReadOnlyList<Packages.AssetInput>? assets,
+        HandheldTarget target,
+        IProgress<double>? verifyProgress,
+        bool resolveSiblingAssets = false,
         CancellationToken cancellationToken = default)
     {
         using var file = new FileStream(packagePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
-        var (info, codeFiles, codeEntryCount, occupied) = ReadInternal(file, target, cancellationToken);
+        long codeWeight = Math.Max(file.Length, 1L);
+        long plannedAssetWeight = assets is { Count: > 0 }
+            ? assets.Where(a => !a.Reuse && a.Size > 0).Sum(a => a.Size)
+            : 0L;
+        if (assets is null && resolveSiblingAssets && ReadSplitDeclaration(packagePath) is { Assets: { Count: > 0 } decls })
+        {
+            plannedAssetWeight = decls.Where(a => a.Download && a.Size > 0).Sum(a => a.Size);
+        }
+        double totalWeight = codeWeight + plannedAssetWeight;
+        Action<double>? codeReport = verifyProgress is null
+            ? null
+            : p => verifyProgress.Report(Math.Clamp(p * codeWeight / totalWeight, 0, 1));
+        var (info, codeFiles, codeEntryCount, occupied) = ReadInternal(file, target, codeReport, cancellationToken);
         if (!info.IsSplit)
         {
             if (assets is { Count: > 0 })
                 throw new GizletException(GizletError.PackageBadAsset, "unexpected asset packs for non-split package");
+            verifyProgress?.Report(1.0);
             return info;
         }
 
@@ -200,6 +230,10 @@ public static class HandheldPackage
         var perAssetUnpacked = new Dictionary<string, long>(StringComparer.Ordinal);
         var allLocal = true;
 
+        var actualLocalAssetWeight = toCheck.Where(pair => !pair.Provided.Reuse).Sum(pair => Math.Max(pair.Declared.Size, 1L));
+        var finalTotalWeight = (double)(codeWeight + actualLocalAssetWeight);
+        double weightOffset = codeWeight;
+
         foreach (var (declared, provided) in toCheck)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -211,7 +245,13 @@ public static class HandheldPackage
             if (string.IsNullOrEmpty(provided.FilePath))
                 throw new GizletException(GizletError.PackageMissingAsset, Packages.PackageManifest.AssetFileName(info.Id, declared.Name));
 
-            var (assetFiles, assetEntries, assetBytes) = ReadAssetPack(provided.FilePath, info.Id, declared, unhostedMounts, occupied, cancellationToken);
+            var thisWeight = Math.Max(declared.Size, 1L);
+            var startWeight = weightOffset;
+            Action<double>? assetReport = verifyProgress is null
+                ? null
+                : p => verifyProgress.Report(Math.Clamp((startWeight + p * thisWeight) / finalTotalWeight, 0, 1));
+            var (assetFiles, assetEntries, assetBytes) = ReadAssetPack(provided.FilePath, info.Id, declared, unhostedMounts, occupied, assetReport, cancellationToken);
+            weightOffset += thisWeight;
             totalEntries += assetEntries;
             if (totalEntries > MaxEntries)
                 throw new GizletException(GizletError.PackageTooLarge, $"{totalEntries} entries");
@@ -229,6 +269,7 @@ public static class HandheldPackage
             throw new GizletException(GizletError.PackageNoEntry, entryPath);
         }
 
+        verifyProgress?.Report(1.0);
         return info with { UnpackedBytes = totalUnpacked, AssetUnpackedBytes = perAssetUnpacked };
     }
 
@@ -305,12 +346,25 @@ public static class HandheldPackage
     }
 
     public static HandheldPackageInfo Read(Stream package, HandheldTarget target, CancellationToken cancellationToken = default) =>
-        ReadInternal(package, target, cancellationToken).Info;
+        Read(package, target, verifyProgress: null, cancellationToken);
+
+    /// <summary>Reads and verifies a handheld <c>.gzl</c> stream, reporting monotonic <c>0..1</c> verification progress.</summary>
+    public static HandheldPackageInfo Read(Stream package, HandheldTarget target, IProgress<double>? verifyProgress, CancellationToken cancellationToken = default)
+    {
+        var result = ReadInternal(package, target, verifyProgress is null ? null : verifyProgress.Report, cancellationToken).Info;
+        verifyProgress?.Report(1.0);
+        return result;
+    }
+
+    const long VerifyReportStrideBytes = 256 << 10;
 
     static (HandheldPackageInfo Info, HashSet<string> Files, int EntryCount, PosixOccupancy Occupied) ReadInternal(
-        Stream package, HandheldTarget target, CancellationToken cancellationToken)
+        Stream package, HandheldTarget target, Action<double>? reportProgress, CancellationToken cancellationToken)
     {
         string sha256;
+        var outerTotal = Math.Max(package.Length, 1L);
+        long outerDone = 0;
+        long nextOuterReport = VerifyReportStrideBytes;
         using (var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
         {
             package.Position = 0;
@@ -320,8 +374,15 @@ public static class HandheldPackage
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 hash.AppendData(buffer, 0, read);
+                outerDone += read;
+                if (reportProgress is not null && outerDone >= nextOuterReport)
+                {
+                    reportProgress(0.5 * Math.Clamp((double)outerDone / outerTotal, 0, 1));
+                    nextOuterReport = outerDone + VerifyReportStrideBytes;
+                }
             }
             sha256 = Convert.ToHexStringLower(hash.GetHashAndReset());
+            reportProgress?.Invoke(0.5);
         }
         package.Position = 0;
         ZipArchive archive;
@@ -365,6 +426,9 @@ public static class HandheldPackage
             var hashes = new Dictionary<string, string>(StringComparer.Ordinal);
             byte[]? manifestBytes = null, checksumsBytes = null;
             var chunk = new byte[1 << 16];
+            var innerTotal = Math.Max(total, 1L);
+            long innerDone = 0;
+            long nextInnerReport = VerifyReportStrideBytes;
             foreach (var (name, entry) in files)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -377,10 +441,17 @@ public static class HandheldPackage
                     int read;
                     while ((read = input.Read(chunk)) > 0)
                     {
+                        cancellationToken.ThrowIfCancellationRequested();
                         written += read;
                         if (written > entry.Length) throw new GizletException(GizletError.PackageUnreadable, $"{name} is longer than it says");
                         hash.AppendData(chunk, 0, read);
                         kept?.Write(chunk, 0, read);
+                        innerDone += read;
+                        if (reportProgress is not null && innerDone >= nextInnerReport)
+                        {
+                            reportProgress(0.5 + 0.5 * Math.Clamp((double)innerDone / innerTotal, 0, 1));
+                            nextInnerReport = innerDone + VerifyReportStrideBytes;
+                        }
                     }
                     if (written != entry.Length) throw new GizletException(GizletError.PackageUnreadable, $"{name} is cut short");
                 }
@@ -392,6 +463,7 @@ public static class HandheldPackage
                 if (name == "manifest.json") manifestBytes = kept!.ToArray();
                 if (name == "CHECKSUMS") checksumsBytes = kept!.ToArray();
             }
+            reportProgress?.Invoke(1.0);
             Packages.PackageReader.CheckChecksums(checksumsBytes!, hashes);
             var info = Manifest(manifestBytes!, files.Keys, package.Length, sha256, total);
             if (info.IsSplit)
@@ -422,6 +494,7 @@ public static class HandheldPackage
         Packages.ManifestAsset declared,
         IReadOnlyList<Packages.ManifestAsset> unhostedMounts,
         PosixOccupancy occupied,
+        Action<double>? reportProgress,
         CancellationToken cancellationToken)
     {
         if (!File.Exists(assetPath))
@@ -431,6 +504,9 @@ public static class HandheldPackage
             throw new GizletException(GizletError.PackageTooLarge, $"{declared.Name}: {file.Length} bytes");
         if (file.Length != declared.Size)
             throw new GizletException(GizletError.PackageBadAsset, $"{declared.Name}: size {file.Length}, expected {declared.Size}");
+        var outerTotal = Math.Max(file.Length, 1L);
+        long outerDone = 0;
+        long nextOuterReport = VerifyReportStrideBytes;
         using (var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
         {
             var buf = new byte[1 << 16];
@@ -439,9 +515,16 @@ public static class HandheldPackage
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 hash.AppendData(buf, 0, read);
+                outerDone += read;
+                if (reportProgress is not null && outerDone >= nextOuterReport)
+                {
+                    reportProgress(0.5 * Math.Clamp((double)outerDone / outerTotal, 0, 1));
+                    nextOuterReport = outerDone + VerifyReportStrideBytes;
+                }
             }
             if (!string.Equals(Convert.ToHexStringLower(hash.GetHashAndReset()), declared.Sha256, StringComparison.OrdinalIgnoreCase))
                 throw new GizletException(GizletError.PackageBadAsset, $"{declared.Name}: SHA-256 mismatch");
+            reportProgress?.Invoke(0.5);
         }
         file.Position = 0;
 
@@ -499,6 +582,9 @@ public static class HandheldPackage
             var hashes = new Dictionary<string, string>(StringComparer.Ordinal);
             byte[]? metaBytes = null, sumsBytes = null;
             var chunk = new byte[1 << 16];
+            var innerTotal = Math.Max(payloadUnpacked + metaEntry.Length + sumsEntry.Length, 1L);
+            long innerDone = 0;
+            long nextInnerReport = VerifyReportStrideBytes;
             foreach (var (name, entry) in files)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -511,10 +597,17 @@ public static class HandheldPackage
                     int read;
                     while ((read = input.Read(chunk)) > 0)
                     {
+                        cancellationToken.ThrowIfCancellationRequested();
                         written += read;
                         if (written > entry.Length) throw new GizletException(GizletError.PackageBadAsset, $"{declared.Name}: {name} is longer than it says");
                         hash.AppendData(chunk, 0, read);
                         kept?.Write(chunk, 0, read);
+                        innerDone += read;
+                        if (reportProgress is not null && innerDone >= nextInnerReport)
+                        {
+                            reportProgress(0.5 + 0.5 * Math.Clamp((double)innerDone / innerTotal, 0, 1));
+                            nextInnerReport = innerDone + VerifyReportStrideBytes;
+                        }
                     }
                     if (written != entry.Length) throw new GizletException(GizletError.PackageBadAsset, $"{declared.Name}: {name} is cut short");
                 }
@@ -526,6 +619,7 @@ public static class HandheldPackage
                 if (name == "asset.json") metaBytes = kept!.ToArray();
                 if (name == "CHECKSUMS") sumsBytes = kept!.ToArray();
             }
+            reportProgress?.Invoke(1.0);
             try
             {
                 Packages.PackageReader.CheckChecksums(sumsBytes!, hashes);

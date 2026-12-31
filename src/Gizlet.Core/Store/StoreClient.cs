@@ -45,6 +45,16 @@ public sealed class StoreClient
     /// <summary>Desktops run packages of either tier; the Store falls back to lite when there is no full one.</summary>
     public const string Tier = "full";
 
+    /// <summary>Default idle timeout per HTTP header or body chunk read during verified downloads.</summary>
+    public static readonly TimeSpan DefaultDownloadReadTimeout = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// Maximum idle wait for HTTP headers or any body chunk read during <see cref="DownloadAsync"/> /
+    /// <see cref="DownloadAssetAsync"/> / <see cref="DownloadPackageBytesAsync"/> / <see cref="DownloadAssetBytesAsync"/>.
+    /// Prevents <see cref="HttpCompletionOption.ResponseHeadersRead"/> streams from hanging indefinitely when a connection stalls.
+    /// </summary>
+    public TimeSpan DownloadReadTimeout { get; set; } = DefaultDownloadReadTimeout;
+
     public WindowsTarget Target => target;
     public GizletSite Site => site;
 
@@ -513,37 +523,103 @@ public sealed class StoreClient
         EnsureAllowed(url);
         Directory.CreateDirectory(directory);
         var path = Path.Combine(directory, $"{Guid.NewGuid():N}{extension}");
+        var readTimeout = DownloadReadTimeout;
+        var enforceIdleTimeout = readTimeout > TimeSpan.Zero && readTimeout != Timeout.InfiniteTimeSpan;
+        using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        void ArmIdleTimeout()
+        {
+            if (enforceIdleTimeout) idleCts.CancelAfter(readTimeout);
+        }
+        void DisarmIdleTimeout()
+        {
+            if (enforceIdleTimeout) idleCts.CancelAfter(Timeout.InfiniteTimeSpan);
+        }
         try
         {
-            using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-            EnsureAllowed(response.RequestMessage?.RequestUri);
-            await EnsureSuccess(response).ConfigureAwait(false);
-            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            await using (var input = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false))
-            await using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16, FileOptions.Asynchronous))
+            HttpResponseMessage response;
+            try
             {
-                var buffer = new byte[1 << 16];
-                long received = 0;
-                int read;
-                while ((read = await input.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
-                {
-                    received += read;
-                    if (received > size) throw new GizletException(GizletError.PackageDownloadMismatch, $"more than {size} bytes");
-                    hash.AppendData(buffer, 0, read);
-                    await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-                    onReceived?.Invoke(received);
-                }
-                if (received != size) throw new GizletException(GizletError.PackageDownloadMismatch, $"{received} of {size} bytes");
+                ArmIdleTimeout();
+                response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, idleCts.Token).ConfigureAwait(false);
+                DisarmIdleTimeout();
             }
-            if (!string.Equals(Convert.ToHexStringLower(hash.GetHashAndReset()), sha256, StringComparison.OrdinalIgnoreCase))
+            catch (OperationCanceledException e) when (!cancellationToken.IsCancellationRequested)
             {
-                throw new GizletException(GizletError.PackageDownloadMismatch, "SHA-256");
+                throw new GizletException(GizletError.DownloadTimedOut, url.AbsolutePath, e);
+            }
+            catch (HttpRequestException e)
+            {
+                throw new GizletException(GizletError.StoreUnavailable, e.Message, e);
+            }
+
+            using (response)
+            {
+                EnsureAllowed(response.RequestMessage?.RequestUri);
+                await EnsureSuccess(response).ConfigureAwait(false);
+                using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                Stream input;
+                try
+                {
+                    ArmIdleTimeout();
+                    input = await response.Content.ReadAsStreamAsync(idleCts.Token).ConfigureAwait(false);
+                    DisarmIdleTimeout();
+                }
+                catch (OperationCanceledException e) when (!cancellationToken.IsCancellationRequested)
+                {
+                    throw new GizletException(GizletError.DownloadTimedOut, url.AbsolutePath, e);
+                }
+                catch (Exception e) when (e is HttpRequestException or IOException)
+                {
+                    throw new GizletException(GizletError.StoreUnavailable, e.Message, e);
+                }
+
+                await using (input)
+                await using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16, FileOptions.Asynchronous))
+                {
+                    var buffer = new byte[1 << 16];
+                    long received = 0;
+                    while (true)
+                    {
+                        int read;
+                        try
+                        {
+                            ArmIdleTimeout();
+                            read = await input.ReadAsync(buffer, idleCts.Token).ConfigureAwait(false);
+                            DisarmIdleTimeout();
+                        }
+                        catch (OperationCanceledException e) when (!cancellationToken.IsCancellationRequested)
+                        {
+                            throw new GizletException(GizletError.DownloadTimedOut, url.AbsolutePath, e);
+                        }
+                        catch (Exception e) when (e is HttpRequestException or IOException)
+                        {
+                            throw new GizletException(GizletError.StoreUnavailable, e.Message, e);
+                        }
+                        if (read <= 0) break;
+                        received += read;
+                        if (received > size) throw new GizletException(GizletError.PackageDownloadMismatch, $"more than {size} bytes");
+                        hash.AppendData(buffer, 0, read);
+                        await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+                        onReceived?.Invoke(received);
+                    }
+                    if (received != size) throw new GizletException(GizletError.PackageDownloadMismatch, $"{received} of {size} bytes");
+                }
+                if (!string.Equals(Convert.ToHexStringLower(hash.GetHashAndReset()), sha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new GizletException(GizletError.PackageDownloadMismatch, "SHA-256");
+                }
             }
             return path;
         }
         catch
         {
-            File.Delete(path);
+            try
+            {
+                if (File.Exists(path)) File.Delete(path);
+            }
+            catch (Exception cleanupError) when (cleanupError is IOException or UnauthorizedAccessException)
+            {
+            }
             throw;
         }
     }
@@ -600,10 +676,18 @@ public sealed class StoreClient
     {
         var requestUri = new Uri(api, path);
         EnsureAllowed(requestUri);
+        var readTimeout = DownloadReadTimeout;
+        var enforceTimeout = readTimeout > TimeSpan.Zero && readTimeout != Timeout.InfiniteTimeSpan;
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (enforceTimeout) timeoutCts.CancelAfter(readTimeout);
         HttpResponseMessage response;
         try
         {
-            response = await http.GetAsync(requestUri, cancellationToken).ConfigureAwait(false);
+            response = await http.GetAsync(requestUri, timeoutCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException e) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new GizletException(GizletError.DownloadTimedOut, path, e);
         }
         catch (HttpRequestException e)
         {
@@ -613,8 +697,19 @@ public sealed class StoreClient
         {
             EnsureAllowed(response.RequestMessage?.RequestUri);
             await EnsureSuccess(response).ConfigureAwait(false);
-            return await response.Content.ReadFromJsonAsync<T>(JsonFile.Options, cancellationToken).ConfigureAwait(false)
-                ?? throw new GizletException(GizletError.StoreUnavailable, $"empty answer for {path}");
+            try
+            {
+                return await response.Content.ReadFromJsonAsync<T>(JsonFile.Options, timeoutCts.Token).ConfigureAwait(false)
+                    ?? throw new GizletException(GizletError.StoreUnavailable, $"empty answer for {path}");
+            }
+            catch (OperationCanceledException e) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new GizletException(GizletError.DownloadTimedOut, path, e);
+            }
+            catch (Exception e) when (e is HttpRequestException or IOException)
+            {
+                throw new GizletException(GizletError.StoreUnavailable, e.Message, e);
+            }
         }
     }
 

@@ -72,6 +72,7 @@ sealed class StorePage : LauncherPage
         launcher.SiteChanged += OnSiteChanged;
         launcher.PlatformsChanged += OnPlatformsChanged;
         launcher.Handhelds.Changed += OnHandheldsChanged;
+        launcher.StoreDownloadsChanged += OnDownloadsChanged;
         _ = LoadModeAsync();
     }
 
@@ -91,7 +92,7 @@ sealed class StorePage : LauncherPage
 
     void OnHandheldsChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(() =>
     {
-        if (detail is not null && handheld is not null) handheld.Text = HandheldText(detail);
+        if (detail is not null) UpdateHandheldSection(detail, immediate: true);
     });
 
     void OnAppsChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(Rebuild);
@@ -113,7 +114,11 @@ sealed class StorePage : LauncherPage
         Redraw();
     }
 
-    void OnDownloadsChanged(object? sender, EventArgs e) => Redraw();
+    void OnDownloadsChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(() =>
+    {
+        Redraw();
+        if (detail is not null) UpdateHandheldSection(detail, immediate: false);
+    });
 
     void OnSiteChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(() =>
     {
@@ -205,6 +210,9 @@ sealed class StorePage : LauncherPage
         heroTimer = null;
         holders.Clear();
         marks.Clear();
+        handheldHost = null;
+        handheldBar = null;
+        handheldSignature = null;
     }
 
     /// <summary>An icon or badges kept up to date with how the app is installed.</summary>
@@ -714,27 +722,114 @@ sealed class StorePage : LauncherPage
         return star;
     }
 
-    /// <summary>On a gizlet's page: its handheld package, once starred, or how to get it on a handheld.</summary>
-    string HandheldText(StoreGizlet gizlet)
+    /// <summary>Updates the detail page's handheld package status, live progress bar, or error/retry controls in place.</summary>
+    void UpdateHandheldSection(StoreGizlet gizlet, bool immediate)
     {
-        if (!HandheldTarget.ForHandhelds(gizlet.Targets)) return "";
-        if (!Launcher.IsFavorite(gizlet.Id)) return S.StarToCard;
-        var (state, error, package) = Launcher.Handhelds.For(gizlet.Id);
-        if (state == Services.Handhelds.Status.Ready && package is not null)
+        if (handheldHost is null) return;
+        if (!HandheldTarget.ForHandhelds(gizlet.Targets))
         {
-            var ready = S.HandheldReady(package.Version, package.Size);
+            handheldHost.Visibility = Visibility.Collapsed;
+            return;
+        }
+        handheldHost.Visibility = Visibility.Visible;
+
+        if (!Launcher.IsFavorite(gizlet.Id))
+        {
+            SetHandheldStatic("unstarred", Ui.Secondary(S.StarToCard, "BodyTextBlockStyle"));
+            return;
+        }
+
+        var hh = Launcher.Handhelds.For(gizlet.Id);
+        if (hh.Status == Services.Handhelds.Status.Downloading)
+        {
+            var snapshot = hh.Progress ?? new StoreDownloadSnapshot(StoreDownloadStage.Preparing, default);
+            var sig = $"downloading:{gizlet.Id}";
+            if (handheldSignature != sig || handheldBar is null)
+            {
+                handheldSignature = sig;
+                handheldBar = new TransferBar(inline: true, cancelAutomationId: $"StoreHandheldCancel:{gizlet.Id}");
+                handheldHost.Children.Clear();
+                handheldHost.Children.Add(handheldBar);
+            }
+            var stageTitle = S.HandheldStageTitle(snapshot.Stage, snapshot.DetailName);
+            var state = TransferBarState.FromStoreDownload(
+                stageTitle,
+                snapshot,
+                () => Launcher.CancelStoreDownload(Services.Handhelds.DownloadKey(gizlet.Id)));
+            handheldBar.Update(state, immediate);
+            return;
+        }
+
+        handheldBar = null;
+
+        if (hh.Status == Services.Handhelds.Status.Ready && hh.Package is { } package)
+        {
             var breakdown = RuntimeResolver.ComputeBreakdown([package], Launcher.Handhelds.Cache, HandheldTarget.R36, language: S.Language);
-            return breakdown.HasMissingRuntimes
+            var ready = S.HandheldReady(package.Version, breakdown.AppBytes);
+            var readyText = breakdown.HasMissingRuntimes
                 ? $"{ready} · {S.WriteBreakdown(breakdown.AppBytes, breakdown.RuntimeBytes, breakdown.RuntimeCount, breakdown.UnknownRuntimeCount)}"
                 : ready;
+            var sig = $"ready:{readyText}:{hh.RuntimeWarning ?? ""}";
+            if (handheldSignature == sig) return;
+            handheldSignature = sig;
+            handheldHost.Children.Clear();
+            handheldHost.Children.Add(Ui.Secondary(readyText, "BodyTextBlockStyle"));
+            if (hh.RuntimeWarning is { Length: > 0 } warn)
+            {
+                var retryRt = Ui.Button(S.RetryRuntimePrefetch, () => _ = Launcher.Handhelds.FetchAsync(gizlet.Id, gizlet.Repo, gizlet.NameIn(S.Language)), "\uE72C");
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(retryRt, $"StoreHandheldRetry:{gizlet.Id}");
+                handheldHost.Children.Add(Ui.Stack(8, Looks.Notice(S.HandheldRuntimePrefetchFailed(warn), Looks.Tone.Caution), retryRt));
+            }
+            return;
         }
-        return state switch
+
+        if (hh.Status == Services.Handhelds.Status.Failed)
         {
-            Services.Handhelds.Status.Downloading => S.HandheldDownloading,
-            Services.Handhelds.Status.NoPackage => S.NoHandheldVersion,
-            Services.Handhelds.Status.Failed => S.HandheldFailed(error ?? ""),
-            _ => S.HandheldWaiting,
-        };
+            var errText = S.HandheldFailed(hh.Error ?? "");
+            var sig = $"failed:{errText}";
+            if (handheldSignature == sig) return;
+            handheldSignature = sig;
+            var retry = Ui.Button(S.Retry, () => _ = Launcher.Handhelds.FetchAsync(gizlet.Id, gizlet.Repo, gizlet.NameIn(S.Language)), "\uE72C", accent: true);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(retry, $"StoreHandheldRetry:{gizlet.Id}");
+            handheldHost.Children.Clear();
+            handheldHost.Children.Add(Looks.Notice(errText, Looks.Tone.Critical, "\uEA39"));
+            handheldHost.Children.Add(retry);
+            return;
+        }
+
+        if (hh.Status == Services.Handhelds.Status.Cancelled)
+        {
+            var sig = $"cancelled:{gizlet.Id}";
+            if (handheldSignature == sig) return;
+            handheldSignature = sig;
+            var download = Ui.Button(S.DownloadHandheld, () => _ = Launcher.Handhelds.FetchAsync(gizlet.Id, gizlet.Repo, gizlet.NameIn(S.Language)), "\uE896");
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(download, $"StoreHandheldRetry:{gizlet.Id}");
+            handheldHost.Children.Clear();
+            handheldHost.Children.Add(Ui.Wrap(8, Ui.Secondary(S.HandheldCancelled, "BodyTextBlockStyle"), download));
+            return;
+        }
+
+        if (hh.Status == Services.Handhelds.Status.NoPackage)
+        {
+            SetHandheldStatic("nopkg", Ui.Secondary(S.NoHandheldVersion, "BodyTextBlockStyle"));
+            return;
+        }
+
+        var waitSig = $"waiting:{gizlet.Id}";
+        if (handheldSignature == waitSig) return;
+        handheldSignature = waitSig;
+        var fetchNow = Ui.Button(S.DownloadHandheld, () => _ = Launcher.Handhelds.FetchAsync(gizlet.Id, gizlet.Repo, gizlet.NameIn(S.Language)), "\uE896");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(fetchNow, $"StoreHandheldRetry:{gizlet.Id}");
+        handheldHost.Children.Clear();
+        handheldHost.Children.Add(Ui.Wrap(8, Ui.Secondary(S.HandheldWaiting, "BodyTextBlockStyle"), fetchNow));
+    }
+
+    void SetHandheldStatic(string sig, UIElement element)
+    {
+        if (handheldSignature == sig || handheldHost is null) return;
+        handheldSignature = sig;
+        handheldHost.Children.Clear();
+        handheldHost.Children.Add(element);
     }
 
     /// <summary>Installed, Update available or Stable available, non-native platform, and Dev for a gizlet with only development releases.</summary>
@@ -1000,7 +1095,9 @@ sealed class StorePage : LauncherPage
 
     TextBlock? about;
     string? aboutText;
-    TextBlock? handheld;
+    StackPanel? handheldHost;
+    TransferBar? handheldBar;
+    string? handheldSignature;
 
     void ShowDetail(StoreGizlet gizlet)
     {
@@ -1028,8 +1125,12 @@ sealed class StorePage : LauncherPage
         var title = Ui.Stack(6, detailHeading, Ui.Secondary(facts, "BodyTextBlockStyle"), Ui.Text(gizlet.DescriptionIn(S.Language) ?? ""));
         if (ChannelRow(gizlet) is { } channelRow) title.Children.Add(channelRow);
         title.Children.Add(Ui.Wrap(8, StateButton(gizlet), Marked(gizlet, g => Star(g))));
-        handheld = Ui.Secondary(HandheldText(gizlet), "BodyTextBlockStyle");
-        if (handheld.Text.Length > 0) title.Children.Add(handheld);
+        if (HandheldTarget.ForHandhelds(gizlet.Targets))
+        {
+            handheldHost = new StackPanel { Spacing = 8, Margin = new Thickness(0, 4, 0, 0) };
+            title.Children.Add(handheldHost);
+            UpdateHandheldSection(gizlet, immediate: true);
+        }
         Grid.SetColumn(title, 1);
         head.Children.Add(title);
 
