@@ -1291,7 +1291,6 @@ sealed class StorePage : LauncherPage
         {
             IsCompact = true,
             IsZoomButtonVisible = false,
-            IsFullWindowEnabled = true,
             IsVolumeButtonVisible = true,
             IsVolumeEnabled = true,
         };
