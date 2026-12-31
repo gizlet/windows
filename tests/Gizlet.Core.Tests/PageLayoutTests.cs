@@ -179,17 +179,20 @@ public class PageLayoutTests
     }
 
     [Theory]
-    [InlineData(100.0, 1.25, 100.0, 100.0)]
-    [InlineData(218.0, 1.25, 217.6, 218.4)]
-    [InlineData(200.0, 1.5, 200.0, 200.0)]
-    [InlineData(10.5, 1.5, 10.0, 10.666667)]
+    [InlineData(100.0, 1.25, 100.0, 100.0, 100.0)]
+    [InlineData(218.0, 1.25, 217.6, 218.4, 218.4)]
+    [InlineData(200.0, 1.5, 200.0, 200.0, 200.0)]
+    [InlineData(10.5, 1.5, 10.0, 10.666667, 10.666667)]
+    [InlineData(10.2, 1.5, 10.0, 10.0, 10.666667)]
     public void PixelSnapHelpersPreserveExactPixelsAndBoundFractionalScales(
         double dips,
         double scale,
         double expectedFloor,
+        double expectedRound,
         double expectedCeil)
     {
         Assert.Equal(expectedFloor, PageLayout.SnapFloorToPixel(dips, scale), 5);
+        Assert.Equal(expectedRound, PageLayout.SnapRoundToPixel(dips, scale), 5);
         Assert.Equal(expectedCeil, PageLayout.SnapCeilToPixel(dips, scale), 5);
     }
 }

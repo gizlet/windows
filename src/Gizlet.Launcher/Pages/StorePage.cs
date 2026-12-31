@@ -400,6 +400,7 @@ sealed class StorePage : LauncherPage
                 cursor = page.NextCursor;
                 if (added > 0 || cursor is null) break;
             }
+            var footerItems = new List<UIElement>(2);
             if (grid.Children.Count == 0)
             {
                 var empty = browsingShelf && platform is not null
@@ -407,19 +408,21 @@ sealed class StorePage : LauncherPage
                         ? S.NoGamesOnPlatform(S.GamePlatform(platform))
                         : S.NoAppsOnPlatform(S.GamePlatform(platform)))
                     : catalogue ? S.NothingForWindows : S.NothingFound;
-                footer.Content = Ui.Card(Ui.Text(empty), 24);
+                footerItems.Add(Ui.Card(Ui.Text(empty), 24));
             }
-            else if (cursor is not null)
+            if (cursor is not null)
             {
                 var loadMore = Ui.Button(S.LoadMore, () => _ = MoreAsync());
                 loadMore.HorizontalAlignment = HorizontalAlignment.Center;
                 loadMore.Margin = new Thickness(0, 4, 0, 0);
-                footer.Content = loadMore;
+                footerItems.Add(loadMore);
             }
-            else
+            footer.Content = footerItems.Count switch
             {
-                footer.Content = null;
-            }
+                0 => null,
+                1 => footerItems[0],
+                _ => Ui.Stack(12, [.. footerItems]),
+            };
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {

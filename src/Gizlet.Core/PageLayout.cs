@@ -104,7 +104,7 @@ public static class PageLayout
         }
         var contentWidth = Math.Min(availableWidth, cap);
         var rawOffset = (availableWidth - contentWidth) / 2.0;
-        var offsetX = SnapFloorToPixel(rawOffset, rasterizationScale);
+        var offsetX = SnapRoundToPixel(rawOffset, rasterizationScale);
         return new PageFrameMetrics(availableWidth, contentWidth, offsetX);
     }
 
@@ -149,8 +149,19 @@ public static class PageLayout
     }
 
     /// <summary>
-    /// Floors a non-negative DIP value down to the nearest physical pixel boundary so centered offsets
-    /// and card borders stay crisp on fractional DPI scales (125%, 150%, 175%) and never overflow.
+    /// Rounds a non-negative DIP value to the nearest physical pixel boundary so centered margins stay
+    /// balanced within 1 physical pixel on fractional DPI scales (125%, 150%, 175%) without overflowing.
+    /// </summary>
+    public static double SnapRoundToPixel(double dips, double rasterizationScale)
+    {
+        if (!double.IsFinite(dips) || dips <= 0) return 0;
+        if (!double.IsFinite(rasterizationScale) || rasterizationScale <= 0) return dips;
+        return Math.Floor((dips * rasterizationScale) + 0.5) / rasterizationScale;
+    }
+
+    /// <summary>
+    /// Floors a non-negative DIP value down to the nearest physical pixel boundary so card widths
+    /// stay crisp on fractional DPI scales (125%, 150%, 175%) and never overflow.
     /// </summary>
     public static double SnapFloorToPixel(double dips, double rasterizationScale)
     {
