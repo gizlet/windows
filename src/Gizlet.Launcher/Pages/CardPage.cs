@@ -26,6 +26,7 @@ sealed partial class CardPage : LauncherPage
     readonly ICardSource source;
     readonly ContentControl body = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
     readonly InfoBar status = Ui.InfoBar();
+    readonly TransferBar transferBar = new();
     readonly ProgressBar progress = new() { Visibility = Visibility.Collapsed };
     readonly TextBlock progressText = Ui.Text("");
     readonly StackPanel progressPanel = new() { Spacing = 8, Visibility = Visibility.Collapsed };
@@ -132,7 +133,14 @@ sealed partial class CardPage : LauncherPage
         progressPanel.Children.Add(progress);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(page, "CardScroll");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(status, "CardStatus");
-        Content = page;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(transferBar, "CardTransferBar");
+        var root = new Grid();
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.Children.Add(page);
+        Grid.SetRow(transferBar, 1);
+        root.Children.Add(transferBar);
+        Content = root;
         timer = DispatcherQueue.CreateTimer();
         timer.Interval = TimeSpan.FromSeconds(2);
         timer.IsRepeating = true;
@@ -1044,6 +1052,7 @@ sealed partial class CardPage : LauncherPage
         info = null;
         openState = null;
         files = null;
+        transferBar.Update(null, immediate: true);
         view = View.Pick;
         if (message is not null) Show(InfoBarSeverity.Warning, message);
         Build();
@@ -1192,5 +1201,6 @@ sealed partial class CardPage : LauncherPage
         info = null;
         openState = null;
         files = null;
+        transferBar.Update(null, immediate: true);
     }
 }

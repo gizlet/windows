@@ -2261,16 +2261,107 @@ static class S
     public static string TransferCancelled => T("Cancelled. What was copied before stays.", "已取消。已经拷贝的部分会保留。", "キャンセルしました。コピー済みの分はそのまま残ります。", "已取消。已經拷貝的部分會保留。");
     public static string OpenFolderHint => T("Double-click a folder, or select it and press Enter, to open it.", "双击文件夹，或选中后按 Enter，即可打开。",
         "フォルダーはダブルクリックするか、選んで Enter キーを押すと開きます。", "按兩下資料夾，或選取後按 Enter，即可開啟。");
+    public static string OpenFolderOrDropHint => T(
+        "Double-click a folder, or select it and press Enter, to open it. Drag files or folders here to upload.",
+        "双击文件夹，或选中后按 Enter 打开；也可以直接拖入文件或文件夹上传。",
+        "フォルダーはダブルクリックまたは Enter で開きます。ファイルやフォルダーをここにドラッグしてアップロードできます。",
+        "按兩下資料夾，或選取後按 Enter 開啟；也可以直接拖入檔案或資料夾上傳。");
     public static string NotCurrentRelease(string tag) => T($"The Store no longer keeps {tag}. The builds were read again; choose again.",
         $"商店已不再保留 {tag}。已重新读取构建列表，请重新选择。",
         $"ストアにはもう {tag} がありません。ビルド一覧を読み直したので、もう一度選んでください。",
         $"商店已不再保留 {tag}。已重新讀取建置清單，請重新選擇。");
     public static string FolderEmpty => T("This folder is empty.", "这个文件夹是空的。", "このフォルダーは空です。", "這個資料夾是空的。");
+    public static string FolderEmptyDropHint => T(
+        "This folder is empty. Drag files or folders here to upload.",
+        "这个文件夹是空的。直接拖入文件或文件夹即可上传。",
+        "このフォルダーは空です。ファイルやフォルダーをここにドラッグしてアップロードできます。",
+        "這個資料夾是空的。直接拖入檔案或資料夾即可上傳。");
+    public static string CardDoubleClickOrDropHint => T(
+        "Double-click a folder to open it. Drag files or folders here to copy.",
+        "双击文件夹进入，或直接拖入文件、文件夹拷贝到卡上。",
+        "フォルダーをダブルクリックして開くか、ファイルやフォルダーをここにドラッグしてコピーします。",
+        "按兩下資料夾進入，或直接拖入檔案、資料夾拷貝到卡上。");
     public static string Replace => T("Replace", "替换", "置き換える", "取代");
+    public static string Skip => T("Skip", "跳过", "スキップ", "略過");
+    public static string ApplyToRemainingConflicts => T(
+        "Apply to all remaining conflicts",
+        "对后续所有同名冲突应用此操作",
+        "残りの競合すべてに適用",
+        "對後續所有同名衝突套用此操作");
     public static string ReplaceTitle(string name) => T($"“{name}” already exists", $"已经有「{name}」", $"「{name}」はすでにあります", $"已經有「{name}」");
     public static string ReplaceBody(string folder) => T($"{folder} already has a file with this name. Replacing overwrites the file on the handheld.",
         $"「{folder}」里已经有同名文件。替换会覆盖掌机上的那个文件。", $"{folder} には同じ名前のファイルがあります。置き換えると携帯ゲーム機上のファイルが上書きされます。",
         $"「{folder}」裡已經有同名檔案。取代會覆蓋掌機上的那個檔案。");
+    public static string ReplaceConflictBody(string path) => T(
+        $"{path} already exists on the handheld. Replace it with the file from this PC?",
+        $"掌机上已存在「{path}」。要用这台电脑上的文件替换它吗？",
+        $"携帯ゲーム機上に「{path}」がすでにあります。この PC のファイルで置き換えますか？",
+        $"掌機上已存在「{path}」。要用這台電腦上的檔案取代它嗎？");
+    public static string DropToUpload(string folder) => T(
+        $"Drop files or folders to upload to {folder}",
+        $"松开鼠标，将文件或文件夹上传到 {folder}",
+        $"ドロップして {folder} にアップロード",
+        $"放開滑鼠，將檔案或資料夾上傳到 {folder}");
+    public static string DropToCopyToCard(string folder) => T(
+        $"Drop files or folders to copy to {folder}",
+        $"松开鼠标，将文件或文件夹拷贝到 {folder}",
+        $"ドロップして {folder} にコピー",
+        $"放開滑鼠，將檔案或資料夾拷貝到 {folder}");
+    public static string ScanningFiles => T("Scanning files…", "正在扫描文件…", "ファイルをスキャン中…", "正在掃描檔案…");
+    public static string UploadingFileTitle(string name) => T($"Uploading {name}", $"正在上传 {name}", $"{name} をアップロード中", $"正在上傳 {name}");
+    public static string DownloadingFileTitle(string name) => T($"Downloading {name}", $"正在下载 {name}", $"{name} をダウンロード中", $"正在下載 {name}");
+    public static string CopyingToCard(string name) => T($"Copying {name} to card", $"正在写入 {name}", $"{name} をカードにコピー中", $"正在寫入 {name}");
+    public static string ExportingFromCard(string name) => T($"Exporting {name}", $"正在导出 {name}", $"{name} を書き出し中", $"正在匯出 {name}");
+    public static string CreatedFolders(int count) => T(
+        count == 1 ? "1 empty folder created." : $"{count} empty folders created.",
+        $"已创建 {count} 个空文件夹。",
+        $"{count} 個の空フォルダーを作成しました。",
+        $"已建立 {count} 個空資料夾。");
+    public static string CopiedFilesAndFolders(long files, int folders) => T(
+        $"{CopiedFiles(files)} {CreatedFolders(folders)}",
+        $"已拷贝 {files} 个文件、创建 {folders} 个空文件夹。",
+        $"{files} 個のファイルをコピーし、{folders} 個の空フォルダーを作成しました。",
+        $"已拷貝 {files} 個檔案、建立 {folders} 個空資料夾。");
+    public static string SkippedConflictFiles(int count) => T(
+        count == 1 ? "1 conflicting file skipped." : $"{count} conflicting files skipped.",
+        $"已跳过 {count} 个同名文件。",
+        $"{count} 個の同名ファイルをスキップしました。",
+        $"已略過 {count} 個同名檔案。");
+    public static string TransferSize(long bytes) => bytes switch
+    {
+        < 1_000 => string.Create(CultureInfo.CurrentCulture, $"{bytes} B"),
+        < 1_000_000 => string.Create(CultureInfo.CurrentCulture, $"{bytes / 1e3:0.#} KB"),
+        < 1_000_000_000 => string.Create(CultureInfo.CurrentCulture, $"{bytes / 1e6:0.#} MB"),
+        _ => string.Create(CultureInfo.CurrentCulture, $"{bytes / 1e9:0.##} GB"),
+    };
+    public static string TransferSpeed(double bytesPerSecond) => bytesPerSecond switch
+    {
+        < 1_000 => string.Create(CultureInfo.CurrentCulture, $"{bytesPerSecond:0} B/s"),
+        < 1_000_000 => string.Create(CultureInfo.CurrentCulture, $"{bytesPerSecond / 1e3:0.#} KB/s"),
+        < 1_000_000_000 => string.Create(CultureInfo.CurrentCulture, $"{bytesPerSecond / 1e6:0.#} MB/s"),
+        _ => string.Create(CultureInfo.CurrentCulture, $"{bytesPerSecond / 1e9:0.##} GB/s"),
+    };
+    public static string TransferEta(TimeSpan remaining)
+    {
+        if (remaining.TotalSeconds < 1)
+            return T("< 1s left", "剩余不到 1 秒", "残り 1 秒未満", "剩餘不到 1 秒");
+        var total = (long)Math.Ceiling(remaining.TotalSeconds);
+        if (total < 60)
+            return T($"{total}s left", $"剩余 {total} 秒", $"残り {total} 秒", $"剩餘 {total} 秒");
+        if (total < 3600)
+        {
+            var m = total / 60;
+            var s = total % 60;
+            return s == 0
+                ? T($"{m}m left", $"剩余 {m} 分", $"残り {m} 分", $"剩餘 {m} 分")
+                : T($"{m}m {s}s left", $"剩余 {m} 分 {s} 秒", $"残り {m} 分 {s} 秒", $"剩餘 {m} 分 {s} 秒");
+        }
+        var h = total / 3600;
+        var remM = (total % 3600) / 60;
+        return remM == 0
+            ? T($"{h}h left", $"剩余 {h} 小时", $"残り {h} 時間", $"剩餘 {h} 小時")
+            : T($"{h}h {remM}m left", $"剩余 {h} 小时 {remM} 分", $"残り {h} 時間 {remM} 分", $"剩餘 {h} 小時 {remM} 分");
+    }
     public static string Uploading(string name, double progress) => T(
         string.Create(CultureInfo.CurrentCulture, $"Copying {name} to the handheld… {progress:P0}"),
         string.Create(CultureInfo.CurrentCulture, $"正在把 {name} 拷到掌机… {progress:P0}"),
