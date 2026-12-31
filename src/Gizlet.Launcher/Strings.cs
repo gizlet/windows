@@ -322,6 +322,8 @@ static class S
     public static string InstalledBadge => T("Installed", "已安装", "インストール済み", "已安裝");
     public static string Back => T("Back", "返回", "戻る", "返回");
     public static string Screenshots => T("Screenshots", "截图", "スクリーンショット", "螢幕截圖");
+    public static string PreviewVideos => T("Preview videos", "实机视频", "プレイ動画", "實機影片");
+    public static string VideoClip(int index) => T($"Clip {index}", $"视频 {index}", $"動画 {index}", $"影片 {index}");
     public static string Controls => T("Controls", "操作", "操作方法", "操作");
     public static string Details => T("Details", "详情", "詳細", "詳情");
     public static string License => T("License", "许可证", "ライセンス", "許可證");

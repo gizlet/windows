@@ -270,6 +270,8 @@ public sealed record StoreGizlet
     public List<string> Targets { get; init; } = [];
     public List<string> Tiers { get; init; } = [];
     public List<Uri> Screenshots { get; init; } = [];
+    public Uri? VideoUrl { get; init; }
+    public List<StoreVideo> Videos { get; init; } = [];
     public Dictionary<string, Uri> AboutUrls { get; init; } = [];
     public List<StoreControl> Controls { get; init; } = [];
     public List<StorePackage> Packages { get; init; } = [];
@@ -286,6 +288,22 @@ public sealed record StoreGizlet
     /// describe the newest stable release, else the newest development release.
     /// </summary>
     public StoreChannels? Channels { get; init; }
+
+    /// <summary>Valid MP4 preview clips in display order, falling back to <see cref="VideoUrl"/> when <see cref="Videos"/> is empty.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<StoreVideo> Mp4Videos
+    {
+        get
+        {
+            var filtered = Videos.Where(v => v.IsMp4).ToList();
+            if (filtered.Count > 0) return filtered;
+            if (VideoUrl is not null && VideoUrl.AbsolutePath.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase))
+            {
+                return [new StoreVideo { Id = "primary", Url = VideoUrl, ContentType = "video/mp4" }];
+            }
+            return [];
+        }
+    }
 
     /// <summary>Whether this gizlet is a shared runtime package (hidden from public Store browsing).</summary>
     [JsonIgnore]
@@ -661,4 +679,29 @@ public sealed record AssetRulesCatalog
         UpdatedAt = updatedAt,
         Entries = [],
     };
+}
+
+/// <summary>A curated MP4 gameplay preview clip returned by the Store detail API.</summary>
+public sealed class StoreVideo
+{
+    public string Id { get; init; } = "";
+    public Uri? Url { get; init; }
+    public string? Filename { get; init; }
+    public string? Sha256 { get; init; }
+    public string? ContentType { get; init; }
+    public long? Size { get; init; }
+    public string? Title { get; init; }
+    public string? Tag { get; init; }
+    public string? Source { get; init; }
+    public int? DurationMs { get; init; }
+    public int? Width { get; init; }
+    public int? Height { get; init; }
+    public int SortOrder { get; init; }
+
+    /// <summary>Official store previews are standardized on MP4 (H.264).</summary>
+    [JsonIgnore]
+    public bool IsMp4 => Url is not null && (
+        !string.IsNullOrWhiteSpace(ContentType)
+            ? string.Equals(ContentType, "video/mp4", StringComparison.OrdinalIgnoreCase)
+            : Url.AbsolutePath.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase));
 }
