@@ -1270,7 +1270,7 @@ sealed class StorePage : LauncherPage
         Set(panel);
     }
 
-    UIElement BuildVideoSection(IReadOnlyList<StoreVideo> videos)
+    UIElement BuildVideoSection(List<StoreVideo> videos)
     {
         DisposeVideoPlayer();
         var player = new global::Windows.Media.Playback.MediaPlayer
