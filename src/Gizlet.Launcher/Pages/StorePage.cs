@@ -25,6 +25,14 @@ enum StoreMode { Discover, Games, Apps }
 /// </summary>
 sealed class StorePage : LauncherPage
 {
+    const double ShelfCardMinWidth = 176;
+    const int ShelfMaxColumns = 6;
+    const double ListCardMinWidth = 460;
+    const double ControlItemMinWidth = 260;
+    const int ControlMaxColumns = 4;
+    const double HeroArtMaxWidth = 560;
+    const double HeroDescriptionMaxWidth = 680;
+
     readonly StoreMode mode;
     readonly AutoSuggestBox search = new() { QueryIcon = new SymbolIcon(Symbol.Find) };
     readonly Grid content = new();
@@ -34,7 +42,8 @@ sealed class StorePage : LauncherPage
     string? selectedPlatform;
     bool catalogue;
     string? cursor;
-    StackPanel? results;
+    Ui.AdaptiveGridPanel? resultsGrid;
+    ContentControl? resultsFooter;
     StoreGizlet? detail;
     /// <summary>The channel chosen on the detail page for an install, until another gizlet is opened.</summary>
     ReleaseChannel? chosenChannel;
@@ -67,7 +76,9 @@ sealed class StorePage : LauncherPage
         search.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(search, 1);
         header.Children.Add(search);
-        Content = Ui.Page(Ui.Stack(16, header, status, content));
+        var page = Ui.Page(Ui.Stack(16, header, status, content), PageWidth.Wide);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(page, "StoreScroll");
+        Content = page;
         launcher.AppsChanged += OnAppsChanged;
         launcher.SiteChanged += OnSiteChanged;
         launcher.PlatformsChanged += OnPlatformsChanged;
@@ -210,6 +221,8 @@ sealed class StorePage : LauncherPage
         heroTimer = null;
         holders.Clear();
         marks.Clear();
+        resultsGrid = null;
+        resultsFooter = null;
         handheldHost = null;
         handheldBar = null;
         handheldSignature = null;
@@ -246,9 +259,9 @@ sealed class StorePage : LauncherPage
             var discover = await source.DiscoverAsync(token);
             token.ThrowIfCancellationRequested();
             Fresh();
-            var panel = new StackPanel { Spacing = 24 };
+            var panel = new StackPanel { Spacing = 28 };
             if (discover.Hero.Count > 0) panel.Children.Add(HeroCarousel(discover.Hero));
-            foreach (var section in discover.Sections) panel.Children.Add(Ui.Stack(8, Ui.Subtitle(section.TitleIn(S.Language)), Shelf(section.Gizlets)));
+            foreach (var section in discover.Sections) panel.Children.Add(Ui.Stack(12, Ui.Subtitle(section.TitleIn(S.Language)), Shelf(section.Gizlets)));
             if (panel.Children.Count == 0)
             {
                 // Nothing hand-picked for Windows yet: page through the whole catalogue instead.
@@ -307,10 +320,17 @@ sealed class StorePage : LauncherPage
         query = "";
         catalogue = true;
         Fresh();
-        results = new StackPanel { Spacing = 4 };
+        resultsGrid = new Ui.AdaptiveGridPanel(ListCardMinWidth, 12, 8);
+        resultsFooter = new ContentControl
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            IsTabStop = false,
+        };
         var body = new StackPanel { Spacing = 12 };
         if (mode is StoreMode.Games or StoreMode.Apps) body.Children.Add(PlatformFilterBar());
-        body.Children.Add(results);
+        body.Children.Add(resultsGrid);
+        body.Children.Add(resultsFooter);
         Set(body);
         return MoreAsync();
     }
@@ -333,19 +353,22 @@ sealed class StorePage : LauncherPage
         query = text;
         catalogue = catalogueMode;
         Fresh();
-        results = new StackPanel { Spacing = 4 };
-        Set(Ui.Stack(8, Ui.Subtitle(title), results));
+        resultsGrid = new Ui.AdaptiveGridPanel(ListCardMinWidth, 12, 8);
+        resultsFooter = new ContentControl
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            IsTabStop = false,
+        };
+        Set(Ui.Stack(12, Ui.Subtitle(title), resultsGrid, resultsFooter));
         _ = MoreAsync();
     }
 
     async Task MoreAsync()
     {
-        if (results is null) return;
+        if (resultsGrid is not { } grid || resultsFooter is not { } footer) return;
         var token = Begin();
-        var list = results;
-        if (list.Children.LastOrDefault() is Button) list.Children.RemoveAt(list.Children.Count - 1);
-        var spinner = Spinner();
-        list.Children.Add(spinner);
+        footer.Content = Spinner();
         try
         {
             await Launcher.Ready.WaitAsync(token);
@@ -373,30 +396,42 @@ sealed class StorePage : LauncherPage
                 }
                 foreach (var gizlet in items)
                 {
-                    list.Children.Insert(list.Children.Count - 1, Row(gizlet));
+                    grid.Children.Add(Row(gizlet));
                     added++;
                 }
                 cursor = page.NextCursor;
                 if (added > 0 || cursor is null) break;
             }
-            list.Children.Remove(spinner);
-            if (list.Children.Count == 0)
+            var footerItems = new List<UIElement>(2);
+            if (grid.Children.Count == 0)
             {
                 var empty = browsingShelf && platform is not null
                     ? (mode == StoreMode.Games
                         ? S.NoGamesOnPlatform(S.GamePlatform(platform))
                         : S.NoAppsOnPlatform(S.GamePlatform(platform)))
                     : catalogue ? S.NothingForWindows : S.NothingFound;
-                list.Children.Add(Ui.Card(Ui.Text(empty), 24));
+                footerItems.Add(Ui.Card(Ui.Text(empty), 24));
             }
-            if (cursor is not null) list.Children.Add(Ui.Button(S.LoadMore, () => _ = MoreAsync()));
+            if (cursor is not null)
+            {
+                var loadMore = Ui.Button(S.LoadMore, () => _ = MoreAsync());
+                loadMore.HorizontalAlignment = HorizontalAlignment.Center;
+                loadMore.Margin = new Thickness(0, 4, 0, 0);
+                footerItems.Add(loadMore);
+            }
+            footer.Content = footerItems.Count switch
+            {
+                0 => null,
+                1 => footerItems[0],
+                _ => Ui.Stack(12, [.. footerItems]),
+            };
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
         }
         catch (Exception e)
         {
-            list.Children.Remove(spinner);
+            footer.Content = null;
             Offline(e, () =>
             {
                 if (query.Length > 0) Search(query);
@@ -568,11 +603,14 @@ sealed class StorePage : LauncherPage
         var description = Ui.Text(gizlet.DescriptionIn(S.Language) ?? "");
         description.MaxLines = 3;
         description.TextTrimming = TextTrimming.CharacterEllipsis;
+        description.HorizontalAlignment = HorizontalAlignment.Left;
+        description.MaxWidth = HeroDescriptionMaxWidth;
         var text = Ui.Stack(8, heading, description, Ui.Wrap(8, StateButton(gizlet), Marked(gizlet, g => Star(g))));
         text.VerticalAlignment = VerticalAlignment.Center;
         if (gizlet.CoverUrl is { } cover)
         {
-            grid.ColumnDefinitions.Add(new ColumnDefinition());
+            var artColumn = new ColumnDefinition { MaxWidth = HeroArtMaxWidth };
+            grid.ColumnDefinitions.Add(artColumn);
             grid.ColumnDefinitions.Add(new ColumnDefinition());
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -590,6 +628,7 @@ sealed class StorePage : LauncherPage
                 var stacked = args.NewSize.Width < 600;
                 if (wasStacked == stacked) return;
                 wasStacked = stacked;
+                artColumn.MaxWidth = stacked ? double.PositiveInfinity : HeroArtMaxWidth;
                 Grid.SetColumnSpan(art, stacked ? 2 : 1);
                 Grid.SetRow(text, stacked ? 1 : 0);
                 Grid.SetColumn(text, stacked ? 0 : 1);
@@ -601,12 +640,14 @@ sealed class StorePage : LauncherPage
         return Clickable(Ui.Card(grid, 16), gizlet);
     }
 
-    ScrollViewer Shelf(IEnumerable<StoreGizlet> gizlets)
+    Ui.AdaptiveGridPanel Shelf(IEnumerable<StoreGizlet> gizlets)
     {
-        var row = Ui.Row(12);
+        var grid = new Ui.AdaptiveGridPanel(ShelfCardMinWidth, 12, 12, ShelfMaxColumns);
         foreach (var gizlet in gizlets)
         {
             var name = gizlet.NameIn(S.Language);
+            var title = Ui.Strong(name, wrap: false);
+            ToolTipService.SetToolTip(title, name);
             var foot = new Grid { ColumnSpacing = 6 };
             foot.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             foot.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -625,40 +666,45 @@ sealed class StorePage : LauncherPage
             var star = Marked(gizlet, g => Star(g, small: true));
             Grid.SetColumn(star, 1);
             foot.Children.Add(star);
-            var card = Ui.Card(Ui.Stack(8,
-                Marked(gizlet, g => Icon(g, 96)),
-                Ui.Strong(name, wrap: false),
-                foot), 12);
-            card.Width = 156;
-            row.Children.Add(Clickable(card, gizlet));
-        }
-        return new ScrollViewer
-        {
-            Content = row,
-            HorizontalScrollMode = ScrollMode.Enabled,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-            VerticalScrollMode = ScrollMode.Disabled,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            Padding = new Thickness(0, 0, 0, 12),
-        };
-    }
 
-    StackPanel List(IEnumerable<StoreGizlet> gizlets)
-    {
-        var list = new StackPanel { Spacing = 4 };
-        foreach (var gizlet in gizlets) list.Children.Add(Row(gizlet));
-        return list;
+            var icon = Marked(gizlet, g => Icon(g, 96));
+            icon.HorizontalAlignment = HorizontalAlignment.Center;
+            icon.Margin = new Thickness(0, 6, 0, 8);
+
+            var body = new Grid { RowSpacing = 4 };
+            body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            body.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            body.Children.Add(icon);
+            title.VerticalAlignment = VerticalAlignment.Top;
+            Grid.SetRow(title, 1);
+            body.Children.Add(title);
+            foot.VerticalAlignment = VerticalAlignment.Bottom;
+            Grid.SetRow(foot, 2);
+            body.Children.Add(foot);
+
+            grid.Children.Add(Clickable(Ui.Card(body, 14), gizlet));
+        }
+        return grid;
     }
 
     Border Row(StoreGizlet gizlet)
     {
         var name = gizlet.NameIn(S.Language);
-        var grid = new Grid { ColumnSpacing = 16 };
+        var grid = new Grid { ColumnSpacing = 14 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.Children.Add(Marked(gizlet, g => Icon(g, 48)));
-        var text = Ui.Stack(2, Ui.InlineTitle(Ui.Strong(name, wrap: false), Marked(gizlet, Badges)), Ui.Secondary($"{Category(gizlet)} · {gizlet.DescriptionIn(S.Language)}", wrap: false));
+        var icon = Marked(gizlet, g => Icon(g, 48));
+        icon.VerticalAlignment = VerticalAlignment.Center;
+        grid.Children.Add(icon);
+        var title = Ui.Strong(name, wrap: false);
+        ToolTipService.SetToolTip(title, name);
+        var description = gizlet.DescriptionIn(S.Language);
+        var subtitleText = string.IsNullOrWhiteSpace(description) ? Category(gizlet) : $"{Category(gizlet)} · {description}";
+        var subtitle = Ui.Secondary(subtitleText, wrap: false);
+        ToolTipService.SetToolTip(subtitle, subtitleText);
+        var text = Ui.Stack(2, Ui.InlineTitle(title, Marked(gizlet, Badges)), subtitle);
         text.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(text, 1);
         grid.Children.Add(text);
@@ -666,7 +712,7 @@ sealed class StorePage : LauncherPage
         button.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(button, 2);
         grid.Children.Add(button);
-        return Clickable(Ui.Card(grid, 12), gizlet);
+        return Clickable(Ui.Card(grid, 14), gizlet);
     }
 
     Border Clickable(Border card, StoreGizlet gizlet)
@@ -1191,7 +1237,7 @@ sealed class StorePage : LauncherPage
         if (gizlet.AboutUrls.Count > 0) panel.Children.Add(Ui.Card(about, 20));
         if (gizlet.Controls.Count > 0)
         {
-            var controls = new StackPanel { Spacing = 6 };
+            var controls = new Ui.AdaptiveGridPanel(ControlItemMinWidth, 24, 8, ControlMaxColumns);
             foreach (var control in gizlet.Controls)
             {
                 var action = control.Actions.TryGetValue(S.Language, out var local) ? local : control.Action;

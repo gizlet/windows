@@ -1,4 +1,5 @@
 using System.Globalization;
+using Gizlet.Core;
 using Gizlet.Core.Library;
 using Microsoft.UI;
 using Microsoft.UI.Text;
@@ -205,8 +206,8 @@ static class Ui
         return badge;
     }
 
-    /// <summary>Maximum readable content width for pages, as Windows' own settings pages use.</summary>
-    public const double PageMaxWidth = 1100;
+    /// <summary>Maximum readable content width for standard pages, as Windows' own settings pages use.</summary>
+    public const double PageMaxWidth = PageLayout.StandardMaxWidth;
 
     /// <summary>
     /// A theme matching the <see cref="XamlRoot"/>'s content tree, so <see cref="ContentDialog"/>s
@@ -291,21 +292,22 @@ static class Ui
     };
 
     /// <summary>
-    /// Caps page content at <see cref="PageMaxWidth"/> (left-aligned against the NavigationView pane)
+    /// Caps page content at the tier width for <paramref name="width"/> and centers it on wider viewports
     /// without setting <c>MaxWidth</c> on a stretched <see cref="Grid"/>, which triggers WinUI's
-    /// <c>ArrangeCore</c> offset bug on viewports wider than <see cref="PageMaxWidth"/>.
+    /// <c>ArrangeCore</c> offset bug on viewports wider than the cap.
     /// </summary>
-    public static Panel PageFrame(UIElement content, Thickness padding)
+    public static Panel PageFrame(UIElement content, Thickness padding, PageWidth width = PageWidth.Standard)
     {
         var holder = new Grid { Padding = padding, HorizontalAlignment = HorizontalAlignment.Stretch };
         holder.Children.Add(content);
-        var host = new PageHost(PageMaxWidth);
+        var host = new PageHost(width);
         host.Children.Add(holder);
         return host;
     }
 
-    /// <summary>A page's padding and maximum width, as Windows' own settings pages use.</summary>
-    public static FrameworkElement Page(UIElement content) => Scroll(PageFrame(content, new Thickness(32, 16, 32, 32)));
+    /// <summary>A page's padding and maximum width, centered cleanly on wide viewports.</summary>
+    public static FrameworkElement Page(UIElement content, PageWidth width = PageWidth.Standard) =>
+        Scroll(PageFrame(content, new Thickness(32, 16, 32, 32), width));
 
     public static async Task<bool> ConfirmAsync(XamlRoot root, string title, string body, string primary, bool destructive = false)
     {
@@ -355,30 +357,110 @@ static class Ui
     }
 
     /// <summary>
-    /// Arranges a single page container left-aligned up to <paramref name="maxWidth"/> while stretching to
-    /// the full viewport width, avoiding WinUI's <c>MaxWidth</c> + <c>HorizontalAlignment.Stretch</c> offset bug.
+    /// Arranges a single page container up to its <see cref="PageWidth"/> cap, centered on wider viewports
+    /// while stretching to the full viewport width, avoiding WinUI's <c>MaxWidth</c> +
+    /// <c>HorizontalAlignment.Stretch</c> offset bug.
     /// </summary>
-    sealed class PageHost(double maxWidth) : Panel
+    sealed class PageHost(PageWidth pageWidth) : Panel
     {
+        readonly double maxWidth = PageLayout.MaxWidthFor(pageWidth);
+
         protected override global::Windows.Foundation.Size MeasureOverride(global::Windows.Foundation.Size available)
         {
-            var finite = !double.IsInfinity(available.Width) && !double.IsNaN(available.Width);
-            var width = finite ? Math.Min(available.Width, maxWidth) : maxWidth;
+            var metrics = PageLayout.ComputeFrame(available.Width, maxWidth, XamlRoot?.RasterizationScale ?? 1.0);
             var height = 0.0;
             foreach (var child in Children)
             {
-                child.Measure(new global::Windows.Foundation.Size(width, available.Height));
+                child.Measure(new global::Windows.Foundation.Size(metrics.ContentWidth, available.Height));
                 height = Math.Max(height, child.DesiredSize.Height);
             }
-            return new global::Windows.Foundation.Size(finite ? available.Width : width, height);
+            return new global::Windows.Foundation.Size(metrics.ViewportWidth, height);
         }
 
         protected override global::Windows.Foundation.Size ArrangeOverride(global::Windows.Foundation.Size final)
         {
-            var width = Math.Min(final.Width, maxWidth);
+            var metrics = PageLayout.ComputeFrame(final.Width, maxWidth, XamlRoot?.RasterizationScale ?? 1.0);
             foreach (var child in Children)
             {
-                child.Arrange(new global::Windows.Foundation.Rect(0, 0, width, final.Height));
+                child.Arrange(new global::Windows.Foundation.Rect(metrics.OffsetX, 0, metrics.ContentWidth, final.Height));
+            }
+            return final;
+        }
+    }
+
+    /// <summary>
+    /// Lays children out in an auto-fill multi-column grid whose column count adapts to the available width.
+    /// Each row aligns its cells to the row's tallest item and distributes remainder physical pixels across
+    /// leading columns so the rightmost card sits flush with the container edge.
+    /// </summary>
+    public sealed class AdaptiveGridPanel(
+        double minItemWidth,
+        double columnSpacing,
+        double rowSpacing,
+        int maxColumns = int.MaxValue) : Panel
+    {
+        protected override global::Windows.Foundation.Size MeasureOverride(global::Windows.Foundation.Size available)
+        {
+            var visible = new List<UIElement>(Children.Count);
+            foreach (var child in Children)
+            {
+                if (child.Visibility != Visibility.Collapsed) visible.Add(child);
+            }
+            var finite = double.IsFinite(available.Width);
+            if (visible.Count == 0) return new global::Windows.Foundation.Size(finite ? Math.Max(0, available.Width) : 0, 0);
+
+            var scale = XamlRoot?.RasterizationScale ?? 1.0;
+            var metrics = PageLayout.ComputeGrid(available.Width, minItemWidth, columnSpacing, scale, maxColumns);
+            var totalHeight = 0.0;
+            var rowCount = 0;
+            for (var i = 0; i < visible.Count; i += metrics.Columns)
+            {
+                var end = Math.Min(i + metrics.Columns, visible.Count);
+                var rowHeight = 0.0;
+                for (var j = i; j < end; j++)
+                {
+                    var col = j - i;
+                    visible[j].Measure(new global::Windows.Foundation.Size(metrics.ColumnWidth(col), double.PositiveInfinity));
+                    rowHeight = Math.Max(rowHeight, visible[j].DesiredSize.Height);
+                }
+                rowHeight = PageLayout.SnapCeilToPixel(rowHeight, scale);
+                if (rowCount > 0) totalHeight += rowSpacing;
+                totalHeight += rowHeight;
+                rowCount++;
+            }
+            var measuredWidth = finite
+                ? Math.Max(0, available.Width)
+                : metrics.SpanWidth(Math.Min(visible.Count, metrics.Columns));
+            return new global::Windows.Foundation.Size(measuredWidth, PageLayout.SnapCeilToPixel(totalHeight, scale));
+        }
+
+        protected override global::Windows.Foundation.Size ArrangeOverride(global::Windows.Foundation.Size final)
+        {
+            var visible = new List<UIElement>(Children.Count);
+            foreach (var child in Children)
+            {
+                if (child.Visibility != Visibility.Collapsed) visible.Add(child);
+            }
+            if (visible.Count == 0) return final;
+
+            var scale = XamlRoot?.RasterizationScale ?? 1.0;
+            var metrics = PageLayout.ComputeGrid(final.Width, minItemWidth, columnSpacing, scale, maxColumns);
+            var y = 0.0;
+            for (var i = 0; i < visible.Count; i += metrics.Columns)
+            {
+                var end = Math.Min(i + metrics.Columns, visible.Count);
+                var rowHeight = 0.0;
+                for (var j = i; j < end; j++)
+                {
+                    rowHeight = Math.Max(rowHeight, visible[j].DesiredSize.Height);
+                }
+                rowHeight = PageLayout.SnapCeilToPixel(rowHeight, scale);
+                for (var j = i; j < end; j++)
+                {
+                    var col = j - i;
+                    visible[j].Arrange(new global::Windows.Foundation.Rect(metrics.ColumnLeft(col), y, metrics.ColumnWidth(col), rowHeight));
+                }
+                y += rowHeight + rowSpacing;
             }
             return final;
         }
@@ -396,13 +478,7 @@ static class Ui
         {
         }
 
-        double CeilToPixel(double dips)
-        {
-            if (dips <= 0 || double.IsInfinity(dips) || double.IsNaN(dips)) return dips;
-            var scale = XamlRoot?.RasterizationScale ?? 1.0;
-            if (scale <= 0) return dips;
-            return Math.Ceiling(dips * scale - 1e-4) / scale;
-        }
+        double CeilToPixel(double dips) => PageLayout.SnapCeilToPixel(dips, XamlRoot?.RasterizationScale ?? 1.0);
 
         protected override global::Windows.Foundation.Size MeasureOverride(global::Windows.Foundation.Size available)
         {

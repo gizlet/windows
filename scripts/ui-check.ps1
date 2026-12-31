@@ -288,8 +288,25 @@ function Scroll-Page($process, [string]$id, [double]$percent = 100) {
     $scroll = Wait-Element $process $id
     $pattern = $null
     if ($scroll.TryGetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern, [ref]$pattern) -and $pattern.Current.VerticallyScrollable) {
+        $before = $pattern.Current.VerticalScrollPercent
         $pattern.SetScrollPercent([Windows.Automation.ScrollPattern]::NoScroll, $percent)
-        Start-Sleep -Seconds 1
+        Start-Sleep -Milliseconds 500
+        $after = $pattern.Current.VerticalScrollPercent
+        if ([math]::Abs($after - $percent) -gt 5) {
+            # If the first scroll moved focus onto a top control inside the ScrollViewer (such as Store's
+            # search box), BringIntoViewOnFocusChange snaps it back near 0%. Re-applying once focus is
+            # already inside the ScrollViewer scrolls cleanly to the requested position.
+            $focused = try {
+                $f = [Windows.Automation.AutomationElement]::FocusedElement
+                "$($f.Current.ControlType.ProgrammaticName):$($f.Current.AutomationId):$($f.Current.Name)"
+            } catch { 'unknown' }
+            Write-Host "Scroll $id target=$percent% before=$([math]::Round($before, 1))% after=$([math]::Round($after, 1))% view=$([math]::Round($pattern.Current.VerticalViewSize, 1))% focus=[$focused] (retrying)"
+            $pattern.SetScrollPercent([Windows.Automation.ScrollPattern]::NoScroll, $percent)
+            Start-Sleep -Milliseconds 500
+            $after2 = $pattern.Current.VerticalScrollPercent
+            Write-Host "Scroll $id retry result=$([math]::Round($after2, 1))%"
+        }
+        Start-Sleep -Milliseconds 500
     }
 }
 
@@ -691,6 +708,34 @@ function Walk-Lan($process, [string]$suffix) {
     if (Find-Element $process 'LanJoinCodeValue') { throw 'The Members sheet did not close' }
 }
 
+# Verifies that every visible Store card star button sits inside the window's horizontal bounds
+# (zero right-edge clipping across narrow, restored, and wide/maximized layouts).
+function Assert-StoreCardsInWindow($process, [string]$label) {
+    $window = Window $process
+    $rect = New-Object Gizlet.Win+RECT
+    if (-not [Gizlet.Win]::GetWindowRect($window, [ref]$rect)) { throw "Cannot read window bounds for $label" }
+    $root = [Windows.Automation.AutomationElement]::FromHandle($window)
+    $all = $root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
+    $checked = 0
+    foreach ($el in $all) {
+        try {
+            $id = $el.Current.AutomationId
+            if (-not $id -or -not $id.StartsWith('StoreStar:', [StringComparison]::Ordinal)) { continue }
+            if ($el.Current.IsOffscreen) { continue }
+            $box = $el.Current.BoundingRectangle
+            if ([double]::IsInfinity($box.Left) -or [double]::IsNaN($box.Left) -or $box.Width -le 0) { continue }
+            if ($box.Left -lt ($rect.Left - 2) -or $box.Right -gt ($rect.Right + 2)) {
+                Snap $process "$label-overflow"
+                throw "$label clipped $id outside window [$($rect.Left), $($rect.Right)]: [$($box.Left), $($box.Right)]"
+            }
+            $checked++
+        } catch {
+            if ($_.Exception.Message -like "$label clipped*") { throw }
+        }
+    }
+    Write-Host "Checked $checked visible Store card bounds on $label (window width $($rect.Right - $rect.Left))"
+}
+
 try {
     # A Store install as gizlet/channels-test's dev release would leave it, following the dev channel.
     $seed = Join-Path $prefix 'device/apps/io.gizlet.channels-test'
@@ -737,23 +782,45 @@ try {
     Test-FavoriteOrder $running (Join-Path $profileDir 'settings.json')
     Show-ChannelMenu $running '1-apps-channel'
     Press $running '^2' 10; Snap $running '2-store'
+    Assert-StoreCardsInWindow $running '2-store'
+    Scroll-Page $running 'StoreScroll' 25
+    Snap $running '2-store-shelves'
+    Assert-StoreCardsInWindow $running '2-store-shelves'
+    Scroll-Page $running 'StoreScroll' 0
     $storeWindow = Window $running
     $storeRect = New-Object Gizlet.Win+RECT
     if (-not [Gizlet.Win]::GetWindowRect($storeWindow, [ref]$storeRect)) { throw 'Cannot read the Store window bounds' }
+    $storeWidth = $storeRect.Right - $storeRect.Left
     $storeHeight = $storeRect.Bottom - $storeRect.Top
     if (-not [Gizlet.Win]::MoveWindow($storeWindow, $storeRect.Left, $storeRect.Top, 720, $storeHeight, $true)) { throw 'Cannot narrow the Store window' }
     Snap $running '2-store-narrow'
-    if (-not [Gizlet.Win]::MoveWindow($storeWindow, $storeRect.Left, $storeRect.Top, ($storeRect.Right - $storeRect.Left), $storeHeight, $true)) { throw 'Cannot restore the Store window' }
+    Assert-StoreCardsInWindow $running '2-store-narrow'
+    $workArea = [Windows.Forms.SystemInformation]::WorkingArea
+    if ($workArea.Width -ge 1400) {
+        if (-not [Gizlet.Win]::MoveWindow($storeWindow, $workArea.Left, $workArea.Top, $workArea.Width, $workArea.Height, $true)) { throw 'Cannot widen the Store window' }
+        Snap $running '2-store-wide'
+        Assert-StoreCardsInWindow $running '2-store-wide'
+    }
+    if (-not [Gizlet.Win]::MoveWindow($storeWindow, $storeRect.Left, $storeRect.Top, $storeWidth, $storeHeight, $true)) { throw 'Cannot restore the Store window' }
     Use-Element $running 'Nav:games' 8
     $null = Wait-Element $running 'StorePlatform:all' 15
     $null = Wait-Element $running 'StorePlatform:port' 5
     if (Find-Element $running 'StorePlatform:portmaster') { throw 'Store Games filter bar still shows StorePlatform:portmaster' }
     Snap $running '2-games'
+    Assert-StoreCardsInWindow $running '2-games'
+    if ($workArea.Width -ge 1400) {
+        if ([Gizlet.Win]::MoveWindow($storeWindow, $workArea.Left, $workArea.Top, $workArea.Width, $workArea.Height, $true)) {
+            Snap $running '2-games-wide'
+            Assert-StoreCardsInWindow $running '2-games-wide'
+            [void][Gizlet.Win]::MoveWindow($storeWindow, $storeRect.Left, $storeRect.Top, $storeWidth, $storeHeight, $true)
+        }
+    }
     Use-Element $running 'Nav:store-apps' 8
     $null = Wait-Element $running 'StorePlatform:all' 15
     $null = Wait-Element $running 'StorePlatform:port' 5
     if (Find-Element $running 'StorePlatform:portmaster') { throw 'Store Apps filter bar still shows StorePlatform:portmaster' }
     Snap $running '2-store-apps'
+    Assert-StoreCardsInWindow $running '2-store-apps'
     Walk-Card $running '' @('Dark', 'Light')
     Press $running '^4' 4; Snap $running '4-logs'
     Press $running '^5' 4; Snap $running 'updates'
@@ -786,6 +853,9 @@ try {
     Snap $running '6-apps-zh-dark'
     Show-ChannelMenu $running '6-apps-channel-zh-dark'
     Press $running '^2' 10; Snap $running '7-store-zh-dark'
+    Scroll-Page $running 'StoreScroll' 25
+    Snap $running '7-store-shelves-zh-dark'
+    Assert-StoreCardsInWindow $running '7-store-shelves-zh-dark'
     Walk-Card $running '-zh-dark' @('浅色', '深色')
     Press $running '^4' 4; Snap $running '8-logs-zh-dark'
     Press $running '^5' 4; Snap $running 'updates-zh-dark'
