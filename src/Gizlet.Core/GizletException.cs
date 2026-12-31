@@ -26,6 +26,8 @@ public enum GizletError
     StoreUnavailable,
     StoreNoPackage,
     StoreNotReady,
+    /// <summary>A Store API or package download stalled or exceeded its timeout.</summary>
+    DownloadTimedOut,
     SignatureInvalid,
     UpdateBadManifest,
     UpdateDownloadMismatch,

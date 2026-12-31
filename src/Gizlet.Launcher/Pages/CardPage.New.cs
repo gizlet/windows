@@ -151,10 +151,18 @@ sealed partial class CardPage
         var choices = new List<(string, string, CachedPackage?, string?, string?)>();
         foreach (var favorite in Favorites().Where(f => f.Handheld))
         {
-            var (state, _, cached) = Launcher.Handhelds.For(favorite.Id);
+            var hh = Launcher.Handhelds.For(favorite.Id);
+            var (state, error, cached) = (hh.Status, hh.Error, hh.Package);
             if (cached?.IsRuntime == true) continue;
             string? why = cached is null
-                ? state == Handhelds.Status.Downloading ? S.HandheldDownloading : state == Handhelds.Status.NoPackage ? S.NoHandheldVersion : favorite.FullOnly ? S.NeedsFull : S.OfflineNotDownloaded
+                ? state switch
+                {
+                    Handhelds.Status.Downloading => S.HandheldCompactProgress(hh.Progress),
+                    Handhelds.Status.NoPackage => S.NoHandheldVersion,
+                    Handhelds.Status.Failed when error is { Length: > 0 } => S.HandheldFailed(error),
+                    Handhelds.Status.Cancelled => S.HandheldCancelled,
+                    _ => favorite.FullOnly ? S.NeedsFull : S.OfflineNotDownloaded,
+                }
                 : !target.Runs(cached.Target) ? S.NotForThisHandheld : !target.RunsTier(cached.Tier) ? S.NeedsFull : null;
             if (cached is not null && why is null && !cached.IsService && !declined.Contains(favorite.Id)) shipped.Add(favorite.Id);
             if (why is not null) shipped.Remove(favorite.Id);

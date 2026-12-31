@@ -598,7 +598,8 @@ sealed partial class CardPage
         foreach (var favorite in Favorites().Where(f => !(info?.Packages.Any(p => p.Id == f.Id) ?? false)))
         {
             if (!favorite.Handheld) continue;
-            var (state, error, cached) = Launcher.Handhelds.For(favorite.Id);
+            var hh = Launcher.Handhelds.For(favorite.Id);
+            var (state, error, cached) = (hh.Status, hh.Error, hh.Package);
             var pending = Editor?.PendingFor(favorite.Id) ?? Pending.None;
             // Its row shows its install only with a package of this PC it can take; otherwise it is listed below.
             if (pending == Pending.Install && (cached is null || !target.Runs(cached.Target) || !target.RunsTier(cached.Tier))) continue;
@@ -634,12 +635,17 @@ sealed partial class CardPage
             }
             else if (state == Handhelds.Status.Downloading)
             {
-                detail = S.HandheldDownloading;
+                detail = S.HandheldCompactProgress(hh.Progress);
                 actions.Add(new ProgressRing { IsActive = true, Width = 20, Height = 20 });
             }
             else if (state == Handhelds.Status.NoPackage)
             {
                 detail = S.NoHandheldVersion;
+                dim = true;
+            }
+            else if (state == Handhelds.Status.Cancelled)
+            {
+                detail = S.HandheldCancelled;
                 dim = true;
             }
             else

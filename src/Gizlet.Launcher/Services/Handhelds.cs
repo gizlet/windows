@@ -9,37 +9,65 @@ namespace Gizlet.Launcher.Services;
 /// so they can be written to a TF card offline: downloaded in the background when a gizlet with a
 /// handheld package is starred, brought up to date at start and when the TF card page opens (on
 /// stable, or on dev for a gizlet with only development releases), and removed when no profile
-/// stars it any more. Downloads show in Settings → Store.
+/// stars it any more. Downloads show on the Store detail page and in Settings → Store.
 /// </summary>
 sealed class Handhelds(Launcher launcher)
 {
-    public enum Status { None, Downloading, Ready, NoPackage, Failed }
+    public enum Status { None, Downloading, Ready, NoPackage, Failed, Cancelled }
 
-    readonly Dictionary<string, (Status Status, string? Error)> states = new(StringComparer.Ordinal);
+    public sealed record HandheldState(
+        Status Status,
+        string? Error,
+        CachedPackage? Package,
+        StoreDownloadSnapshot? Progress = null,
+        string? RuntimeWarning = null);
+
+    readonly record struct Entry(Status Status, string? Error, string? RuntimeWarning);
+
+    readonly Lock gate = new();
+    readonly Dictionary<string, Entry> states = new(StringComparer.Ordinal);
     readonly SemaphoreSlim refreshing = new(1, 1);
 
     public HandheldCache Cache { get; } = new(launcher.Layout);
 
-    /// <summary>A favorite's package was downloaded, removed or failed.</summary>
+    /// <summary>A favorite's package stage, completion, removal or error changed.</summary>
     public event EventHandler? Changed;
 
-    /// <summary>What is known about <paramref name="id"/>'s handheld package.</summary>
-    public (Status Status, string? Error, CachedPackage? Package) For(string id)
+    public static string DownloadKey(string id) => "handheld:" + id;
+
+    /// <summary>What is known about <paramref name="id"/>'s handheld package, including live download progress.</summary>
+    public HandheldState For(string id)
     {
         var cached = Cache.Find(id);
-        if (states.TryGetValue(id, out var state) && state.Status == Status.Downloading) return (Status.Downloading, null, cached);
-        if (cached is not null) return (Status.Ready, null, cached);
-        return states.TryGetValue(id, out state) ? (state.Status, state.Error, null) : (Status.None, null, null);
+        Entry entry;
+        bool hasEntry;
+        lock (gate)
+        {
+            hasEntry = states.TryGetValue(id, out entry);
+        }
+        if (hasEntry && entry.Status == Status.Downloading)
+        {
+            var progress = launcher.FindDownload(DownloadKey(id))?.Snapshot;
+            return new HandheldState(Status.Downloading, null, cached, progress, null);
+        }
+        if (cached is not null)
+        {
+            var warning = hasEntry ? entry.RuntimeWarning : null;
+            return new HandheldState(Status.Ready, null, cached, null, warning);
+        }
+        return hasEntry
+            ? new HandheldState(entry.Status, entry.Error, null, null, null)
+            : new HandheldState(Status.None, null, null, null, null);
     }
 
     /// <summary>Removes the package once no profile stars it.</summary>
     public void Forget(string id)
     {
         if (launcher.CardFavorites().ContainsKey(id)) return;
-        launcher.CancelStoreDownload(Key(id));
+        launcher.CancelStoreDownload(DownloadKey(id));
         Cache.Remove(id);
         Cache.PruneKeepingRuntimes(launcher.CardFavorites().Keys);
-        states.Remove(id);
+        lock (gate) states.Remove(id);
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
@@ -52,7 +80,13 @@ sealed class Handhelds(Launcher launcher)
             await launcher.Ready;
             var favorites = launcher.CardFavorites();
             Cache.PruneKeepingRuntimes(favorites.Keys);
-            foreach (var (id, (repo, name)) in favorites) await FetchAsync(id, repo, name);
+            foreach (var (id, (repo, name)) in favorites)
+            {
+                bool userCancelled;
+                lock (gate) userCancelled = states.TryGetValue(id, out var s) && s.Status == Status.Cancelled;
+                if (userCancelled) continue;
+                await FetchAsync(id, repo, name);
+            }
         }
         catch (Exception e)
         {
@@ -65,15 +99,16 @@ sealed class Handhelds(Launcher launcher)
         }
     }
 
-    static string Key(string id) => "handheld:" + id;
-
     /// <summary>Downloads <paramref name="id"/>'s newest handheld package unless it is cached already.</summary>
     public async Task FetchAsync(string id, string repo, string name)
     {
-        var download = new Launcher.StoreDownload(repo, S.HandheldDownload(name)) { Key = Key(id), Handheld = true };
+        var download = new Launcher.StoreDownload(repo, S.HandheldDownload(name)) { Key = DownloadKey(id), Handheld = true };
         if (!launcher.TrackDownload(download)) return;
-        states[id] = (Status.Downloading, null);
+        download.Tracker.BeginPreparing();
+        lock (gate) states[id] = new Entry(Status.Downloading, null, null);
+        launcher.NotifyDownloadChanged(download, immediate: true);
         Changed?.Invoke(this, EventArgs.Empty);
+
         var token = download.Cancellation.Token;
         string? file = null;
         var tempAssetFiles = new List<string>();
@@ -100,35 +135,54 @@ sealed class Handhelds(Launcher launcher)
             {
                 // Older files kept for a change that has been written or undone since go now.
                 Cache.Tidy(id);
-                states.Remove(id);
-                await PrefetchRuntimesAsync(cached.RuntimeDeps, install.Runtimes, token);
+                var cachedWarning = await PrefetchRuntimesAsync(download, cached.RuntimeDeps, install.Runtimes, token);
+                lock (gate)
+                {
+                    if (cachedWarning is not null) states[id] = new Entry(Status.Ready, null, cachedWarning);
+                    else states.Remove(id);
+                }
                 return;
             }
+
+            void OnBytes(long delta)
+            {
+                download.Tracker.AdvanceBytes(delta);
+                launcher.NotifyDownloadChanged(download);
+            }
+
+            var verifyProgress = new Progress<double>(p =>
+            {
+                download.Tracker.ReportVerifyProgress(p);
+                launcher.NotifyDownloadChanged(download);
+            });
 
             HandheldPackageInfo checkedPackage;
             List<CachedAsset>? cachedAssets = null;
             if (!package.IsSplit || requiredHosted.Count == 0)
             {
-                file = await store.DownloadAsync(package, launcher.Layout.Downloads, new Progress<double>(p => launcher.DownloadProgress(download, p)), token);
+                download.Tracker.BeginDownloading(package.Size is > 0 ? package.Size : null, itemCount: 1);
+                launcher.NotifyDownloadChanged(download, immediate: true);
+                file = await store.DownloadPackageBytesAsync(package, launcher.Layout.Downloads, OnBytes, token);
+
+                download.Tracker.BeginVerifying();
+                launcher.NotifyDownloadChanged(download, immediate: true);
+                Changed?.Invoke(this, EventArgs.Empty);
                 checkedPackage = await Task.Run(() => package.IsSplit
-                    ? HandheldPackage.ReadWithAssets(file, [], HandheldTarget.R36, cancellationToken: token)
-                    : HandheldPackage.Read(file, HandheldTarget.R36, token), token);
+                    ? HandheldPackage.ReadWithAssets(file, [], HandheldTarget.R36, verifyProgress, resolveSiblingAssets: false, token)
+                    : HandheldPackage.Read(file, HandheldTarget.R36, verifyProgress, token), token);
             }
             else
             {
                 var uncachedAssets = requiredHosted.Where(a => Cache.FindAsset(a.Sha256, a.Size) is null).ToList();
-                var totalBytes = Math.Max((package.Size ?? 0) + uncachedAssets.Sum(a => a.Size), 1L);
-                IProgress<double> progress = new Progress<double>(p => launcher.DownloadProgress(download, p));
-                long receivedBytes = 0;
-                void OnBytes(long delta)
-                {
-                    var now = Interlocked.Add(ref receivedBytes, delta);
-                    progress.Report(Math.Clamp((double)now / totalBytes, 0, 1));
-                }
+                var totalBytes = (package.Size ?? 0) + uncachedAssets.Sum(a => a.Size);
+                var totalItems = 1 + uncachedAssets.Count;
+                download.Tracker.BeginDownloading(totalBytes > 0 ? totalBytes : null, totalItems, package.File);
+                launcher.NotifyDownloadChanged(download, immediate: true);
 
                 file = await store.DownloadPackageBytesAsync(package, launcher.Layout.Downloads, OnBytes, token);
                 var assetInputs = new List<Core.Packages.AssetInput>(requiredHosted.Count);
                 var assetFilesByName = new Dictionary<string, (string Path, bool FromCache)>(StringComparer.Ordinal);
+                var itemIndex = 1;
                 foreach (var asset in requiredHosted)
                 {
                     if (Cache.FindAsset(asset.Sha256, asset.Size) is { } existingAsset)
@@ -138,6 +192,9 @@ sealed class Handhelds(Launcher launcher)
                     }
                     else
                     {
+                        itemIndex++;
+                        download.Tracker.BeginItem(itemIndex, asset.TitleIn(S.Language), totalItems);
+                        launcher.NotifyDownloadChanged(download, immediate: true);
                         var assetFile = await store.DownloadAssetBytesAsync(asset, launcher.Layout.Downloads, OnBytes, token);
                         tempAssetFiles.Add(assetFile);
                         assetFilesByName[asset.Name] = (assetFile, false);
@@ -145,7 +202,10 @@ sealed class Handhelds(Launcher launcher)
                     }
                 }
 
-                checkedPackage = await Task.Run(() => HandheldPackage.ReadWithAssets(file, assetInputs, HandheldTarget.R36, cancellationToken: token), token);
+                download.Tracker.BeginVerifying();
+                launcher.NotifyDownloadChanged(download, immediate: true);
+                Changed?.Invoke(this, EventArgs.Empty);
+                checkedPackage = await Task.Run(() => HandheldPackage.ReadWithAssets(file, assetInputs, HandheldTarget.R36, verifyProgress, resolveSiblingAssets: false, token), token);
                 if (checkedPackage.Id != id) throw new GizletException(GizletError.HandheldBadId, checkedPackage.Id);
                 // Unstarred while it downloaded: nothing to keep.
                 if (!launcher.CardFavorites().ContainsKey(id)) return;
@@ -176,26 +236,33 @@ sealed class Handhelds(Launcher launcher)
             if (!launcher.CardFavorites().ContainsKey(id)) return;
             var cachedEntry = Cache.Add(file, MakeCachedPackage(install, checkedPackage, channel, cachedAssets));
             file = null;
-            states.Remove(id);
             App.Log($"Handheld package: {id} {checkedPackage.Version} ({checkedPackage.Target}) cached.");
-            await PrefetchRuntimesAsync(cachedEntry.RuntimeDeps ?? [], install.Runtimes, token);
+
+            var runtimeWarning = await PrefetchRuntimesAsync(download, cachedEntry.RuntimeDeps ?? [], install.Runtimes, token);
+            lock (gate)
+            {
+                if (runtimeWarning is not null) states[id] = new Entry(Status.Ready, null, runtimeWarning);
+                else states.Remove(id);
+            }
+        }
+        catch (Exception e) when (StoreDownloadErrors.IsUserCancelled(e, token))
+        {
+            lock (gate)
+            {
+                if (launcher.CardFavorites().ContainsKey(id) && Cache.Find(id) is null)
+                    states[id] = new Entry(Status.Cancelled, null, null);
+                else
+                    states.Remove(id);
+            }
         }
         catch (GizletException e) when (e.Error == GizletError.StoreNoPackage)
         {
-            states[id] = (Status.NoPackage, null);
-        }
-        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or GizletException { Error: GizletError.StoreUnavailable })
-        {
-            // Offline: not downloaded yet, and tried again at the next start or visit of the TF card page.
-            states.Remove(id);
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
-        {
-            states.Remove(id);
+            lock (gate) states[id] = new Entry(Status.NoPackage, null, null);
         }
         catch (Exception e)
         {
-            states[id] = (Status.Failed, S.Error(e));
+            var message = StoreDownloadErrors.IsTimeout(e, token) ? S.Error(GizletError.DownloadTimedOut) : S.Error(e);
+            lock (gate) states[id] = new Entry(Status.Failed, message, null);
             App.Log($"Could not download {id}'s handheld package", e);
         }
         finally
@@ -226,25 +293,119 @@ sealed class Handhelds(Launcher launcher)
         }
     }
 
-    async Task PrefetchRuntimesAsync(List<string> specs, List<StoreRuntimePackage> offers, CancellationToken cancellationToken)
+    async Task<string?> PrefetchRuntimesAsync(
+        Launcher.StoreDownload download,
+        List<string> specs,
+        List<StoreRuntimePackage> offers,
+        CancellationToken cancellationToken)
     {
-        if (specs.Count == 0 && offers.Count == 0) return;
+        if (specs.Count == 0 && offers.Count == 0) return null;
+        var plan = RuntimeResolver.Check(specs, offers, Cache, HandheldTarget.R36, onCard: null, staged: null, S.Language);
+        if (plan.Missing.Count == 0) return null;
+
+        var knownIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long? initialTotal = 0;
+        foreach (var (spec, offer) in plan.Missing)
+        {
+            if (offer is { Size: > 0 } sized)
+            {
+                if (initialTotal is not null) initialTotal += sized.Size.Value;
+                if (sized.Id.Length > 0) knownIds.Add(sized.Id);
+                if (sized.Repo.Length > 0) knownIds.Add(sized.Repo);
+                knownIds.Add(spec);
+            }
+            else
+            {
+                initialTotal = null;
+            }
+        }
+        if (initialTotal == 0) initialTotal = null;
+
+        var runtimeTotal = plan.Missing.Count;
+        var runtimeIndex = 0;
+        var firstName = RuntimeDisplayName(plan.Missing[0].Spec, plan.Missing[0].Offer);
+        download.Tracker.BeginPrefetchingRuntimes(initialTotal, runtimeTotal, firstName);
+        launcher.NotifyDownloadChanged(download, immediate: true);
+        Changed?.Invoke(this, EventArgs.Empty);
+
         try
         {
             await RuntimeResolver.ResolveAsync(specs, offers, Cache, HandheldTarget.R36, onCard: null, staged: null,
-                (spec, offer, target, ct) => EnsureRuntimeAsync(spec, offer, target, ct), S.Language, cancellationToken);
+                (spec, offer, target, ct) => EnsureRuntimeAsync(
+                    spec,
+                    offer,
+                    target,
+                    onRuntimeStarted: (rtId, rtSize) =>
+                    {
+                        runtimeIndex++;
+                        if (runtimeIndex > runtimeTotal) runtimeTotal = runtimeIndex;
+                        if (initialTotal is not null && !knownIds.Contains(rtId) && !knownIds.Contains(spec))
+                        {
+                            if (rtSize is > 0)
+                            {
+                                initialTotal += rtSize.Value;
+                                download.Tracker.AddTotalBytes(rtSize.Value);
+                            }
+                            else
+                            {
+                                initialTotal = null;
+                                download.Tracker.SetTotalBytes(null);
+                            }
+                            knownIds.Add(rtId);
+                        }
+                        else if (initialTotal is null && runtimeTotal == 1 && rtSize is > 0)
+                        {
+                            initialTotal = rtSize.Value;
+                            knownIds.Add(rtId);
+                            download.Tracker.SetTotalBytes(rtSize.Value);
+                        }
+                        download.Tracker.BeginItem(runtimeIndex, RuntimeDisplayName(rtId, offer), runtimeTotal);
+                        launcher.NotifyDownloadChanged(download, immediate: true);
+                        Changed?.Invoke(this, EventArgs.Empty);
+                    },
+                    onBytes: delta =>
+                    {
+                        download.Tracker.AdvanceBytes(delta);
+                        launcher.NotifyDownloadChanged(download);
+                    },
+                    cancellationToken: ct),
+                S.Language,
+                cancellationToken);
+            return null;
         }
-        catch (Exception e) when (e is OperationCanceledException or HttpRequestException or GizletException)
+        catch (Exception e) when (StoreDownloadErrors.IsUserCancelled(e, cancellationToken))
         {
-            App.Log($"Runtime prefetch skipped: {e.Message}");
+            return null;
         }
+        catch (Exception e)
+        {
+            var reason = StoreDownloadErrors.IsTimeout(e, cancellationToken) ? S.Error(GizletError.DownloadTimedOut) : S.Error(e);
+            App.Log($"Runtime prefetch failed: {e.Message}", e);
+            return reason;
+        }
+    }
+
+    static string RuntimeDisplayName(string spec, StoreRuntimePackage? offer)
+    {
+        var source = offer?.Repo is { Length: > 0 } repo ? repo : spec;
+        var slash = source.LastIndexOf('/');
+        return slash >= 0 && slash < source.Length - 1 ? source[(slash + 1)..] : source;
     }
 
     /// <summary>
     /// Ensures a required shared runtime matching <paramref name="spec"/> (and optional Store <paramref name="offer"/>)
     /// is downloaded, checked for <paramref name="target"/>, and cached locally.
     /// </summary>
-    public async Task<CachedPackage> EnsureRuntimeAsync(string spec, StoreRuntimePackage? offer, HandheldTarget target, CancellationToken cancellationToken = default)
+    public Task<CachedPackage> EnsureRuntimeAsync(string spec, StoreRuntimePackage? offer, HandheldTarget target, CancellationToken cancellationToken = default) =>
+        EnsureRuntimeAsync(spec, offer, target, onRuntimeStarted: null, onBytes: null, cancellationToken);
+
+    async Task<CachedPackage> EnsureRuntimeAsync(
+        string spec,
+        StoreRuntimePackage? offer,
+        HandheldTarget target,
+        Action<string, long?>? onRuntimeStarted,
+        Action<long>? onBytes,
+        CancellationToken cancellationToken)
     {
         var minVersion = offer?.Version;
         if (Cache.FindRuntime(offer?.Id is { Length: > 0 } offerId ? offerId : spec, minVersion) is { RuntimeDeps: not null } alreadyCached
@@ -296,7 +457,8 @@ sealed class Handhelds(Launcher launcher)
             if (Cache.Find(install.Id) is { } existing && string.Equals(existing.Sha256, storePackage.Sha256, StringComparison.OrdinalIgnoreCase) && existing.RuntimeDeps is not null)
                 return existing;
 
-            file = await store.DownloadAsync(storePackage, launcher.Layout.Downloads, progress: null, cancellationToken);
+            onRuntimeStarted?.Invoke(install.Id, storePackage.Size);
+            file = await store.DownloadPackageBytesAsync(storePackage, launcher.Layout.Downloads, onBytes, cancellationToken);
             var checkedPackage = await Task.Run(() => HandheldPackage.Read(file, target, cancellationToken), cancellationToken);
             if (checkedPackage.Id != install.Id) throw new GizletException(GizletError.HandheldBadId, checkedPackage.Id);
             if (!checkedPackage.IsRuntime) throw new GizletException(GizletError.PackageBadManifest, $"{checkedPackage.Id} is {checkedPackage.Kind}, not runtime");

@@ -27,7 +27,7 @@ sealed class SettingsPage : LauncherPage
     readonly TextBlock effectiveSite = Ui.Strong("");
     readonly InfoBar siteStatus = Ui.InfoBar();
     readonly StackPanel downloadList = new() { Spacing = 8, Visibility = Visibility.Collapsed };
-    readonly Dictionary<string, DownloadRow> downloadRows = new(StringComparer.Ordinal);
+    readonly Dictionary<string, TransferBar> downloadRows = new(StringComparer.Ordinal);
     readonly TextBlock emptyDownloads = Ui.Secondary(S.NoDownloads);
     readonly TextBlock controlsStatus = Ui.Secondary("");
     readonly StackPanel account = new() { Spacing = 8 };
@@ -47,7 +47,6 @@ sealed class SettingsPage : LauncherPage
     Button refreshSite = null!;
     bool updatingSiteUi;
 
-    sealed record DownloadRow(StackPanel Container, TextBlock Status, ProgressBar Progress, Button Cancel);
     sealed record SiteChoice(string? Value, string Label);
 
     public SettingsPage(Services.Launcher launcher) : base(launcher)
@@ -115,7 +114,7 @@ sealed class SettingsPage : LauncherPage
 
     void OnSiteStateChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(ShowSite);
 
-    void OnDownloadsChanged(object? sender, EventArgs e) => ShowDownloads();
+    void OnDownloadsChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(ShowDownloads);
 
     void OnLocalAssetsChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(ShowLocalAssets);
 
@@ -401,32 +400,34 @@ sealed class SettingsPage : LauncherPage
 
     void ShowDownloads()
     {
-        var downloads = Launcher.StoreDownloads.ToArray();
-        foreach (var key in downloadRows.Keys.Where(key => !downloads.Any(download => download.Key == key)).ToArray())
+        var downloads = Launcher.StoreDownloads;
+        var activeKeys = downloads.Select(d => d.Key).ToHashSet(StringComparer.Ordinal);
+        foreach (var key in downloadRows.Keys.Where(key => !activeKeys.Contains(key)).ToArray())
         {
-            downloadList.Children.Remove(downloadRows[key].Container);
+            downloadRows[key].Update(null, immediate: true);
+            downloadList.Children.Remove(downloadRows[key]);
             downloadRows.Remove(key);
         }
         foreach (var download in downloads)
         {
+            var created = false;
             if (!downloadRows.TryGetValue(download.Key, out var row))
             {
-                var status = Ui.Secondary(S.Downloading);
-                var progress = new ProgressBar { Maximum = 100, Width = 180, HorizontalAlignment = HorizontalAlignment.Left };
-                var cancel = Ui.Button(S.CancelDownload, () => Launcher.CancelStoreDownload(download.Key));
-                var container = Ui.Stack(4, Ui.Strong(download.Name), status, progress, cancel);
-                row = new DownloadRow(container, status, progress, cancel);
+                row = new TransferBar(inline: true, cancelAutomationId: $"DownloadCancel:{download.Key}");
                 downloadRows.Add(download.Key, row);
-                downloadList.Children.Add(container);
+                downloadList.Children.Add(row);
+                created = true;
             }
-            row.Status.Text = download.Cancelling ? S.DownloadCancelling : download.Installing ? S.Installing : S.Downloading;
-            row.Progress.IsIndeterminate = download.Fraction is null;
-            row.Progress.Value = (download.Fraction ?? 0) * 100;
-            row.Progress.Visibility = download.Installing || download.Cancelling ? Visibility.Collapsed : Visibility.Visible;
-            row.Cancel.IsEnabled = !download.Installing && !download.Cancelling;
+            var snapshot = download.Snapshot;
+            var stageTitle = S.StoreDownloadStageTitle(snapshot.Stage, download.Handheld, snapshot.DetailName);
+            var title = $"{download.Name} · {stageTitle}";
+            var key = download.Key;
+            row.Update(
+                TransferBarState.FromStoreDownload(title, snapshot, () => Launcher.CancelStoreDownload(key)),
+                immediate: created);
         }
-        emptyDownloads.Visibility = downloads.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        downloadList.Visibility = downloads.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        emptyDownloads.Visibility = downloads.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        downloadList.Visibility = downloads.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
     StackPanel ProfilesSection()

@@ -743,6 +743,45 @@ static class S
         $"掌機版 {version} 已下載（{Size(bytes)}）。插上掌機的 TF 卡，就能在「TF 卡」頁把它裝進卡裡。");
     public static string StarToCard => T("Favorite it to put it on a handheld in TF card.", "收藏后，可以在「TF 卡」页把它装进掌机。", "お気に入りに追加すると、「TFカード」で携帯ゲーム機に入れられます。", "收藏後，可以在「TF 卡」頁把它裝進掌機。");
     public static string HandheldDownloading => T("Downloading the handheld version…", "正在下载掌机版…", "携帯ゲーム機版をダウンロード中…", "正在下載掌機版…");
+    public static string HandheldPreparing => T("Preparing handheld download…", "正在获取掌机版信息…", "携帯ゲーム機版の情報を取得中…", "正在取得掌機版資訊…");
+    public static string HandheldDownloadingTitle => T("Downloading handheld version", "正在下载掌机版", "携帯ゲーム機版をダウンロード中", "正在下載掌機版");
+    public static string HandheldVerifying => T("Verifying handheld package…", "正在校验掌机版安装包…", "携帯ゲーム機版パッケージを検証中…", "正在驗證掌機版安裝包…");
+    public static string HandheldPrefetchingRuntime(string? name) => name is { Length: > 0 }
+        ? T($"Downloading shared runtime: {name}", $"正在预取共享运行时：{name}", $"共有ランタイムを取得中：{name}", $"正在預取共用執行環境：{name}")
+        : T("Downloading shared runtimes…", "正在预取共享运行时…", "共有ランタイムを取得中…", "正在預取共用執行環境…");
+    public static string HandheldCancelled => T("Handheld download cancelled.", "已取消下载掌机版。", "携帯ゲーム機版のダウンロードをキャンセルしました。", "已取消下載掌機版。");
+    public static string DownloadHandheld => T("Download handheld version", "下载掌机版", "携帯ゲーム機版をダウンロード", "下載掌機版");
+    public static string HandheldRuntimePrefetchFailed(string why) => T(
+        $"Shared runtime prefetch did not finish ({why}). It will be downloaded automatically when writing to a card, or try again now.",
+        $"共享运行时预取未完成（{why}），写卡时会自动补下，或现在重试预取。",
+        $"共有ランタイムの事前取得が完了しませんでした（{why}）。カード書き込み時に自動で取得されますが、今すぐ再試行もできます。",
+        $"共用執行環境預取未完成（{why}），寫卡時會自動補下，或現在重試預取。");
+    public static string RetryRuntimePrefetch => T("Retry runtime prefetch", "重试预取", "ランタイム取得を再試行", "重試預取");
+    public static string HandheldStageTitle(StoreDownloadStage stage, string? detailName) => stage switch
+    {
+        StoreDownloadStage.Preparing => HandheldPreparing,
+        StoreDownloadStage.Downloading => HandheldDownloadingTitle,
+        StoreDownloadStage.Verifying => HandheldVerifying,
+        StoreDownloadStage.PrefetchingRuntimes => HandheldPrefetchingRuntime(detailName),
+        StoreDownloadStage.Cancelling => DownloadCancelling,
+        _ => HandheldDownloading,
+    };
+    public static string StoreDownloadStageTitle(StoreDownloadStage stage, bool handheld, string? detailName) => stage switch
+    {
+        StoreDownloadStage.Preparing => handheld ? HandheldPreparing : T("Preparing download…", "正在获取安装包信息…", "ダウンロードを準備中…", "正在取得安裝包資訊…"),
+        StoreDownloadStage.Downloading => Downloading,
+        StoreDownloadStage.Verifying => HandheldVerifying,
+        StoreDownloadStage.PrefetchingRuntimes => HandheldPrefetchingRuntime(detailName),
+        StoreDownloadStage.Installing => Installing,
+        StoreDownloadStage.Cancelling => DownloadCancelling,
+        _ => Downloading,
+    };
+    public static string HandheldCompactProgress(StoreDownloadSnapshot? progress)
+    {
+        if (progress is not { } snap) return HandheldDownloading;
+        var label = HandheldStageTitle(snap.Stage, snap.DetailName);
+        return snap.Transfer.Percent is { } pct ? $"{label} · {pct}%" : label;
+    }
     public static string HandheldWaiting => T("The handheld version downloads when the Store can be reached.", "联网后会下载掌机版。", "ストアに接続できるようになると携帯ゲーム機版をダウンロードします。", "連網後會下載掌機版。");
     public static string HandheldFailed(string why) => T($"The handheld version could not be downloaded: {why}", $"掌机版下载失败：{why}", $"携帯ゲーム機版をダウンロードできませんでした：{why}", $"掌機版下載失敗：{why}");
     public static string NoHandheldVersion => T("No handheld version", "没有掌机版", "携帯ゲーム機版なし", "沒有掌機版");
@@ -2490,6 +2529,7 @@ static class S
         GizletError.StoreUnavailable => T("the Store cannot be reached", "无法连接商店", "ストアに接続できません", "無法連接商店"),
         GizletError.StoreNoPackage => T("there is no package for this PC", "没有适合这台电脑的安装包", "このPC用のパッケージがありません", "沒有適合這台電腦的安裝包"),
         GizletError.StoreNotReady => T("the release is still being checked; try again in a minute", "这个版本还在检查中，请一分钟后再试", "リリースを確認中です。1分ほどしてからお試しください", "這個版本還在檢查中，請一分鐘後再試"),
+        GizletError.DownloadTimedOut => T("the download timed out; check the connection and try again", "下载超时，请检查网络后重试", "ダウンロードがタイムアウトしました。ネットワーク接続を確認してもう一度お試しください", "下載逾時，請檢查網路後重試"),
         GizletError.StoreLauncherUpgradeRequired => T("this release requires a newer version of Gizlet Launcher", "此版本需要更新 Gizlet 启动器后才能安装", "このリリースをインストールするには新しいバージョンの Gizlet ランチャーが必要です", "此版本需要更新 Gizlet 啟動器後才能安裝"),
         GizletError.CardInboxUpgradeRequired => CardInboxUpgradeRequired,
         GizletError.AssetRequired => T("a required asset pack cannot be removed", "必需的资源包无法卸载", "必須のアセットパックは削除できません", "必需的資源包無法解除安裝"),

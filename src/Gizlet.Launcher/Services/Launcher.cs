@@ -104,8 +104,16 @@ sealed class Launcher : IDisposable
     public GizletSite Site => Sites.Current;
     public StoreClient Store { get; private set; }
     public Task Ready => ready.Task;
+    readonly Lock downloadsGate = new();
     readonly Dictionary<string, StoreDownload> downloads = new(StringComparer.Ordinal);
-    public IEnumerable<StoreDownload> StoreDownloads => downloads.Values;
+    static readonly TimeSpan DownloadNotifyInterval = TimeSpan.FromMilliseconds(100);
+    public IReadOnlyList<StoreDownload> StoreDownloads
+    {
+        get
+        {
+            lock (downloadsGate) return [.. downloads.Values];
+        }
+    }
     public event EventHandler? StoreDownloadsChanged;
     public event EventHandler? SiteChanged;
     public event EventHandler? SiteStateChanged;
@@ -118,10 +126,14 @@ sealed class Launcher : IDisposable
         /// <summary>Its key: the repository for an install, <c>handheld:&lt;id&gt;</c> for a handheld package.</summary>
         public string Key { get; init; } = repo;
         public bool Handheld { get; init; }
-        public double? Fraction { get; set; }
-        public bool Installing { get; set; }
+        public StoreDownloadTracker Tracker { get; } = new();
+        public StoreDownloadSnapshot Snapshot => Tracker.Snapshot();
+        public StoreDownloadStage Stage => Tracker.Stage;
+        public double? Fraction => Snapshot.Transfer.Fraction;
+        public bool Installing => Stage == StoreDownloadStage.Installing;
         public CancellationTokenSource Cancellation { get; } = new();
-        public bool Cancelling => Cancellation.IsCancellationRequested;
+        public bool Cancelling => Cancellation.IsCancellationRequested || Stage == StoreDownloadStage.Cancelling;
+        internal long LastNotifiedTicks;
     }
     public AppRunner Runner { get; }
     public LocalAssetsService LocalAssets { get; }
@@ -458,9 +470,14 @@ sealed class Launcher : IDisposable
 
     public void CancelStoreDownload(string key)
     {
-        if (!downloads.TryGetValue(key, out var task) || task.Installing || task.Cancelling) return;
+        StoreDownload? task;
+        lock (downloadsGate)
+        {
+            if (!downloads.TryGetValue(key, out task) || task.Installing || task.Cancelling) return;
+        }
+        task.Tracker.MarkCancelling();
         task.Cancellation.Cancel();
-        StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
+        OnUiThread(() => StoreDownloadsChanged?.Invoke(this, EventArgs.Empty));
     }
 
     /// <summary>
@@ -516,32 +533,32 @@ sealed class Launcher : IDisposable
     async Task<InstalledApp> StoreDownloadAsync(string repo, string name,
         Func<StoreClient, CancellationToken, Task<(string? AppId, StorePackage Package, AppOrigin Origin)>> request)
     {
-        if (downloads.ContainsKey(repo)) throw new OperationCanceledException();
         var store = Store;
         var task = new StoreDownload(repo, name);
-        downloads.Add(repo, task);
-        StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
+        if (!TrackDownload(task)) throw new OperationCanceledException();
+        task.Tracker.BeginPreparing();
+        NotifyDownloadChanged(task, immediate: true);
         var token = task.Cancellation.Token;
         var downloadedFiles = new List<string>();
         try
         {
             var (appId, package, origin) = await request(store, token);
-            void ReportFraction(double value)
+            void OnBytes(long delta)
             {
-                if (task.Installing || task.Cancelling || !downloads.TryGetValue(repo, out var current) || current != task) return;
-                var fraction = Math.Floor(Math.Clamp(value, 0, 1) * 100) / 100;
-                if (task.Fraction == fraction) return;
-                task.Fraction = fraction;
-                StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
+                if (task.Installing || task.Cancelling) return;
+                task.Tracker.AdvanceBytes(delta);
+                NotifyDownloadChanged(task);
             }
 
             if (!package.IsSplit)
             {
-                var file = await store.DownloadAsync(package, Layout.Downloads, new Progress<double>(ReportFraction), token);
+                task.Tracker.BeginDownloading(package.Size is > 0 ? package.Size : null, itemCount: 1);
+                NotifyDownloadChanged(task, immediate: true);
+                var file = await store.DownloadPackageBytesAsync(package, Layout.Downloads, OnBytes, token);
                 downloadedFiles.Add(file);
                 token.ThrowIfCancellationRequested();
-                task.Installing = true;
-                StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
+                task.Tracker.BeginInstalling();
+                NotifyDownloadChanged(task, immediate: true);
                 return await InstallAsync(file, origin);
             }
 
@@ -572,13 +589,11 @@ sealed class Launcher : IDisposable
             }
 
             var codeSize = package.Size ?? 0;
-            var totalBytes = Math.Max(codeSize + selectedAssets.Where(a => !reusable.Contains(a.Name)).Sum(a => a.Size), 1L);
-            long receivedBytes = 0;
-            void OnBytes(long delta)
-            {
-                var now = Interlocked.Add(ref receivedBytes, delta);
-                OnUiThread(() => ReportFraction((double)now / totalBytes));
-            }
+            var toDownloadAssets = selectedAssets.Where(a => !reusable.Contains(a.Name)).ToList();
+            var totalBytes = codeSize + toDownloadAssets.Sum(a => a.Size);
+            var totalItems = 1 + toDownloadAssets.Count;
+            task.Tracker.BeginDownloading(totalBytes > 0 ? totalBytes : null, totalItems, package.File);
+            NotifyDownloadChanged(task, immediate: true);
 
             var codeFile = await store.DownloadPackageBytesAsync(package, Layout.Downloads, OnBytes, token);
             downloadedFiles.Add(codeFile);
@@ -596,14 +611,21 @@ sealed class Launcher : IDisposable
                             reusable.Add(asset.Name);
                     }
                 }, token);
-                totalBytes = Math.Max(codeSize + selectedAssets.Where(a => !reusable.Contains(a.Name)).Sum(a => a.Size), 1L);
-                OnUiThread(() => ReportFraction((double)Volatile.Read(ref receivedBytes) / totalBytes));
+                toDownloadAssets = selectedAssets.Where(a => !reusable.Contains(a.Name)).ToList();
+                totalBytes = codeSize + toDownloadAssets.Sum(a => a.Size);
+                totalItems = 1 + toDownloadAssets.Count;
+                task.Tracker.SetTotalBytes(totalBytes > 0 ? totalBytes : null);
+                NotifyDownloadChanged(task, immediate: true);
             }
 
             var downloadedAssets = new Dictionary<string, string>(StringComparer.Ordinal);
+            var itemIndex = 1;
             foreach (var asset in selectedAssets)
             {
                 if (reusable.Contains(asset.Name)) continue;
+                itemIndex++;
+                task.Tracker.BeginItem(itemIndex, asset.TitleIn(S.Language), totalItems);
+                NotifyDownloadChanged(task, immediate: true);
                 var assetFile = await store.DownloadAssetBytesAsync(asset, Layout.Downloads, OnBytes, token);
                 downloadedFiles.Add(assetFile);
                 downloadedAssets[asset.Name] = assetFile;
@@ -615,8 +637,8 @@ sealed class Launcher : IDisposable
                     : new AssetInput(a.Name, a.Mount, a.Size, a.Sha256, FilePath: null, Reuse: true)).ToList();
 
             token.ThrowIfCancellationRequested();
-            task.Installing = true;
-            StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
+            task.Tracker.BeginInstalling();
+            NotifyDownloadChanged(task, immediate: true);
             try
             {
                 return await InstallAsync(codeFile, origin, BuildAssetInputs());
@@ -624,24 +646,23 @@ sealed class Launcher : IDisposable
             catch (GizletException e) when (e.Error == GizletError.AssetReuseInvalid && reusable.Count > 0)
             {
                 // Seamless fallback: if an installed asset changed or failed verification, download the missing .gzla(s) and retry once.
-                task.Installing = false;
                 var fallbackAssets = selectedAssets.Where(a => !downloadedAssets.ContainsKey(a.Name)).ToList();
-                var fallbackTotal = Math.Max(fallbackAssets.Sum(a => a.Size), 1L);
-                long fallbackReceived = 0;
-                ReportFraction(0);
+                var fallbackTotal = fallbackAssets.Sum(a => a.Size);
+                task.Tracker.BeginDownloading(fallbackTotal > 0 ? fallbackTotal : null, fallbackAssets.Count, fallbackAssets.FirstOrDefault()?.TitleIn(S.Language));
+                NotifyDownloadChanged(task, immediate: true);
+                var fbIndex = 0;
                 foreach (var asset in fallbackAssets)
                 {
-                    var assetFile = await store.DownloadAssetBytesAsync(asset, Layout.Downloads, delta =>
-                    {
-                        var now = Interlocked.Add(ref fallbackReceived, delta);
-                        OnUiThread(() => ReportFraction((double)now / fallbackTotal));
-                    }, token);
+                    fbIndex++;
+                    task.Tracker.BeginItem(fbIndex, asset.TitleIn(S.Language), fallbackAssets.Count);
+                    NotifyDownloadChanged(task, immediate: true);
+                    var assetFile = await store.DownloadAssetBytesAsync(asset, Layout.Downloads, OnBytes, token);
                     downloadedFiles.Add(assetFile);
                     downloadedAssets[asset.Name] = assetFile;
                 }
                 token.ThrowIfCancellationRequested();
-                task.Installing = true;
-                StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
+                task.Tracker.BeginInstalling();
+                NotifyDownloadChanged(task, immediate: true);
                 return await InstallAsync(codeFile, origin, BuildAssetInputs());
             }
         }
@@ -655,9 +676,8 @@ sealed class Launcher : IDisposable
             {
                 try { File.Delete(f); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
-            downloads.Remove(repo);
+            UntrackDownload(task);
             task.Cancellation.Dispose();
-            StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
         }
     }
 
@@ -704,23 +724,46 @@ sealed class Launcher : IDisposable
     /// <summary>Adds a download to Settings → Store; false when one with its key is running.</summary>
     internal bool TrackDownload(StoreDownload download)
     {
-        if (!downloads.TryAdd(download.Key, download)) return false;
-        StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
+        lock (downloadsGate)
+        {
+            if (!downloads.TryAdd(download.Key, download)) return false;
+        }
+        OnUiThread(() => StoreDownloadsChanged?.Invoke(this, EventArgs.Empty));
         return true;
     }
 
-    internal void DownloadProgress(StoreDownload download, double fraction)
+    internal StoreDownload? FindDownload(string key)
     {
-        fraction = Math.Floor(fraction * 100) / 100;
-        if (download.Fraction == fraction) return;
-        download.Fraction = fraction;
-        StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
+        lock (downloadsGate) return downloads.TryGetValue(key, out var current) ? current : null;
+    }
+
+    /// <summary>
+    /// Broadcasts progress for <paramref name="download"/>, throttling high-frequency byte updates to
+    /// at most once every 100 ms while dispatching stage transitions immediately.
+    /// </summary>
+    internal void NotifyDownloadChanged(StoreDownload download, bool immediate = false)
+    {
+        lock (downloadsGate)
+        {
+            if (!downloads.TryGetValue(download.Key, out var current) || current != download) return;
+        }
+        var now = Stopwatch.GetTimestamp();
+        if (!immediate)
+        {
+            var last = Volatile.Read(ref download.LastNotifiedTicks);
+            if (last != 0 && Stopwatch.GetElapsedTime(last, now) < DownloadNotifyInterval) return;
+        }
+        Volatile.Write(ref download.LastNotifiedTicks, now);
+        OnUiThread(() => StoreDownloadsChanged?.Invoke(this, EventArgs.Empty));
     }
 
     internal void UntrackDownload(StoreDownload download)
     {
-        if (downloads.TryGetValue(download.Key, out var current) && current == download) downloads.Remove(download.Key);
-        StoreDownloadsChanged?.Invoke(this, EventArgs.Empty);
+        lock (downloadsGate)
+        {
+            if (downloads.TryGetValue(download.Key, out var current) && current == download) downloads.Remove(download.Key);
+        }
+        OnUiThread(() => StoreDownloadsChanged?.Invoke(this, EventArgs.Empty));
     }
 
     public static void OpenInExplorer(string path) =>
