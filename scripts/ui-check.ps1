@@ -288,8 +288,25 @@ function Scroll-Page($process, [string]$id, [double]$percent = 100) {
     $scroll = Wait-Element $process $id
     $pattern = $null
     if ($scroll.TryGetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern, [ref]$pattern) -and $pattern.Current.VerticallyScrollable) {
+        $before = $pattern.Current.VerticalScrollPercent
         $pattern.SetScrollPercent([Windows.Automation.ScrollPattern]::NoScroll, $percent)
-        Start-Sleep -Seconds 1
+        Start-Sleep -Milliseconds 500
+        $after = $pattern.Current.VerticalScrollPercent
+        if ([math]::Abs($after - $percent) -gt 5) {
+            # If the first scroll moved focus onto a top control inside the ScrollViewer (such as Store's
+            # search box), BringIntoViewOnFocusChange snaps it back near 0%. Re-applying once focus is
+            # already inside the ScrollViewer scrolls cleanly to the requested position.
+            $focused = try {
+                $f = [Windows.Automation.AutomationElement]::FocusedElement
+                "$($f.Current.ControlType.ProgrammaticName):$($f.Current.AutomationId):$($f.Current.Name)"
+            } catch { 'unknown' }
+            Write-Host "Scroll $id target=$percent% before=$([math]::Round($before, 1))% after=$([math]::Round($after, 1))% view=$([math]::Round($pattern.Current.VerticalViewSize, 1))% focus=[$focused] (retrying)"
+            $pattern.SetScrollPercent([Windows.Automation.ScrollPattern]::NoScroll, $percent)
+            Start-Sleep -Milliseconds 500
+            $after2 = $pattern.Current.VerticalScrollPercent
+            Write-Host "Scroll $id retry result=$([math]::Round($after2, 1))%"
+        }
+        Start-Sleep -Milliseconds 500
     }
 }
 
@@ -766,7 +783,7 @@ try {
     Show-ChannelMenu $running '1-apps-channel'
     Press $running '^2' 10; Snap $running '2-store'
     Assert-StoreCardsInWindow $running '2-store'
-    Scroll-Page $running 'StoreScroll' 60
+    Scroll-Page $running 'StoreScroll' 25
     Snap $running '2-store-shelves'
     Assert-StoreCardsInWindow $running '2-store-shelves'
     Scroll-Page $running 'StoreScroll' 0
@@ -836,7 +853,7 @@ try {
     Snap $running '6-apps-zh-dark'
     Show-ChannelMenu $running '6-apps-channel-zh-dark'
     Press $running '^2' 10; Snap $running '7-store-zh-dark'
-    Scroll-Page $running 'StoreScroll' 60
+    Scroll-Page $running 'StoreScroll' 25
     Snap $running '7-store-shelves-zh-dark'
     Assert-StoreCardsInWindow $running '7-store-shelves-zh-dark'
     Walk-Card $running '-zh-dark' @('浅色', '深色')
