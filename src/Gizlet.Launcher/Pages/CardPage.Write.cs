@@ -1,6 +1,7 @@
 using Gizlet.Core;
 using Gizlet.Core.Card;
 using Gizlet.Core.Flash;
+using Gizlet.Core.Store;
 using Gizlet.Launcher.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -283,14 +284,14 @@ sealed partial class CardPage
         if (edit.System is { Directory: not null } requested)
         {
             var staged = Launcher.Flash.StagedSystemImage ?? Launcher.Flash.ActiveImage();
-            var targetBoard = staged?.Board ?? ImageBoard();
+            var targetKey = staged?.Key ?? ImageKey();
             // The newest still coming is waited for; the image must be the release staged with it.
-            if (Launcher.Flash.CardImages.Work(targetBoard) is { } work)
+            if (Launcher.Flash.CardImages.Work(targetKey) is { } work)
             {
                 Show(InfoBarSeverity.Informational, S.UpdateWaits(work));
                 return;
             }
-            var currentImage = targetBoard is not null ? Launcher.Flash.CachedEntryFor(targetBoard) : null;
+            var currentImage = targetKey is { } tk ? Launcher.Flash.CachedEntryFor(tk) : null;
             if (currentImage is not { } found || found.Image.Tag != requested.Tag)
             {
                 Show(InfoBarSeverity.Warning, S.SystemImageChanged);
@@ -443,10 +444,10 @@ sealed partial class CardPage
     /// confirmed with, is not written (the newest is still coming, or another is ready now); null when it is
     /// still the one.
     /// </summary>
-    string? UpdateImageChange(string board, CardImage chosen)
+    string? UpdateImageChange(OsImageKey key, CardImage chosen)
     {
-        var work = Launcher.Flash.CardImages.Work(board);
-        var now = board == ImageBoard() ? Launcher.Flash.CachedImageFor(board)?.Tag : null;
+        var work = Launcher.Flash.CardImages.Work(key);
+        var now = key == ImageKey() ? Launcher.Flash.CachedImageFor(key)?.Tag : null;
         return CardImagePlan.AfterConfirmation(chosen.Tag, now, work) switch
         {
             CardImageChange.Coming => S.UpdateWaits(work!),
@@ -469,9 +470,9 @@ sealed partial class CardPage
             Refuse(refusal, open.Disk);
             return;
         }
-        var activeBoard = ImageBoard();
+        var activeKey = ImageKey();
         var found = Launcher.Flash.ActiveImage()!.Value;
-        var targetBoard = activeBoard ?? found.Board;
+        var targetKey = activeKey ?? found.Key;
         // An image that takes app changes puts its release's Runtime and Launcher in the card's inbox: they are
         // downloaded first, and without them nothing is written.
         var takesInbox = await Task.Run(() =>
@@ -479,11 +480,11 @@ sealed partial class CardPage
             using var image = File.OpenRead(found.Image.Path);
             return BootInfo.ImageFeatures(image).Contains(BootInfo.CardInbox);
         });
-        var systemDir = Launcher.Flash.Images.CachedSystem(found.Board, found.Image.Tag!);
+        var systemDir = Launcher.Flash.Images.CachedSystem(found.Key.Board, found.Key.Channel, found.Image.Tag!);
         if (takesInbox && systemDir is null)
         {
-            await Launcher.Flash.DownloadSystemAsync(found.Board);
-            systemDir = Launcher.Flash.Images.CachedSystem(found.Board, found.Image.Tag!);
+            await Launcher.Flash.DownloadSystemAsync(found.Key);
+            systemDir = Launcher.Flash.Images.CachedSystem(found.Key.Board, found.Key.Channel, found.Image.Tag!);
             if (systemDir is null)
             {
                 Refuse(SystemUpdateRefusal.NoSystemFiles, open.Disk);
@@ -493,10 +494,14 @@ sealed partial class CardPage
         var catalog = await ResolveCatalogForImageAsync(found.Image.Path, CancellationToken.None);
         if (card != open) return;
         var selection = catalog?.ResolveUpdateSelection(UpdateSelectedDtb);
-        var confirmBody = S.UpdateCardBodyWithTarget(DescribeTargetImage(targetBoard, found.Image.Tag!, catalog, selection));
-        if (open.Disk.Boot.Board is { } cardBoard && OsImages.IsMemoryVariantMismatch(cardBoard, targetBoard))
+        var confirmBody = S.UpdateCardBodyWithTarget(DescribeTargetImage(targetKey.Board, targetKey.Channel, found.Image.Tag!, catalog, selection));
+        if (CardCurrentChannel(info?.Device) is { } fromCh && ReleaseChannels.Of(found.Image.Tag!) is var toCh && toCh != fromCh)
         {
-            confirmBody += "\n\n" + S.MemoryVariantMismatchWarning(S.BoardModelName(cardBoard), S.BoardModelName(targetBoard));
+            confirmBody += "\n\n" + S.UpdateChannelSwitchNote(fromCh, toCh);
+        }
+        if (open.Disk.Boot.Board is { } cardBoard && OsImages.IsMemoryVariantMismatch(cardBoard, targetKey.Board))
+        {
+            confirmBody += "\n\n" + S.MemoryVariantMismatchWarning(S.BoardModelName(cardBoard), S.BoardModelName(targetKey.Board));
         }
         if (!await Ui.ConfirmAsync(XamlRoot, S.UpdateCard, confirmBody, S.Update)) return;
         // Asked again: the card may have gone, a write started or a newer image come while the dialog was up.
@@ -506,7 +511,7 @@ sealed partial class CardPage
             Refuse(late, open.Disk);
             return;
         }
-        if (UpdateImageChange(targetBoard, found.Image) is { } changed)
+        if (UpdateImageChange(targetKey, found.Image) is { } changed)
         {
             App.Log($"Card: the update of disk {open.Disk.Disk.Number} is not written: the image changed while it was confirmed.");
             Show(InfoBarSeverity.Warning, changed);
@@ -528,7 +533,7 @@ sealed partial class CardPage
                 using var image = File.OpenRead(found.Image.Path);
                 return BootInfo.ImageFeatures(image);
             }, CancellationToken.None);
-            open.Disk = open.Disk with { Boot = open.Disk.Boot with { Features = features, Board = targetBoard } };
+            open.Disk = open.Disk with { Boot = open.Disk.Boot with { Features = features, Board = targetKey.Board } };
             StepTo(1);
             var rawFreshInfo = open.Disk.Boot.Manageable && systemDir is not null ? await open.Client.InfoAsync(CancellationToken.None) : null;
             var freshInfo = rawFreshInfo is not null && open.UserData is { } userData ? rawFreshInfo.WithUserData(userData) : rawFreshInfo;
@@ -550,7 +555,7 @@ sealed partial class CardPage
                 var closed = await open.Session.CloseAsync();
                 if (!closed.Ok) throw new CardToolException(CardToolException.FsErrors, string.Join("; ", closed.Problems));
             }
-            App.Log($"Card: system updated to {found.Board} {found.Image.Tag} (board={selection ?? "default"}).");
+            App.Log($"Card: system updated to {found.Key} {found.Image.Tag} (board={selection ?? "default"}).");
             await LoadAsync(open);
             Show(InfoBarSeverity.Success, S.CardUpdated);
         }
@@ -580,13 +585,13 @@ sealed partial class CardPage
 
     /// <summary>
     /// "Update system…" on a card not opened yet: opened (one UAC), then updated with the chosen OS image
-    /// and Start board. Whatever keeps it from starting is said before Windows asks for permission when
+    /// track and Start board. Whatever keeps it from starting is said before Windows asks for permission when
     /// it can be told then: the newest image still being looked for or downloaded, or none here yet.
     /// </summary>
     async Task UpdateFromPickAsync(CardDisk disk)
     {
         App.Log($"Card: Update system requested for disk {disk.Disk.Number}.");
-        if (Launcher.Flash.CardImages.Work(ImageBoard()) is not null)
+        if (Launcher.Flash.CardImages.Work(ImageKey()) is not null)
         {
             Refuse(SystemUpdateRefusal.ImageComing, disk);
             return;
@@ -596,7 +601,11 @@ sealed partial class CardPage
             Refuse(SystemUpdateRefusal.NoImage, disk);
             return;
         }
-        await OpenAsync(disk, then: async () =>
+        // Keep the OS image and channel the user saw on the Pick view across the UAC open step.
+        var cardKey = CardKey(disk);
+        Launcher.Flash.BoardDefaults.OnUserSelectedBoard(cardKey);
+        Launcher.Flash.BoardDefaults.OnUserSelectedChannel(cardKey);
+        await OpenAsync(disk, applyDefaults: false, then: async () =>
         {
             // Opening said why when it failed.
             if (card is not { } open || Editor is not { } edit) return;
@@ -608,7 +617,7 @@ sealed partial class CardPage
             var refusal = SystemRefusal(opened: true, needsSystemFiles: true);
             if (refusal == SystemUpdateRefusal.NoSystemFiles && Launcher.Flash.ActiveImage() is { } missing)
             {
-                await Launcher.Flash.DownloadSystemAsync(missing.Board);
+                await Launcher.Flash.DownloadSystemAsync(missing.Key);
                 refusal = SystemRefusal(opened: true, needsSystemFiles: true);
             }
             if (refusal is not null)
@@ -616,27 +625,31 @@ sealed partial class CardPage
                 Refuse(refusal.Value, open.Disk);
                 return;
             }
-            var activeBoard = ImageBoard();
+            var activeKey = ImageKey();
             var found = Launcher.Flash.ActiveImage()!.Value;
-            var targetBoard = activeBoard ?? found.Board;
-            var dir = Launcher.Flash.Images.CachedSystem(found.Board, found.Image.Tag!)!;
+            var targetKey = activeKey ?? found.Key;
+            var dir = Launcher.Flash.Images.CachedSystem(found.Key.Board, found.Key.Channel, found.Image.Tag!)!;
             var catalog = await ResolveCatalogForImageAsync(found.Image.Path, CancellationToken.None);
             if (Editor != edit || card != open) return;
             var selection = catalog?.ResolveUpdateSelection(UpdateSelectedDtb);
-            var confirmBody = S.UpdateCardBodyWithTarget(DescribeTargetImage(targetBoard, found.Image.Tag!, catalog, selection));
-            if (open.Disk.Boot.Board is { } cardBoard && OsImages.IsMemoryVariantMismatch(cardBoard, targetBoard))
+            var confirmBody = S.UpdateCardBodyWithTarget(DescribeTargetImage(targetKey.Board, targetKey.Channel, found.Image.Tag!, catalog, selection));
+            if (CardCurrentChannel(info?.Device) is { } fromCh && ReleaseChannels.Of(found.Image.Tag!) is var toCh && toCh != fromCh)
             {
-                confirmBody += "\n\n" + S.MemoryVariantMismatchWarning(S.BoardModelName(cardBoard), S.BoardModelName(targetBoard));
+                confirmBody += "\n\n" + S.UpdateChannelSwitchNote(fromCh, toCh);
+            }
+            if (open.Disk.Boot.Board is { } cardBoard && OsImages.IsMemoryVariantMismatch(cardBoard, targetKey.Board))
+            {
+                confirmBody += "\n\n" + S.MemoryVariantMismatchWarning(S.BoardModelName(cardBoard), S.BoardModelName(targetKey.Board));
             }
             if (!await Ui.ConfirmAsync(XamlRoot, S.UpdateCard, confirmBody, S.Update) || Editor != edit || card != open) return;
             // Right before writing: a newer image may have come, or started coming, while the dialog was up.
-            if (UpdateImageChange(targetBoard, found.Image) is { } changed)
+            if (UpdateImageChange(targetKey, found.Image) is { } changed)
             {
                 App.Log($"Card: the update of disk {open.Disk.Disk.Number} is not written: the image changed while it was confirmed.");
                 Show(InfoBarSeverity.Warning, changed);
                 return;
             }
-            Launcher.Flash.StagedSystemImage = (targetBoard, found.Image);
+            Launcher.Flash.StagedSystemImage = (targetKey, found.Image);
             Launcher.Flash.StagedSystemBoardSelection = selection;
             edit.SetSystem(new SystemSource(found.Image.Tag!, dir, OsImages.FolderBytes(dir)));
             await WriteAsync();

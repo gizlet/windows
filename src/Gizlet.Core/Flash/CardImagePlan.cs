@@ -1,3 +1,5 @@
+using Gizlet.Core.Store;
+
 namespace Gizlet.Core.Flash;
 
 public enum CardImageAction
@@ -130,9 +132,10 @@ public sealed record CardImagePlan(CardImageAction Action, string? Tag)
 }
 
 /// <summary>
-/// Tracks per-card OS image and Start board defaulting so selecting or opening a Gizlet OS card
-/// defaults the OS image once per card to that card's detected SoC/memory variant without ever
-/// locking or overwriting explicit user switches on the same card.
+/// Tracks per-card OS image, release channel, and Start board defaulting so selecting or opening a
+/// Gizlet OS card defaults the OS image once per card to that card's detected SoC/memory variant and
+/// defaults the release channel once per card from its <c>device/info.json</c> <c>system_channel</c>,
+/// without ever locking or overwriting explicit user switches on the same card.
 /// </summary>
 public sealed class CardBoardDefaults
 {
@@ -140,6 +143,8 @@ public sealed class CardBoardDefaults
     string? activeCardKey;
     string? lastDefaultedCardKey;
     string? userChoseImageCardKey;
+    string? lastDefaultedChannelCardKey;
+    string? userChoseChannelCardKey;
     (string CardKey, string DetectedBoard, string? BoardAtDefer)? deferred;
     bool userChoseEraseDtb;
 
@@ -161,6 +166,8 @@ public sealed class CardBoardDefaults
         activeCardKey = cardKey;
         lastDefaultedCardKey = null;
         userChoseImageCardKey = null;
+        lastDefaultedChannelCardKey = null;
+        userChoseChannelCardKey = null;
         userChoseEraseDtb = false;
         if (deferred is { } pending && !string.Equals(pending.CardKey, cardKey, StringComparison.Ordinal))
         {
@@ -174,7 +181,24 @@ public sealed class CardBoardDefaults
         lock (gate)
         {
             deferred = null;
-            if (cardKey is not null) userChoseImageCardKey = cardKey;
+            if (cardKey is not null)
+            {
+                SelectCardLocked(cardKey);
+                userChoseImageCardKey = cardKey;
+            }
+        }
+    }
+
+    /// <summary>Records an explicit OS release channel switch by the user for the current card.</summary>
+    public void OnUserSelectedChannel(string? cardKey)
+    {
+        lock (gate)
+        {
+            if (cardKey is not null)
+            {
+                SelectCardLocked(cardKey);
+                userChoseChannelCardKey = cardKey;
+            }
         }
     }
 
@@ -182,6 +206,40 @@ public sealed class CardBoardDefaults
     public void OnUserSelectedEraseDtb()
     {
         lock (gate) userChoseEraseDtb = true;
+    }
+
+    /// <summary>
+    /// Applies <paramref name="systemChannel"/> (e.g. <c>"dev"</c> or <c>"stable"</c> from the opened
+    /// card's <c>device/info.json</c>) once per card when the user has not manually chosen a channel for
+    /// that card. Subsequent calls for the same card are no-ops so manual switches are never overwritten.
+    /// </summary>
+    public bool TryApplyCardChannelDefault(
+        string cardKey,
+        string? systemChannel,
+        ReleaseChannel currentChannel,
+        out ReleaseChannel newChannel)
+    {
+        ArgumentNullException.ThrowIfNull(cardKey);
+        lock (gate)
+        {
+            newChannel = currentChannel;
+            SelectCardLocked(cardKey);
+            if (string.Equals(lastDefaultedChannelCardKey, cardKey, StringComparison.Ordinal)) return false;
+            if (string.Equals(userChoseChannelCardKey, cardKey, StringComparison.Ordinal))
+            {
+                lastDefaultedChannelCardKey = cardKey;
+                return false;
+            }
+            if (systemChannel is null) return false;
+            lastDefaultedChannelCardKey = cardKey;
+            var resolved = ReleaseChannels.Parse(systemChannel);
+            if (resolved != currentChannel)
+            {
+                newChannel = resolved;
+                return true;
+            }
+            return false;
+        }
     }
 
     /// <summary>

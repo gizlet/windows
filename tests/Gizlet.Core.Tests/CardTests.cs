@@ -284,6 +284,34 @@ public class CardTests
     }
 
     [Fact]
+    public void ADevSystemUpdateRoundTripsThroughCardInfoAndCardEditor()
+    {
+        var devCard = CardInfo.Parse(JsonNode.Parse("""
+            {"free_bytes":100000000,
+             "plan":{"schema":1,"id":"20270101T120000Z-dev1","changes":[{"op":"system","tag":"v0.43.6-dev.10","dir":"system-v0.43.6-dev.10"}]},
+             "inbox":[{"name":"plan.json","bytes":300},{"name":"system-v0.43.6-dev.10","bytes":30000000}]}
+            """));
+        Assert.False(devCard.PlanUnreadable);
+        Assert.NotNull(devCard.Plan);
+        var editor = CardEditor.For(devCard, new HashSet<string> { BootInfo.CardInbox });
+        Assert.False(editor.Blocked);
+        Assert.NotNull(editor.CardSystem);
+        Assert.Equal("v0.43.6-dev.10", editor.CardSystem!.Tag);
+        Assert.Equal(editor.CardSystem, editor.System);
+        Assert.False(editor.Changed);
+
+        // Undo and restore the pending Dev system update cleanly.
+        editor.SetSystem(null);
+        Assert.True(editor.Changed);
+        Assert.Empty(editor.Stage(editor.Plan("test", DateTimeOffset.UtcNow)).Directories);
+        editor.SetSystem(editor.CardSystem);
+        Assert.False(editor.Changed);
+        var stage = editor.Stage(editor.Plan("test", DateTimeOffset.UtcNow));
+        Assert.True(Assert.Single(stage.Directories).Kept);
+        Assert.Equal("""{"name":"system-v0.43.6-dev.10"}""", stage.Directories[0].ToJson().ToJsonString());
+    }
+
+    [Fact]
     public void StagingNeedsItsNewFilesBeforeTheOldOnesGo()
     {
         // 100 MB free and a 500 MB package the plan no longer names: a new 200 MB package, 300 MB unpacked,
@@ -527,6 +555,10 @@ public class CardTests
         Assert.False((Install("io.gizlet.a", "1.0.0") with { Sha256 = "x" }).Valid);
         Assert.False((Install("Bad", "1.0.0")).Valid);
         Assert.True(new SystemSource("v0.5.1", null, 0).Change.Valid);
+        Assert.True(new SystemSource("v0.43.6-dev.10", null, 0).Change.Valid);
+        Assert.True(new SystemSource("v0.43.6-dev.0", null, 0).Change.Valid);
+        Assert.False(new SystemSource("v0.43.6-dev.01", null, 0).Change.Valid);
+        Assert.False(new SystemSource("v0.43.6-alpha.1", null, 0).Change.Valid);
         Assert.False((new SystemSource("v0.5.1", null, 0).Change with { Dir = "system-v0.5.2" }).Valid);
         var json = Install("io.gizlet.a", "1.0.0", repo: null).ToJson();
         Assert.False(json.ContainsKey("repo"));

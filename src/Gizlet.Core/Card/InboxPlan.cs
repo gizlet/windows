@@ -101,7 +101,7 @@ public sealed partial record PlanChange
 
     public bool IsStore => Repo is not null;
 
-    [GeneratedRegex(@"\Asystem-v(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}\z")]
+    [GeneratedRegex(@"\Asystem-v(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}(?:-dev\.(0|[1-9][0-9]{0,8}))?\z")]
     private static partial Regex SystemDir();
 
     /// <summary>The Store's name for a package file: <c>&lt;id&gt;-&lt;version&gt;-&lt;target&gt;-&lt;tier&gt;.gzl</c>.</summary>

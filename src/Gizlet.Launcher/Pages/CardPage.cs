@@ -58,6 +58,20 @@ sealed partial class CardPage : LauncherPage
     /// <summary>The OS image board currently selected on the TF card page (RK3326 by default).</summary>
     string? ImageBoard() => Launcher.Flash.ActiveBoard();
 
+    /// <summary>The OS release channel currently selected on the TF card page.</summary>
+    ReleaseChannel SelectedChannel => Launcher.Flash.SelectedChannel;
+
+    /// <summary>The OS image (board, channel) track currently selected on the TF card page.</summary>
+    OsImageKey? ImageKey() => Launcher.Flash.ActiveKey();
+
+    static ReleaseChannel? CardCurrentChannel(DeviceInfo? device)
+    {
+        if (device is null) return null;
+        if (!string.IsNullOrEmpty(device.SystemChannel)) return ReleaseChannels.Parse(device.SystemChannel);
+        if (!string.IsNullOrEmpty(device.Base)) return ReleaseChannels.Of(device.Base);
+        return null;
+    }
+
     static string? CardKey(CardDisk? disk)
     {
         if (disk is null) return null;
@@ -69,9 +83,10 @@ sealed partial class CardPage : LauncherPage
 
     /// <summary>
     /// Updates per-card defaulting when the selected or opened card changes, defaulting the OS image
-    /// once per card to that card's detected SoC/memory variant without locking manual switches.
+    /// once per card to that card's detected SoC/memory variant and (when opened) defaulting the
+    /// release channel once per card from <c>device/info.json</c>, without locking manual switches.
     /// </summary>
-    bool SyncActiveCardDefaults(CardDisk? disk)
+    bool SyncActiveCardDefaults(CardDisk? disk, DeviceInfo? device = null)
     {
         var key = CardKey(disk);
         var changed = !string.Equals(Launcher.Flash.ActiveCardKey, key, StringComparison.Ordinal);
@@ -85,6 +100,13 @@ sealed partial class CardPage : LauncherPage
         if (disk is null || !disk.IsGizlet) return false;
         if (running is not null || Launcher.Flash.Busy || Editor?.System is not null) return false;
         var defaulted = key is not null && Launcher.Flash.ApplyCardDefaults(key, disk.Boot.Board);
+        if (key is not null && device is not null)
+        {
+            var cardChannel = !string.IsNullOrEmpty(device.SystemChannel)
+                ? device.SystemChannel
+                : (device.Base is { Length: > 0 } b ? ReleaseChannels.Of(b).Name() : ReleaseChannel.Stable.Name());
+            if (Launcher.Flash.ApplyCardChannelDefault(key, cardChannel)) defaulted = true;
+        }
         if (!Launcher.Flash.BoardDefaults.UserChoseEraseDtb
             && activeCatalog is not null
             && activeCatalog.MatchingCardSelection(disk.Boot.BoardConfig, disk.Boot.Board, ImageBoard()) is { } matched)
@@ -116,6 +138,7 @@ sealed partial class CardPage : LauncherPage
     /// <summary>The download shown now, updated as it goes without building the page again.</summary>
     TextBlock? imageText;
     ProgressBar? imageBar;
+    readonly Dictionary<ReleaseChannel, TextBlock> channelStateTexts = [];
 
     /// <summary>Package files a pending change or a write still reads, for the handheld cache to keep; set in <see cref="Build"/>.</summary>
     volatile HashSet<string> inUse = new(StringComparer.OrdinalIgnoreCase);
@@ -274,10 +297,20 @@ sealed partial class CardPage : LauncherPage
 
     void OnImageProgress(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(() =>
     {
+        var key = ImageKey();
+        if (key is { } activeKey)
+        {
+            foreach (var (channel, label) in channelStateTexts)
+            {
+                if (Launcher.Flash.Transfer(new OsImageKey(activeKey.Board, channel)) is { } chTransfer)
+                {
+                    label.Text = S.OsTrackStateDownloading(chTransfer.Fraction);
+                }
+            }
+        }
         if (imageText is null || imageBar is null) return;
-        var board = ImageBoard();
-        if (Launcher.Flash.CardImages.Status(board) is not { State: CardImageState.Downloading, Transfer: { } transfer }) return;
-        imageText.Text = DownloadText(transfer, board);
+        if (Launcher.Flash.CardImages.Status(key) is not { State: CardImageState.Downloading, Transfer: { } transfer }) return;
+        imageText.Text = DownloadText(transfer, key);
         imageBar.IsIndeterminate = transfer.Fraction is null;
         imageBar.Value = (transfer.Fraction ?? 0) * 100;
     });
@@ -293,7 +326,7 @@ sealed partial class CardPage : LauncherPage
     {
         try
         {
-            await Launcher.Flash.CardImages.RefreshAsync(ImageBoard, reason);
+            await Launcher.Flash.CardImages.RefreshAsync(ImageKey, reason);
         }
         catch (Exception e)
         {
@@ -301,18 +334,34 @@ sealed partial class CardPage : LauncherPage
         }
     }
 
-    static string DownloadText(CardImageTransfer transfer, string? board) =>
-        transfer.System ? S.ImageDownloadingSystem(transfer.Tag, transfer.Fraction) : S.ImageDownloading(transfer.Tag, transfer.Fraction, transfer.Unpacking, board);
+    static string DownloadText(CardImageTransfer transfer, OsImageKey? key) =>
+        transfer.System ? S.ImageDownloadingSystem(transfer.Tag, transfer.Fraction) : S.ImageDownloading(transfer.Tag, transfer.Fraction, transfer.Unpacking, key?.Board, key?.Channel);
 
     /// <summary>
-    /// What the page says about the image of <paramref name="board"/>: the newest being looked for or
+    /// What the page says about the image of <paramref name="key"/>: the newest being looked for or
     /// downloaded, with its progress, or which image is used and why, with Try again; null when there is
     /// nothing to say. Without the card's board, only that the newest is looked for.
     /// </summary>
-    FrameworkElement? ImageStatusView(string? board, bool showCurrent = true)
+    FrameworkElement? ImageStatusView(OsImageKey? key, bool showCurrent = true)
     {
-        var status = Launcher.Flash.CardImages.Status(board);
-        if (status is null || (board is null && status.State != CardImageState.Checking) || (!showCurrent && status.State == CardImageState.Current)) return null;
+        var status = Launcher.Flash.CardImages.Status(key);
+        if (status is null)
+        {
+            if (key is { } k
+                && Launcher.Flash.CachedImageFor(k) is null
+                && Launcher.Flash.CheckedAt(k.Channel) is not null
+                && Launcher.Flash.ReleaseError(k.Channel) is null
+                && !Launcher.Flash.Releases.ContainsKey(k))
+            {
+                var unavailable = Ui.LeadingRow(8, Ui.Glyph("\uE946", 14), Ui.Secondary(S.OsTrackNoImage(k.Board, k.Channel)));
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(unavailable, "CardImageStatus");
+                return unavailable;
+            }
+            return null;
+        }
+        if ((key is null && status.State != CardImageState.Checking) || (!showCurrent && status.State == CardImageState.Current)) return null;
+        var board = key?.Board;
+        var channel = key?.Channel;
         FrameworkElement view;
         switch (status.State)
         {
@@ -321,9 +370,9 @@ sealed partial class CardPage : LauncherPage
                 break;
             case CardImageState.Downloading:
                 var transfer = status.Transfer!;
-                imageText = Ui.Secondary(DownloadText(transfer, board));
+                imageText = Ui.Secondary(DownloadText(transfer, key));
                 imageBar = new ProgressBar { Maximum = 100, IsIndeterminate = transfer.Fraction is null, Value = (transfer.Fraction ?? 0) * 100 };
-                var cancel = Ui.Button(S.Cancel, () => { if (board is not null) Launcher.Flash.CancelDownload(board); });
+                var cancel = Ui.Button(S.Cancel, () => { if (key is { } k) Launcher.Flash.CancelDownload(k); });
                 var downloadRow = new Grid { ColumnSpacing = 12 };
                 downloadRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 downloadRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -336,17 +385,17 @@ sealed partial class CardPage : LauncherPage
                 view = downloadRow;
                 break;
             case CardImageState.Current:
-                view = Ui.LeadingRow(8, Ui.Glyph("\uE73E", 14), Ui.Secondary(S.ImageCurrent(status.Cached!, board)));
+                view = Ui.LeadingRow(8, Ui.Glyph("\uE73E", 14), Ui.Secondary(S.ImageCurrent(status.Cached!, board, channel)));
                 break;
             case CardImageState.UpdateAvailable:
-                var localTag = status.Cached ?? (board is not null ? Launcher.Flash.CachedImageFor(board)?.Tag : null);
+                var localTag = status.Cached ?? (key is { } kLocal ? Launcher.Flash.CachedImageFor(kLocal)?.Tag : null);
                 var newestTag = status.Tag!;
                 var updateMessage = localTag is not null
-                    ? S.ImageLocalWithUpdate(localTag, newestTag, board)
-                    : S.ImageNotDownloaded(newestTag, board);
+                    ? S.ImageLocalWithUpdate(localTag, newestTag, board, channel)
+                    : S.ImageNotDownloaded(newestTag, board, channel);
                 var downloadBtn = Ui.Button(localTag is not null ? S.UpdateImageTo(newestTag) : S.DownloadImageTag(newestTag),
-                    () => { if (board is not null) _ = Launcher.Flash.DownloadAsync(board); });
-                downloadBtn.IsEnabled = board is not null && running is null && !Launcher.Flash.Busy && !Launcher.Flash.IsProtectedForPendingUpdate(board);
+                    () => { if (key is { } kDl) _ = Launcher.Flash.DownloadAsync(kDl); });
+                downloadBtn.IsEnabled = key is { } kCheck && running is null && !Launcher.Flash.Busy && !Launcher.Flash.IsProtectedForPendingUpdate(kCheck);
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(downloadBtn, "CardImageDownload");
                 var updateGrid = new Grid { ColumnSpacing = 12 };
                 updateGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -361,14 +410,14 @@ sealed partial class CardPage : LauncherPage
                 break;
             default:
                 // The newest image here, its Runtime and Launcher not: those are what failed.
-                var fallbackCached = status.Cached ?? (board is not null ? Launcher.Flash.CachedImageFor(board)?.Tag : null);
+                var fallbackCached = status.Cached ?? (key is { } kFallback ? Launcher.Flash.CachedImageFor(kFallback)?.Tag : null);
                 var isFailed = status.State == CardImageState.Failed;
-                var message = !isFailed ? S.ImageOffline(fallbackCached, board)
+                var message = !isFailed ? S.ImageOffline(fallbackCached, board, channel)
                     : status is { Cached: { } has, Tag: { } newest } && GizletVersion.Compare(has, newest) >= 0 ? S.ImageSystemFailed(has)
-                    : S.ImageFailed(status.Tag, fallbackCached, board);
+                    : S.ImageFailed(status.Tag, fallbackCached, board, channel);
                 var retry = Ui.Button(S.TryAgain, () =>
                 {
-                    if (isFailed && board is not null) _ = Launcher.Flash.RetryDownloadAsync(board);
+                    if (isFailed && key is { } kRetry) _ = Launcher.Flash.RetryDownloadAsync(kRetry);
                     else _ = RefreshImageAsync("Try again");
                 }, "\uE72C");
                 retry.IsEnabled = running is null;
@@ -389,40 +438,40 @@ sealed partial class CardPage : LauncherPage
         return view;
     }
 
-    /// <summary>Why the newest image could not be had, when the image of <paramref name="board"/> is offline or failed.</summary>
-    string? ImageProblem(string? board) => Launcher.Flash.CardImages.Status(board) is { State: CardImageState.Offline or CardImageState.Failed } status ? status.Reason : null;
+    /// <summary>Why the newest image could not be had, when the image of <paramref name="key"/> is offline or failed.</summary>
+    string? ImageProblem(OsImageKey? key) => Launcher.Flash.CardImages.Status(key) is { State: CardImageState.Offline or CardImageState.Failed } status ? status.Reason : null;
 
     /// <summary>The first reason a system update cannot start now (<see cref="SystemUpdateCheck"/>).</summary>
     SystemUpdateRefusal? SystemRefusal(bool opened, bool needsSystemFiles)
     {
-        var board = ImageBoard();
+        var key = ImageKey();
         var image = Launcher.Flash.ActiveImage();
         return SystemUpdateCheck.Check(
             busy: running is not null || Launcher.Flash.Busy,
-            work: Launcher.Flash.CardImages.Work(board),
+            work: Launcher.Flash.CardImages.Work(key),
             chooseBoard: false,
             hasImage: image is not null,
             readOnly: opened && !Writable,
             newer: true,
             needsSystemFiles: needsSystemFiles,
-            hasSystemFiles: image is { } withFiles && Launcher.Flash.Images.CachedSystem(withFiles.Board, withFiles.Image.Tag!) is not null);
+            hasSystemFiles: image is { } withFiles && Launcher.Flash.Images.CachedSystem(withFiles.Key.Board, withFiles.Key.Channel, withFiles.Image.Tag!) is not null);
     }
 
     /// <summary>Says why a system update of <paramref name="disk"/> does not start, and logs it.</summary>
     void Refuse(SystemUpdateRefusal refusal, CardDisk disk)
     {
-        var board = ImageBoard();
+        var key = ImageKey();
         var active = Launcher.Flash.ActiveImage();
         var tag = active?.Image.Tag ?? "";
         var text = refusal switch
         {
             SystemUpdateRefusal.Busy => S.CardInUse,
-            SystemUpdateRefusal.ImageComing => S.UpdateWaits(Launcher.Flash.CardImages.Work(board) ?? new CardImageWork(CardImageWorkKind.Checking)),
+            SystemUpdateRefusal.ImageComing => S.UpdateWaits(Launcher.Flash.CardImages.Work(key) ?? new CardImageWork(CardImageWorkKind.Checking)),
             SystemUpdateRefusal.ChooseBoard => S.ChooseBoardFirst,
-            SystemUpdateRefusal.NoImage => S.UpdateNoImage(ImageProblem(board), board),
+            SystemUpdateRefusal.NoImage => S.UpdateNoImage(ImageProblem(key), key?.Board, key?.Channel),
             SystemUpdateRefusal.ReadOnly => openState?.State == CardOpenState.Interrupted ? S.Interrupted : openState?.State == CardOpenState.Errors ? S.FsErrors : S.WriteProtected,
             SystemUpdateRefusal.UpToDate => S.UpdateUpToDate(tag),
-            _ => S.SystemFilesMissing(tag, (active is { } found ? Launcher.Flash.Errors.GetValueOrDefault(found.Board) : null) ?? Launcher.Flash.ReleaseError),
+            _ => S.SystemFilesMissing(tag, (active is { } found ? Launcher.Flash.Errors.GetValueOrDefault(found.Key) : null) ?? Launcher.Flash.ReleaseError(key?.Channel ?? SelectedChannel)),
         };
         App.Log($"Card: Update system for disk {disk.Disk.Number} does not start: {refusal}.");
         Show(refusal is SystemUpdateRefusal.ImageComing or SystemUpdateRefusal.UpToDate or SystemUpdateRefusal.ChooseBoard ? InfoBarSeverity.Informational : InfoBarSeverity.Warning, text);
@@ -436,7 +485,7 @@ sealed partial class CardPage : LauncherPage
         }
         if (Launcher.Flash.ActiveImage() is { } active)
         {
-            return (active.Image.Path, $"cached|{active.Board}|{active.Image.Sha256}|{active.Image.Path}");
+            return (active.Image.Path, $"cached|{active.Key.Board}|{active.Key.Channel}|{active.Image.Sha256}|{active.Image.Path}");
         }
         return null;
     }
@@ -493,9 +542,9 @@ sealed partial class CardPage : LauncherPage
         return catalog.Boards.FirstOrDefault(b => string.Equals(b.Dtb, selection, StringComparison.OrdinalIgnoreCase))?.Name ?? selection;
     }
 
-    static string DescribeTargetImage(string board, string tag, BoardCatalog? catalog, string? selection)
+    static string DescribeTargetImage(string board, ReleaseChannel channel, string tag, BoardCatalog? catalog, string? selection)
     {
-        var baseText = $"{S.BoardName(board)} {tag}".TrimEnd();
+        var baseText = $"{S.BoardChannelName(board, channel)} {tag}".TrimEnd();
         return BoardDisplayName(catalog, selection) is { } dtbLabel ? $"{baseText} · {dtbLabel}" : baseText;
     }
 
@@ -504,9 +553,10 @@ sealed partial class CardPage : LauncherPage
         var boards = Launcher.Flash.EraseBoards();
         if (boards.Count == 0) return null;
         var active = ImageBoard();
+        var channel = SelectedChannel;
         var options = boards.Select(board =>
         {
-            var localTag = Launcher.Flash.Cached.GetValueOrDefault(board)?.Tag ?? Launcher.Flash.CachedImageFor(board)?.Tag;
+            var localTag = Launcher.Flash.CachedImageFor(new OsImageKey(board, channel))?.Tag;
             var label = localTag is not null ? $"{S.BoardName(board)} · {localTag}" : $"{S.BoardName(board)} · {S.NotDownloaded}";
             return new CachedChoice(board, label);
         }).ToList();
@@ -526,7 +576,7 @@ sealed partial class CardPage : LauncherPage
             if (combo.SelectedValue is not string picked || picked == ImageBoard()) return;
             Launcher.Flash.BoardDefaults.OnUserSelectedBoard(CardKey(ActiveCardDisk()));
             Launcher.Flash.SelectedBoard = picked;
-            _ = RefreshImageAsync($"{picked} chosen");
+            _ = RefreshImageAsync($"{picked} ({SelectedChannel.Name()}) chosen");
             DispatcherQueue.TryEnqueue(Build);
         };
         var row = new Grid { ColumnSpacing = 12 };
@@ -538,6 +588,100 @@ sealed partial class CardPage : LauncherPage
         Grid.SetColumn(combo, 1);
         row.Children.Add(combo);
         return row;
+    }
+
+    StackPanel BuildChannelPicker(bool enabled, string automationId, string? board)
+    {
+        var pair = new Grid { ColumnSpacing = 8 };
+        pair.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        pair.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var stableBtn = BuildChannelOption(ReleaseChannel.Stable, board, enabled, $"{automationId}:stable");
+        var devBtn = BuildChannelOption(ReleaseChannel.Dev, board, enabled, $"{automationId}:dev");
+        pair.Children.Add(stableBtn);
+        Grid.SetColumn(devBtn, 1);
+        pair.Children.Add(devBtn);
+
+        var row = new Grid { ColumnSpacing = 12 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var label = Ui.Text(S.OsChannelLabel, wrap: false);
+        label.VerticalAlignment = VerticalAlignment.Center;
+        row.Children.Add(label);
+        Grid.SetColumn(pair, 1);
+        row.Children.Add(pair);
+
+        var stack = Ui.Stack(8, row);
+        if (SelectedChannel == ReleaseChannel.Dev)
+        {
+            stack.Children.Add(Looks.Notice(S.OsDevTrackHint, Looks.Tone.Caution));
+        }
+        return stack;
+    }
+
+    Button BuildChannelOption(ReleaseChannel channel, string? board, bool enabled, string automationId)
+    {
+        var flash = Launcher.Flash;
+        var isSelected = SelectedChannel == channel;
+        var isDev = channel == ReleaseChannel.Dev;
+        var tone = isDev ? Looks.Tone.Caution : Looks.Tone.Success;
+        var key = board is not null ? new OsImageKey(board, channel) : (OsImageKey?)null;
+        var remote = key is { } k ? flash.Releases.GetValueOrDefault(k)?.Tag : null;
+        var stableRemote = board is not null ? flash.Releases.GetValueOrDefault(new OsImageKey(board, ReleaseChannel.Stable))?.Tag : null;
+        var local = key is { } kLocal ? flash.CachedImageFor(kLocal)?.Tag : null;
+        var transfer = key is { } kTransfer ? flash.Transfer(kTransfer) : null;
+        var sameAsStable = isDev && remote is not null && stableRemote is not null && string.Equals(remote, stableRemote, StringComparison.Ordinal);
+
+        var versionLabel = remote ?? local ?? "—";
+        if (sameAsStable) versionLabel = $"{versionLabel} · {S.SameAsStable}";
+
+        string stateLabel;
+        if (transfer is not null) stateLabel = S.OsTrackStateDownloading(transfer.Fraction);
+        else if (flash.CheckingRelease && remote is null && local is null) stateLabel = S.Checking;
+        else if (flash.ReleaseCheckFailed(channel)) stateLabel = S.OsTrackStateOffline(local);
+        else if (local is not null && (remote is null || GizletVersion.Compare(local, remote) >= 0)) stateLabel = S.OsTrackStateReady(local);
+        else if (local is not null && remote is not null) stateLabel = S.OsTrackStateUpdate(local, remote);
+        else if (remote is not null) stateLabel = S.OsTrackStateNotDownloaded(remote);
+        else if (flash.CheckedAt(channel) is not null) stateLabel = S.OsTrackNoImageInRelease;
+        else stateLabel = S.NotDownloaded;
+
+        var top = new Grid { ColumnSpacing = 8 };
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var pill = Looks.Pill(S.Channel(channel), tone);
+        pill.HorizontalAlignment = HorizontalAlignment.Left;
+        top.Children.Add(pill);
+        if (isSelected)
+        {
+            var check = Looks.ToneGlyph("\uE73E", tone);
+            Grid.SetColumn(check, 1);
+            top.Children.Add(check);
+        }
+
+        var brushes = isSelected
+            ? $"Background=\"{{ThemeResource {Looks.Brushes(tone).Fill}}}\" BorderBrush=\"{{ThemeResource {Looks.Brushes(tone).Text}}}\""
+            : "Background=\"{ThemeResource ControlFillColorDefaultBrush}\" BorderBrush=\"{ThemeResource ControlStrokeColorDefaultBrush}\"";
+        var button = Ui.Themed<Button>("Button", brushes);
+        button.HorizontalAlignment = HorizontalAlignment.Stretch;
+        button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        button.VerticalAlignment = VerticalAlignment.Stretch;
+        button.Padding = new Thickness(10, 8, 10, 8);
+        button.CornerRadius = new CornerRadius(6);
+        button.BorderThickness = new Thickness(isSelected ? 1.5 : 1);
+        button.IsEnabled = enabled;
+        var stateBlock = Ui.Secondary(stateLabel, wrap: false);
+        channelStateTexts[channel] = stateBlock;
+        button.Content = Ui.Stack(3, top, Ui.Strong(versionLabel, wrap: false), stateBlock);
+        Ui.AutomationName(button, $"{S.OsChannelLabel}: {S.Channel(channel)} {versionLabel} {stateLabel}");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(button, automationId);
+        button.Click += (_, _) =>
+        {
+            if (SelectedChannel == channel) return;
+            Launcher.Flash.BoardDefaults.OnUserSelectedChannel(CardKey(ActiveCardDisk()));
+            Launcher.Flash.SelectedChannel = channel;
+            _ = RefreshImageAsync($"{board ?? "card"} ({channel.Name()}) chosen");
+            DispatcherQueue.TryEnqueue(Build);
+        };
+        return button;
     }
 
     StackPanel? BuildImageStartBoardPanel(bool enabled, string automationId, bool forUpdate = false)
@@ -624,6 +768,7 @@ sealed partial class CardPage : LauncherPage
         RefreshActiveBoardCatalog();
         imageText = null;
         imageBar = null;
+        channelStateTexts.Clear();
         body.Content = view switch
         {
             View.Manage when card is not null => BuildManage(),
@@ -803,9 +948,14 @@ sealed partial class CardPage : LauncherPage
 
         var osControlsEnabled = running is null && !Launcher.Flash.Busy;
         var osContent = new StackPanel { Spacing = 8 };
-        if (BuildOsImagePicker(osControlsEnabled, "CardPickBoard") is { } osPicker) osContent.Children.Add(osPicker);
-        if (BuildMemoryVariantWarning(current, ImageBoard()) is { } mismatchWarning) osContent.Children.Add(mismatchWarning);
-        if (ImageStatusView(ImageBoard()) is { } imageStatus) osContent.Children.Add(imageStatus);
+        var activeKey = ImageKey();
+        if (BuildOsImagePicker(osControlsEnabled, "CardPickBoard") is { } osPicker)
+        {
+            osContent.Children.Add(osPicker);
+            osContent.Children.Add(BuildChannelPicker(osControlsEnabled, "CardPickChannel", activeKey?.Board));
+        }
+        if (BuildMemoryVariantWarning(current, activeKey?.Board) is { } mismatchWarning) osContent.Children.Add(mismatchWarning);
+        if (ImageStatusView(activeKey) is { } imageStatus) osContent.Children.Add(imageStatus);
         if (BuildImageStartBoardPanel(osControlsEnabled, "CardPickImageStartBoard", forUpdate: true) is { } startBoardPicker) osContent.Children.Add(startBoardPicker);
         if (osContent.Children.Count == 0) osContent.Children.Add(Ui.Secondary(S.NoImageYet));
         panel.Children.Add(Ui.Stack(8, Ui.Subtitle(S.BoardName("")), Ui.Card(osContent)));
@@ -975,7 +1125,7 @@ sealed partial class CardPage : LauncherPage
 
     // ---------- opening and closing
 
-    async Task OpenAsync(CardDisk disk, Func<Task>? then)
+    async Task OpenAsync(CardDisk disk, Func<Task>? then, bool applyDefaults = true)
     {
         if (running is not null || Launcher.Flash.Busy) return;
         running = new CancellationTokenSource();
@@ -992,10 +1142,8 @@ sealed partial class CardPage : LauncherPage
             openState = open.State = await open.Client.OpenAsync(running.Token);
             App.Log($"Card: data partition {openState.State}, {(openState.Writable ? "writable" : "read-only")}.");
             await LoadAsync(open);
-            SyncActiveCardDefaults(open.Disk);
             view = View.Manage;
             filesTab = false;
-            _ = RefreshImageAsync($"disk {disk.Disk.Number} opened");
         }
         catch (Exception e)
         {
@@ -1008,6 +1156,11 @@ sealed partial class CardPage : LauncherPage
             EndReport();
             running.Dispose();
             running = null;
+            if (card is { } openedCard)
+            {
+                if (applyDefaults) SyncActiveCardDefaults(openedCard.Disk, info?.Device);
+                _ = RefreshImageAsync($"disk {openedCard.Disk.Disk.Number} opened");
+            }
             Build();
         }
         if (then is not null && card is not null) await then();

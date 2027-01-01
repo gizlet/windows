@@ -5,6 +5,7 @@ using Gizlet.Core;
 using Gizlet.Core.Diagnostics;
 using Gizlet.Core.Flash;
 using Gizlet.Core.Signing;
+using Gizlet.Core.Store;
 using Gizlet.Windows;
 
 namespace Gizlet.Launcher.Services;
@@ -23,7 +24,31 @@ sealed class FlashSession : ICardImageSource
     readonly Launcher launcher;
     readonly SshPublicKey releaseKey = SshPublicKey.Parse(OsImages.ReleaseKey);
     readonly SemaphoreSlim releaseCheckLock = new(1, 1);
-    readonly RepeatErrorGate releaseErrorGate = new();
+    readonly Dictionary<ReleaseChannel, RepeatErrorGate> releaseErrorGates = new()
+    {
+        [ReleaseChannel.Stable] = new(),
+        [ReleaseChannel.Dev] = new(),
+    };
+    readonly Dictionary<ReleaseChannel, IReadOnlyDictionary<string, OsRelease>> channelReleases = new()
+    {
+        [ReleaseChannel.Stable] = new Dictionary<string, OsRelease>(StringComparer.Ordinal),
+        [ReleaseChannel.Dev] = new Dictionary<string, OsRelease>(StringComparer.Ordinal),
+    };
+    readonly Dictionary<ReleaseChannel, OsSystemRelease?> latestSystems = new()
+    {
+        [ReleaseChannel.Stable] = null,
+        [ReleaseChannel.Dev] = null,
+    };
+    readonly Dictionary<ReleaseChannel, DateTimeOffset?> checkedAt = new()
+    {
+        [ReleaseChannel.Stable] = null,
+        [ReleaseChannel.Dev] = null,
+    };
+    readonly Dictionary<ReleaseChannel, string?> releaseErrors = new()
+    {
+        [ReleaseChannel.Stable] = null,
+        [ReleaseChannel.Dev] = null,
+    };
     CancellationTokenSource? releaseCheckCts;
     int releaseGeneration;
     bool releaseCheckStarted;
@@ -74,7 +99,10 @@ sealed class FlashSession : ICardImageSource
     /// <summary>The OS image board chosen on the TF card page (e.g. <c>rockchip/rk3326</c>, <c>allwinner/h700</c>, <c>allwinner/h700-lpddr3</c>, <c>allwinner/a133</c>), kept when the page is built again.</summary>
     public string? SelectedBoard { get; set; }
 
-    /// <summary>Tracks per-card OS image and Start board defaulting across page rebuilds without locking manual switches.</summary>
+    /// <summary>The Gizlet OS release channel chosen on the TF card page (defaults to <see cref="ReleaseChannel.Stable"/>).</summary>
+    public ReleaseChannel SelectedChannel { get; set; } = ReleaseChannel.Stable;
+
+    /// <summary>Tracks per-card OS image, channel, and Start board defaulting across page rebuilds without locking manual switches.</summary>
     public CardBoardDefaults BoardDefaults { get; } = new();
 
     /// <summary>Stable media identity key of the card currently selected or open on the TF card page.</summary>
@@ -87,7 +115,7 @@ sealed class FlashSession : ICardImageSource
     public string? UpdateSelectedDtb { get; set; }
 
     /// <summary>The OS image staged by a pending system update on the open card, kept when the page is built again.</summary>
-    public (string Board, CardImage Image)? StagedSystemImage { get; set; }
+    public (OsImageKey Key, CardImage Image)? StagedSystemImage { get; set; }
 
     /// <summary>The Start board (DTB or <c>"auto"</c>) staged by a pending system update on the open card, kept when the page is built again.</summary>
     public string? StagedSystemBoardSelection { get; set; }
@@ -97,25 +125,30 @@ sealed class FlashSession : ICardImageSource
 
     public OsImages Images { get; private set; }
 
-    public IReadOnlyDictionary<string, OsRelease> Releases { get; private set; } = new Dictionary<string, OsRelease>();
-    IReadOnlyDictionary<string, CardImage>? cached;
-    public IReadOnlyDictionary<string, CardImage> Cached => cached ??= Images.CachedImages();
-    public HashSet<string> Downloading { get; } = [];
-    public Dictionary<string, string> Errors { get; } = [];
-    public DateTimeOffset? CheckedAt { get; private set; }
+    public IReadOnlyDictionary<OsImageKey, OsRelease> Releases { get; private set; } = new Dictionary<OsImageKey, OsRelease>();
+    public IReadOnlyDictionary<string, OsRelease> ReleasesFor(ReleaseChannel channel) => channelReleases[channel];
+    public OsSystemRelease? LatestSystem(ReleaseChannel channel) => latestSystems[channel];
+    IReadOnlyDictionary<OsImageKey, CardImage>? cached;
+    public IReadOnlyDictionary<OsImageKey, CardImage> Cached => cached ??= Images.CachedImagesAll();
+    public HashSet<OsImageKey> Downloading { get; } = [];
+    public Dictionary<OsImageKey, string> Errors { get; } = [];
+    public DateTimeOffset? CheckedAt(ReleaseChannel channel) => checkedAt[channel];
+    public DateTimeOffset? LatestCheckedAt => checkedAt[ReleaseChannel.Stable] is { } s && checkedAt[ReleaseChannel.Dev] is { } d
+        ? (s >= d ? s : d)
+        : checkedAt[ReleaseChannel.Stable] ?? checkedAt[ReleaseChannel.Dev];
     public bool CheckingRelease { get; private set; }
-    public bool ReleaseCheckFailed { get; private set; }
-    /// <summary>Why the last release check failed; null after one that reached the site.</summary>
-    public string? ReleaseError { get; private set; }
+    public bool ReleaseCheckFailed(ReleaseChannel channel) => releaseErrors[channel] is not null;
+    /// <summary>Why the last release check for <paramref name="channel"/> failed; null after one that reached the site.</summary>
+    public string? ReleaseError(ReleaseChannel channel) => releaseErrors[channel];
     public event EventHandler? ReleaseChanged;
     /// <summary>A download's progress moved: raised at most a few times a second, without rebuilding pages.</summary>
     public event EventHandler? ImageProgress;
     /// <summary>A release check reached the site after the TF card page found it unreachable: the page refreshes its image.</summary>
     public event EventHandler? ImageSiteAnswered;
 
-    readonly Dictionary<string, Task> downloads = new(StringComparer.Ordinal);
-    readonly Dictionary<string, CancellationTokenSource> downloadCts = new(StringComparer.Ordinal);
-    readonly Dictionary<string, CardImageTransfer> transfers = new(StringComparer.Ordinal);
+    readonly Dictionary<OsImageKey, Task> downloads = [];
+    readonly Dictionary<OsImageKey, CancellationTokenSource> downloadCts = [];
+    readonly Dictionary<OsImageKey, CardImageTransfer> transfers = [];
     long lastProgress;
 
     public void ResetForSiteChange()
@@ -123,17 +156,58 @@ sealed class FlashSession : ICardImageSource
         releaseGeneration++;
         Images = CreateImages();
         releaseCheckCts?.Cancel();
-        releaseErrorGate.Reset();
-        Releases = new Dictionary<string, OsRelease>();
-        CheckedAt = null;
-        ReleaseCheckFailed = false;
-        ReleaseError = null;
+        foreach (var ch in new[] { ReleaseChannel.Stable, ReleaseChannel.Dev })
+        {
+            releaseErrorGates[ch].Reset();
+            channelReleases[ch] = new Dictionary<string, OsRelease>(StringComparer.Ordinal);
+            latestSystems[ch] = null;
+            checkedAt[ch] = null;
+            releaseErrors[ch] = null;
+        }
+        Releases = new Dictionary<OsImageKey, OsRelease>();
         CheckingRelease = false;
         ReleaseChanged?.Invoke(this, EventArgs.Empty);
         if (releaseCheckStarted) _ = CheckReleaseAsync(wait: true, reuseFresh: false, manual: false);
     }
 
     public Task CheckReleaseAsync(bool manual = false) => CheckReleaseAsync(wait: false, reuseFresh: false, manual: manual);
+
+    bool IsChannelFresh(ReleaseChannel channel) =>
+        releaseErrors[channel] is null
+        && checkedAt[channel] is { } at
+        && DateTimeOffset.Now - at < CardImages.Freshness;
+
+    void RebuildReleases()
+    {
+        var merged = new Dictionary<OsImageKey, OsRelease>();
+        foreach (var ch in new[] { ReleaseChannel.Stable, ReleaseChannel.Dev })
+        {
+            foreach (var (board, release) in channelReleases[ch])
+            {
+                merged[new OsImageKey(board, ch)] = release;
+            }
+        }
+        Releases = merged;
+    }
+
+    sealed record ChannelFetchResult(ReleaseChannel Channel, OsFeedRelease? Feed, Exception? Error, bool Stale);
+
+    async Task<ChannelFetchResult> FetchChannelAsync(OsImages images, ReleaseChannel channel, int targetGeneration, CancellationToken token)
+    {
+        try
+        {
+            var feed = await images.LatestFeedAsync(channel, token);
+            return new ChannelFetchResult(channel, feed, null, targetGeneration != releaseGeneration);
+        }
+        catch (OperationCanceledException) when (targetGeneration != releaseGeneration)
+        {
+            return new ChannelFetchResult(channel, null, null, Stale: true);
+        }
+        catch (Exception error)
+        {
+            return new ChannelFetchResult(channel, null, error, targetGeneration != releaseGeneration);
+        }
+    }
 
     /// <param name="wait">Waits for a check already running, instead of leaving it to that one.</param>
     /// <param name="reuseFresh">Keeps an answer under a minute old, which a check waited for may have just brought.</param>
@@ -157,36 +231,47 @@ sealed class FlashSession : ICardImageSource
         try
         {
             if (targetGeneration != releaseGeneration) return;
-            if (reuseFresh && ReleaseError is null && CheckedAt is { } at && DateTimeOffset.Now - at < CardImages.Freshness) return;
+            var fetchStable = !reuseFresh || !IsChannelFresh(ReleaseChannel.Stable);
+            var fetchDev = !reuseFresh || !IsChannelFresh(ReleaseChannel.Dev);
+            if (!fetchStable && !fetchDev) return;
             Volatile.Write(ref releaseCheckManual, manual);
             var images = Images;
             CheckingRelease = true;
             ReleaseChanged?.Invoke(this, EventArgs.Empty);
             timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             releaseCheckCts = timeout;
-            var latest = await images.LatestImagesAsync(timeout.Token);
+            var tasks = new List<Task<ChannelFetchResult>>(2);
+            if (fetchStable) tasks.Add(FetchChannelAsync(images, ReleaseChannel.Stable, targetGeneration, timeout.Token));
+            if (fetchDev) tasks.Add(FetchChannelAsync(images, ReleaseChannel.Dev, targetGeneration, timeout.Token));
+            var results = await Task.WhenAll(tasks);
             if (targetGeneration != releaseGeneration) return;
-            Releases = latest;
-            CheckedAt = DateTimeOffset.Now;
-            ReleaseCheckFailed = false;
-            ReleaseError = null;
-            ApplyDeferredCardDefault();
-            if (releaseErrorGate.RecordSuccess()) App.Log("Gizlet OS update check recovered.");
-            answered = true;
-        }
-        catch (OperationCanceledException) when (targetGeneration != releaseGeneration)
-        {
-        }
-        catch (Exception error)
-        {
-            if (targetGeneration != releaseGeneration) return;
-            ReleaseCheckFailed = true;
-            ReleaseError = S.Error(error);
-            var summary = LauncherLogStore.FormatError(error);
-            if (releaseErrorGate.ShouldLogFailure(summary, manual: Volatile.Read(ref releaseCheckManual)))
+            foreach (var result in results)
             {
-                App.Log($"Could not check for Gizlet OS updates: {summary}");
+                if (result.Stale) continue;
+                if (result.Feed is { } feed)
+                {
+                    channelReleases[result.Channel] = feed.Images;
+                    latestSystems[result.Channel] = feed.System;
+                    checkedAt[result.Channel] = DateTimeOffset.Now;
+                    releaseErrors[result.Channel] = null;
+                    if (releaseErrorGates[result.Channel].RecordSuccess())
+                    {
+                        App.Log($"Gizlet OS ({result.Channel.Name()}) update check recovered.");
+                    }
+                    answered = true;
+                }
+                else if (result.Error is { } error)
+                {
+                    releaseErrors[result.Channel] = S.Error(error);
+                    var summary = LauncherLogStore.FormatError(error);
+                    if (releaseErrorGates[result.Channel].ShouldLogFailure(summary, manual: Volatile.Read(ref releaseCheckManual)))
+                    {
+                        App.Log($"Could not check for Gizlet OS ({result.Channel.Name()}) updates: {summary}");
+                    }
+                }
             }
+            RebuildReleases();
+            ApplyDeferredCardDefault();
         }
         finally
         {
@@ -203,210 +288,230 @@ sealed class FlashSession : ICardImageSource
         if (answered && CardImages.SiteAnswered()) ImageSiteAnswered?.Invoke(this, EventArgs.Empty);
     }
 
-    public bool HasDownload(string board) => Releases.TryGetValue(board, out var release)
-        && (!Cached.TryGetValue(board, out var local) || Version.Parse(release.Tag[1..]) > Version.Parse(local.Tag![1..]));
+    public bool HasDownload(OsImageKey key) => Releases.TryGetValue(key, out var release)
+        && (!Cached.TryGetValue(key, out var local) || local.Tag is null || GizletVersion.Compare(release.Tag, local.Tag) > 0);
 
-    public bool IsProtectedForPendingUpdate(string board)
+    public bool IsProtectedForPendingUpdate(OsImageKey key)
     {
         if (Card?.Session.Editor?.System is not { Directory: not null } pending) return false;
         if (StagedSystemImage is { } staged)
         {
-            return string.Equals(staged.Board, board, StringComparison.Ordinal)
-                || (Cached.TryGetValue(board, out var local) && string.Equals(local.Path, staged.Image.Path, StringComparison.OrdinalIgnoreCase));
+            return staged.Key == key
+                || (Cached.TryGetValue(key, out var local) && string.Equals(local.Path, staged.Image.Path, StringComparison.OrdinalIgnoreCase));
         }
         return ActiveImage() is { } active
             && active.Image.Tag == pending.Tag
-            && (string.Equals(active.Board, board, StringComparison.Ordinal)
-                || (Cached.TryGetValue(board, out var fallback) && string.Equals(fallback.Path, active.Image.Path, StringComparison.OrdinalIgnoreCase)));
+            && (active.Key == key
+                || (Cached.TryGetValue(key, out var fallback) && string.Equals(fallback.Path, active.Image.Path, StringComparison.OrdinalIgnoreCase)));
     }
 
-    public bool CanDelete(string board) =>
-        Cached.ContainsKey(board) && !Downloading.Contains(board) && !downloads.ContainsKey(board) && !Busy && !IsProtectedForPendingUpdate(board);
-
-    public void DeleteCached(string board)
+    public bool IsTagProtectedForPendingUpdate(OsImageKey key, string tag)
     {
-        if (!CanDelete(board)) return;
-        var tag = Cached.GetValueOrDefault(board)?.Tag;
-        Images.DeleteCached(board);
-        cached = Images.CachedImages();
-        Errors.Remove(board);
-        if (string.Equals(SelectedBoard, board, StringComparison.Ordinal) && !Cached.ContainsKey(board) && !Releases.ContainsKey(board))
+        if (Card?.Session.Editor?.System is not { Directory: not null } pending) return false;
+        if (!string.Equals(pending.Tag, tag, StringComparison.Ordinal)) return false;
+        if (StagedSystemImage is { } staged)
+        {
+            return staged.Key.Channel == key.Channel
+                && string.Equals(OsImages.CanonicalBoard(staged.Key.Board), OsImages.CanonicalBoard(key.Board), StringComparison.Ordinal);
+        }
+        return ActiveImage() is { } active
+            && active.Key.Channel == key.Channel
+            && string.Equals(OsImages.CanonicalBoard(active.Key.Board), OsImages.CanonicalBoard(key.Board), StringComparison.Ordinal);
+    }
+
+    public bool CanDelete(OsImageKey key) =>
+        Cached.ContainsKey(key) && !Downloading.Contains(key) && !downloads.ContainsKey(key) && !Busy && !IsProtectedForPendingUpdate(key);
+
+    public void DeleteCached(OsImageKey key)
+    {
+        if (!CanDelete(key)) return;
+        var tag = Cached.GetValueOrDefault(key)?.Tag;
+        Images.DeleteCached(key.Board, key.Channel);
+        cached = Images.CachedImagesAll();
+        Errors.Remove(key);
+        if (string.Equals(SelectedBoard, key.Board, StringComparison.Ordinal)
+            && !Cached.Keys.Any(k => string.Equals(k.Board, key.Board, StringComparison.Ordinal))
+            && !Releases.Keys.Any(k => string.Equals(k.Board, key.Board, StringComparison.Ordinal)))
         {
             SelectedBoard = null;
         }
-        App.Log($"Deleted cached Gizlet OS image for {board} ({tag ?? "unknown"}).");
+        App.Log($"Deleted cached Gizlet OS image for {key} ({tag ?? "unknown"}).");
         ReleaseChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    public void CancelDownload(string board)
+    public void CancelDownload(OsImageKey key)
     {
-        if (downloadCts.TryGetValue(board, out var cts)) cts.Cancel();
+        if (downloadCts.TryGetValue(key, out var cts)) cts.Cancel();
     }
 
-    public Task RetryDownloadAsync(string board)
+    public Task RetryDownloadAsync(OsImageKey key)
     {
-        if (HasDownload(board)) return DownloadAsync(board);
-        if (Cached.ContainsKey(board)) return DownloadSystemAsync(board);
+        if (HasDownload(key)) return DownloadAsync(key);
+        if (Cached.ContainsKey(key)) return DownloadSystemAsync(key);
         return CheckReleaseAsync(manual: true);
     }
 
     /// <summary>
-    /// Downloads and checks the board's newest image and its release's system update in place;
-    /// a download of the board already running is waited for, not started again.
+    /// Downloads and checks the track's newest image and its release's system update in place;
+    /// a download of the track already running is waited for, not started again.
     /// </summary>
-    public Task DownloadAsync(string board)
+    public Task DownloadAsync(OsImageKey key)
     {
-        if (downloads.TryGetValue(board, out var running)) return running;
-        if (!HasDownload(board)) return Task.CompletedTask;
-        var task = RunDownloadAsync(board, Releases[board], system: false);
-        downloads[board] = task;
+        if (downloads.TryGetValue(key, out var running)) return running;
+        if (!HasDownload(key)) return Task.CompletedTask;
+        var task = RunDownloadAsync(key, Releases[key], system: false);
+        downloads[key] = task;
         return task;
     }
 
     /// <summary>
-    /// The system update (Runtime and Launcher) of the board's downloaded image when its update is not
+    /// The system update (Runtime and Launcher) of the track's downloaded image when its update is not
     /// here yet; fetches that cached tag's signed manifest if it differs from the latest release.
-    /// A download of the board already running is waited for.
+    /// A download of the track already running is waited for.
     /// </summary>
-    public Task DownloadSystemAsync(string board)
+    public Task DownloadSystemAsync(OsImageKey key)
     {
-        if (downloads.TryGetValue(board, out var running)) return running;
-        if (!Cached.TryGetValue(board, out var image) || image.Tag is not { } tag
-            || Images.CachedSystem(board, tag) is not null) return Task.CompletedTask;
-        var release = Releases.TryGetValue(board, out var latest) && latest.Tag == tag ? latest : null;
-        var task = RunDownloadSystemAsync(board, tag, release);
-        downloads[board] = task;
+        if (downloads.TryGetValue(key, out var running)) return running;
+        if (!Cached.TryGetValue(key, out var image) || image.Tag is not { } tag
+            || Images.CachedSystem(key.Board, key.Channel, tag) is not null) return Task.CompletedTask;
+        var release = Releases.TryGetValue(key, out var latest) && latest.Tag == tag ? latest : null;
+        var task = RunDownloadSystemAsync(key, tag, release);
+        downloads[key] = task;
         return task;
     }
 
-    async Task RunDownloadSystemAsync(string board, string tag, OsRelease? knownRelease)
+    async Task RunDownloadSystemAsync(OsImageKey key, string tag, OsRelease? knownRelease)
     {
         var images = Images;
         using var cts = new CancellationTokenSource();
-        downloadCts[board] = cts;
+        downloadCts[key] = cts;
         await Task.Yield();
-        Errors.Remove(board);
-        transfers[board] = new CardImageTransfer(tag, System: true, null);
+        Errors.Remove(key);
+        transfers[key] = new CardImageTransfer(tag, System: true, null);
         ReleaseChanged?.Invoke(this, EventArgs.Empty);
         try
         {
-            var release = knownRelease ?? await images.ReleaseAsync(tag, board, cts.Token);
-            var progress = new Progress<(string Stage, double Fraction)>(p => Report(board, tag, p.Stage, p.Fraction));
+            var release = knownRelease ?? await images.ReleaseAsync(tag, key.Board, key.Channel, cts.Token);
+            var progress = new Progress<(string Stage, double Fraction)>(p => Report(key, tag, p.Stage, p.Fraction));
             await images.DownloadSystemAsync(release, progress, cts.Token);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
-            Errors.Remove(board);
-            App.Log($"Cancelled download of the system update of Gizlet OS {tag} for {board}.");
+            Errors.Remove(key);
+            App.Log($"Cancelled download of the system update of Gizlet OS {tag} for {key}.");
         }
         catch (Exception error)
         {
-            Errors[board] = S.Error(error);
-            App.Log($"Could not download the system update of Gizlet OS {tag} for {board}", error);
+            Errors[key] = S.Error(error);
+            App.Log($"Could not download the system update of Gizlet OS {tag} for {key}", error);
         }
         finally
         {
-            downloadCts.Remove(board);
-            transfers.Remove(board);
-            downloads.Remove(board);
+            downloadCts.Remove(key);
+            transfers.Remove(key);
+            downloads.Remove(key);
             ReleaseChanged?.Invoke(this, EventArgs.Empty);
         }
     }
 
-    async Task RunDownloadAsync(string board, OsRelease release, bool system)
+    async Task RunDownloadAsync(OsImageKey key, OsRelease release, bool system)
     {
         var images = Images;
         using var cts = new CancellationTokenSource();
-        downloadCts[board] = cts;
+        downloadCts[key] = cts;
         // In downloads before anything runs, so it is removed after it was put there.
         await Task.Yield();
-        if (!system) Downloading.Add(board);
-        Errors.Remove(board);
-        transfers[board] = new CardImageTransfer(release.Tag, system, null);
+        if (!system) Downloading.Add(key);
+        Errors.Remove(key);
+        transfers[key] = new CardImageTransfer(release.Tag, system, null);
         ReleaseChanged?.Invoke(this, EventArgs.Empty);
         try
         {
-            var progress = new Progress<(string Stage, double Fraction)>(p => Report(board, release.Tag, p.Stage, p.Fraction));
+            var progress = new Progress<(string Stage, double Fraction)>(p => Report(key, release.Tag, p.Stage, p.Fraction));
             if (system)
             {
                 await images.DownloadSystemAsync(release, progress, cts.Token);
             }
             else
             {
-                await images.DownloadAsync(release, progress, cts.Token);
+                await images.DownloadAsync(release, progress, tag => IsTagProtectedForPendingUpdate(key, tag), cts.Token);
             }
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
-            Errors.Remove(board);
-            if (!system && !string.Equals(Cached.GetValueOrDefault(board)?.Tag, release.Tag, StringComparison.Ordinal))
+            Errors.Remove(key);
+            if (!system && !string.Equals(Cached.GetValueOrDefault(key)?.Tag, release.Tag, StringComparison.Ordinal))
             {
                 try
                 {
-                    images.DeleteCachedTag(board, release.Tag);
+                    images.DeleteCachedTag(key.Board, key.Channel, release.Tag);
                 }
                 catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException or GizletException)
                 {
-                    App.Log($"Could not remove partial files for cancelled Gizlet OS {release.Tag} ({board})", cleanup);
+                    App.Log($"Could not remove partial files for cancelled Gizlet OS {release.Tag} ({key})", cleanup);
                 }
             }
-            App.Log($"Cancelled download of {(system ? "the system update of " : "")}Gizlet OS {release.Tag} for {board}.");
+            App.Log($"Cancelled download of {(system ? "the system update of " : "")}Gizlet OS {release.Tag} for {key}.");
         }
         catch (Exception error)
         {
-            Errors[board] = S.Error(error);
-            App.Log($"Could not download {(system ? "the system update of " : "")}Gizlet OS {release.Tag} for {board}", error);
+            Errors[key] = S.Error(error);
+            App.Log($"Could not download {(system ? "the system update of " : "")}Gizlet OS {release.Tag} for {key}", error);
         }
         finally
         {
-            downloadCts.Remove(board);
+            downloadCts.Remove(key);
             // The image is read again even when its Runtime and Launcher failed after it: it is here and checked.
-            if (!system) cached = Images.CachedImages();
-            Downloading.Remove(board);
-            transfers.Remove(board);
-            downloads.Remove(board);
+            if (!system) cached = Images.CachedImagesAll();
+            Downloading.Remove(key);
+            transfers.Remove(key);
+            downloads.Remove(key);
             ReleaseChanged?.Invoke(this, EventArgs.Empty);
         }
     }
 
-    void Report(string board, string tag, string stage, double fraction)
+    void Report(OsImageKey key, string tag, string stage, double fraction)
     {
-        if (!transfers.ContainsKey(board)) return;
-        transfers[board] = new CardImageTransfer(tag, stage == "system", Math.Clamp(fraction, 0, 1), stage == "unpack");
+        if (!transfers.ContainsKey(key)) return;
+        transfers[key] = new CardImageTransfer(tag, stage == "system", Math.Clamp(fraction, 0, 1), stage == "unpack");
         var tick = Environment.TickCount64;
         if (tick - lastProgress < 150 && fraction < 1) return;
         lastProgress = tick;
         ImageProgress?.Invoke(this, EventArgs.Empty);
     }
 
-    /// <summary>The download of the board running now, as far as it has come.</summary>
-    public CardImageTransfer? Transfer(string board) => transfers.GetValueOrDefault(board);
+    /// <summary>The download of the track running now, as far as it has come.</summary>
+    public CardImageTransfer? Transfer(OsImageKey key) => transfers.GetValueOrDefault(key);
 
     /// <summary>
-    /// For every downloaded image of the newest release, that release's Runtime and Launcher update
-    /// for cards too (images downloaded by an earlier version lack it).
+    /// For every downloaded image across both Stable and Dev tracks, ensure that release's Runtime and
+    /// Launcher update for cards is also cached (images downloaded by an earlier version lack it).
     /// </summary>
     public async Task EnsureSystemAsync()
     {
-        foreach (var board in Cached.Keys.ToList()) await DownloadSystemAsync(board);
+        foreach (var key in Cached.Keys.ToList()) await DownloadSystemAsync(key);
         ReleaseChanged?.Invoke(this, EventArgs.Empty);
     }
 
     // ---------- the TF card page's images (ICardImageSource)
 
+    DateTimeOffset? ICardImageSource.CheckedAt(ReleaseChannel channel) => CheckedAt(channel);
+
+    string? ICardImageSource.ReleaseError(ReleaseChannel channel) => ReleaseError(channel);
+
     Task ICardImageSource.CheckReleaseAsync() => CheckReleaseAsync(wait: true, reuseFresh: true, manual: false);
 
-    string? ICardImageSource.Newest(string board) => Releases.TryGetValue(board, out var release) ? release.Tag : null;
+    string? ICardImageSource.Newest(OsImageKey key) => Releases.TryGetValue(key, out var release) ? release.Tag : null;
 
-    string? ICardImageSource.Cached(string board) => Cached.TryGetValue(board, out var image) ? image.Tag : null;
+    string? ICardImageSource.Cached(OsImageKey key) => Cached.TryGetValue(key, out var image) ? image.Tag : null;
 
-    bool ICardImageSource.HasSystem(string board, string tag)
+    bool ICardImageSource.HasSystem(OsImageKey key, string tag)
     {
-        if (Images.CachedSystem(board, tag) is not null) return true;
+        if (Images.CachedSystem(key.Board, key.Channel, tag) is not null) return true;
         // A release without a system update for cards (before Gizlet OS 0.5.0) has none to download.
         try
         {
-            return Releases.TryGetValue(board, out var release) && release.Tag == tag && (release.Manifest is null || OsImages.OtaFiles(release.Manifest).Count == 0);
+            return Releases.TryGetValue(key, out var release) && release.Tag == tag && (release.Manifest is null || OsImages.OtaFiles(release.Manifest).Count == 0);
         }
         catch (Exception e) when (e is GizletException or System.Text.Json.JsonException)
         {
@@ -414,22 +519,42 @@ sealed class FlashSession : ICardImageSource
         }
     }
 
-    string? ICardImageSource.Failure(string board) => Errors.GetValueOrDefault(board);
+    string? ICardImageSource.Failure(OsImageKey key) => Errors.GetValueOrDefault(key);
 
-    async Task<bool> ICardImageSource.DownloadImageAsync(string board)
+    async Task<bool> ICardImageSource.DownloadImageAsync(OsImageKey key)
     {
-        await DownloadAsync(board);
-        return !Errors.ContainsKey(board);
+        await DownloadAsync(key);
+        return !Errors.ContainsKey(key);
     }
 
-    async Task<bool> ICardImageSource.DownloadSystemAsync(string board)
+    async Task<bool> ICardImageSource.DownloadSystemAsync(OsImageKey key)
     {
-        await DownloadSystemAsync(board);
-        return !Errors.ContainsKey(board);
+        await DownloadSystemAsync(key);
+        return !Errors.ContainsKey(key);
     }
 
-    /// <summary>The boards of the newest release, when the last check reached the site.</summary>
-    List<string> Released => ReleaseError is null ? [.. Releases.Keys] : [];
+    /// <summary>The boards of <paramref name="channel"/>'s newest release, when its last check reached the site.</summary>
+    List<string> ReleasedFor(ReleaseChannel channel) => releaseErrors[channel] is null ? [.. channelReleases[channel].Keys] : [];
+
+    /// <summary>All boards present across either channel's newest release.</summary>
+    List<string> AllReleasedBoards => ReleasedFor(ReleaseChannel.Stable)
+        .Concat(ReleasedFor(ReleaseChannel.Dev))
+        .Distinct(StringComparer.Ordinal)
+        .ToList();
+
+    Dictionary<string, CardImage> CachedByBoard()
+    {
+        var map = new Dictionary<string, CardImage>(StringComparer.Ordinal);
+        foreach (var (key, image) in Cached)
+        {
+            if (key.Channel == SelectedChannel) map[key.Board] = image;
+        }
+        foreach (var (key, image) in Cached)
+        {
+            map.TryAdd(key.Board, image);
+        }
+        return map;
+    }
 
     /// <summary>
     /// Applies a card's detected SoC/memory board once per card unless the user already switched images,
@@ -438,9 +563,24 @@ sealed class FlashSession : ICardImageSource
     public bool ApplyCardDefaults(string cardKey, string? detectedBoard)
     {
         if (Busy || Card?.Session.Editor?.System is not null) return false;
-        if (BoardDefaults.TryApplyCardDefault(cardKey, detectedBoard, SelectedBoard, Released, Cached, out var next))
+        if (BoardDefaults.TryApplyCardDefault(cardKey, detectedBoard, SelectedBoard, AllReleasedBoards, CachedByBoard(), out var next))
         {
             SelectedBoard = next;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Applies an opened card's <c>device/info.json</c> <c>system_channel</c> once per card without
+    /// locking subsequent manual channel switches.
+    /// </summary>
+    public bool ApplyCardChannelDefault(string cardKey, string? systemChannel)
+    {
+        if (Busy || Card?.Session.Editor?.System is not null) return false;
+        if (BoardDefaults.TryApplyCardChannelDefault(cardKey, systemChannel, SelectedChannel, out var next))
+        {
+            SelectedChannel = next;
             return true;
         }
         return false;
@@ -450,7 +590,7 @@ sealed class FlashSession : ICardImageSource
     public bool ApplyDeferredCardDefault()
     {
         if (Busy || Card?.Session.Editor?.System is not null) return false;
-        if (BoardDefaults.TryApplyDeferred(ActiveCardKey, SelectedBoard, Released, Cached, out var next))
+        if (BoardDefaults.TryApplyDeferred(ActiveCardKey, SelectedBoard, AllReleasedBoards, CachedByBoard(), out var next))
         {
             SelectedBoard = next;
             return true;
@@ -459,43 +599,49 @@ sealed class FlashSession : ICardImageSource
     }
 
     /// <summary>The OS image board currently selected on the TF card page, defaulting to RK3326 first.</summary>
-    public string? ActiveBoard() => CardImagePlan.EraseBoard(Cached.Keys.ToList(), Released, SelectedBoard);
+    public string? ActiveBoard() => CardImagePlan.EraseBoard(Cached.Keys.Select(k => k.Board).Distinct(StringComparer.Ordinal).ToList(), AllReleasedBoards, SelectedBoard);
 
-    /// <summary>The downloaded cache entry for <see cref="ActiveBoard"/>, if any.</summary>
-    public (string Board, CardImage Image)? ActiveImage() => ActiveBoard() is { } board ? CachedEntryFor(board) : null;
+    /// <summary>The OS image (board, channel) track currently selected on the TF card page.</summary>
+    public OsImageKey? ActiveKey() => ActiveBoard() is { } board ? new OsImageKey(board, SelectedChannel) : null;
+
+    /// <summary>The downloaded cache entry for <see cref="ActiveKey"/>, if any.</summary>
+    public (OsImageKey Key, CardImage Image)? ActiveImage() => ActiveKey() is { } key ? CachedEntryFor(key) : null;
 
     /// <summary>
-    /// The boards the TF card page offers: those of the newest release, plus any downloaded boards whose
-    /// canonical SoC is not already covered by the newest release, ordered with RK3326 first.
+    /// The boards the TF card page offers: those of either channel's newest release, plus any downloaded
+    /// boards whose canonical SoC is not already covered by a release, ordered with RK3326 first.
     /// </summary>
     public IReadOnlyList<string> EraseBoards()
     {
-        var released = Released;
+        var released = AllReleasedBoards;
         var releasedCanonical = released.Select(OsImages.CanonicalBoard).ToHashSet(StringComparer.Ordinal);
-        var boards = released.Concat(Cached.Keys.Where(b => !releasedCanonical.Contains(OsImages.CanonicalBoard(b))))
+        var boards = released
+            .Concat(Cached.Keys.Select(k => k.Board).Where(b => !releasedCanonical.Contains(OsImages.CanonicalBoard(b))))
             .Distinct(StringComparer.Ordinal);
         return OsImages.SortBoards(boards);
     }
 
     /// <summary>
-    /// The downloaded cache entry for <paramref name="board"/>: an exact match first, otherwise the newest
-    /// compatible legacy alias on the same SoC (never another SoC).
+    /// The downloaded cache entry for <paramref name="key"/>: an exact match first, otherwise the newest
+    /// compatible legacy alias on the same SoC within the same channel (never crossing SoCs or channels).
     /// </summary>
-    public (string Board, CardImage Image)? CachedEntryFor(string board)
+    public (OsImageKey Key, CardImage Image)? CachedEntryFor(OsImageKey key)
     {
-        if (Cached.TryGetValue(board, out var exact)) return (board, exact);
-        (string Board, CardImage Image)? best = null;
-        foreach (var candidate in OsImages.CompatibleBoards(board))
+        if (Cached.TryGetValue(key, out var exact)) return (key, exact);
+        (OsImageKey Key, CardImage Image)? best = null;
+        foreach (var candidate in OsImages.CompatibleBoards(key.Board))
         {
-            if (candidate == board || !Cached.TryGetValue(candidate, out var image)) continue;
+            if (candidate == key.Board) continue;
+            var candidateKey = new OsImageKey(candidate, key.Channel);
+            if (!Cached.TryGetValue(candidateKey, out var image)) continue;
             if (best is null || (image.Tag is not null && (best.Value.Image.Tag is null || GizletVersion.Compare(image.Tag, best.Value.Image.Tag) > 0)))
-                best = (candidate, image);
+                best = (candidateKey, image);
         }
         return best;
     }
 
-    /// <summary>The downloaded image for <paramref name="board"/>, falling back to a compatible legacy alias on the same SoC.</summary>
-    public CardImage? CachedImageFor(string board) => CachedEntryFor(board)?.Image;
+    /// <summary>The downloaded image for <paramref name="key"/>, falling back to a compatible legacy alias on the same SoC and channel.</summary>
+    public CardImage? CachedImageFor(OsImageKey key) => CachedEntryFor(key)?.Image;
 
     /// <summary>Card readers: USB, SD and MMC disks that hold no system volume, smallest first.</summary>
     public static Task<IReadOnlyList<DiskInfo>> CardsAsync() => Task.Run<IReadOnlyList<DiskInfo>>(() =>
