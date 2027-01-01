@@ -1,37 +1,39 @@
+using Gizlet.Core.Store;
+
 namespace Gizlet.Core.Flash;
 
-/// <summary>Where the TF card page's images come from: the Gizlet site's newest release and this PC's cache.</summary>
+/// <summary>Where the TF card page's images come from: the Gizlet site's newest releases per channel and this PC's cache.</summary>
 public interface ICardImageSource
 {
-    /// <summary>When the newest release was last found.</summary>
-    DateTimeOffset? CheckedAt { get; }
+    /// <summary>When the newest release for <paramref name="channel"/> was last found.</summary>
+    DateTimeOffset? CheckedAt(ReleaseChannel channel);
 
-    /// <summary>Why the last release check failed; null after one that reached the site.</summary>
-    string? ReleaseError { get; }
+    /// <summary>Why the last release check for <paramref name="channel"/> failed; null after one that reached the site.</summary>
+    string? ReleaseError(ReleaseChannel channel);
 
-    /// <summary>Asks the site for the newest release, waiting for a check already running.</summary>
+    /// <summary>Asks the site for the newest releases across channels, waiting for a check already running.</summary>
     Task CheckReleaseAsync();
 
-    /// <summary>The newest release's tag for the board, when the release has an image for it.</summary>
-    string? Newest(string board);
+    /// <summary>The newest release's tag for <paramref name="key"/>, when that channel's release has an image for it.</summary>
+    string? Newest(OsImageKey key);
 
-    /// <summary>The release of the board's image on this PC.</summary>
-    string? Cached(string board);
+    /// <summary>The release of <paramref name="key"/>'s image on this PC.</summary>
+    string? Cached(OsImageKey key);
 
-    /// <summary>Whether the release's system update for the board's image is on this PC, or the release has none.</summary>
-    bool HasSystem(string board, string tag);
+    /// <summary>Whether the release's system update for <paramref name="key"/>'s image is on this PC, or the release has none.</summary>
+    bool HasSystem(OsImageKey key, string tag);
 
-    /// <summary>The board's download running now.</summary>
-    CardImageTransfer? Transfer(string board);
+    /// <summary>The track's download running now.</summary>
+    CardImageTransfer? Transfer(OsImageKey key);
 
-    /// <summary>Why the board's last download failed.</summary>
-    string? Failure(string board);
+    /// <summary>Why the track's last download failed.</summary>
+    string? Failure(OsImageKey key);
 
-    /// <summary>Downloads the board's newest image and its release's system update, checked; false when it failed (<see cref="Failure"/>).</summary>
-    Task<bool> DownloadImageAsync(string board);
+    /// <summary>Downloads the track's newest image and its release's system update, checked; false when it failed (<see cref="Failure"/>).</summary>
+    Task<bool> DownloadImageAsync(OsImageKey key);
 
-    /// <summary>Downloads the system update of the board's image's release, which is the newest; false when it failed.</summary>
-    Task<bool> DownloadSystemAsync(string board);
+    /// <summary>Downloads the system update of the track's cached image's release; false when it failed.</summary>
+    Task<bool> DownloadSystemAsync(OsImageKey key);
 }
 
 /// <summary>
@@ -66,11 +68,16 @@ public sealed class CardImages(ICardImageSource source, Func<DateTimeOffset>? cl
     /// <summary>A check or download started or ended.</summary>
     public event EventHandler? Changed;
 
-    /// <summary>Checks the latest release metadata for <paramref name="board"/> without downloading any image.</summary>
-    /// <returns>What is available compared with this PC's cache; null when there is no board to check.</returns>
-    public async Task<CardImagePlan?> RefreshAsync(Func<string?> board, string reason)
+    bool NeedsCheck(ReleaseChannel channel) =>
+        source.ReleaseError(channel) is not null
+        || source.CheckedAt(channel) is not { } at
+        || now() - at > Freshness;
+
+    /// <summary>Checks the latest release metadata for <paramref name="target"/> without downloading any image.</summary>
+    /// <returns>What is available compared with this PC's cache; null when there is no track to check.</returns>
+    public async Task<CardImagePlan?> RefreshAsync(Func<OsImageKey?> target, string reason)
     {
-        ArgumentNullException.ThrowIfNull(board);
+        ArgumentNullException.ThrowIfNull(target);
         Interlocked.Increment(ref refreshing);
         Interlocked.Increment(ref queued);
         Changed?.Invoke(this, EventArgs.Empty);
@@ -88,7 +95,11 @@ public sealed class CardImages(ICardImageSource source, Func<DateTimeOffset>? cl
         try
         {
             WaitsForSite = false;
-            if (source.ReleaseError is not null || source.CheckedAt is not { } at || now() - at > Freshness)
+            var initial = target();
+            var needsCheck = initial is { } current
+                ? NeedsCheck(current.Channel)
+                : NeedsCheck(ReleaseChannel.Stable) || NeedsCheck(ReleaseChannel.Dev);
+            if (needsCheck)
             {
                 checking++;
                 Changed?.Invoke(this, EventArgs.Empty);
@@ -101,19 +112,21 @@ public sealed class CardImages(ICardImageSource source, Func<DateTimeOffset>? cl
                     checking--;
                 }
             }
-            var target = board();
-            if (target is null)
+            var resolved = target();
+            if (resolved is not { } key)
             {
-                WaitsForSite = source.ReleaseError is not null;
-                Log?.Invoke($"Card: no image to check ({reason}): {source.ReleaseError ?? "the card's handheld is not known"}.");
+                var err = source.ReleaseError(ReleaseChannel.Stable) ?? source.ReleaseError(ReleaseChannel.Dev);
+                WaitsForSite = err is not null;
+                Log?.Invoke($"Card: no image to check ({reason}): {err ?? "the card's handheld is not known"}.");
                 return null;
             }
-            var cached = source.Cached(target);
-            var plan = CardImagePlan.Decide(cached, cached is not null && source.HasSystem(target, cached), source.ReleaseError is null ? source.Newest(target) : null);
+            var cached = source.Cached(key);
+            var channelError = source.ReleaseError(key.Channel);
+            var plan = CardImagePlan.Decide(cached, cached is not null && source.HasSystem(key, cached), channelError is null ? source.Newest(key) : null);
             if (plan.Action == CardImageAction.Offline)
             {
-                WaitsForSite = source.ReleaseError is not null;
-                Log?.Invoke($"Card: the newest Gizlet OS cannot be found ({reason}): {source.ReleaseError ?? $"the release has no image for {target}"}; {(cached is null ? "no image is on this PC" : $"using {cached} from this PC")}.");
+                WaitsForSite = channelError is not null;
+                Log?.Invoke($"Card: the newest Gizlet OS cannot be found ({reason}, {key}): {channelError ?? $"the release has no image for {key}"}; {(cached is null ? "no image is on this PC" : $"using {cached} from this PC")}.");
             }
             return plan;
         }
@@ -136,27 +149,28 @@ public sealed class CardImages(ICardImageSource source, Func<DateTimeOffset>? cl
         return true;
     }
 
-    /// <summary>What the page says about the image of <paramref name="board"/>; null when there is nothing to say.</summary>
-    public CardImageStatus? Status(string? board)
+    /// <summary>What the page says about the image of <paramref name="key"/>; null when there is nothing to say.</summary>
+    public CardImageStatus? Status(OsImageKey? key)
     {
-        if (board is not null && source.Transfer(board) is { } transfer) return new(CardImageState.Downloading, transfer.Tag, source.Cached(board), Transfer: transfer);
-        var cached = board is null ? null : source.Cached(board);
+        if (key is { } active && source.Transfer(active) is { } transfer) return new(CardImageState.Downloading, transfer.Tag, source.Cached(active), Transfer: transfer);
+        var cached = key is { } k ? source.Cached(k) : null;
         if (checking > 0 || Volatile.Read(ref queued) > 0) return new(CardImageState.Checking, Cached: cached);
-        var newest = board is null ? null : source.Newest(board);
-        if (board is not null && source.Failure(board) is { } error) return new(CardImageState.Failed, newest, cached, error);
-        if (source.ReleaseError is { } offline) return new(CardImageState.Offline, null, cached, offline);
+        var channel = key?.Channel ?? ReleaseChannel.Stable;
+        var newest = key is { } k2 ? source.Newest(k2) : null;
+        if (key is { } k3 && source.Failure(k3) is { } error) return new(CardImageState.Failed, newest, cached, error);
+        if (source.ReleaseError(channel) is { } offline) return new(CardImageState.Offline, null, cached, offline);
         if (newest is not null && (cached is null || GizletVersion.Compare(cached, newest) < 0)) return new(CardImageState.UpdateAvailable, newest, cached);
         if (cached is not null && newest is not null && GizletVersion.Compare(cached, newest) >= 0) return new(CardImageState.Current, newest, cached);
         return null;
     }
 
     /// <summary>
-    /// What a write of <paramref name="board"/>'s image waits for now: only an active download started
-    /// for <paramref name="board"/>. Metadata checks never block writing a cached image.
+    /// What a write of <paramref name="key"/>'s image waits for now: only an active download started
+    /// for <paramref name="key"/>. Metadata checks never block writing a cached image.
     /// </summary>
-    public CardImageWork? Work(string? board)
+    public CardImageWork? Work(OsImageKey? key)
     {
-        if (board is not null && source.Transfer(board) is { } transfer) return new(transfer.System ? CardImageWorkKind.System : CardImageWorkKind.Image, transfer.Tag);
+        if (key is { } active && source.Transfer(active) is { } transfer) return new(transfer.System ? CardImageWorkKind.System : CardImageWorkKind.Image, transfer.Tag);
         return null;
     }
 

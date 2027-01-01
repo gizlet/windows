@@ -1,8 +1,15 @@
+using System.Buffers.Binary;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using Gizlet.Core.Flash;
 using Gizlet.Core.Signing;
 using Gizlet.Core.Sites;
+using Gizlet.Core.Store;
+using Org.BouncyCastle.Crypto.Generators;
+using Org.BouncyCastle.Crypto.Parameters;
+using Org.BouncyCastle.Crypto.Signers;
+using Org.BouncyCastle.Security;
 
 namespace Gizlet.Core.Tests;
 
@@ -339,5 +346,317 @@ public class OsImagesTests
 
         var nonOverrideHttp = new OsImages(new HttpClient(server), SshPublicKey.Parse(Fixtures.Text("test-os-key.pub")), temp.Path, new Uri("http://127.0.0.1:8080/api/"));
         Assert.Equal(GizletError.SignatureInvalid, (await Assert.ThrowsAsync<GizletException>(() => nonOverrideHttp.LatestAsync())).Error);
+    }
+
+    sealed class TestSshSigner
+    {
+        readonly Ed25519PrivateKeyParameters privateKey;
+        readonly byte[] publicBlob;
+
+        public TestSshSigner()
+        {
+            var generator = new Ed25519KeyPairGenerator();
+            generator.Init(new Ed25519KeyGenerationParameters(new SecureRandom()));
+            var pair = generator.GenerateKeyPair();
+            privateKey = (Ed25519PrivateKeyParameters)pair.Private;
+            var pubBytes = ((Ed25519PublicKeyParameters)pair.Public).GetEncoded();
+            using var ms = new MemoryStream();
+            WriteSshString(ms, "ssh-ed25519"u8);
+            WriteSshString(ms, pubBytes);
+            publicBlob = ms.ToArray();
+            PublicKey = SshPublicKey.Parse("ssh-ed25519 " + Convert.ToBase64String(publicBlob));
+        }
+
+        public SshPublicKey PublicKey { get; }
+
+        public string Sign(byte[] message, string ns = OsImages.Namespace)
+        {
+            var hash = SHA512.HashData(message);
+            using var toSign = new MemoryStream();
+            toSign.Write("SSHSIG"u8);
+            WriteSshString(toSign, Encoding.ASCII.GetBytes(ns));
+            WriteSshString(toSign, []);
+            WriteSshString(toSign, "sha512"u8);
+            WriteSshString(toSign, hash);
+            var payload = toSign.ToArray();
+
+            var signer = new Ed25519Signer();
+            signer.Init(true, privateKey);
+            signer.BlockUpdate(payload, 0, payload.Length);
+            var rawSig = signer.GenerateSignature();
+
+            using var sigBlob = new MemoryStream();
+            WriteSshString(sigBlob, "ssh-ed25519"u8);
+            WriteSshString(sigBlob, rawSig);
+
+            using var outer = new MemoryStream();
+            outer.Write("SSHSIG"u8);
+            Span<byte> version = stackalloc byte[4];
+            BinaryPrimitives.WriteUInt32BigEndian(version, 1);
+            outer.Write(version);
+            WriteSshString(outer, publicBlob);
+            WriteSshString(outer, Encoding.ASCII.GetBytes(ns));
+            WriteSshString(outer, []);
+            WriteSshString(outer, "sha512"u8);
+            WriteSshString(outer, sigBlob.ToArray());
+
+            return $"-----BEGIN SSH SIGNATURE-----\n{Convert.ToBase64String(outer.ToArray())}\n-----END SSH SIGNATURE-----\n";
+        }
+
+        static void WriteSshString(Stream stream, ReadOnlySpan<byte> value)
+        {
+            Span<byte> len = stackalloc byte[4];
+            BinaryPrimitives.WriteUInt32BigEndian(len, (uint)value.Length);
+            stream.Write(len);
+            stream.Write(value);
+        }
+    }
+
+    static byte[] BuildManifest(
+        string tag,
+        string? channel,
+        byte[]? imageBytes,
+        bool includeBoards = true,
+        bool emptyBoards = false,
+        byte[]? runtimeBytes = null,
+        byte[]? launcherBytes = null,
+        string vendor = "rockchip",
+        string model = "rk3326")
+    {
+        var channelJson = channel is null ? "" : $"\"channel\":\"{channel}\",";
+        var boardsJson = "";
+        if (includeBoards)
+        {
+            if (emptyBoards)
+            {
+                boardsJson = "\"boards\":{},";
+            }
+            else
+            {
+                var img = imageBytes ?? Fixtures.Bytes("os-v9.9.9-image.img.gz");
+                var sha = Convert.ToHexStringLower(SHA256.HashData(img));
+                boardsJson = $$"""
+                    "boards":{"{{vendor}}":{"{{model}}":{"image":{"path":"soc/{{vendor}}/{{model}}/gizlet-os-{{model}}.img.gz","checksum":"soc/{{vendor}}/{{model}}/SHA256SUMS","sha256":"{{sha}}","bytes":{{img.Length}} } } } },
+                    """;
+            }
+        }
+        var otaJson = "";
+        if (runtimeBytes is not null && launcherBytes is not null)
+        {
+            var rtSha = Convert.ToHexStringLower(SHA256.HashData(runtimeBytes));
+            var lnSha = Convert.ToHexStringLower(SHA256.HashData(launcherBytes));
+            otaJson = $$"""
+                ,"ota":{"runtime":{"path":"runtime/gizlet-runtime-1.sqfs","sha256":"{{rtSha}}","bytes":{{runtimeBytes.Length}} },"launcher":{"path":"launcher/gizlet-launcher.gizlet","sha256":"{{lnSha}}","bytes":{{launcherBytes.Length}} } }
+                """;
+        }
+        var json = $$"""{"schema_version":1,"tag":"{{tag}}",{{channelJson}}{{boardsJson}}"commit":"deadbeef"{{otaJson}}}""";
+        return Encoding.UTF8.GetBytes(json);
+    }
+
+    [Theory]
+    [InlineData("v0.43.6", true, true)]
+    [InlineData("v1.0.0", true, true)]
+    [InlineData("v0.0.0", true, true)]
+    [InlineData("v0.43.6-dev.0", false, true)]
+    [InlineData("v0.43.6-dev.2", false, true)]
+    [InlineData("v0.43.6-dev.10", false, true)]
+    [InlineData("v0.43.6-dev.01", false, false)]
+    [InlineData("v0.43.6-rc.1", false, false)]
+    [InlineData("v0.43.6-dev.", false, false)]
+    [InlineData("v01.2.3", false, false)]
+    [InlineData("0.43.6", false, false)]
+    [InlineData("v0.43.6+build", false, false)]
+    public void ValidatesStableTagAndOsTagSeparately(string tag, bool validStable, bool validOs)
+    {
+        Assert.Equal(validStable, OsImages.IsValidStableTag(tag));
+        Assert.Equal(validOs, OsImages.IsValidOsTag(tag));
+    }
+
+    [Fact]
+    public void OrdersDevAndStableOsTagsBySemVer()
+    {
+        string[] tags = ["v0.43.6", "v0.43.6-dev.2", "v0.43.7-dev.1", "v0.43.6-dev.10", "v0.43.5"];
+        Array.Sort(tags, GizletVersion.Compare);
+        Assert.Equal(["v0.43.5", "v0.43.6-dev.2", "v0.43.6-dev.10", "v0.43.6", "v0.43.7-dev.1"], tags);
+    }
+
+    [Fact]
+    public void ParseImagesAndFeedEnforceStrictChannelValidationAndLegacyDevGracefulEmptyBoards()
+    {
+        var signer = new TestSshSigner();
+        var images = new OsImages(new HttpClient(), signer.PublicKey, Path.GetTempPath());
+
+        // 1. Stable accepts vX.Y.Z without channel or with channel=stable, rejects -dev.N and channel=dev.
+        var stableNoCh = BuildManifest("v0.43.6", null, null);
+        var stableAt = new Uri("https://gizlet.io/assets/releases/v0.43.6/manifest.json");
+        var parsedStable = images.ParseImages(stableNoCh, signer.Sign(stableNoCh), stableAt);
+        Assert.Equal("v0.43.6", parsedStable[OsImages.Rk3326].Tag);
+        Assert.Equal(ReleaseChannel.Stable, parsedStable[OsImages.Rk3326].Channel);
+
+        var stableExplicit = BuildManifest("v0.43.6", "stable", null);
+        Assert.Equal("v0.43.6", images.ParseImages(stableExplicit, signer.Sign(stableExplicit), stableAt, ReleaseChannel.Stable)[OsImages.Rk3326].Tag);
+
+        var devManifest = BuildManifest("v0.43.6-dev.10", "dev", null);
+        var devAt = new Uri("https://gizlet.io/assets/releases/v0.43.6-dev.10/manifest.json");
+        Assert.Equal(GizletError.SignatureInvalid,
+            Assert.Throws<GizletException>(() => images.ParseImages(devManifest, signer.Sign(devManifest), devAt, ReleaseChannel.Stable)).Error);
+
+        var stableTagClaimingDev = BuildManifest("v0.43.6", "dev", null);
+        Assert.Equal(GizletError.SignatureInvalid,
+            Assert.Throws<GizletException>(() => images.ParseImages(stableTagClaimingDev, signer.Sign(stableTagClaimingDev), stableAt, ReleaseChannel.Stable)).Error);
+
+        // 2. Dev accepts vX.Y.Z-dev.N with channel=dev, and accepts vX.Y.Z with channel absent or "stable" (right after stable ships).
+        var parsedDev = images.ParseImages(devManifest, signer.Sign(devManifest), devAt, ReleaseChannel.Dev);
+        Assert.Equal("v0.43.6-dev.10", parsedDev[OsImages.Rk3326].Tag);
+        Assert.Equal(ReleaseChannel.Dev, parsedDev[OsImages.Rk3326].Channel);
+
+        var devEqualStable = images.ParseImages(stableNoCh, signer.Sign(stableNoCh), stableAt, ReleaseChannel.Dev);
+        Assert.Equal("v0.43.6", devEqualStable[OsImages.Rk3326].Tag);
+        Assert.Equal(ReleaseChannel.Dev, devEqualStable[OsImages.Rk3326].Channel);
+
+        var devEqualStableExplicit = images.ParseImages(stableExplicit, signer.Sign(stableExplicit), stableAt, ReleaseChannel.Dev);
+        Assert.Equal("v0.43.6", devEqualStableExplicit[OsImages.Rk3326].Tag);
+
+        // Dev rejects -dev.N without channel=dev, rejects vX.Y.Z with channel=dev, and rejects unknown channels.
+        var devTagMissingCh = BuildManifest("v0.43.6-dev.10", null, null);
+        Assert.Equal(GizletError.SignatureInvalid,
+            Assert.Throws<GizletException>(() => images.ParseImages(devTagMissingCh, signer.Sign(devTagMissingCh), devAt, ReleaseChannel.Dev)).Error);
+
+        var devTagStableCh = BuildManifest("v0.43.6-dev.10", "stable", null);
+        Assert.Equal(GizletError.SignatureInvalid,
+            Assert.Throws<GizletException>(() => images.ParseImages(devTagStableCh, signer.Sign(devTagStableCh), devAt, ReleaseChannel.Dev)).Error);
+
+        Assert.Equal(GizletError.SignatureInvalid,
+            Assert.Throws<GizletException>(() => images.ParseImages(stableTagClaimingDev, signer.Sign(stableTagClaimingDev), stableAt, ReleaseChannel.Dev)).Error);
+
+        var unknownChannel = BuildManifest("v0.43.6-dev.10", "nightly", null);
+        Assert.Equal(GizletError.SignatureInvalid,
+            Assert.Throws<GizletException>(() => images.ParseImages(unknownChannel, signer.Sign(unknownChannel), devAt, ReleaseChannel.Dev)).Error);
+
+        // 3. Legacy dev manifest without boards returns empty Images while still exposing verified OTA system metadata.
+        var rt = "runtime-bytes"u8.ToArray();
+        var ln = "launcher-bytes"u8.ToArray();
+        var legacyDev = BuildManifest("v0.43.6-dev.3", "dev", null, includeBoards: false, runtimeBytes: rt, launcherBytes: ln);
+        var legacyAt = new Uri("https://gizlet.io/assets/releases/v0.43.6-dev.3/manifest.json");
+        var feed = images.ParseFeed(legacyDev, signer.Sign(legacyDev), legacyAt, ReleaseChannel.Dev);
+        Assert.Empty(feed.Images);
+        Assert.NotNull(feed.System);
+        Assert.Equal("v0.43.6-dev.3", feed.System!.Tag);
+        Assert.Equal(ReleaseChannel.Dev, feed.System.Channel);
+        Assert.Equal(2, feed.System.Files.Count);
+
+        var emptyBoardsDev = BuildManifest("v0.43.6-dev.3", "dev", null, includeBoards: true, emptyBoards: true, runtimeBytes: rt, launcherBytes: ln);
+        Assert.Empty(images.ParseFeed(emptyBoardsDev, signer.Sign(emptyBoardsDev), legacyAt, ReleaseChannel.Dev).Images);
+
+        // Stable still requires boards.
+        var stableMissingBoards = BuildManifest("v0.43.6", "stable", null, includeBoards: false);
+        Assert.Equal(GizletError.ImageBadLayout,
+            Assert.Throws<GizletException>(() => images.ParseFeed(stableMissingBoards, signer.Sign(stableMissingBoards), stableAt, ReleaseChannel.Stable)).Error);
+    }
+
+    [Fact]
+    public async Task DevChannelFetchesQueryEndpointAcceptsCdnRedirectIsolatesCacheAndPrunesOlderTags()
+    {
+        using var temp = new TempDirectory();
+        var signer = new TestSshSigner();
+        var imgBytes = Fixtures.Bytes("os-v9.9.9-image.img.gz");
+        var imgSha = Convert.ToHexStringLower(SHA256.HashData(imgBytes));
+        var sumsText = $"{imgSha}  gizlet-os-rk3326.img.gz\n";
+        var rtBytes = "runtime-dev"u8.ToArray();
+        var lnBytes = "launcher-dev"u8.ToArray();
+
+        var activeStableTag = "v0.43.5";
+        var activeDevTag = "v0.43.6-dev.2";
+        var manifests = new Dictionary<string, (byte[] Body, string Sig)>();
+        void Register(string tag, string? channel)
+        {
+            var body = BuildManifest(tag, channel, imgBytes, runtimeBytes: rtBytes, launcherBytes: lnBytes);
+            manifests[tag] = (body, signer.Sign(body));
+        }
+        Register("v0.43.5", "stable");
+        Register("v0.43.6-dev.2", "dev");
+        Register("v0.43.6-dev.10", "dev");
+        Register("v0.43.6", "stable");
+
+        var seenQueries = new List<string>();
+        var server = new Server(uri =>
+        {
+            if (uri.AbsolutePath == "/api/v1/os/releases/latest")
+            {
+                seenQueries.Add(uri.PathAndQuery);
+                var tag = uri.Query == "?channel=dev" ? activeDevTag : activeStableTag;
+                var json = $$"""{"tag":"{{tag}}","manifest_url":"https://gizlet.io/assets/releases/{{tag}}/manifest.json","signature_url":"https://gizlet.io/assets/releases/{{tag}}/manifest.json.sig"}""";
+                return Ok(Encoding.UTF8.GetBytes(json));
+            }
+            foreach (var (tag, pair) in manifests)
+            {
+                if (uri.AbsolutePath == $"/assets/releases/{tag}/manifest.json") return Ok(pair.Body);
+                if (uri.AbsolutePath == $"/assets/releases/{tag}/manifest.json.sig") return Ok(Encoding.UTF8.GetBytes(pair.Sig));
+                if (uri.AbsolutePath == $"/assets/releases/{tag}/soc/rockchip/rk3326/SHA256SUMS") return Ok(Encoding.ASCII.GetBytes(sumsText));
+                if (uri.AbsolutePath == $"/assets/releases/{tag}/soc/rockchip/rk3326/gizlet-os-rk3326.img.gz") return Ok(imgBytes);
+                if (uri.AbsolutePath == $"/assets/releases/{tag}/runtime/gizlet-runtime-1.sqfs") return Ok(rtBytes);
+                if (uri.AbsolutePath == $"/assets/releases/{tag}/launcher/gizlet-launcher.gizlet") return Ok(lnBytes);
+            }
+            return null;
+        }, redirect: request =>
+        {
+            var url = request.RequestUri!;
+            if (url.Host == "gizlet.cc" && url.AbsolutePath.StartsWith("/assets/releases/", StringComparison.Ordinal))
+            {
+                Assert.Equal("1", Assert.Single(request.Headers.GetValues("X-Gizlet-Download-Redirect")));
+                request.RequestUri = new Uri($"https://dl.gizway.com{url.AbsolutePath}?token=dev-ok");
+            }
+        });
+
+        var images = new OsImages(new HttpClient(server), signer.PublicKey, temp.Path, new Uri("https://gizlet.cc/api/"));
+
+        // 1. Download Stable v0.43.5 -> stored in legacy boards/id-rockchip+rk3326/v0.43.5/.
+        var stableRelease = (await images.LatestImagesAsync(ReleaseChannel.Stable))[OsImages.Rk3326];
+        var stableCard = await images.DownloadAsync(stableRelease);
+        Assert.Equal(ReleaseChannel.Stable, stableCard.Channel);
+        Assert.Contains(Path.Combine("boards", "id-rockchip+rk3326", "v0.43.5"), stableCard.Path, StringComparison.Ordinal);
+
+        // 2. Download Dev v0.43.6-dev.2 -> stored in isolated channels/dev/id-rockchip+rk3326/v0.43.6-dev.2/.
+        var dev2Release = (await images.LatestImagesAsync(ReleaseChannel.Dev))[OsImages.Rk3326];
+        var dev2Card = await images.DownloadAsync(dev2Release);
+        Assert.Equal(ReleaseChannel.Dev, dev2Card.Channel);
+        Assert.Contains(Path.Combine("channels", "dev", "id-rockchip+rk3326", "v0.43.6-dev.2"), dev2Card.Path, StringComparison.Ordinal);
+        Assert.NotNull(images.CachedSystem(OsImages.Rk3326, ReleaseChannel.Dev, "v0.43.6-dev.2"));
+        Assert.Null(images.CachedSystem(OsImages.Rk3326, ReleaseChannel.Stable, "v0.43.6-dev.2"));
+
+        // Legacy CachedImages() sees ONLY Stable (never Dev); CachedImagesAll() sees both.
+        Assert.Equal("v0.43.5", Assert.Single(images.CachedImages()).Value.Tag);
+        Assert.Equal("v0.43.6-dev.2", Assert.Single(images.CachedImages(ReleaseChannel.Dev)).Value.Tag);
+        Assert.Equal(2, images.CachedImagesAll().Count);
+
+        // 3. Download Dev v0.43.6-dev.10 while protecting v0.43.6-dev.2 (pending card update):
+        // old protected tag is preserved on disk while CachedImages(Dev) picks v0.43.6-dev.10.
+        activeDevTag = "v0.43.6-dev.10";
+        var dev10Release = (await images.LatestImagesAsync(ReleaseChannel.Dev))[OsImages.Rk3326];
+        await images.DownloadAsync(dev10Release, progress: null, isTagProtected: tag => tag == "v0.43.6-dev.2");
+        var devBoardDir = Path.Combine(temp.Path, "channels", "dev", "id-rockchip+rk3326");
+        Assert.True(Directory.Exists(Path.Combine(devBoardDir, "v0.43.6-dev.2")));
+        Assert.True(Directory.Exists(Path.Combine(devBoardDir, "v0.43.6-dev.10")));
+        Assert.Equal("v0.43.6-dev.10", images.CachedImages(ReleaseChannel.Dev)[OsImages.Rk3326].Tag);
+
+        // 4. Download Dev v0.43.6 (right after stable release) with no protected tag:
+        // both older dev tags are pruned automatically, while Stable cache stays untouched.
+        activeDevTag = "v0.43.6";
+        var devStableRelease = (await images.LatestImagesAsync(ReleaseChannel.Dev))[OsImages.Rk3326];
+        await images.DownloadAsync(devStableRelease);
+        Assert.False(Directory.Exists(Path.Combine(devBoardDir, "v0.43.6-dev.2")));
+        Assert.False(Directory.Exists(Path.Combine(devBoardDir, "v0.43.6-dev.10")));
+        Assert.True(Directory.Exists(Path.Combine(devBoardDir, "v0.43.6")));
+        Assert.Equal("v0.43.6", images.CachedImages(ReleaseChannel.Dev)[OsImages.Rk3326].Tag);
+        Assert.Equal("v0.43.5", images.CachedImages(ReleaseChannel.Stable)[OsImages.Rk3326].Tag);
+
+        // 5. Deleting Dev cache never affects Stable cache, and DeleteCachedTag validates channel tags.
+        images.DeleteCached(OsImages.Rk3326, ReleaseChannel.Dev);
+        Assert.Empty(images.CachedImages(ReleaseChannel.Dev));
+        Assert.Equal("v0.43.5", images.CachedImages(ReleaseChannel.Stable)[OsImages.Rk3326].Tag);
+        Assert.Throws<GizletException>(() => images.DeleteCachedTag(OsImages.Rk3326, ReleaseChannel.Stable, "v0.43.6-dev.10"));
+
+        Assert.Contains("/api/v1/os/releases/latest", seenQueries);
+        Assert.Contains("/api/v1/os/releases/latest?channel=dev", seenQueries);
     }
 }

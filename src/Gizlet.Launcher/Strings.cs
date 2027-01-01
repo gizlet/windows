@@ -474,6 +474,60 @@ static class S
     public static string ThemeDark => T("Dark", "深色", "ダーク", "深色");
     public static string LauncherUpdates => T("Launcher updates", "启动器更新", "ランチャーの更新", "啟動器更新");
     public static string SystemUpdates => T("System Updates", "系统更新", "システムアップデート", "系統更新");
+    public static string OsImagesTitle => T("Gizlet OS Images", "质子 OS 镜像", "Gizlet OS イメージ", "質子 OS 映像檔");
+    public static string OsImagesSubtitle => T(
+        "Grouped by chip · Stable and Dev tracks are cached independently",
+        "按芯片分组 · 稳定版与开发版独立缓存",
+        "チップ別表示・安定版と開発版は独立してキャッシュされます",
+        "依晶片分組 · 穩定版與開發版獨立快取");
+    public static string OsChannelLabel => T("Release channel", "版本通道", "リリースチャンネル", "版本通道");
+    public static string OsStableTrackDesc => T(
+        "Official release (recommended for daily use)",
+        "正式发布版本（推荐日常使用）",
+        "公式リリース版（日常利用におすすめ）",
+        "正式發佈版本（推薦日常使用）");
+    public static string OsDevTrackDesc => T(
+        "Latest main build for early testing",
+        "main 分支最新构建（抢先体验与实板测试）",
+        "main ブランチの最新ビルド（先行テスト向け）",
+        "main 分支最新建置（搶先體驗與實板測試）");
+    public static string OsDevTrackHint => T(
+        "Dev builds come from the latest main branch and may contain experimental changes. On first boot or keep-data update, the handheld's OTA channel will also follow Dev.",
+        "开发版来自最新的 main 分支构建，可能包含实验性改动。新刷开机或保留数据更新后，掌机在线 OTA 更新通道也会跟随开发版。",
+        "開発版は最新の main ブランチからビルドされ、実験的な変更を含む場合があります。初回起動またはデータ保持更新後、携帯機の OTA チャンネルも開発版に切り替わります。",
+        "開發版來自最新的 main 分支建置，可能包含實驗性改動。新刷開機或保留資料更新後，掌機線上 OTA 更新通道也會跟隨開發版。");
+    public static string SameAsStable => T("Same as Stable", "与稳定版一致", "安定版と同じ", "與穩定版一致");
+    public static string OsTrackReady(string tag) => T($"{tag} · Up to date", $"{tag} 已是最新版本", $"{tag} は最新です", $"{tag} 已是最新版本");
+    public static string OsTrackUpdateAvailable(string tag) => T($"{tag} available", $"{tag} 可更新", $"{tag} に更新可能", $"{tag} 可更新");
+    public static string OsTrackDownloadAvailable(string tag) => T($"{tag} available", $"{tag} 可下载", $"{tag} をダウンロード可能", $"{tag} 可下載");
+    public static string OsTrackCachedLocal(string tag, string size) => T($"Cached {tag} ({size})", $"本机版本 {tag}（{size}）", $"キャッシュ済み {tag}（{size}）", $"本機版本 {tag}（{size}）");
+    public static string OsTrackCachedSize(string size) => T($"Cached {size}", $"本机已缓存 {size}", $"キャッシュ済み {size}", $"本機已快取 {size}");
+    public static string OsTrackChipCached(string size) => T($"Cached {size}", $"本机已存 {size}", $"保存済み {size}", $"本機已存 {size}");
+    public static string OsTrackNoImageInRelease => T(
+        "No card image in the latest release yet.",
+        "当前版本尚未包含卡镜像。",
+        "最新リリースにはまだカードイメージが含まれていません。",
+        "目前版本尚未包含卡映像檔。");
+    public static string OsTrackStateReady(string tag) => T($"Ready on this PC · {tag}", $"本机已就绪 · {tag}", $"PC に準備済み・{tag}", $"本機已就緒 · {tag}");
+    public static string OsTrackStateUpdate(string local, string newest) => T($"Cached {local} · update to {newest}", $"本机 {local} · 可更新到 {newest}", $"PC に {local}・{newest} に更新可", $"本機 {local} · 可更新到 {newest}");
+    public static string OsTrackStateNotDownloaded(string newest) => T($"Not downloaded · {newest}", $"未下载 · 可获取 {newest}", $"未ダウンロード・{newest}", $"未下載 · 可取得 {newest}");
+    public static string OsTrackStateDownloading(double? fraction)
+    {
+        var percent = fraction is { } f ? string.Create(CultureInfo.CurrentCulture, $" {f:P0}") : "";
+        return T($"Downloading…{percent}", $"正在下载…{percent}", $"ダウンロード中…{percent}", $"正在下載…{percent}");
+    }
+    public static string OsTrackStateOffline(string? local) => local is not null
+        ? T($"Offline · {local}", $"离线 · 本机 {local}", $"オフライン・{local}", $"離線 · 本機 {local}")
+        : T("Offline · not downloaded", "离线 · 未下载", "オフライン・未ダウンロード", "離線 · 未下載");
+    public static string OsTrackNoImage(string board, ReleaseChannel channel)
+    {
+        var os = BoardChannelName(board, channel);
+        return T(
+            $"The latest {Channel(channel)} release does not include a card image for {os} yet.",
+            $"当前{Channel(channel)}发布尚未包含 {os} 卡镜像。",
+            $"最新の{Channel(channel)}リリースにはまだ {os} のカードイメージが含まれていません。",
+            $"目前{Channel(channel)}發佈尚未包含 {os} 卡映像檔。");
+    }
     public static string DownloadImage => T("Download", "下载", "ダウンロード", "下載");
     public static string UpdateImageTo(string tag) => T($"Update to {tag}", $"更新到 {tag}", $"{tag} に更新", $"更新到 {tag}");
     public static string DownloadImageTag(string tag) => T($"Download {tag}", $"下载 {tag}", $"{tag} をダウンロード", $"下載 {tag}");
@@ -498,6 +552,15 @@ static class S
         var model = BoardModelName(board);
         return T($"Gizlet OS ({model})", $"质子 OS（{model}）", $"Gizlet OS ({model})", $"質子 OS（{model}）");
     }
+    public static string BoardChannelName(string board, ReleaseChannel channel)
+    {
+        var ch = Channel(channel);
+        if (board.Length == 0) return T($"Gizlet OS ({ch})", $"质子 OS（{ch}）", $"Gizlet OS ({ch})", $"質子 OS（{ch}）");
+        var model = BoardModelName(board);
+        return T($"Gizlet OS ({model} · {ch})", $"质子 OS（{model} · {ch}）", $"Gizlet OS ({model}・{ch})", $"質子 OS（{model} · {ch}）");
+    }
+    static string OsDisplay(string? board, ReleaseChannel? channel) =>
+        channel is { } ch ? BoardChannelName(board ?? "", ch) : BoardName(board ?? "");
     public static string AvailableImage(string name, string tag) => T($"{name} {tag} is available", $"{name} {tag} 可下载", $"{name} {tag}をダウンロードできます", $"{name} {tag} 可下載");
     public static string NoImageYet => T("No Gizlet OS image is on this PC yet. Download it first or choose a local image file.",
         "这台电脑上还没有质子 OS 镜像。请先下载镜像，或选择本地镜像文件。",
@@ -506,6 +569,9 @@ static class S
     public static string Updates => T("Updates", "更新", "更新", "更新");
     public static string LatestOsRelease(string tag) => T($"Latest release: {tag}", $"最新发布版本：{tag}", $"最新リリース：{tag}", $"最新發佈版本：{tag}");
     public static string OsCheckFailed => T("Could not check for Gizlet OS updates.", "无法检查质子 OS 更新。", "Gizlet OSの更新を確認できませんでした。", "無法檢查質子 OS 更新。");
+    public static string OsCheckFailedChannel(ReleaseChannel channel) => channel == ReleaseChannel.Dev
+        ? T("Could not check for Gizlet OS (Dev) updates.", "无法检查质子 OS 开发版更新。", "Gizlet OS（開発版）の更新を確認できませんでした。", "無法檢查質子 OS 開發版更新。")
+        : OsCheckFailed;
     public static string OpenFlash => T("Open TF card", "前往 TF 卡", "TFカードを開く", "前往 TF 卡");
     public static string CurrentVersion(string version) => T($"Gizlet Launcher {version}", $"Gizlet 启动器 {version}", $"Gizletランチャー {version}", $"Gizlet 啟動器 {version}");
     public static string CheckNow => T("Check now", "立即检查", "今すぐ確認", "立即檢查");
@@ -709,6 +775,28 @@ static class S
         $"カードを更新できませんでした。{reason}", $"無法更新卡片。{reason}");
     public static string EraseTitle => T("Erase this card?", "清空这张卡？", "このカードを消去しますか？", "清空這張卡？");
     public static string EraseBody => T("Everything on this card will be erased and cannot be recovered.", "卡上的所有数据都会被清除，无法恢复。", "このカードのデータはすべて消去され、復元できません。", "卡上的所有資料都會被清除，無法恢復。");
+    public static string EraseBodyWithTarget(string target) => T(
+        $"Write {target} to this card. Everything on this card will be erased and cannot be recovered.",
+        $"将把 {target} 写入这张卡。卡上的所有数据都会被清除，无法恢复。",
+        $"{target} をこのカードに書き込みます。このカードのデータはすべて消去され、復元できません。",
+        $"將把 {target} 寫入這張卡。卡上的所有資料都會被清除，無法恢復。");
+    public static string EraseDevBootNote => T(
+        "On first boot, the handheld's OTA update channel will automatically be set to Dev so future online updates stay on Dev.",
+        "首次开机后，掌机系统更新通道将自动设为开发版，后续在线 OTA 会持续跟随开发版。",
+        "初回起動後、携帯機のシステム更新チャンネルは自動的に開発版に設定され、以降のオンライン OTA も開発版を追従します。",
+        "首次開機後，掌機系統更新通道將自動設為開發版，後續線上 OTA 會持續跟隨開發版。");
+    public static string UpdateChannelSwitchNote(ReleaseChannel from, ReleaseChannel to) => to == ReleaseChannel.Dev
+        ? T("Channel switch: This card currently follows Stable. After updating, the handheld's OTA update channel will switch to Dev on next boot (installed apps, saves and settings are preserved).",
+            "通道切换提示：这张卡当前跟随稳定版。更新后下次开机时，掌机系统更新通道将切换为开发版（保留所有应用、存档和设置）。",
+            "チャンネル切替：このカードは現在安定版を使用しています。更新後の次回起動時に携帯機の OTA 更新チャンネルも開発版へ切り替わります（アプリ・セーブデータ・設定は保持されます）。",
+            "通道切換提示：這張卡目前跟隨穩定版。更新後下次開機時，掌機系統更新通道將切換為開發版（保留所有應用、存檔與設定）。")
+        : T("Channel switch: This card currently follows Dev. After updating, the handheld's OTA update channel will switch back to Stable on next boot (installed apps, saves and settings are preserved).",
+            "通道切换提示：这张卡当前跟随开发版。更新后下次开机时，掌机系统更新通道将切回稳定版（保留所有应用、存档和设置）。",
+            "チャンネル切替：このカードは現在開発版を使用しています。更新後の次回起動時に携帯機の OTA 更新チャンネルも安定版へ戻ります（アプリ・セーブデータ・設定は保持されます）。",
+            "通道切換提示：這張卡目前跟隨開發版。更新後下次開機時，掌機系統更新通道將切回穩定版（保留所有應用、存檔與設定）。");
+    public static string SwitchChannelConfirmTitle(ReleaseChannel to) => to == ReleaseChannel.Dev
+        ? T("Switch this card to Dev?", "将这张卡切换到开发版？", "このカードを開発版に切り替えますか？", "將這張卡切換到開發版？")
+        : T("Switch this card back to Stable?", "将这张卡切回稳定版？", "このカードを安定版に戻しますか？", "將這張卡切回穩定版？");
     public static string TypeToConfirm(string name) => T($"To confirm, type {name}", $"请输入“{name}”以确认", $"確認のため「{name}」と入力してください", $"請輸入“{name}”以確認");
     public static string Erase => T("Erase and write", "清空并写入", "消去して書き込む", "清空並寫入");
     public static string CardChanged => T("The card changed since it was chosen. Check it and confirm again.", "选择之后卡发生了变化，请检查后重新确认。", "選択後にカードが変わりました。カードを確認してから、もう一度お試しください。", "選擇之後卡發生了變化，請檢查後重新確認。");
@@ -836,8 +924,11 @@ static class S
         "missing" => T("a file was missing", "缺少文件", "ファイルがありません", "缺少檔案"),
         _ => T("it failed", "没有成功", "失敗しました", "沒有成功"),
     };
-    public static string SystemUpgrade(string from, string to, string board = "") =>
-        string.Equals(from, to, StringComparison.Ordinal) ? $"{BoardName(board)} {to}" : $"{BoardName(board)} {from} → {to}";
+    public static string SystemUpgrade(string from, string to, string board = "", ReleaseChannel? channel = null)
+    {
+        var os = OsDisplay(board, channel);
+        return string.Equals(from, to, StringComparison.Ordinal) ? $"{os} {to}" : $"{os} {from} → {to}";
+    }
     public static string SystemKeeps => T("Downloaded · keeps apps, saves and settings", "已下载 · 保留应用、存档和设置", "ダウンロード済み・アプリ、セーブデータ、設定は保持", "已下載 · 保留應用、存檔和設定");
     public static string SystemDownloaded => T("Downloaded", "已下载", "ダウンロード済み", "已下載");
     public static string SystemOnCard => T("On the card · keeps apps, saves and settings", "已在卡上 · 保留应用、存档和设置", "カードに保存済み・アプリ、セーブデータ、設定は保持", "已在卡上 · 保留應用、存檔和設定");
@@ -919,31 +1010,31 @@ static class S
                 $"変更は書き込んで確認しましたが、Windows はカードを取り出せませんでした{why}。抜く前にエクスプローラーで取り出してください。",
                 $"更改已寫入並檢查過，但 Windows 沒能退出這張卡{why}。請先在檔案總管中退出再拔卡。");
     }
-    public static string SystemNoImage(string? board = null)
+    public static string SystemNoImage(string? board = null, ReleaseChannel? channel = null)
     {
-        var os = BoardName(board ?? "");
+        var os = OsDisplay(board, channel);
         return T($"No {os} image is on this PC yet.", $"这台电脑上还没有{os}镜像。", $"このPCにはまだ{os}イメージがありません。", $"這台電腦上還沒有{os}映像檔。");
     }
     public static string ImageChecking => T("Checking for the newest Gizlet OS…", "正在查询最新的质子 OS…", "最新のGizlet OSを確認中…", "正在查詢最新的質子 OS…");
-    public static string ImageDownloading(string tag, double? fraction, bool unpacking, string? board = null)
+    public static string ImageDownloading(string tag, double? fraction, bool unpacking, string? board = null, ReleaseChannel? channel = null)
     {
-        var os = BoardName(board ?? "");
+        var os = OsDisplay(board, channel);
         var percent = fraction is { } f ? string.Create(CultureInfo.CurrentCulture, $" {f:P0}") : "";
         return unpacking
             ? T($"Unpacking {os} {tag}…{percent}", $"正在解压{os} {tag}…{percent}", $"{os} {tag}を展開中…{percent}", $"正在解壓{os} {tag}…{percent}")
             : T($"Downloading {os} {tag}…{percent}", $"正在下载{os} {tag}…{percent}", $"{os} {tag}をダウンロード中…{percent}", $"正在下載{os} {tag}…{percent}");
     }
-    public static string ImageLocalWithUpdate(string cached, string newest, string? board = null)
+    public static string ImageLocalWithUpdate(string cached, string newest, string? board = null, ReleaseChannel? channel = null)
     {
-        var os = BoardName(board ?? "");
+        var os = OsDisplay(board, channel);
         return T($"Using {os} {cached} on this PC · {newest} is available",
             $"使用本机已有的{os} {cached} · 可更新到 {newest}",
             $"このPCの{os} {cached}を使用します・{newest}に更新できます",
             $"使用本機已有的{os} {cached} · 可更新到 {newest}");
     }
-    public static string ImageNotDownloaded(string newest, string? board = null)
+    public static string ImageNotDownloaded(string newest, string? board = null, ReleaseChannel? channel = null)
     {
-        var os = BoardName(board ?? "");
+        var os = OsDisplay(board, channel);
         return T($"{os} {newest} is not downloaded yet.",
             $"尚未下载{os} {newest}。",
             $"{os} {newest}はまだダウンロードされていません。",
@@ -955,14 +1046,14 @@ static class S
         return T($"Downloading the Runtime and Launcher of Gizlet OS {tag}…{percent}", $"正在下载质子 OS {tag} 的 Runtime 和 Launcher…{percent}",
             $"Gizlet OS {tag}のRuntimeとLauncherをダウンロード中…{percent}", $"正在下載質子 OS {tag} 的 Runtime 和 Launcher…{percent}");
     }
-    public static string ImageCurrent(string tag, string? board = null)
+    public static string ImageCurrent(string tag, string? board = null, ReleaseChannel? channel = null)
     {
-        var os = BoardName(board ?? "");
+        var os = OsDisplay(board, channel);
         return T($"{os} {tag}, the newest, is on this PC.", $"这台电脑上已有最新的{os} {tag}。", $"最新の{os} {tag}がこのPCにあります。", $"這台電腦上已有最新的{os} {tag}。");
     }
-    public static string ImageOffline(string? cached, string? board = null)
+    public static string ImageOffline(string? cached, string? board = null, ReleaseChannel? channel = null)
     {
-        var os = BoardName(board ?? "");
+        var os = OsDisplay(board, channel);
         return cached is null
             ? T($"No {os} image is on this PC, and the Gizlet site cannot be reached to download one. Connect to the internet, then try again.",
                 $"这台电脑上没有{os}镜像，也连不上 Gizlet 网站下载。请连上网络后再试。",
@@ -973,9 +1064,9 @@ static class S
                 $"オフライン：以前ダウンロードした{os} {cached}を使います。Gizletサイトに接続できるようになると、新しいものを確認します。",
                 $"離線：使用之前下載的{os} {cached}。能連上 Gizlet 網站時會再查詢更新的版本。");
     }
-    public static string ImageFailed(string? newest, string? cached, string? board = null)
+    public static string ImageFailed(string? newest, string? cached, string? board = null, ReleaseChannel? channel = null)
     {
-        var os = BoardName(board ?? "");
+        var os = OsDisplay(board, channel);
         var name = newest is null ? T($"The newest {os}", $"最新的{os}", $"最新の{os}", $"最新的{os}") : $"{os} {newest}";
         return cached is null
             ? T($"{name} could not be downloaded.", $"{name} 没能下载。", $"{name}をダウンロードできませんでした。", $"{name} 沒能下載。")
@@ -1034,9 +1125,9 @@ static class S
             $"最新的质子 OS {tag} 已在确认期间下载完成。没有写入任何内容；请重新选择「更新系统」来写入它。",
             $"最新のGizlet OS {tag}が、確認しているあいだにダウンロードを終えました。何も書き込んでいません。書き込むにはもう一度「システムを更新」を選んでください。",
             $"最新的質子 OS {tag} 已在確認期間下載完成。沒有寫入任何內容；請重新選擇「更新系統」來寫入它。");
-    public static string UpdateNoImage(string? reason, string? board = null)
+    public static string UpdateNoImage(string? reason, string? board = null, ReleaseChannel? channel = null)
     {
-        var os = BoardName(board ?? "");
+        var os = OsDisplay(board, channel);
         return reason is null
             ? T($"No {os} image is on this PC yet. Download it here or in Updates first, then try again.",
                 $"这台电脑上还没有{os}镜像。请先在这里或「更新」中下载，之后再试。",

@@ -53,14 +53,16 @@ sealed partial class CardPage
         try
         {
             var rawInfo = await open.Client.InfoAsync();
-            info = open.UserData is { } userData ? rawInfo.WithUserData(userData) : rawInfo;
+            var loadedInfo = open.UserData is { } userData ? rawInfo.WithUserData(userData) : rawInfo;
+            info = loadedInfo;
             // Changes not written yet stay; the card's own pending ones come from it again otherwise.
             var keep = open.Session.Editor;
             var features = open.Disk.Boot.Features;
-            open.Session.Editor = failed is { } write ? CardEditor.AfterFailedWrite(write.Written, info, features, write.State)
-                : keep is not null && keep.Changed ? CardEditor.Rebase(keep, info, features)
-                : CardEditor.For(info, features);
-            _ = CheckUpdatesAsync(open, info);
+            open.Session.Editor = failed is { } write ? CardEditor.AfterFailedWrite(write.Written, loadedInfo, features, write.State)
+                : keep is not null && keep.Changed ? CardEditor.Rebase(keep, loadedInfo, features)
+                : CardEditor.For(loadedInfo, features);
+            SyncActiveCardDefaults(open.Disk, loadedInfo.Device);
+            _ = CheckUpdatesAsync(open, loadedInfo);
             // The Files tab shows none of it, once its browser is there: the Apps tab is built from it when chosen.
             if (view == View.Manage && (!filesTab || files is null)) Build();
         }
@@ -203,10 +205,15 @@ sealed partial class CardPage
         var freeText = info is { UserDataFreeBytes: { } userFree } currentInfo
             ? S.StorageV2FreeSummary(S.Size(userFree), S.Size(currentInfo.FreeBytes))
             : S.Size(info?.FreeBytes ?? 0);
+        var systemSummary = info?.Device?.Base ?? S.NotKnown;
+        if (info?.Device?.SystemChannel is { Length: > 0 } sysCh)
+        {
+            systemSummary = $"{systemSummary} · {S.Channel(ReleaseChannels.Parse(sysCh))}";
+        }
         (string Label, string Value)[] items =
         [
             (S.HandheldLabel, info?.Device?.Model ?? open.Disk.Boot.Model ?? S.NotKnown),
-            (S.SystemLabel, info?.Device?.Base ?? S.NotKnown),
+            (S.SystemLabel, systemSummary),
             (S.InstalledCount, S.Count(installed)),
             (S.FreeSpace, freeText),
         ];
@@ -296,23 +303,30 @@ sealed partial class CardPage
     StackPanel SystemSection(OpenCard open)
     {
         var current = info?.Device?.Base;
-        var board = ImageBoard();
+        var key = ImageKey();
+        var board = key?.Board;
+        var channel = key?.Channel ?? SelectedChannel;
         var image = Launcher.Flash.ActiveImage();
         var pending = Editor?.System;
         var stagedImage = pending is { Directory: not null } ? Launcher.Flash.StagedSystemImage : null;
-        // The newest release downloading for the selected OS image, offered already: Update system waits for it and says so.
-        var coming = Launcher.Flash.CardImages.Work(board) is { Kind: not CardImageWorkKind.Checking, Tag: { } comingTag } ? comingTag : null;
+        // The newest release downloading for the selected OS image track, offered already: Update system waits for it and says so.
+        var coming = Launcher.Flash.CardImages.Work(key) is { Kind: not CardImageWorkKind.Checking, Tag: { } comingTag } ? comingTag : null;
         // A system update the card's plan holds, whether or not this PC has that release: shown, undone, and
         // put back as it is, kept in the inbox.
         var onCard = open.Disk.Boot.Manageable ? Editor?.CardSystem : null;
+        var cardChannel = CardCurrentChannel(info?.Device);
         string title, detail;
         UIElement? action = null;
         Border? tag = null;
         Border? systemOnCard = null;
+        string? targetTagForSwitch = null;
         if ((image is not null || coming is not null) && !open.Disk.Boot.Manageable)
         {
-            var displayBoard = board ?? image?.Board ?? "";
-            title = S.SystemUpgrade(current ?? S.NotKnown, coming ?? image!.Value.Image.Tag!, displayBoard);
+            var displayBoard = board ?? image?.Key.Board ?? "";
+            var displayChannel = key?.Channel ?? image?.Key.Channel ?? SelectedChannel;
+            var to = coming ?? image!.Value.Image.Tag!;
+            targetTagForSwitch = to;
+            title = S.SystemUpgrade(current ?? S.NotKnown, to, displayBoard, displayChannel);
             detail = coming is null ? S.SystemKeeps : S.Downloading;
             // An older system: updated at once, then its apps can be changed in this same opening.
             var update = Ui.Button(S.UpdateSystemEllipsis, () => _ = UpdateOldCardAsync(), accent: true);
@@ -323,9 +337,13 @@ sealed partial class CardPage
         // A pending update always shows, with Undo, even when the image it came from cannot be found now.
         else if (open.Disk.Boot.Manageable && (image is not null || coming is not null || onCard is not null || pending is not null))
         {
-            var displayBoard = pending is not null ? (stagedImage?.Board ?? "") : (board ?? image?.Board ?? "");
             var to = pending?.Tag ?? coming ?? image?.Image.Tag ?? onCard!.Tag;
-            title = S.SystemUpgrade(current ?? S.NotKnown, to, displayBoard);
+            var displayBoard = pending is not null ? (stagedImage?.Key.Board ?? "") : (board ?? image?.Key.Board ?? "");
+            var displayChannel = pending is not null
+                ? (stagedImage?.Key.Channel ?? ReleaseChannels.Of(to))
+                : (key?.Channel ?? image?.Key.Channel ?? ReleaseChannels.Of(to));
+            targetTagForSwitch = to;
+            title = S.SystemUpgrade(current ?? S.NotKnown, to, displayBoard, displayChannel);
             var stagedBoardName = pending is { Directory: not null } ? BoardDisplayName(activeCatalog, Launcher.Flash.StagedSystemBoardSelection) : null;
             detail = pending is not null
                 ? (pending.Directory is null ? S.KeepsData : stagedBoardName is not null ? $"{S.SystemKeeps} · {stagedBoardName}" : S.SystemKeeps)
@@ -347,25 +365,37 @@ sealed partial class CardPage
         }
         else
         {
-            title = $"{S.BoardName(board ?? "")} {current ?? ""}".TrimEnd();
-            detail = S.SystemNoImage(board);
+            title = $"{S.BoardChannelName(board ?? "", channel)} {current ?? ""}".TrimEnd();
+            detail = S.SystemNoImage(board, channel);
         }
         var row = Item(Ui.AppIcon(null, "#1D1D1F", "g", 40), title, detail, tag, action is null ? [] : [action], onCard: systemOnCard);
         var content = Ui.Stack(12, row);
         if (pending is null)
         {
             var pickerEnabled = running is null && (open.Disk.Boot.Manageable ? Manageable : Writable && !open.Session.Busy);
-            if (BuildOsImagePicker(pickerEnabled, "CardBoard") is { } osPicker) content.Children.Add(osPicker);
+            if (BuildOsImagePicker(pickerEnabled, "CardBoard") is { } osPicker)
+            {
+                content.Children.Add(osPicker);
+                content.Children.Add(BuildChannelPicker(pickerEnabled, "CardManageChannel", board));
+            }
             if (BuildMemoryVariantWarning(open.Disk, board) is { } mismatchWarning) content.Children.Add(mismatchWarning);
+            if (cardChannel is { } fromCh && targetTagForSwitch is not null && ReleaseChannels.Of(targetTagForSwitch) is var toCh && toCh != fromCh)
+            {
+                content.Children.Add(Looks.Notice(S.UpdateChannelSwitchNote(fromCh, toCh), toCh == ReleaseChannel.Dev ? Looks.Tone.Caution : Looks.Tone.Success));
+            }
             if (BuildImageStartBoardPanel(pickerEnabled, "CardManageStartBoard", forUpdate: true) is { } dtbPicker) content.Children.Add(dtbPicker);
         }
+        else if (cardChannel is { } pendingFromCh && targetTagForSwitch is not null && ReleaseChannels.Of(targetTagForSwitch) is var pendingToCh && pendingToCh != pendingFromCh)
+        {
+            content.Children.Add(Looks.Notice(S.UpdateChannelSwitchNote(pendingFromCh, pendingToCh), pendingToCh == ReleaseChannel.Dev ? Looks.Tone.Caution : Looks.Tone.Success));
+        }
         // The newest being looked for or downloaded, with its progress, or why it could not be had, with Try again.
-        if (ImageStatusView(board, showCurrent: false) is { } imageStatus) content.Children.Add(imageStatus);
+        if (ImageStatusView(key, showCurrent: false) is { } imageStatus) content.Children.Add(imageStatus);
         return Ui.Stack(8, Ui.Subtitle(S.SystemLabel), Ui.Card(content, 12));
     }
 
     /// <summary>
-    /// The System row's Update system, or its Undo: writes the selected OS image and Start board with its
+    /// The System row's Update system, or its Undo: writes the selected OS image track and Start board with its
     /// release's Runtime and Launcher (downloaded first when they are not here); when no local image is
     /// present, puts back a system update already on the card.
     /// </summary>
@@ -381,21 +411,21 @@ sealed partial class CardPage
             return;
         }
         App.Log($"Card: Update system requested for the open disk {open.Disk.Disk.Number}.");
-        if (Launcher.Flash.CardImages.Work(ImageBoard()) is not null)
+        var activeKey = ImageKey();
+        if (Launcher.Flash.CardImages.Work(activeKey) is not null)
         {
             Refuse(SystemUpdateRefusal.ImageComing, open.Disk);
             return;
         }
-        var activeBoard = ImageBoard();
         var image = Launcher.Flash.ActiveImage();
         var onCard = edit.CardSystem;
         if (image is { } found)
         {
-            var dir = Launcher.Flash.Images.CachedSystem(found.Board, found.Image.Tag!);
+            var dir = Launcher.Flash.Images.CachedSystem(found.Key.Board, found.Key.Channel, found.Image.Tag!);
             if (dir is null)
             {
-                await Launcher.Flash.DownloadSystemAsync(found.Board);
-                dir = Launcher.Flash.Images.CachedSystem(found.Board, found.Image.Tag!);
+                await Launcher.Flash.DownloadSystemAsync(found.Key);
+                dir = Launcher.Flash.Images.CachedSystem(found.Key.Board, found.Key.Channel, found.Image.Tag!);
             }
             if (card != open || Editor != edit) return;
             if (dir is null)
@@ -405,8 +435,17 @@ sealed partial class CardPage
             }
             var catalog = await ResolveCatalogForImageAsync(found.Image.Path, CancellationToken.None);
             if (card != open || Editor != edit) return;
-            Launcher.Flash.StagedSystemImage = (activeBoard ?? found.Board, found.Image);
-            Launcher.Flash.StagedSystemBoardSelection = catalog?.ResolveUpdateSelection(UpdateSelectedDtb);
+            var targetKey = activeKey ?? found.Key;
+            var selection = catalog?.ResolveUpdateSelection(UpdateSelectedDtb);
+            if (CardCurrentChannel(info?.Device) is { } fromCh
+                && ReleaseChannels.Of(found.Image.Tag!) is var toCh
+                && toCh != fromCh)
+            {
+                var body = $"{S.UpdateCardBodyWithTarget(DescribeTargetImage(targetKey.Board, targetKey.Channel, found.Image.Tag!, catalog, selection))}\n\n{S.UpdateChannelSwitchNote(fromCh, toCh)}";
+                if (!await Ui.ConfirmAsync(XamlRoot, S.SwitchChannelConfirmTitle(toCh), body, S.Update) || card != open || Editor != edit) return;
+            }
+            Launcher.Flash.StagedSystemImage = (targetKey, found.Image);
+            Launcher.Flash.StagedSystemBoardSelection = selection;
             edit.SetSystem(new SystemSource(found.Image.Tag!, dir, OsImages.FolderBytes(dir)));
             Build();
             return;

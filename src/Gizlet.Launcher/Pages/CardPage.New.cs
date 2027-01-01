@@ -1,6 +1,7 @@
 using Gizlet.Core;
 using Gizlet.Core.Card;
 using Gizlet.Core.Flash;
+using Gizlet.Core.Store;
 using Gizlet.Launcher.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -24,21 +25,21 @@ sealed partial class CardPage
 
     sealed record CachedChoice(string Board, string Name);
 
-    /// <summary>The OS image board Erase and write uses (shared with the TF card page's OS image choice).</summary>
-    string? EraseBoard() => Launcher.Flash.ActiveBoard();
+    /// <summary>The OS image (board, channel) track Erase and write uses (shared with the TF card page's choice).</summary>
+    OsImageKey? EraseKey() => Launcher.Flash.ActiveKey();
 
-    /// <summary>The downloaded image of that board, falling back to a compatible legacy alias on the same SoC.</summary>
+    /// <summary>The downloaded image of that track, falling back to a compatible legacy alias on the same SoC and channel.</summary>
     CardImage? CachedImage => Launcher.Flash.ActiveImage()?.Image;
 
     /// <summary>
     /// Whether an image is chosen and may be written: a downloaded one while the newest is not being looked
     /// for or downloaded, its Runtime and Launcher included (<see cref="EraseCheck"/>), or a file on this PC.
     /// </summary>
-    bool ImageReady => useOfficial ? EraseCheck.Check(true, Launcher.Flash.CardImages.Work(EraseBoard()), CachedImage is not null) is null : localImage is not null;
+    bool ImageReady => useOfficial ? EraseCheck.Check(true, Launcher.Flash.CardImages.Work(EraseKey()), CachedImage is not null) is null : localImage is not null;
 
     /// <summary>Why Erase and write waits for its image now; null when it does not.</summary>
-    string? EraseWait() => EraseCheck.Check(useOfficial, Launcher.Flash.CardImages.Work(EraseBoard()), hasImage: true) is EraseRefusal.ImageComing
-        ? S.EraseWaits(Launcher.Flash.CardImages.Work(EraseBoard())!)
+    string? EraseWait() => EraseCheck.Check(useOfficial, Launcher.Flash.CardImages.Work(EraseKey()), hasImage: true) is EraseRefusal.ImageComing
+        ? S.EraseWaits(Launcher.Flash.CardImages.Work(EraseKey())!)
         : null;
 
     /// <summary>
@@ -46,11 +47,11 @@ sealed partial class CardPage
     /// it is not written (the newest is still coming, or another is ready now); null when it is still the one.
     /// A file chosen on this PC is written as chosen.
     /// </summary>
-    string? EraseImageChange(string? board, CardImage image)
+    string? EraseImageChange(OsImageKey? key, CardImage image)
     {
         if (!image.Official) return null;
-        var work = Launcher.Flash.CardImages.Work(board);
-        var currentTag = board == EraseBoard() ? CachedImage?.Tag : null;
+        var work = Launcher.Flash.CardImages.Work(key);
+        var currentTag = key == EraseKey() ? CachedImage?.Tag : null;
         return CardImagePlan.AfterConfirmation(image.Tag, currentTag, work) switch
         {
             CardImageChange.Coming => S.EraseWaits(work!),
@@ -71,15 +72,7 @@ sealed partial class CardPage
     /// <summary>The image section as the choice is now, with new controls.</summary>
     Border ImageSection()
     {
-        // The boards downloaded and those of the newest release, which download when chosen.
-        var activeBoard = EraseBoard();
-        var options = Launcher.Flash.EraseBoards()
-            .Select(board =>
-            {
-                var localTag = Launcher.Flash.Cached.GetValueOrDefault(board)?.Tag ?? Launcher.Flash.CachedImageFor(board)?.Tag;
-                var label = localTag is not null ? $"{S.BoardName(board)} · {localTag}" : $"{S.BoardName(board)} · {S.NotDownloaded}";
-                return new CachedChoice(board, label);
-            }).ToList();
+        var activeKey = EraseKey();
         var choice = new RadioButtons { IsEnabled = running is null };
         choice.Items.Add(S.OfficialImage);
         choice.Items.Add(S.LocalImage);
@@ -93,38 +86,23 @@ sealed partial class CardPage
             useOfficial = nextOfficial;
             DispatcherQueue.TryEnqueue(Build);
         };
-        var cachedCombo = new ComboBox
+        var officialControls = new StackPanel { Spacing = 8, Visibility = useOfficial ? Visibility.Visible : Visibility.Collapsed };
+        if (useOfficial && BuildOsImagePicker(running is null, "CardEraseBoard") is { } osPicker)
         {
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            DisplayMemberPath = "Name",
-            SelectedValuePath = "Board",
-            ItemsSource = options,
-            SelectedItem = options.FirstOrDefault(option => option.Board == activeBoard),
-            IsEnabled = running is null,
-            Visibility = useOfficial && options.Count > 0 ? Visibility.Visible : Visibility.Collapsed,
-        };
-        Ui.AutomationName(cachedCombo, S.OsImageLabel);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(cachedCombo, "CardEraseBoard");
-        cachedCombo.SelectionChanged += (_, _) =>
-        {
-            if (cachedCombo.SelectedValue is not string picked || picked == EraseBoard()) return;
-            Launcher.Flash.BoardDefaults.OnUserSelectedBoard(CardKey(ActiveCardDisk()));
-            Launcher.Flash.SelectedBoard = picked;
-            // The board picked gets its newest image too.
-            _ = RefreshImageAsync($"{picked} chosen for Erase and write");
-            DispatcherQueue.TryEnqueue(Build);
-        };
+            officialControls.Children.Add(osPicker);
+            officialControls.Children.Add(BuildChannelPicker(running is null, "CardEraseChannel", activeKey?.Board));
+        }
+        var officialStatus = new StackPanel();
+        if (useOfficial && ImageStatusView(activeKey) is { } imageStatus) officialStatus.Children.Add(imageStatus);
+        officialStatus.Visibility = useOfficial && officialStatus.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         var browse = Ui.Button(S.Browse, () => _ = BrowseAsync(), "\uE8E5");
         browse.IsEnabled = running is null;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(browse, "CardBrowse");
-        var officialStatus = new StackPanel();
-        if (ImageStatusView(activeBoard) is { } imageStatus) officialStatus.Children.Add(imageStatus);
-        officialStatus.Visibility = useOfficial && officialStatus.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         var localLabel = Ui.Secondary(useOfficial
             ? (CachedImage is null && officialStatus.Children.Count == 0 ? S.NoImageYet : "")
             : localImage is null ? S.NoFileChosen : Path.GetFileName(localImage));
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(localLabel, "CardLocalImage");
-        var content = Ui.Stack(8, choice, cachedCombo, officialStatus, Ui.LeadingRow(12, browse, localLabel));
+        var content = Ui.Stack(8, choice, officialControls, officialStatus, Ui.LeadingRow(12, browse, localLabel));
         if (BuildImageStartBoardPanel(enabled: running is null, automationId: "CardEraseStartBoard") is { } startBoard)
         {
             content.Children.Add(startBoard);
@@ -293,7 +271,7 @@ sealed partial class CardPage
         running = new CancellationTokenSource();
         var token = running.Token;
         var official = useOfficial;
-        var targetBoard = EraseBoard();
+        var targetKey = EraseKey();
         var localPath = localImage;
         OpenCard? open = null;
         var state = new CardWriteState();
@@ -308,7 +286,7 @@ sealed partial class CardPage
             CardImage image;
             if (official)
             {
-                image = CachedImage ?? throw new InvalidOperationException(S.EraseNoImage(ImageProblem(targetBoard)));
+                image = CachedImage ?? throw new InvalidOperationException(S.EraseNoImage(ImageProblem(targetKey)));
             }
             else
             {
@@ -318,6 +296,10 @@ sealed partial class CardPage
             }
             var catalog = await ResolveCatalogForImageAsync(image.Path, token);
             var selectedBoard = catalog?.ResolveSelection(SelectedDtb);
+            var targetSummary = official && targetKey is { } tk && image.Tag is { } imageTag
+                ? DescribeTargetImage(tk.Board, tk.Channel, imageTag, catalog, selectedBoard)
+                : Path.GetFileName(localPath ?? image.Path);
+            var devBootNote = official && image.Tag is { } devTag && ReleaseChannels.Of(devTag) == ReleaseChannel.Dev;
             // Read again from their own files right before anything is erased: a service not confirmed as
             // one (a refresh turned a chosen app into a service) is confirmed now, or left out. Each goes the
             // way its own manifest says: an app onto the card, a service into its inbox.
@@ -332,7 +314,7 @@ sealed partial class CardPage
             if (chosen.Count == 0)
             {
                 // No apps to put in: the helper's write mode, as before.
-                await FlashWriteAsync(disk, targetBoard, image, selectedBoard, token);
+                await FlashWriteAsync(disk, targetKey, image, selectedBoard, targetSummary, devBootNote, token);
                 return;
             }
             var resolvedRuntimes = new List<InstallSource>();
@@ -373,9 +355,9 @@ sealed partial class CardPage
                 return;
             }
             if (DiskRules.Refusal(now.Disk, image.Size) is not null && source is ReaderCards) throw new GizletException(GizletError.ImageTooLarge, $"{image.Size} bytes");
-            if (!await ConfirmEraseAsync(now, keepData: false)) throw new OperationCanceledException(S.NothingWritten);
+            if (!await ConfirmEraseAsync(now, keepData: false, targetSummary, devBootNote)) throw new OperationCanceledException(S.NothingWritten);
             // Right before writing: a newer image may have come, or started coming, while the dialog was up.
-            if (EraseImageChange(targetBoard, image) is { } changed) throw new OperationCanceledException(changed);
+            if (EraseImageChange(targetKey, image) is { } changed) throw new OperationCanceledException(changed);
             var after = (await source.ListAsync()).FirstOrDefault(d => d.Disk.Number == now.Disk.Number);
             if (after is null || !after.SameCard(now))
             {
@@ -491,14 +473,14 @@ sealed partial class CardPage
     }
 
     /// <summary>A new card without apps: the helper's write mode, which writes the image and reads it back. Run inside <see cref="EraseAsync"/>.</summary>
-    async Task FlashWriteAsync(CardDisk disk, string? targetBoard, CardImage image, string? boardSelection, CancellationToken token)
+    async Task FlashWriteAsync(CardDisk disk, OsImageKey? targetKey, CardImage image, string? boardSelection, string? targetSummary, bool devBootNote, CancellationToken token)
     {
         var now = (await FlashSession.CardsAsync()).FirstOrDefault(d => DiskIdentity.Of(d).SameAs(DiskIdentity.Of(disk.Disk)))
             ?? throw new GizletException(GizletError.DiskChanged, "before confirmation");
         if (DiskRules.Refusal(now, image.Size) is not null) throw new GizletException(GizletError.ImageTooLarge, $"{image.Size} bytes");
-        if (!await ConfirmEraseAsync(disk with { Disk = now }, keepData: false)) throw new OperationCanceledException(S.NothingWritten);
+        if (!await ConfirmEraseAsync(disk with { Disk = now }, keepData: false, targetSummary, devBootNote)) throw new OperationCanceledException(S.NothingWritten);
         // Right before writing: a newer image may have come, or started coming, while the dialog was up.
-        if (EraseImageChange(targetBoard, image) is { } changed) throw new OperationCanceledException(changed);
+        if (EraseImageChange(targetKey, image) is { } changed) throw new OperationCanceledException(changed);
         var identity = DiskIdentity.Of(now);
         var after = (await FlashSession.CardsAsync()).FirstOrDefault(d => d.Number == now.Number);
         if (after is null || !DiskIdentity.Of(after).SameAs(identity))
@@ -522,11 +504,15 @@ sealed partial class CardPage
         view = View.Pick;
     }
 
-    /// <summary>Names the card, warns about large and stock cards, and asks for its name typed out.</summary>
-    async Task<bool> ConfirmEraseAsync(CardDisk disk, bool keepData)
+    /// <summary>Names the card, target image, warns about large/stock cards and dev channel, and asks for its name typed out.</summary>
+    async Task<bool> ConfirmEraseAsync(CardDisk disk, bool keepData, string? targetSummary = null, bool devBootNote = false)
     {
         var name = S.Disk(disk.Disk.Number);
-        var body = Ui.Stack(12, Ui.Text(keepData ? S.UpdateCardBody : S.EraseBody), Ui.Card(Describe(disk), 12));
+        var intro = keepData
+            ? S.UpdateCardBody
+            : targetSummary is { Length: > 0 } target ? S.EraseBodyWithTarget(target) : S.EraseBody;
+        var body = Ui.Stack(12, Ui.Text(intro), Ui.Card(Describe(disk), 12));
+        if (devBootNote) body.Children.Add(Looks.Notice(S.EraseDevBootNote, Looks.Tone.Caution));
         if (disk.Disk.Size > DiskRules.LargeCard) body.Children.Add(new InfoBar { Severity = InfoBarSeverity.Warning, Message = S.LargeDisk, IsOpen = true, IsClosable = false });
         if (!keepData && disk.Disk.LooksLikeStockCard) body.Children.Add(new InfoBar { Severity = InfoBarSeverity.Warning, Message = S.StockCard, IsOpen = true, IsClosable = false });
         var typed = new TextBox { Header = S.TypeToConfirm(name), PlaceholderText = name };

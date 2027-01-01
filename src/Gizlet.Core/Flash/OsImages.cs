@@ -6,17 +6,31 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Gizlet.Core.Signing;
 using Gizlet.Core.Sites;
+using Gizlet.Core.Store;
 
 namespace Gizlet.Core.Flash;
 
+/// <summary>Identifies one Gizlet OS card image track: a SoC board on either Stable or Dev.</summary>
+public readonly record struct OsImageKey(string Board, ReleaseChannel Channel)
+{
+    public override string ToString() => $"{Board} ({Channel.Name()})";
+}
+
 /// <summary>An unpacked card image ready to write, with the size and SHA-256 the helper checks again.</summary>
-public sealed record CardImage(string Path, long Size, string Sha256, bool Official, string? Tag);
+public sealed record CardImage(string Path, long Size, string Sha256, bool Official, string? Tag, ReleaseChannel Channel = ReleaseChannel.Stable);
 
 /// <summary>
-/// The R36S image of a Gizlet OS release. Releases from gizlet/os#58 on sign the image's own
+/// A board's card image from a Gizlet OS release. Releases from gizlet/os#58 on sign the image's own
 /// SHA-256 and size; earlier ones only name its <c>SHA256SUMS</c>.
 /// </summary>
-public sealed record OsRelease(string Tag, Uri Image, Uri Checksums, string? ImageSha256 = null, long? ImageBytes = null, string Board = OsImages.R36S)
+public sealed record OsRelease(
+    string Tag,
+    Uri Image,
+    Uri Checksums,
+    string? ImageSha256 = null,
+    long? ImageBytes = null,
+    string Board = OsImages.R36S,
+    ReleaseChannel Channel = ReleaseChannel.Stable)
 {
     /// <summary>The release's <c>manifest.json</c> as signed, and its signature: what a card's system update carries.</summary>
     public byte[]? Manifest { get; init; }
@@ -25,6 +39,12 @@ public sealed record OsRelease(string Tag, Uri Image, Uri Checksums, string? Ima
 
 /// <summary>A file of a release's over-the-air update (<c>ota.runtime</c>, <c>ota.launcher</c>), as its signed manifest names it.</summary>
 public sealed record OtaFile(string Path, string Sha256, long Bytes);
+
+/// <summary>The verified manifest and OTA payload metadata of a channel's latest release, even when <c>boards</c> is absent.</summary>
+public sealed record OsSystemRelease(string Tag, ReleaseChannel Channel, byte[] Manifest, string Signature, IReadOnlyList<OtaFile> Files);
+
+/// <summary>Result of fetching and verifying a channel's latest OS release manifest.</summary>
+public sealed record OsFeedRelease(string Tag, ReleaseChannel Channel, IReadOnlyDictionary<string, OsRelease> Images, OsSystemRelease? System);
 
 /// <summary>
 /// Gizlet OS releases, found with <c>GET /api/v1/os/releases/latest</c> and served from
@@ -137,8 +157,11 @@ public sealed partial class OsImages
 
     public GizletSite Site => site;
 
-    [GeneratedRegex(@"^v(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}$")]
-    private static partial Regex Tag();
+    [GeneratedRegex(@"^v(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}$")]
+    private static partial Regex StableTag();
+
+    [GeneratedRegex(@"^v(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}(?:-dev\.(?:0|[1-9][0-9]{0,8}))?$")]
+    private static partial Regex OsTag();
 
     [GeneratedRegex(@"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")]
     private static partial Regex RelativePath();
@@ -146,12 +169,29 @@ public sealed partial class OsImages
     [GeneratedRegex(@"\A[a-z0-9_-]{1,64}/[a-z0-9_-]{1,64}\z")]
     private static partial Regex BoardId();
 
-    public async Task<OsRelease> LatestAsync(CancellationToken cancellationToken = default) =>
-        (await LatestImagesAsync(cancellationToken).ConfigureAwait(false))[R36S];
+    /// <summary>Whether <paramref name="tag"/> is a strict stable release tag (<c>vX.Y.Z</c>).</summary>
+    public static bool IsValidStableTag(string? tag) => tag is not null && StableTag().IsMatch(tag);
 
-    public async Task<IReadOnlyDictionary<string, OsRelease>> LatestImagesAsync(CancellationToken cancellationToken = default)
+    /// <summary>Whether <paramref name="tag"/> is a valid Gizlet OS release tag (<c>vX.Y.Z</c> or <c>vX.Y.Z-dev.N</c>).</summary>
+    public static bool IsValidOsTag(string? tag) => tag is not null && OsTag().IsMatch(tag);
+
+    static bool IsValidTagForChannel(string tag, ReleaseChannel channel) =>
+        channel == ReleaseChannel.Dev ? OsTag().IsMatch(tag) : StableTag().IsMatch(tag);
+
+    public async Task<OsRelease> LatestAsync(CancellationToken cancellationToken = default) =>
+        (await LatestImagesAsync(ReleaseChannel.Stable, cancellationToken).ConfigureAwait(false))[R36S];
+
+    public Task<IReadOnlyDictionary<string, OsRelease>> LatestImagesAsync(CancellationToken cancellationToken = default) =>
+        LatestImagesAsync(ReleaseChannel.Stable, cancellationToken);
+
+    public async Task<IReadOnlyDictionary<string, OsRelease>> LatestImagesAsync(ReleaseChannel channel, CancellationToken cancellationToken = default) =>
+        (await LatestFeedAsync(channel, cancellationToken).ConfigureAwait(false)).Images;
+
+    public async Task<OsFeedRelease> LatestFeedAsync(ReleaseChannel channel = ReleaseChannel.Stable, CancellationToken cancellationToken = default)
     {
-        var latestUri = new Uri(api, "v1/os/releases/latest");
+        var latestUri = channel == ReleaseChannel.Dev
+            ? new Uri(api, "v1/os/releases/latest?channel=dev")
+            : new Uri(api, "v1/os/releases/latest");
         if (!site.AllowsScheme(latestUri))
         {
             throw new GizletException(GizletError.SignatureInvalid, $"HTTPS required: {latestUri}");
@@ -167,7 +207,7 @@ public sealed partial class OsImages
         var latest = await response.Content.ReadFromJsonAsync<Latest>(JsonFile.Options, cancellationToken).ConfigureAwait(false)
             ?? throw new GizletException(GizletError.ImageBadLayout, "no release");
         if (latest is not { Tag: { } tag, ManifestUrl: { } manifestUrl, SignatureUrl: { } signatureUrl }
-            || !Tag().IsMatch(tag)
+            || !IsValidTagForChannel(tag, channel)
             || !IsPinnedInput(manifestUrl, tag, "manifest.json") || !IsPinnedInput(signatureUrl, tag, "manifest.json.sig"))
         {
             throw new GizletException(GizletError.SignatureInvalid, "the latest release has no signed manifest on the Gizlet server");
@@ -176,13 +216,17 @@ public sealed partial class OsImages
         var fetchSignatureUrl = OnCurrentSite(signatureUrl);
         var manifest = await GetBytesAsync(fetchManifestUrl, tag, cancellationToken).ConfigureAwait(false);
         var signature = System.Text.Encoding.UTF8.GetString(await GetBytesAsync(fetchSignatureUrl, tag, cancellationToken).ConfigureAwait(false));
-        return ParseImages(manifest, signature, fetchManifestUrl);
+        return ParseFeed(manifest, signature, fetchManifestUrl, channel);
     }
 
-    /// <summary>Fetches and verifies a specific release tag's signed manifest for <paramref name="board"/>.</summary>
-    public async Task<OsRelease> ReleaseAsync(string tag, string board, CancellationToken cancellationToken = default)
+    /// <summary>Fetches and verifies a specific release tag's signed manifest for <paramref name="board"/> on <see cref="ReleaseChannel.Stable"/>.</summary>
+    public Task<OsRelease> ReleaseAsync(string tag, string board, CancellationToken cancellationToken = default) =>
+        ReleaseAsync(tag, board, ReleaseChannel.Stable, cancellationToken);
+
+    /// <summary>Fetches and verifies a specific release tag's signed manifest for <paramref name="board"/> on <paramref name="channel"/>.</summary>
+    public async Task<OsRelease> ReleaseAsync(string tag, string board, ReleaseChannel channel, CancellationToken cancellationToken = default)
     {
-        if (!Tag().IsMatch(tag) || !BoardId().IsMatch(board))
+        if (!IsValidTagForChannel(tag, channel) || !BoardId().IsMatch(board))
         {
             throw new GizletException(GizletError.ImageBadLayout, "invalid release tag or board");
         }
@@ -194,7 +238,7 @@ public sealed partial class OsImages
         }
         var manifest = await GetBytesAsync(manifestUrl, tag, cancellationToken).ConfigureAwait(false);
         var signature = System.Text.Encoding.UTF8.GetString(await GetBytesAsync(signatureUrl, tag, cancellationToken).ConfigureAwait(false));
-        var images = ParseImages(manifest, signature, manifestUrl);
+        var images = ParseImages(manifest, signature, manifestUrl, channel);
         return images.TryGetValue(board, out var release)
             ? release
             : throw new GizletException(GizletError.ImageBadLayout, $"release {tag} has no image for {board}");
@@ -304,31 +348,91 @@ public sealed partial class OsImages
         public Uri? SignatureUrl { get; init; }
     }
 
-    internal OsRelease Parse(byte[] manifest, string signature, Uri at) => ParseImages(manifest, signature, at)[R36S];
+    internal OsRelease Parse(byte[] manifest, string signature, Uri at) => ParseImages(manifest, signature, at, ReleaseChannel.Stable)[R36S];
 
-    Dictionary<string, OsRelease> ParseImages(byte[] manifest, string signature, Uri at)
+    internal Dictionary<string, OsRelease> ParseImages(byte[] manifest, string signature, Uri at) =>
+        ParseImages(manifest, signature, at, ReleaseChannel.Stable);
+
+    internal Dictionary<string, OsRelease> ParseImages(byte[] manifest, string signature, Uri at, ReleaseChannel channel) =>
+        new(ParseFeed(manifest, signature, at, channel).Images, StringComparer.Ordinal);
+
+    internal OsFeedRelease ParseFeed(byte[] manifest, string signature, Uri at, ReleaseChannel channel = ReleaseChannel.Stable)
     {
         if (!SshSignature.Verify(manifest, signature, trusted, Namespace)) throw new GizletException(GizletError.SignatureInvalid, at.ToString());
         using var document = JsonDocument.Parse(manifest);
         var root = document.RootElement;
         if (!root.TryGetProperty("schema_version", out var schema) || schema.GetInt32() != 1) throw new GizletException(GizletError.ImageBadLayout, "release manifest schema");
         var tag = root.GetProperty("tag").GetString() ?? "";
-        if (!Tag().IsMatch(tag) || !at.AbsolutePath.EndsWith($"/releases/{tag}/manifest.json", StringComparison.Ordinal))
+        string? manifestChannel = null;
+        if (root.TryGetProperty("channel", out var channelElement))
+        {
+            if (channelElement.ValueKind != JsonValueKind.String)
+            {
+                throw new GizletException(GizletError.ImageBadLayout, "release manifest channel");
+            }
+            manifestChannel = channelElement.GetString();
+            if (manifestChannel is not ("stable" or "dev"))
+            {
+                throw new GizletException(GizletError.SignatureInvalid, $"unknown release channel {manifestChannel}");
+            }
+        }
+        if (channel == ReleaseChannel.Stable)
+        {
+            if (!StableTag().IsMatch(tag) || manifestChannel == "dev")
+            {
+                throw new GizletException(GizletError.SignatureInvalid, $"tag {tag} channel {manifestChannel ?? "stable"} on stable feed");
+            }
+        }
+        else
+        {
+            if (!OsTag().IsMatch(tag))
+            {
+                throw new GizletException(GizletError.SignatureInvalid, $"tag {tag} at {at}");
+            }
+            var isDevTag = !StableTag().IsMatch(tag);
+            if (isDevTag && manifestChannel != "dev")
+            {
+                throw new GizletException(GizletError.SignatureInvalid, $"dev tag {tag} requires channel=dev");
+            }
+            if (!isDevTag && manifestChannel == "dev")
+            {
+                throw new GizletException(GizletError.SignatureInvalid, $"stable tag {tag} cannot declare channel=dev");
+            }
+        }
+        if (!at.AbsolutePath.EndsWith($"/releases/{tag}/manifest.json", StringComparison.Ordinal))
         {
             throw new GizletException(GizletError.SignatureInvalid, $"tag {tag} at {at}");
         }
-        var releases = new Dictionary<string, OsRelease>();
-        foreach (var vendor in root.GetProperty("boards").EnumerateObject())
-        foreach (var model in vendor.Value.EnumerateObject())
+        var releases = new Dictionary<string, OsRelease>(StringComparer.Ordinal);
+        if (root.TryGetProperty("boards", out var boardsProp))
         {
-            var board = $"{vendor.Name}/{model.Name}";
-            if (BoardId().IsMatch(board) && model.Value.TryGetProperty("image", out var image))
-                releases.Add(board, ParseImage(tag, at, image, board) with { Manifest = manifest, Signature = signature });
+            if (boardsProp.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var vendor in boardsProp.EnumerateObject())
+                foreach (var model in vendor.Value.EnumerateObject())
+                {
+                    var board = $"{vendor.Name}/{model.Name}";
+                    if (BoardId().IsMatch(board) && model.Value.TryGetProperty("image", out var image))
+                    {
+                        releases.Add(board, ParseImage(tag, at, image, board, channel) with { Manifest = manifest, Signature = signature });
+                    }
+                }
+            }
+            else if (!(channel == ReleaseChannel.Dev && boardsProp.ValueKind == JsonValueKind.Null))
+            {
+                throw new GizletException(GizletError.ImageBadLayout, "release manifest boards");
+            }
         }
-        return releases;
+        else if (channel != ReleaseChannel.Dev)
+        {
+            throw new GizletException(GizletError.ImageBadLayout, "release manifest boards");
+        }
+        var otaFiles = OtaFiles(manifest);
+        var system = otaFiles.Count > 0 ? new OsSystemRelease(tag, channel, manifest, signature, otaFiles) : null;
+        return new OsFeedRelease(tag, channel, releases, system);
     }
 
-    static OsRelease ParseImage(string tag, Uri at, JsonElement image, string board)
+    static OsRelease ParseImage(string tag, Uri at, JsonElement image, string board, ReleaseChannel channel)
     {
         var imagePath = image.GetProperty("path").GetString() ?? "";
         var checksumPath = image.GetProperty("checksum").GetString() ?? "";
@@ -346,31 +450,60 @@ public sealed partial class OsImages
             if (!image.TryGetProperty("bytes", out var size) || !size.TryGetInt64(out var b) || b <= 0) throw new GizletException(GizletError.ImageBadLayout, "image bytes");
             bytes = b;
         }
-        return new OsRelease(tag, new Uri(at, imagePath), new Uri(at, checksumPath), digest, bytes, board);
+        return new OsRelease(tag, new Uri(at, imagePath), new Uri(at, checksumPath), digest, bytes, board, channel);
     }
 
-    string BoardFolder(string board)
+    string BoardFolder(string board, ReleaseChannel channel = ReleaseChannel.Stable)
     {
         if (!BoardId().IsMatch(board)) throw new GizletException(GizletError.ImageBadLayout, "invalid board");
+        if (channel == ReleaseChannel.Dev)
+        {
+            return Path.Combine(directory, "channels", "dev", "id-" + board.Replace("/", "+", StringComparison.Ordinal));
+        }
         return board == R36S ? directory : Path.Combine(directory, "boards", "id-" + board.Replace("/", "+", StringComparison.Ordinal));
     }
 
-    public IReadOnlyDictionary<string, CardImage> CachedImages()
+    public IReadOnlyDictionary<string, CardImage> CachedImages() => CachedImages(ReleaseChannel.Stable);
+
+    public IReadOnlyDictionary<string, CardImage> CachedImages(ReleaseChannel channel)
     {
-        var images = new Dictionary<string, CardImage>();
-        var boards = new List<string> { R36S };
-        var folders = Path.Combine(directory, "boards");
-        if (Directory.Exists(folders))
-            boards.AddRange(Directory.GetDirectories(folders, "id-*").Select(folder => Path.GetFileName(folder)[3..].Replace('+', '/')).Where(board => BoardId().IsMatch(board)));
+        var images = new Dictionary<string, CardImage>(StringComparer.Ordinal);
+        var boards = new List<string>();
+        if (channel == ReleaseChannel.Stable)
+        {
+            boards.Add(R36S);
+            var folders = Path.Combine(directory, "boards");
+            if (Directory.Exists(folders))
+            {
+                boards.AddRange(Directory.GetDirectories(folders, "id-*")
+                    .Select(folder => Path.GetFileName(folder)[3..].Replace('+', '/'))
+                    .Where(board => BoardId().IsMatch(board)));
+            }
+        }
+        else
+        {
+            var folders = Path.Combine(directory, "channels", "dev");
+            if (Directory.Exists(folders))
+            {
+                boards.AddRange(Directory.GetDirectories(folders, "id-*")
+                    .Select(folder => Path.GetFileName(folder)[3..].Replace('+', '/'))
+                    .Where(board => BoardId().IsMatch(board)));
+            }
+        }
         foreach (var board in boards)
         {
-            var folder = BoardFolder(board);
+            var folder = BoardFolder(board, channel);
             if (!Directory.Exists(folder)) continue;
-            var tags = Directory.GetDirectories(folder, "v*").Select(Path.GetFileName).OfType<string>().Where(tag => Tag().IsMatch(tag));
-            foreach (var tag in tags.OrderByDescending(tag => Version.Parse(tag[1..])))
+            var tags = Directory.GetDirectories(folder, "v*")
+                .Select(Path.GetFileName)
+                .OfType<string>()
+                .Where(tag => IsValidTagForChannel(tag, channel))
+                .ToList();
+            tags.Sort((a, b) => GizletVersion.Compare(b, a));
+            foreach (var tag in tags)
             {
                 var raw = Path.Combine(folder, tag, "card.img");
-                if (ReadCached(raw, tag) is not { } image) continue;
+                if (ReadCached(raw, tag, channel) is not { } image) continue;
                 images[board] = image;
                 break;
             }
@@ -378,21 +511,36 @@ public sealed partial class OsImages
         return images;
     }
 
+    public IReadOnlyDictionary<OsImageKey, CardImage> CachedImagesAll()
+    {
+        var all = new Dictionary<OsImageKey, CardImage>();
+        foreach (var (board, image) in CachedImages(ReleaseChannel.Stable))
+        {
+            all[new OsImageKey(board, ReleaseChannel.Stable)] = image;
+        }
+        foreach (var (board, image) in CachedImages(ReleaseChannel.Dev))
+        {
+            all[new OsImageKey(board, ReleaseChannel.Dev)] = image;
+        }
+        return all;
+    }
+
     /// <summary>
     /// Removes all cached release folders (image, checksum, partial downloads, and system bundle)
-    /// for <paramref name="board"/> without touching <c>boards/</c>, <c>local/</c>, or other boards.
+    /// for <paramref name="board"/> on <paramref name="channel"/> without touching <c>boards/</c>,
+    /// <c>channels/</c>, <c>local/</c>, or other boards/channels.
     /// </summary>
-    public void DeleteCached(string board)
+    public void DeleteCached(string board, ReleaseChannel channel = ReleaseChannel.Stable)
     {
-        var folder = BoardFolder(board);
+        var folder = BoardFolder(board, channel);
         if (!Directory.Exists(folder)) return;
         foreach (var entry in Directory.GetDirectories(folder, "v*"))
         {
             var name = Path.GetFileName(entry);
-            if (!Tag().IsMatch(name)) continue;
+            if (!IsValidTagForChannel(name, channel)) continue;
             Directory.Delete(entry, recursive: true);
         }
-        if (board != R36S)
+        if (channel == ReleaseChannel.Dev || board != R36S)
         {
             try
             {
@@ -405,17 +553,48 @@ public sealed partial class OsImages
 
     /// <summary>
     /// Removes a single release tag folder (including incomplete <c>.partial</c> files) for
-    /// <paramref name="board"/> without affecting other cached tags, <c>boards/</c>, or <c>local/</c>.
+    /// <paramref name="board"/> on <see cref="ReleaseChannel.Stable"/> without affecting other cached tags.
     /// </summary>
-    public void DeleteCachedTag(string board, string tag)
+    public void DeleteCachedTag(string board, string tag) => DeleteCachedTag(board, ReleaseChannel.Stable, tag);
+
+    /// <summary>
+    /// Removes a single release tag folder (including incomplete <c>.partial</c> files) for
+    /// <paramref name="board"/> on <paramref name="channel"/> without affecting other cached tags.
+    /// </summary>
+    public void DeleteCachedTag(string board, ReleaseChannel channel, string tag)
     {
-        if (!Tag().IsMatch(tag)) throw new GizletException(GizletError.ImageBadLayout, "invalid release tag");
-        var folder = Path.Combine(BoardFolder(board), tag);
+        if (!IsValidTagForChannel(tag, channel)) throw new GizletException(GizletError.ImageBadLayout, "invalid release tag");
+        var folder = Path.Combine(BoardFolder(board, channel), tag);
         if (!Directory.Exists(folder)) return;
         Directory.Delete(folder, recursive: true);
     }
 
-    static CardImage? ReadCached(string raw, string tag, string? expected = null)
+    /// <summary>
+    /// Removes older release tag folders inside <paramref name="board"/>'s <paramref name="channel"/>
+    /// cache folder once <paramref name="keepTag"/> is cached, skipping any tag protected by a pending card update.
+    /// </summary>
+    public void PruneOlderCached(string board, ReleaseChannel channel, string keepTag, Func<string, bool>? isTagProtected = null)
+    {
+        if (!IsValidTagForChannel(keepTag, channel)) return;
+        var folder = BoardFolder(board, channel);
+        if (!Directory.Exists(folder)) return;
+        foreach (var entry in Directory.GetDirectories(folder, "v*"))
+        {
+            var name = Path.GetFileName(entry);
+            if (!IsValidTagForChannel(name, channel)) continue;
+            if (string.Equals(name, keepTag, StringComparison.Ordinal)) continue;
+            if (GizletVersion.Compare(name, keepTag) >= 0) continue;
+            if (isTagProtected?.Invoke(name) == true) continue;
+            try
+            {
+                Directory.Delete(entry, recursive: true);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    static CardImage? ReadCached(string raw, string tag, ReleaseChannel channel, string? expected = null)
     {
         try
         {
@@ -423,15 +602,19 @@ public sealed partial class OsImages
                 && hash.Length == 64 && hash.All(Uri.IsHexDigit) && source.Length == 64 && source.All(Uri.IsHexDigit)
                 && (expected is null || expected == source) && long.TryParse(bytes, out var size) && size is > 0 and <= MaxImageBytes
                 && new FileInfo(raw).Length == size)
-                return new CardImage(raw, size, hash, true, tag);
+                return new CardImage(raw, size, hash, true, tag, channel);
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
         return null;
     }
 
-    /// <summary>Downloads, checks and unpacks a release's image, reusing an earlier download.</summary>
-    public async Task<CardImage> DownloadAsync(OsRelease release, IProgress<(string Stage, double Fraction)>? progress = null, CancellationToken cancellationToken = default)
+    /// <summary>Downloads, checks and unpacks a release's image, reusing an earlier download and pruning older cached tags in the same track.</summary>
+    public Task<CardImage> DownloadAsync(OsRelease release, IProgress<(string Stage, double Fraction)>? progress = null, CancellationToken cancellationToken = default) =>
+        DownloadAsync(release, progress, isTagProtected: null, cancellationToken);
+
+    /// <summary>Downloads, checks and unpacks a release's image, reusing an earlier download and pruning older cached tags in the same track (skipping protected tags).</summary>
+    public async Task<CardImage> DownloadAsync(OsRelease release, IProgress<(string Stage, double Fraction)>? progress, Func<string, bool>? isTagProtected, CancellationToken cancellationToken = default)
     {
         var file = release.Image.Segments[^1];
         if (!Pinned(release.Image, release.Tag) || !Pinned(release.Checksums, release.Tag)) throw new GizletException(GizletError.SignatureInvalid, "release files outside the Gizlet server");
@@ -439,15 +622,16 @@ public sealed partial class OsImages
         var expected = ChecksumFor(sums, file) ?? throw new GizletException(GizletError.ImageBadChecksum, $"SHA256SUMS does not list {file}");
         // The signed digest, when the release has one, decides; SHA256SUMS must agree with it.
         if (release.ImageSha256 is { } signed && signed != expected) throw new GizletException(GizletError.ImageBadChecksum, "SHA256SUMS differs from the signed manifest");
-        if (!Tag().IsMatch(release.Tag)) throw new GizletException(GizletError.ImageBadLayout, "invalid release tag");
-        var folder = Path.Combine(BoardFolder(release.Board), release.Tag);
+        if (!IsValidTagForChannel(release.Tag, release.Channel)) throw new GizletException(GizletError.ImageBadLayout, "invalid release tag");
+        var folder = Path.Combine(BoardFolder(release.Board, release.Channel), release.Tag);
         Directory.CreateDirectory(folder);
         var raw = Path.Combine(folder, "card.img");
         var rawSum = raw + ".sha256";
         var packed = Path.Combine(folder, file);
-        if (ReadCached(raw, release.Tag, expected) is { } cached)
+        if (ReadCached(raw, release.Tag, release.Channel, expected) is { } cached)
         {
             await DownloadSystemAsync(release, progress, cancellationToken).ConfigureAwait(false);
+            PruneOlderCached(release.Board, release.Channel, release.Tag, isTagProtected);
             return cached;
         }
         await DownloadFileAsync(release.Image, packed, release.Tag, p => progress?.Report(("download", p)), cancellationToken).ConfigureAwait(false);
@@ -467,7 +651,8 @@ public sealed partial class OsImages
         File.Delete(packed);
         // The same release's runtime and Launcher, for updating a card's system offline.
         await DownloadSystemAsync(release, progress, cancellationToken).ConfigureAwait(false);
-        return image with { Official = true, Tag = release.Tag };
+        PruneOlderCached(release.Board, release.Channel, release.Tag, isTagProtected);
+        return image with { Official = true, Tag = release.Tag, Channel = release.Channel };
     }
 
     /// <summary>
@@ -499,10 +684,16 @@ public sealed partial class OsImages
     /// <c>&lt;site&gt;/assets/releases/&lt;tag&gt;/</c> (<c>manifest.json</c>, <c>manifest.json.sig</c>
     /// and the files of <see cref="OtaFiles"/>), when it was downloaded whole; null otherwise.
     /// </summary>
-    public string? CachedSystem(string board, string tag)
+    public string? CachedSystem(string board, string tag) => CachedSystem(board, ReleaseChannel.Stable, tag);
+
+    /// <summary>
+    /// The folder holding a release's system update for a card on <paramref name="channel"/>,
+    /// when it was downloaded whole; null otherwise.
+    /// </summary>
+    public string? CachedSystem(string board, ReleaseChannel channel, string tag)
     {
-        if (!Tag().IsMatch(tag)) return null;
-        var folder = Path.Combine(BoardFolder(board), tag, "system");
+        if (!IsValidTagForChannel(tag, channel)) return null;
+        var folder = Path.Combine(BoardFolder(board, channel), tag, "system");
         try
         {
             var manifest = Path.Combine(folder, "manifest.json");
@@ -536,11 +727,12 @@ public sealed partial class OsImages
     public async Task<string?> DownloadSystemAsync(OsRelease release, IProgress<(string Stage, double Fraction)>? progress = null, CancellationToken cancellationToken = default)
     {
         if (release.Manifest is not { } manifest || release.Signature is not { } signature) return null;
+        if (!IsValidTagForChannel(release.Tag, release.Channel)) throw new GizletException(GizletError.ImageBadLayout, "invalid release tag");
         if (!SshSignature.Verify(manifest, signature, trusted, Namespace)) throw new GizletException(GizletError.SignatureInvalid, release.Tag);
         var files = OtaFiles(manifest);
         if (files.Count == 0) return null;
-        if (CachedSystem(release.Board, release.Tag) is { } cached) return cached;
-        var folder = Path.Combine(BoardFolder(release.Board), release.Tag, "system");
+        if (CachedSystem(release.Board, release.Channel, release.Tag) is { } cached) return cached;
+        var folder = Path.Combine(BoardFolder(release.Board, release.Channel), release.Tag, "system");
         Directory.CreateDirectory(folder);
         File.Delete(Path.Combine(folder, ".complete"));
         await File.WriteAllBytesAsync(Path.Combine(folder, "manifest.json"), manifest, cancellationToken).ConfigureAwait(false);
