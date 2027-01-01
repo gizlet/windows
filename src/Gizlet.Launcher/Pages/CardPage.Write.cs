@@ -605,7 +605,7 @@ sealed partial class CardPage
         var cardKey = CardKey(disk);
         Launcher.Flash.BoardDefaults.OnUserSelectedBoard(cardKey);
         Launcher.Flash.BoardDefaults.OnUserSelectedChannel(cardKey);
-        await OpenAsync(disk, then: async () =>
+        await OpenAsync(disk, applyDefaults: false, then: async () =>
         {
             // Opening said why when it failed.
             if (card is not { } open || Editor is not { } edit) return;

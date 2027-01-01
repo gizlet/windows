@@ -181,7 +181,11 @@ public sealed class CardBoardDefaults
         lock (gate)
         {
             deferred = null;
-            if (cardKey is not null) userChoseImageCardKey = cardKey;
+            if (cardKey is not null)
+            {
+                SelectCardLocked(cardKey);
+                userChoseImageCardKey = cardKey;
+            }
         }
     }
 
@@ -190,7 +194,11 @@ public sealed class CardBoardDefaults
     {
         lock (gate)
         {
-            if (cardKey is not null) userChoseChannelCardKey = cardKey;
+            if (cardKey is not null)
+            {
+                SelectCardLocked(cardKey);
+                userChoseChannelCardKey = cardKey;
+            }
         }
     }
 

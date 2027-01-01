@@ -492,10 +492,10 @@ static class S
         "main ブランチの最新ビルド（先行テスト向け）",
         "main 分支最新建置（搶先體驗與實板測試）");
     public static string OsDevTrackHint => T(
-        "Dev builds come from the latest main branch and may contain experimental changes. On first boot or keep-data update, the handheld's OTA channel will also follow Dev.",
-        "开发版来自最新的 main 分支构建，可能包含实验性改动。新刷开机或保留数据更新后，掌机在线 OTA 更新通道也会跟随开发版。",
-        "開発版は最新の main ブランチからビルドされ、実験的な変更を含む場合があります。初回起動またはデータ保持更新後、携帯機の OTA チャンネルも開発版に切り替わります。",
-        "開發版來自最新的 main 分支建置，可能包含實驗性改動。新刷開機或保留資料更新後，掌機線上 OTA 更新通道也會跟隨開發版。");
+        "Dev builds come from the latest main branch for early testing and may be unstable.",
+        "开发版来自 main 分支最新构建，适合抢先体验与测试，可能存在不稳定问题。",
+        "開発版は最新の main ブランチから自動ビルドされ、先行テスト向けのため不安定な場合があります。",
+        "開發版來自 main 分支最新建置，適合搶先體驗與測試，可能存在不穩定問題。");
     public static string SameAsStable => T("Same as Stable", "与稳定版一致", "安定版と同じ", "與穩定版一致");
     public static string OsTrackReady(string tag) => T($"{tag} · Up to date", $"{tag} 已是最新版本", $"{tag} は最新です", $"{tag} 已是最新版本");
     public static string OsTrackUpdateAvailable(string tag) => T($"{tag} available", $"{tag} 可更新", $"{tag} に更新可能", $"{tag} 可更新");

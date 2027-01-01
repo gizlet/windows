@@ -542,6 +542,12 @@ public class CardImageTests
         defaults.OnUserSelectedChannel("card-manual-first");
         Assert.False(defaults.TryApplyCardChannelDefault("card-manual-first", "stable", ReleaseChannel.Dev, out ch));
         Assert.Equal(ReleaseChannel.Dev, ch);
+
+        // Even if SelectCard was not called beforehand for a card, OnUserSelectedChannel / OnUserSelectedBoard
+        // binds to that card key so a subsequent open/sync preserves the confirmed channel.
+        defaults.OnUserSelectedChannel("card-pick-update");
+        Assert.False(defaults.TryApplyCardChannelDefault("card-pick-update", "dev", ReleaseChannel.Stable, out ch));
+        Assert.Equal(ReleaseChannel.Stable, ch);
     }
 
     [Fact]

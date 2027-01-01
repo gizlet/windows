@@ -1125,7 +1125,7 @@ sealed partial class CardPage : LauncherPage
 
     // ---------- opening and closing
 
-    async Task OpenAsync(CardDisk disk, Func<Task>? then)
+    async Task OpenAsync(CardDisk disk, Func<Task>? then, bool applyDefaults = true)
     {
         if (running is not null || Launcher.Flash.Busy) return;
         running = new CancellationTokenSource();
@@ -1142,10 +1142,8 @@ sealed partial class CardPage : LauncherPage
             openState = open.State = await open.Client.OpenAsync(running.Token);
             App.Log($"Card: data partition {openState.State}, {(openState.Writable ? "writable" : "read-only")}.");
             await LoadAsync(open);
-            SyncActiveCardDefaults(open.Disk, info?.Device);
             view = View.Manage;
             filesTab = false;
-            _ = RefreshImageAsync($"disk {disk.Disk.Number} opened");
         }
         catch (Exception e)
         {
@@ -1158,6 +1156,11 @@ sealed partial class CardPage : LauncherPage
             EndReport();
             running.Dispose();
             running = null;
+            if (card is { } openedCard)
+            {
+                if (applyDefaults) SyncActiveCardDefaults(openedCard.Disk, info?.Device);
+                _ = RefreshImageAsync($"disk {openedCard.Disk.Disk.Number} opened");
+            }
             Build();
         }
         if (then is not null && card is not null) await then();
