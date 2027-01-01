@@ -339,7 +339,16 @@ public sealed partial class HandheldClient : IDisposable
     /// </summary>
     public static IReadOnlyList<CompanionUpload> ResolveSiblingCompanions(string packagePath)
     {
-        if (Card.HandheldPackage.ReadSplitDeclaration(packagePath) is not { } split) return [];
+        (string Id, IReadOnlyList<Packages.ManifestAsset> Assets)? declared;
+        try
+        {
+            declared = Card.HandheldPackage.ReadSplitDeclaration(packagePath);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw LocalTransferException.From(LocalTransferStage.Open, packagePath, e);
+        }
+        if (declared is not { } split) return [];
         var folder = Path.GetDirectoryName(Path.GetFullPath(packagePath)) ?? "";
         var uploads = new List<CompanionUpload>(split.Assets.Count);
         foreach (var asset in split.Assets)
@@ -605,19 +614,12 @@ public sealed partial class HandheldClient : IDisposable
         ArgumentNullException.ThrowIfNull(destination);
         using var response = await SendAsync(HttpMethod.Get, request, null, Short, cancellationToken, headersOnly: true).ConfigureAwait(false);
         using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime.Token);
+        Stream body;
         try
         {
             idle.CancelAfter(Idle);
-            await using var body = await response.Content.ReadAsStreamAsync(idle.Token).ConfigureAwait(false);
-            var buffer = new byte[1 << 16];
-            while (true)
-            {
-                idle.CancelAfter(Idle);
-                var read = await body.ReadAsync(buffer, idle.Token).ConfigureAwait(false);
-                if (read == 0) break;
-                await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-                progress?.Report(read);
-            }
+            body = await response.Content.ReadAsStreamAsync(idle.Token).ConfigureAwait(false);
+            idle.CancelAfter(Timeout.InfiniteTimeSpan);
         }
         catch (Exception e) when (lifetime.IsCancellationRequested && !cancellationToken.IsCancellationRequested
             && e is OperationCanceledException or ObjectDisposedException or HttpRequestException or IOException)
@@ -632,6 +634,38 @@ public sealed partial class HandheldClient : IDisposable
         {
             throw new HandheldException(0, HandheldException.Network, e.Message, e);
         }
+
+        await using (body)
+        {
+            var buffer = new byte[1 << 16];
+            while (true)
+            {
+                int read;
+                try
+                {
+                    idle.CancelAfter(Idle);
+                    read = await body.ReadAsync(buffer, idle.Token).ConfigureAwait(false);
+                    idle.CancelAfter(Timeout.InfiniteTimeSpan);
+                }
+                catch (Exception e) when (lifetime.IsCancellationRequested && !cancellationToken.IsCancellationRequested
+                    && e is OperationCanceledException or ObjectDisposedException or HttpRequestException or IOException)
+                {
+                    throw ClosedError(e);
+                }
+                catch (OperationCanceledException e) when (!cancellationToken.IsCancellationRequested)
+                {
+                    throw new HandheldException(0, HandheldException.Network, "the handheld stopped sending", e);
+                }
+                catch (Exception e) when (e is IOException or HttpRequestException)
+                {
+                    throw new HandheldException(0, HandheldException.Network, e.Message, e);
+                }
+                if (read == 0) break;
+                // Keep local destination write errors distinct from handheld network failures.
+                await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+                progress?.Report(read);
+            }
+        }
     }
 
     /// <summary>
@@ -640,12 +674,36 @@ public sealed partial class HandheldClient : IDisposable
     /// </summary>
     public async Task<string> UploadAsync(string file, string remote, bool replace, IProgress<long>? progress = null, CancellationToken cancellationToken = default)
     {
-        await using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.Asynchronous);
-        return await UploadAsync(stream, stream.Length, remote, replace, progress, cancellationToken).ConfigureAwait(false);
+        FileStream stream;
+        long length;
+        try
+        {
+            stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.Asynchronous);
+            try
+            {
+                length = stream.Length;
+            }
+            catch
+            {
+                await stream.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw LocalTransferException.From(LocalTransferStage.Open, file, e);
+        }
+        await using (stream)
+        {
+            return await UploadStreamAsync(stream, length, remote, replace, localPath: file, progress, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     /// <summary>Copies <paramref name="size"/> bytes of a seekable <paramref name="stream"/> to <paramref name="remote"/>, as the file form does.</summary>
-    public async Task<string> UploadAsync(Stream stream, long size, string remote, bool replace, IProgress<long>? progress = null, CancellationToken cancellationToken = default)
+    public Task<string> UploadAsync(Stream stream, long size, string remote, bool replace, IProgress<long>? progress = null, CancellationToken cancellationToken = default) =>
+        UploadStreamAsync(stream, size, remote, replace, localPath: null, progress, cancellationToken);
+
+    async Task<string> UploadStreamAsync(Stream stream, long size, string remote, bool replace, string? localPath, IProgress<long>? progress, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(stream);
         var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12));
@@ -695,8 +753,15 @@ public sealed partial class HandheldClient : IDisposable
                     continue;
                 }
                 var length = (int)Math.Min(Chunk, size - offset);
-                stream.Position = offset;
-                await stream.ReadExactlyAsync(buffer.AsMemory(0, length), cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    stream.Position = offset;
+                    await stream.ReadExactlyAsync(buffer.AsMemory(0, length), cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    throw LocalTransferException.From(LocalTransferStage.Read, localPath ?? "", e);
+                }
                 var chunkStart = offset;
                 UploadState answer;
                 try

@@ -143,4 +143,51 @@ public class LocalTransferScanTests
         Assert.True(LocalTransferScan.IsValidSegment(new string('中', 85), out reason));
         Assert.Null(reason);
     }
+
+    [Fact]
+    public void ThrowsLocalTransferNotFoundForMissingRootInput()
+    {
+        var root = TempDir();
+        try
+        {
+            var missing = Path.Combine(root, "vanished.gba");
+            var ex = Assert.Throws<LocalTransferException>(() => LocalTransferScan.Build([missing], Ct));
+
+            Assert.Equal(LocalTransferStage.Scan, ex.Stage);
+            Assert.Equal(LocalTransferFailureKind.NotFound, ex.Kind);
+            Assert.Equal(Path.GetFullPath(missing), ex.LocalPath);
+            Assert.Equal("vanished.gba", ex.DisplayName);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ThrowsLocalTransferNestingTooDeepWhenExceedingMaxDepth()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var root = TempDir();
+        try
+        {
+            var top = Path.Combine(root, "d");
+            var current = top;
+            Directory.CreateDirectory(current);
+            for (var i = 0; i <= LocalTransferScan.MaxDepth; i++)
+            {
+                current = Path.Combine(current, "a");
+                Directory.CreateDirectory(current);
+            }
+
+            var ex = Assert.Throws<LocalTransferException>(() => LocalTransferScan.Build([top], Ct));
+            Assert.Equal(LocalTransferStage.Scan, ex.Stage);
+            Assert.Equal(LocalTransferFailureKind.NestingTooDeep, ex.Kind);
+            Assert.Equal(Path.GetFullPath(current), ex.LocalPath);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 }

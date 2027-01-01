@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Gizlet.Core;
 using Gizlet.Core.Lan;
 using Gizlet.Core.Publish;
@@ -239,6 +240,15 @@ sealed class HandheldPage : LauncherPage
         message.ActionButton = null;
         message.IsOpen = true;
     }
+
+    void FailLocalTransfer(string operation, LocalTransferException error)
+    {
+        App.Log($"Handheld: {operation} failed", error);
+        Say(S.LocalTransferError(error), InfoBarSeverity.Error);
+    }
+
+    void FailLocalTransfer(string operation, LocalTransferStage stage, string localPath, Exception error) =>
+        FailLocalTransfer(operation, LocalTransferException.From(stage, localPath, error));
 
     void CancelTransfer() => transfer?.Cancel();
 
@@ -847,9 +857,23 @@ sealed class HandheldPage : LauncherPage
     {
         var picker = new FileOpenPicker(Window.AppWindow.Id) { SuggestedStartLocation = PickerLocationId.Downloads };
         picker.FileTypeFilter.Add(".gzl");
-        var file = await picker.PickSingleFileAsync();
-        if (file?.Path is not { Length: > 0 } path) return;
-        await InstallPathAsync(path, Path.GetFileNameWithoutExtension(path));
+        PickFileResult? file;
+        try
+        {
+            file = await picker.PickSingleFileAsync();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or COMException)
+        {
+            if (!LocalTransferException.IsCancelledError(e)) FailLocalTransfer("package picker", LocalTransferStage.Scan, "", e);
+            return;
+        }
+        if (file is null) return;
+        if (string.IsNullOrEmpty(file.Path))
+        {
+            FailLocalTransfer("package picker", LocalTransferException.VirtualSource());
+            return;
+        }
+        await InstallPathAsync(file.Path, Path.GetFileNameWithoutExtension(file.Path));
     }
 
     /// <param name="store">For a favorite's package: its app ID and Store origin, recorded once it is installed.</param>
@@ -864,7 +888,7 @@ sealed class HandheldPage : LauncherPage
                 var companions = cachedPackage is not null
                     ? HandheldClient.CompanionsFor(cachedPackage)
                     : await Task.Run(() => HandheldClient.ResolveSiblingCompanions(path), token);
-                var size = new FileInfo(path).Length + companions.Sum(c => new FileInfo(c.LocalPath).Length);
+                var size = LocalTransferException.ReadFileLength(path) + companions.Sum(c => LocalTransferException.ReadFileLength(c.LocalPath));
                 var meter = new TransferMeter(size, 1 + companions.Count);
                 meter.BeginItem(1, name);
                 var installing = false;
@@ -901,16 +925,18 @@ sealed class HandheldPage : LauncherPage
             }
             catch (HandheldException e)
             {
+                App.Log($"Handheld: package install failed on remote ({e.Code}, status={e.Status})", e);
                 // Says why, or shows the handheld as not answering.
                 Lost(e);
             }
             catch (GizletException e)
             {
+                App.Log("Handheld: package install failed", e);
                 Say(S.Error(e), InfoBarSeverity.Error);
             }
-            catch (IOException e)
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                Say(e.Message, InfoBarSeverity.Error);
+                FailLocalTransfer("package install", LocalTransferStage.Open, path, e);
             }
         });
         await LoadProgramsAsync();
@@ -1168,13 +1194,20 @@ sealed class HandheldPage : LauncherPage
             if (listed.Readonly || transfer is not null || !e.DataView.Contains(StandardDataFormats.StorageItems)) return;
             var deferral = e.GetDeferral();
             List<string> paths = [];
+            var itemCount = 0;
+            Exception? dropError = null;
             try
             {
                 var items = await e.DataView.GetStorageItemsAsync();
+                itemCount = items.Count;
                 foreach (var item in items)
                 {
                     if (item.Path is { Length: > 0 } p) paths.Add(p);
                 }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or COMException)
+            {
+                dropError = ex;
             }
             catch (Exception ex)
             {
@@ -1184,7 +1217,21 @@ sealed class HandheldPage : LauncherPage
             {
                 deferral.Complete();
             }
-            if (paths.Count > 0 && Showing(listed)) _ = UploadPathsAsync(paths, listed);
+            if (!Showing(listed)) return;
+            if (dropError is not null)
+            {
+                if (!LocalTransferException.IsCancelledError(dropError))
+                {
+                    FailLocalTransfer("drag-and-drop", LocalTransferStage.Scan, "", dropError);
+                }
+                return;
+            }
+            if (paths.Count == 0)
+            {
+                if (itemCount > 0) FailLocalTransfer("drag-and-drop", LocalTransferException.VirtualSource());
+                return;
+            }
+            _ = UploadPathsAsync(paths, listed);
         };
 
         stack.Children.Add(dropZone);
@@ -1270,16 +1317,40 @@ sealed class HandheldPage : LauncherPage
     {
         if (Client is null || folder is not { Readonly: false } into || transfer is not null) return;
         List<string> paths;
-        if (folderMode)
+        try
         {
-            var picked = await new FolderPicker(Window.AppWindow.Id).PickSingleFolderAsync();
-            paths = picked?.Path is { Length: > 0 } p ? [p] : [];
+            if (folderMode)
+            {
+                var picked = await new FolderPicker(Window.AppWindow.Id).PickSingleFolderAsync();
+                if (picked is null) return;
+                if (string.IsNullOrEmpty(picked.Path))
+                {
+                    if (Showing(into)) FailLocalTransfer("folder picker", LocalTransferException.VirtualSource());
+                    return;
+                }
+                paths = [picked.Path];
+            }
+            else
+            {
+                var picker = new FileOpenPicker(Window.AppWindow.Id);
+                picker.FileTypeFilter.Add("*");
+                var picked = await picker.PickMultipleFilesAsync();
+                if (picked.Count == 0) return;
+                paths = picked.Select(f => f.Path).Where(p => p.Length > 0).ToList();
+                if (paths.Count == 0)
+                {
+                    if (Showing(into)) FailLocalTransfer("file picker", LocalTransferException.VirtualSource());
+                    return;
+                }
+            }
         }
-        else
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or COMException)
         {
-            var picker = new FileOpenPicker(Window.AppWindow.Id);
-            picker.FileTypeFilter.Add("*");
-            paths = (await picker.PickMultipleFilesAsync()).Select(f => f.Path).Where(p => p.Length > 0).ToList();
+            if (!LocalTransferException.IsCancelledError(e) && Showing(into))
+            {
+                FailLocalTransfer(folderMode ? "folder picker" : "file picker", LocalTransferStage.Scan, "", e);
+            }
+            return;
         }
         if (paths.Count == 0 || !Showing(into)) return;
         await UploadPathsAsync(paths, into);
@@ -1311,7 +1382,7 @@ sealed class HandheldPage : LauncherPage
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                Say(e.Message, InfoBarSeverity.Error);
+                FailLocalTransfer("file upload", LocalTransferStage.Scan, paths.FirstOrDefault() ?? "", e);
                 failed = true;
                 return;
             }
@@ -1324,6 +1395,7 @@ sealed class HandheldPage : LauncherPage
             var knownDirs = new HashSet<string>(StringComparer.Ordinal);
             SeedAncestors(knownDirs, into.Path);
             var policy = ConflictPolicy.Ask;
+            var currentLocalPath = "";
 
             try
             {
@@ -1331,6 +1403,7 @@ sealed class HandheldPage : LauncherPage
                 {
                     token.ThrowIfCancellationRequested();
                     var item = plan.Files[i];
+                    currentLocalPath = item.LocalPath;
                     var remote = HandheldPaths.Join(into.Path, item.RelativePath);
                     meter.BeginItem(i + 1, item.RelativePath);
                     void Publish(bool immediate = false) =>
@@ -1408,13 +1481,14 @@ sealed class HandheldPage : LauncherPage
             }
             catch (HandheldException e)
             {
+                App.Log($"Handheld: file upload failed on remote ({e.Code}, status={e.Status})", e);
                 failed = true;
                 Lost(e);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 failed = true;
-                Say(e.Message, InfoBarSeverity.Error);
+                FailLocalTransfer("file upload", LocalTransferStage.Read, currentLocalPath, e);
             }
         });
 
@@ -1475,8 +1549,26 @@ sealed class HandheldPage : LauncherPage
             Say(S.ChooseFilesFirst, InfoBarSeverity.Warning);
             return;
         }
-        var picked = await new FolderPicker(Window.AppWindow.Id).PickSingleFolderAsync();
-        if (picked?.Path is not { Length: > 0 } target || !Showing(from)) return;
+        PickFolderResult? picked;
+        try
+        {
+            picked = await new FolderPicker(Window.AppWindow.Id).PickSingleFolderAsync();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or COMException)
+        {
+            if (!LocalTransferException.IsCancelledError(e) && Showing(from))
+            {
+                FailLocalTransfer("download folder picker", LocalTransferStage.Write, "", e);
+            }
+            return;
+        }
+        if (picked is null || !Showing(from)) return;
+        if (string.IsNullOrEmpty(picked.Path))
+        {
+            FailLocalTransfer("download folder picker", LocalTransferException.VirtualSource());
+            return;
+        }
+        var target = picked.Path;
         var done = 0;
         var failed = false;
         var cancelled = false;
@@ -1521,8 +1613,15 @@ sealed class HandheldPage : LauncherPage
                         cancelled = true;
                         throw;
                     }
-                    if (e is HandheldException h) Lost(h);
-                    else Say(e.Message, InfoBarSeverity.Error);
+                    if (e is HandheldException h)
+                    {
+                        App.Log($"Handheld: file download failed on remote ({h.Code}, status={h.Status})", h);
+                        Lost(h);
+                    }
+                    else
+                    {
+                        FailLocalTransfer("file download", LocalTransferStage.Write, path, e);
+                    }
                     failed = true;
                     return;
                 }
@@ -1791,20 +1890,37 @@ sealed class HandheldPage : LauncherPage
         if (Client is not { } client || info is null) return;
         var picker = new FileOpenPicker(Window.AppWindow.Id) { SuggestedStartLocation = PickerLocationId.Downloads };
         picker.FileTypeFilter.Add(extension);
-        var file = await picker.PickSingleFileAsync();
-        if (file?.Path is not { Length: > 0 } path) return;
+        PickFileResult? file;
+        try
+        {
+            file = await picker.PickSingleFileAsync();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or COMException)
+        {
+            if (!LocalTransferException.IsCancelledError(e)) FailLocalTransfer($"system {what} picker", LocalTransferStage.Scan, "", e);
+            return;
+        }
+        if (file is null) return;
+        if (!ReferenceEquals(Client, client) || info is not { } currentInfo) return;
+        if (string.IsNullOrEmpty(file.Path))
+        {
+            FailLocalTransfer($"system {what} picker", LocalTransferException.VirtualSource());
+            return;
+        }
+        var path = file.Path;
         var name = Path.GetFileName(path);
-        var uploads = info.Uploads;
+        var uploads = currentInfo.Uploads;
         await TransferAsync(async token =>
         {
-            var size = new FileInfo(path).Length;
-            var meter = new TransferMeter(size, 1);
-            meter.BeginItem(1, name);
-            var applying = false;
-            var done = false;
-            transferBar.Update(TransferBarState.From(S.UploadingFileTitle(name), meter.Snapshot(), CancelTransfer), immediate: true);
+            transferBar.Update(new TransferBarState(S.UploadingFileTitle(name), null, null, null, null, null, null, null, null, CancelTransfer), immediate: true);
             try
             {
+                var size = LocalTransferException.ReadFileLength(path);
+                var meter = new TransferMeter(size, 1);
+                meter.BeginItem(1, name);
+                var applying = false;
+                var done = false;
+                transferBar.Update(TransferBarState.From(S.UploadingFileTitle(name), meter.Snapshot(), CancelTransfer), immediate: true);
                 var progress = new Progress<long>(n =>
                 {
                     meter.Advance(n);
@@ -1835,11 +1951,12 @@ sealed class HandheldPage : LauncherPage
             }
             catch (HandheldException e)
             {
+                App.Log($"Handheld: system {what} update failed on remote ({e.Code}, status={e.Status})", e);
                 Lost(e);
             }
-            catch (IOException e)
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                Say(e.Message, InfoBarSeverity.Error);
+                FailLocalTransfer($"system {what} update", LocalTransferStage.Open, path, e);
             }
         });
     }
