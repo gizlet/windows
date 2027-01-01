@@ -138,10 +138,10 @@ public static class CardUpdate
         var selectionPatch = effectiveSelection is not null ? Fat16Boot.TryCreateSelectionPatch(image, effectiveSelection) : null;
 
         // Preserve both p3 (478..494) and p4 (494..510) from the card's MBR.
+        // ClearHeadFirst stays false so the existing MBR survives an interrupted write.
         cardMbr.AsSpan(DataEntry, 32).CopyTo(imageMbr.AsSpan(DataEntry));
         return new CardPlan(cardStart, imageMbr, [])
         {
-            PartitionTableLast = true,
             SelectionPatch = selectionPatch,
             PreservedBootFiles = preservedBootFiles,
         };
