@@ -53,6 +53,8 @@ sealed class StorePage : LauncherPage
     /// <summary>Icons and badges that show how an app is installed, built again when apps change.</summary>
     readonly List<(StoreGizlet Gizlet, ContentControl Holder, Func<StoreGizlet, UIElement> Build)> marks = [];
     DispatcherQueueTimer? heroTimer;
+    global::Windows.Media.Playback.MediaPlayer? activeVideoPlayer;
+    MediaPlayerElement? activeVideoElement;
     bool visible = true;
 
     public StorePage(Services.Launcher launcher, StoreMode mode = StoreMode.Discover) : base(launcher)
@@ -149,6 +151,7 @@ sealed class StorePage : LauncherPage
     {
         visible = false;
         heroTimer?.Stop();
+        DisposeVideoPlayer();
         Launcher.Handhelds.Changed -= OnHandheldsChanged;
         Launcher.AppsChanged -= OnAppsChanged;
         Launcher.StoreDownloadsChanged -= OnDownloadsChanged;
@@ -215,10 +218,27 @@ sealed class StorePage : LauncherPage
         content.Children.Add(element);
     }
 
+    void DisposeVideoPlayer()
+    {
+        if (activeVideoElement is not null)
+        {
+            activeVideoElement.SetMediaPlayer(null);
+            activeVideoElement = null;
+        }
+        if (activeVideoPlayer is not null)
+        {
+            try { activeVideoPlayer.Pause(); } catch { }
+            try { activeVideoPlayer.Source = null; } catch { }
+            try { activeVideoPlayer.Dispose(); } catch { }
+            activeVideoPlayer = null;
+        }
+    }
+
     void Fresh()
     {
         heroTimer?.Stop();
         heroTimer = null;
+        DisposeVideoPlayer();
         holders.Clear();
         marks.Clear();
         resultsGrid = null;
@@ -1212,6 +1232,14 @@ sealed class StorePage : LauncherPage
                 panel.Children.Add(Ui.Stack(8, Ui.Subtitle(S.OptionalDlcsLabel), Ui.Card(optRows)));
             }
         }
+        var previewVideos = gizlet.Mp4Videos
+            .Where(v => v.Url is { } uri && Launcher.Site.AllowsScheme(uri))
+            .ToList();
+        if (previewVideos.Count > 0)
+        {
+            var videoSection = BuildVideoSection(previewVideos);
+            panel.Children.Add(Ui.Stack(8, Ui.Subtitle(S.PreviewVideos), videoSection));
+        }
         if (gizlet.Screenshots.Count > 0)
         {
             var shots = Ui.Row(12);
@@ -1286,6 +1314,71 @@ sealed class StorePage : LauncherPage
         if (gizlet.ShareUrl is { } share) details.Children.Add(new HyperlinkButton { Content = S.ViewOnWeb, NavigateUri = share, Padding = new Thickness(0) });
         panel.Children.Add(Ui.Stack(8, Ui.Subtitle(S.Details), Ui.Card(details)));
         Set(panel);
+    }
+
+    UIElement BuildVideoSection(List<StoreVideo> videos)
+    {
+        DisposeVideoPlayer();
+        var player = new global::Windows.Media.Playback.MediaPlayer
+        {
+            IsMuted = true,
+            IsLoopingEnabled = true,
+            AutoPlay = visible,
+        };
+        var element = new MediaPlayerElement
+        {
+            AreTransportControlsEnabled = true,
+            AutoPlay = visible,
+            MaxHeight = 360,
+            MinHeight = 240,
+            Stretch = Stretch.Uniform,
+        };
+        element.TransportControls = new MediaTransportControls
+        {
+            IsCompact = true,
+            IsZoomButtonVisible = false,
+            IsVolumeButtonVisible = true,
+            IsVolumeEnabled = true,
+        };
+        element.SetMediaPlayer(player);
+        activeVideoPlayer = player;
+        activeVideoElement = element;
+
+        void PlayClip(StoreVideo clip)
+        {
+            if (clip.Url is null) return;
+            try
+            {
+                player.Source = global::Windows.Media.Core.MediaSource.CreateFromUri(clip.Url);
+                if (visible) player.Play();
+            }
+            catch
+            {
+            }
+        }
+
+        if (visible) PlayClip(videos[0]);
+
+        var frame = new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            Background = new SolidColorBrush(global::Windows.UI.Color.FromArgb(255, 17, 19, 24)),
+            MaxWidth = 640,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Child = element,
+        };
+        if (videos.Count == 1) return frame;
+
+        var selector = Ui.Wrap(8);
+        for (var i = 0; i < videos.Count; i++)
+        {
+            var clip = videos[i];
+            var label = string.IsNullOrWhiteSpace(clip.Title) ? S.VideoClip(i + 1) : clip.Title;
+            var btn = new Button { Content = label };
+            btn.Click += (_, _) => PlayClip(clip);
+            selector.Children.Add(btn);
+        }
+        return Ui.Stack(10, frame, selector);
     }
 
     async Task LoadAboutAsync(StoreGizlet gizlet, CancellationToken token)
