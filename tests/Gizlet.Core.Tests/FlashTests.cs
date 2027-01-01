@@ -11,8 +11,12 @@ sealed class MemoryDisk(long size, int sectorSize = 512) : IBlockDevice
     public long Length => Data.Length;
     public int SectorSize => sectorSize;
     public int Writes { get; private set; }
+    public int Flushes { get; private set; }
     public long LastWrite { get; private set; }
     public long? CorruptAt { get; set; }
+    public List<(long Offset, int Length)> WriteLog { get; } = [];
+    public List<string> Operations { get; } = [];
+    public Action<long, int>? OnWrite { get; set; }
 
     public void Write(long offset, ReadOnlySpan<byte> data)
     {
@@ -22,12 +26,17 @@ sealed class MemoryDisk(long size, int sectorSize = 512) : IBlockDevice
         if (CorruptAt is { } at && at >= offset && at < offset + data.Length) Data[at] ^= 0xFF;
         Writes++;
         LastWrite = offset;
+        WriteLog.Add((offset, data.Length));
+        Operations.Add($"W:{offset}:{data.Length}");
+        OnWrite?.Invoke(offset, data.Length);
     }
 
     public void Read(long offset, Span<byte> data) => Data.AsSpan((int)offset, data.Length).CopyTo(data);
 
     public void Flush()
     {
+        Flushes++;
+        Operations.Add("F");
     }
 }
 
@@ -1276,5 +1285,219 @@ public class FlashTests
         Assert.False(DiskConfirmation.Matches("磁盘 3", "磁盘 2"));
         Assert.False(DiskConfirmation.Matches("磁盘 12", "磁盘 2"));
         Assert.False(DiskConfirmation.Matches("Disk 3", "Disk 2"));
+    }
+
+    static byte[] SizedImage(int imageBytes)
+    {
+        var image = new byte[imageBytes];
+        RandomNumberGenerator.Fill(image.AsSpan(512));
+        image.AsSpan(0, 512).Clear();
+        image[510] = 0x55;
+        image[511] = 0xAA;
+        image[478 + 4] = 0x83;
+        BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(478 + 8), 2048);
+        BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(478 + 12), (uint)((imageBytes - (1 << 20)) / 512));
+        return image;
+    }
+
+    static byte[] SizedUpdateImage(int dataOffsetBytes, uint diskSignature = CardUpdate.Rk3326DiskSignature)
+    {
+        var image = new byte[dataOffsetBytes + (1 << 20)];
+        BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(440), diskSignature);
+        var dataStartSector = (uint)(dataOffsetBytes / 512);
+        foreach (var (entry, type, start, count) in new (int, byte, uint, uint)[]
+        {
+            (446, 0x0e, 64, 128),
+            (462, 0x83, 192, dataStartSector - 192),
+            (478, 0x83, dataStartSector, 2048),
+        })
+        {
+            image[entry + 4] = type;
+            BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(entry + 8), start);
+            BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(entry + 12), count);
+        }
+        image[510] = 0x55;
+        image[511] = 0xaa;
+        var boot = image.AsSpan(64 * 512);
+        BinaryPrimitives.WriteUInt16LittleEndian(boot[11..], 512);
+        BinaryPrimitives.WriteUInt16LittleEndian(boot[14..], 1);
+        boot[16] = 2;
+        BinaryPrimitives.WriteUInt16LittleEndian(boot[17..], 16);
+        BinaryPrimitives.WriteUInt16LittleEndian(boot[22..], 1);
+        Convert.FromHexString("53ef").CopyTo(image, dataOffsetBytes + 1024 + 56);
+        Convert.FromHexString("cef58f4fa7a340ac9cb3bd8d89aab65f").CopyTo(image, dataOffsetBytes + 1024 + 104);
+        return image;
+    }
+
+    sealed class RecordingProgress(List<(long Done, long Total)> reports) : IProgress<(long Done, long Total)>
+    {
+        public void Report((long Done, long Total) value) => reports.Add(value);
+    }
+
+    [Fact]
+    public void FullEraseClearsHeadBlockFirstAlignsAllWritesAndCommitsMbrAfterFlush()
+    {
+        var image = SizedImage(6 << 20); // > 4 MiB chunk to verify 4 MiB realignment
+        var disk = new MemoryDisk(10 << 20);
+        // Pre-populate disk with a stale MBR + GPT header junk to confirm ClearHeadFirst zeroes [0..4096).
+        disk.Data.AsSpan(0, 4096).Fill(0xCC);
+        disk.Data[510] = 0x55;
+        disk.Data[511] = 0xAA;
+        "EFI PART"u8.CopyTo(disk.Data.AsSpan(512));
+
+        using var stream = new MemoryStream(image);
+        var basePlan = CardWriter.Prepare(stream, image.Length, Sha(image), disk.Length);
+        Assert.True(basePlan.ClearHeadFirst);
+        var extraBlock = new CardLayout.Block(8L << 20, Enumerable.Repeat((byte)0x5A, 4096).ToArray());
+        var plan = basePlan with { Blocks = [extraBlock] };
+
+        var reports = new List<(long Done, long Total)>();
+        var headZeroDuringBody = new List<bool>();
+        disk.OnWrite = (offset, _) =>
+        {
+            if (offset != 0)
+            {
+                headZeroDuringBody.Add(!disk.Data.AsSpan(0, 4096).ContainsAnyExcept((byte)0));
+                Assert.All(reports, r => Assert.True(r.Done < plan.TotalBytes));
+            }
+        };
+
+        CardWriter.Write(plan, stream, disk, new RecordingProgress(reports));
+        CardWriter.Verify(plan, stream, disk);
+
+        // Every write is 4 KiB aligned; Write #0 clears [0..4096), Write #1 aligns [4096..4 MiB), Write #2 starts at 4 MiB.
+        Assert.All(disk.WriteLog, w =>
+        {
+            Assert.Equal(0L, w.Offset % 4096);
+            Assert.Equal(0, w.Length % 4096);
+        });
+        Assert.Equal((0L, 4096), disk.WriteLog[0]);
+        Assert.Equal((4096L, (4 << 20) - 4096), disk.WriteLog[1]);
+        Assert.Equal((4L << 20, 2 << 20), disk.WriteLog[2]);
+        Assert.Equal((8L << 20, 4096), disk.WriteLog[3]);
+        Assert.Equal((0L, 4096), disk.WriteLog[^1]);
+        Assert.Equal(0, disk.LastWrite);
+
+        // Exact flush discipline: clear head -> Flush -> body/blocks -> Flush -> commit head -> Flush.
+        Assert.Equal(
+            ["W:0:4096", "F", $"W:4096:{(4 << 20) - 4096}", $"W:{4 << 20}:{2 << 20}", $"W:{8 << 20}:4096", "F", "W:0:4096", "F"],
+            disk.Operations);
+        Assert.NotEmpty(headZeroDuringBody);
+        Assert.All(headZeroDuringBody, Assert.True);
+
+        // Progress is monotonic and reaches TotalBytes only on final commit.
+        Assert.NotEmpty(reports);
+        for (var i = 1; i < reports.Count; i++)
+        {
+            Assert.True(reports[i].Done >= reports[i - 1].Done);
+            Assert.Equal(plan.TotalBytes, reports[i].Total);
+        }
+        Assert.True(reports[^2].Done < plan.TotalBytes);
+        Assert.Equal((plan.TotalBytes, plan.TotalBytes), reports[^1]);
+    }
+
+    [Fact]
+    public void FullEraseSupports4096ByteLogicalSectors()
+    {
+        var image = SizedImage(6 << 20);
+        var disk = new MemoryDisk(8 << 20, sectorSize: 4096);
+        disk.Data.AsSpan(0, 4096).Fill(0xEE);
+
+        using var stream = new MemoryStream(image);
+        var plan = CardWriter.Prepare(stream, image.Length, Sha(image), disk.Length);
+        CardWriter.Write(plan, stream, disk);
+        CardWriter.Verify(plan, stream, disk);
+
+        Assert.Equal(0, disk.LastWrite);
+        Assert.Equal((0L, 4096), disk.WriteLog[0]);
+        Assert.Equal((4096L, (4 << 20) - 4096), disk.WriteLog[1]);
+        Assert.Equal((4L << 20, 2 << 20), disk.WriteLog[2]);
+        Assert.Equal((0L, 4096), disk.WriteLog[^1]);
+        Assert.True(disk.Data.AsSpan(512, image.Length - 512).SequenceEqual(image.AsSpan(512)));
+    }
+
+    [Fact]
+    public void KeepDataUpdateAlignsAllWritesTo4KiBAndCommitsMbrAndUpdateModelsAtomically()
+    {
+        const int sixMiB = 6 << 20;
+        var cardImage = SizedUpdateImage(sixMiB);
+        ModelSector(Max2).CopyTo(cardImage, UpdateModels.Offset);
+        var disk = new MemoryDisk(12 << 20);
+        cardImage.CopyTo(disk.Data, 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(disk.Data.AsSpan(490), 8192);
+        var originalHead = disk.Data.AsSpan(0, 4096).ToArray();
+
+        var newImage = SizedUpdateImage(sixMiB);
+        ModelSector(R36S).CopyTo(newImage, UpdateModels.Offset);
+        newImage[64 * 512 + 128] = 0x77;
+
+        using var stream = new MemoryStream(newImage);
+        var plan = CardUpdate.Prepare(stream, disk);
+        Assert.False(plan.ClearHeadFirst);
+
+        var reports = new List<(long Done, long Total)>();
+        var headUnchangedDuringBody = new List<bool>();
+        disk.OnWrite = (offset, _) =>
+        {
+            if (offset != 0)
+            {
+                headUnchangedDuringBody.Add(disk.Data.AsSpan(0, 4096).SequenceEqual(originalHead));
+                Assert.All(reports, r => Assert.True(r.Done < plan.TotalBytes));
+            }
+        };
+
+        CardWriter.Write(plan, stream, disk, new RecordingProgress(reports));
+        CardWriter.Verify(plan, stream, disk);
+
+        Assert.Equal(
+            [$"W:4096:{(4 << 20) - 4096}", $"W:{4 << 20}:{2 << 20}", "F", "W:0:4096", "F"],
+            disk.Operations);
+        Assert.NotEmpty(headUnchangedDuringBody);
+        Assert.All(headUnchangedDuringBody, Assert.True);
+        Assert.Equal(8192u, BinaryPrimitives.ReadUInt32LittleEndian(disk.Data.AsSpan(490)));
+        Assert.True(disk.Data.AsSpan(UpdateModels.Offset, UpdateModels.Bytes).SequenceEqual(ModelSector(R36S)));
+        Assert.True(reports[^2].Done < plan.TotalBytes);
+        Assert.Equal((plan.TotalBytes, plan.TotalBytes), reports[^1]);
+    }
+
+    [Fact]
+    public void CancelledEraseLeavesHeadZeroedWhileCancelledUpdatePreservesExistingMbr()
+    {
+        // Full erase cancelled mid-body leaves [0..4096) zeroed (never half-written with an active MBR).
+        {
+            var image = SizedImage(6 << 20);
+            var disk = new MemoryDisk(8 << 20);
+            image.AsSpan(0, 4096).CopyTo(disk.Data);
+            using var stream = new MemoryStream(image);
+            var plan = CardWriter.Prepare(stream, image.Length, Sha(image), disk.Length);
+            using var cts = new CancellationTokenSource();
+            disk.OnWrite = (offset, _) =>
+            {
+                if (offset == 4096) cts.Cancel();
+            };
+            Assert.Throws<OperationCanceledException>(() => CardWriter.Write(plan, stream, disk, cancellationToken: cts.Token));
+            Assert.False(disk.Data.AsSpan(0, 4096).ContainsAnyExcept((byte)0));
+        }
+
+        // Keep-data update cancelled mid-body preserves the card's existing MBR intact for recovery.
+        {
+            const int sixMiB = 6 << 20;
+            var cardImage = SizedUpdateImage(sixMiB);
+            var disk = new MemoryDisk(12 << 20);
+            cardImage.CopyTo(disk.Data, 0);
+            BinaryPrimitives.WriteUInt32LittleEndian(disk.Data.AsSpan(490), 9216);
+            var originalHead = disk.Data.AsSpan(0, 4096).ToArray();
+
+            var newImage = SizedUpdateImage(sixMiB, CardUpdate.Rk3566DiskSignature);
+            using var stream = new MemoryStream(newImage);
+            var plan = CardUpdate.Prepare(stream, disk);
+            using var cts = new CancellationTokenSource();
+            disk.OnWrite = (offset, _) =>
+            {
+                if (offset == 4096) cts.Cancel();
+            };
+            Assert.Throws<OperationCanceledException>(() => CardWriter.Write(plan, stream, disk, cancellationToken: cts.Token));
+            Assert.Equal(originalHead, disk.Data.AsSpan(0, 4096).ToArray());
+        }
     }
 }

@@ -28,8 +28,10 @@ public class StorageV2Tests
         public long Length => size;
         public int SectorSize => sectorSize;
         public int Writes { get; private set; }
+        public int Flushes { get; private set; }
         public long LastWrite { get; private set; }
         public long? CorruptAt { get; set; }
+        public Action<long, int>? OnWrite { get; set; }
 
         public void Write(long offset, ReadOnlySpan<byte> data)
         {
@@ -59,6 +61,7 @@ public class StorageV2Tests
             }
             Writes++;
             LastWrite = offset;
+            OnWrite?.Invoke(offset, data.Length);
         }
 
         public void Read(long offset, Span<byte> data)
@@ -91,7 +94,7 @@ public class StorageV2Tests
             return buf.AsSpan(lead, count).ToArray();
         }
 
-        public void Flush() { }
+        public void Flush() => Flushes++;
     }
 
     static string Sha(byte[] data) => Convert.ToHexStringLower(SHA256.HashData(data));
@@ -504,9 +507,27 @@ public class StorageV2Tests
         Assert.Equal(expectedExFat.FreeDataBytes, plan.UserDataFreeBytes);
         Assert.Equal(expectedExFat.TotalDataBytes, plan.UserDataTotalBytes);
 
-        // Write and verify entire plan on the sparse disk.
+        // Write and verify entire plan on the sparse disk; verify [0..4096) stays zeroed until the final MBR commit.
+        var nonHeadWritesChecked = 0;
+        var flushesBeforeFinalMbr = 0;
+        disk.OnWrite = (offset, _) =>
+        {
+            if (offset != 0)
+            {
+                Assert.False(disk.ReadBytes(0, 4096).AsSpan().ContainsAnyExcept((byte)0));
+                nonHeadWritesChecked++;
+            }
+            else if (nonHeadWritesChecked > 0)
+            {
+                flushesBeforeFinalMbr = disk.Flushes;
+            }
+        };
         CardWriter.Write(plan, stream, disk);
         CardWriter.Verify(plan, stream, disk);
+        Assert.True(nonHeadWritesChecked > 0);
+        Assert.Equal(0, disk.LastWrite);
+        Assert.True(flushesBeforeFinalMbr >= 2); // flush after initial head clear + flush before final MBR commit
+        Assert.True(disk.Flushes > flushesBeforeFinalMbr); // final flush after MBR commit
 
         // Verify grown ext4 primary superblock reflects targetP3MiB (not full disk!).
         var sb = disk.ReadBytes(layout.DataStartBytes + 1024, 1024);

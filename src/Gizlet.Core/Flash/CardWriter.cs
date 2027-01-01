@@ -17,7 +17,8 @@ public interface IBlockDevice
 /// <summary>What will be written over the card: the image with its grown MBR, optional board selection patch, ext4 grow blocks, and optional exFAT p4 extents.</summary>
 public sealed record CardPlan(long ImageBytes, byte[] Mbr, IReadOnlyList<CardLayout.Block> Blocks)
 {
-    public bool PartitionTableLast { get; init; }
+    /// <summary>Zeroes the deferred head block before writing the body (true for full-card erases; false for keep-data updates so the existing MBR survives an interrupted write).</summary>
+    public bool ClearHeadFirst { get; init; }
     public Fat16SelectionPatch? SelectionPatch { get; init; }
     public IReadOnlyList<PreservedBootFile> PreservedBootFiles { get; init; } = [];
     public IReadOnlyList<CardLayout.WriteExtent> Extents { get; init; } = [];
@@ -32,6 +33,7 @@ public sealed record CardPlan(long ImageBytes, byte[] Mbr, IReadOnlyList<CardLay
 public static class CardWriter
 {
     const int Chunk = 4 << 20;
+    const int HeadBlockBytes = 4096;
 
     /// <summary>
     /// Checks the image against its expected size and SHA-256, reading the stream the write will use,
@@ -83,6 +85,7 @@ public static class CardWriter
         }
         return new CardPlan(image.Length, grown, blocks)
         {
+            ClearHeadFirst = true,
             SelectionPatch = selectionPatch,
             Extents = extents,
             UserDataFreeBytes = exFatParams?.FreeDataBytes,
@@ -114,23 +117,39 @@ public static class CardWriter
 
     public static void Write(CardPlan plan, Stream image, IBlockDevice device, IProgress<(long Done, long Total)>? progress = null, CancellationToken cancellationToken = default)
     {
+        var headSpan = PadLength(Math.Max(HeadBlockBytes, Math.Max(device.SectorSize, plan.Mbr.Length)), device.SectorSize);
+        var headLength = (int)Math.Min(plan.ImageBytes, headSpan);
+        var headPadded = PadLength(headLength, device.SectorSize);
+        var head = new byte[headPadded];
+        image.Position = 0;
+        image.ReadExactly(head, 0, headLength);
+        CardLayout.Overlay(head.AsSpan(0, headLength), 0, plan.Mbr, []);
+        plan.SelectionPatch?.Apply(head.AsSpan(0, headPadded), 0);
+
+        cancellationToken.ThrowIfCancellationRequested();
+        if (plan.ClearHeadFirst)
+        {
+            device.Write(0, new byte[headPadded]);
+            device.Flush();
+        }
+
         var buffer = new byte[Chunk];
-        long offset = plan.PartitionTableLast ? plan.Mbr.Length : 0;
-        image.Position = offset;
+        long offset = headLength;
         while (offset < plan.ImageBytes)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var length = Fill(image, buffer, plan.ImageBytes - offset);
-            CardLayout.Overlay(buffer.AsSpan(0, length), offset, plan.Mbr, []);
+            var limit = offset < Chunk ? Chunk - offset : Chunk;
+            var length = Fill(image, buffer, Math.Min(plan.ImageBytes - offset, limit));
             var padded = Pad(buffer, length, device.SectorSize);
             plan.SelectionPatch?.Apply(buffer.AsSpan(0, padded), offset);
             device.Write(offset, buffer.AsSpan(0, padded));
             offset += length;
-            progress?.Report((offset, plan.TotalBytes));
+            progress?.Report((offset - headLength, plan.TotalBytes));
         }
-        var done = plan.ImageBytes;
+        var done = plan.ImageBytes - headLength;
         foreach (var block in plan.Blocks)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             device.Write(block.Offset, block.Data);
             if (block.Offset >= plan.ImageBytes) progress?.Report((done += 4096, plan.TotalBytes));
         }
@@ -162,13 +181,11 @@ public static class CardWriter
                 }
             }
         }
-        if (plan.PartitionTableLast)
-        {
-            device.Flush();
-            device.Write(0, plan.Mbr);
-            progress?.Report((plan.TotalBytes, plan.TotalBytes));
-        }
+        cancellationToken.ThrowIfCancellationRequested();
         device.Flush();
+        device.Write(0, head);
+        device.Flush();
+        progress?.Report((plan.TotalBytes, plan.TotalBytes));
     }
 
     /// <summary>Reads the card back and compares every written byte with the plan.</summary>
@@ -258,9 +275,11 @@ public static class CardWriter
         return want;
     }
 
+    static int PadLength(int length, int sectorSize) => (length + sectorSize - 1) / sectorSize * sectorSize;
+
     static int Pad(byte[] buffer, int length, int sectorSize)
     {
-        var padded = (length + sectorSize - 1) / sectorSize * sectorSize;
+        var padded = PadLength(length, sectorSize);
         if (padded > length) Array.Clear(buffer, length, padded - length);
         return padded;
     }
