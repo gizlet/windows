@@ -1288,6 +1288,114 @@ public class LanTests
         Assert.Equal(HandheldException.Exists, conflict.Code);
     }
 
+    [Fact]
+    public async Task UploadOpenFailureThrowsLocalTransferExceptionBeforeContactingHandheld()
+    {
+        var handheld = new FakeHandheld(Standard);
+        using var client = handheld.Client();
+        client.Token = "s";
+        var missing = Path.Combine(Path.GetTempPath(), $"gizlet-missing-{Guid.NewGuid():N}.gba");
+
+        var ex = await Assert.ThrowsAsync<LocalTransferException>(() => client.UploadAsync(missing, "/home/missing.gba", replace: false, cancellationToken: Ct));
+
+        Assert.Equal(LocalTransferStage.Open, ex.Stage);
+        Assert.Equal(LocalTransferFailureKind.NotFound, ex.Kind);
+        Assert.Equal(missing, ex.LocalPath);
+        Assert.Empty(handheld.Requests);
+    }
+
+    [Fact]
+    public async Task UploadReadFailureThrowsLocalTransferExceptionAndCleansUpRemoteUpload()
+    {
+        var handheld = new FakeHandheld(asked => (asked.Method.Method, asked.Path) switch
+        {
+            ("POST", "/api/uploads") => FakeHandheld.Json("""{"id":"u-fail","path":"/home/zelda.gba","offset":0}""", HttpStatusCode.Created),
+            ("DELETE", "/api/uploads/u-fail") => FakeHandheld.Json("{}"),
+            _ => Standard(asked),
+        });
+        using var client = handheld.Client();
+        client.Token = "s";
+
+        var err433 = new IOException("指定不存在的设备。", unchecked((int)0x800701B1));
+        await using (var failing = new FaultingReadStream(1024, err433))
+        {
+            var ex = await Assert.ThrowsAsync<LocalTransferException>(() => client.UploadAsync(failing, 1024, "/home/zelda.gba", replace: false, cancellationToken: Ct));
+            Assert.Equal(LocalTransferStage.Read, ex.Stage);
+            Assert.Equal(LocalTransferFailureKind.DeviceUnavailable, ex.Kind);
+            Assert.Equal(LocalTransferException.ErrorNoSuchDevice, ex.Win32Error);
+        }
+        Assert.Equal(["POST /api/uploads", "DELETE /api/uploads/u-fail"], handheld.Requests.Select(r => r.ToString()));
+
+        // A file that shrinks mid-upload triggers EndOfStreamException -> LocalTransferFailureKind.FileChanged.
+        handheld.Requests.Clear();
+        using (var shrunk = new MemoryStream(new byte[16], writable: false))
+        {
+            var ex = await Assert.ThrowsAsync<LocalTransferException>(() => client.UploadAsync(shrunk, 1024, "/home/shrunk.gba", replace: false, cancellationToken: Ct));
+            Assert.Equal(LocalTransferStage.Read, ex.Stage);
+            Assert.Equal(LocalTransferFailureKind.FileChanged, ex.Kind);
+        }
+        Assert.Equal(["POST /api/uploads", "DELETE /api/uploads/u-fail"], handheld.Requests.Select(r => r.ToString()));
+    }
+
+    [Fact]
+    public async Task DownloadKeepsLocalDestinationWriteErrorsDistinctFromHandheldNetworkErrors()
+    {
+        var payload = new byte[4096];
+        RandomNumberGenerator.Fill(payload);
+        var handheld = new FakeHandheld(asked => (asked.Method.Method, asked.Path) switch
+        {
+            ("GET", "/api/file") => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(payload) },
+            ("GET", "/api/zip") => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(payload) },
+            _ => Standard(asked),
+        });
+        using var client = handheld.Client();
+        client.Token = "s";
+
+        var diskFull = new IOException("Disk full.", unchecked((int)0x80070070));
+        await using (var dest = new FaultingWriteStream(diskFull))
+        {
+            var ex = await Assert.ThrowsAsync<IOException>(() => client.DownloadAsync("/home/rom.gba", dest, cancellationToken: Ct));
+            Assert.Same(diskFull, ex);
+        }
+
+        var deviceGone = new IOException("指定不存在的设备。", unchecked((int)0x800701B1));
+        await using (var dest = new FaultingWriteStream(deviceGone))
+        {
+            var ex = await Assert.ThrowsAsync<IOException>(() => client.ZipAsync("/home/saves", dest, cancellationToken: Ct));
+            Assert.Same(deviceGone, ex);
+        }
+    }
+
+    sealed class FaultingReadStream(long length, Exception error) : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => true;
+        public override bool CanWrite => false;
+        public override long Length => length;
+        public override long Position { get; set; }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw error;
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => ValueTask.FromException<int>(error);
+        public override long Seek(long offset, SeekOrigin origin) => Position = offset;
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    sealed class FaultingWriteStream(Exception error) : Stream
+    {
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => 0;
+        public override long Position { get => 0; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw error;
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) => ValueTask.FromException(error);
+    }
+
     sealed class SyncProgress(Action<long> report) : IProgress<long>
     {
         public void Report(long value) => report(value);

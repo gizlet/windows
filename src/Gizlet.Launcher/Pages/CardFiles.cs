@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Gizlet.Core;
 using Gizlet.Core.Card;
 using Microsoft.UI;
@@ -227,13 +228,20 @@ sealed class CardFiles : UserControl
             if (!writable || busy || locked || session.Busy || listed is not { } into || !e.DataView.Contains(StandardDataFormats.StorageItems)) return;
             var deferral = e.GetDeferral();
             List<string> sources = [];
+            var itemCount = 0;
+            Exception? dropError = null;
             try
             {
                 var items = await e.DataView.GetStorageItemsAsync();
+                itemCount = items.Count;
                 foreach (var item in items)
                 {
                     if (item.Path is { Length: > 0 } p) sources.Add(p);
                 }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or COMException)
+            {
+                dropError = ex;
             }
             catch (Exception ex)
             {
@@ -243,7 +251,21 @@ sealed class CardFiles : UserControl
             {
                 deferral.Complete();
             }
-            if (sources.Count > 0 && ReferenceEquals(listed, into)) _ = AddSourcesAsync(sources, into);
+            if (!ReferenceEquals(listed, into)) return;
+            if (dropError is not null)
+            {
+                if (!LocalTransferException.IsCancelledError(dropError))
+                {
+                    FailLocalTransfer("drag-and-drop", LocalTransferStage.Scan, "", dropError);
+                }
+                return;
+            }
+            if (sources.Count == 0)
+            {
+                if (itemCount > 0) FailLocalTransfer("drag-and-drop", LocalTransferException.VirtualSource());
+                return;
+            }
+            _ = AddSourcesAsync(sources, into);
         };
 
         var main = Ui.Stack(8, toolbar, header, listSurface, foot);
@@ -437,6 +459,7 @@ sealed class CardFiles : UserControl
                 }
                 catch (Exception e)
                 {
+                    App.Log("Card: file operation failed", e);
                     Say(InfoBarSeverity.Error, S.CardError(e));
                 }
                 finally
@@ -472,6 +495,15 @@ sealed class CardFiles : UserControl
         result.IsOpen = true;
     }
 
+    void FailLocalTransfer(string operation, LocalTransferException error)
+    {
+        App.Log($"Card: {operation} failed", error);
+        Say(InfoBarSeverity.Error, S.LocalTransferError(error));
+    }
+
+    void FailLocalTransfer(string operation, LocalTransferStage stage, string localPath, Exception error) =>
+        FailLocalTransfer(operation, LocalTransferException.From(stage, localPath, error));
+
     static long RootExpectedBytes(LocalTransferPlan plan, string root)
     {
         var prefix = root.EndsWith(Path.DirectorySeparatorChar) || root.EndsWith(Path.AltDirectorySeparatorChar)
@@ -495,16 +527,40 @@ sealed class CardFiles : UserControl
         if (listed is not { } into || !writable) return;
         var window = App.Current!.Window!.AppWindow.Id;
         List<string> sources;
-        if (folder)
+        try
         {
-            var picked = await new FolderPicker(window).PickSingleFolderAsync();
-            sources = picked?.Path is { Length: > 0 } p ? [p] : [];
+            if (folder)
+            {
+                var picked = await new FolderPicker(window).PickSingleFolderAsync();
+                if (picked is null) return;
+                if (string.IsNullOrEmpty(picked.Path))
+                {
+                    if (ReferenceEquals(listed, into)) FailLocalTransfer("folder picker", LocalTransferException.VirtualSource());
+                    return;
+                }
+                sources = [picked.Path];
+            }
+            else
+            {
+                var picker = new FileOpenPicker(window);
+                picker.FileTypeFilter.Add("*");
+                var picked = await picker.PickMultipleFilesAsync();
+                if (picked.Count == 0) return;
+                sources = picked.Select(f => f.Path).Where(p => p.Length > 0).ToList();
+                if (sources.Count == 0)
+                {
+                    if (ReferenceEquals(listed, into)) FailLocalTransfer("file picker", LocalTransferException.VirtualSource());
+                    return;
+                }
+            }
         }
-        else
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or COMException)
         {
-            var picker = new FileOpenPicker(window);
-            picker.FileTypeFilter.Add("*");
-            sources = (await picker.PickMultipleFilesAsync()).Select(f => f.Path).Where(p => p.Length > 0).ToList();
+            if (!LocalTransferException.IsCancelledError(e) && ReferenceEquals(listed, into))
+            {
+                FailLocalTransfer(folder ? "folder picker" : "file picker", LocalTransferStage.Scan, "", e);
+            }
+            return;
         }
         if (sources.Count == 0 || !ReferenceEquals(listed, into)) return;
         await AddSourcesAsync(sources, into);
@@ -595,8 +651,23 @@ sealed class CardFiles : UserControl
     async Task ExportAsync()
     {
         if (Selected() is not ({ } from, { } chosen)) return;
-        var picked = await new FolderPicker(App.Current!.Window!.AppWindow.Id).PickSingleFolderAsync();
-        if (picked?.Path is not { Length: > 0 } folder) return;
+        PickFolderResult? picked;
+        try
+        {
+            picked = await new FolderPicker(App.Current!.Window!.AppWindow.Id).PickSingleFolderAsync();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or COMException)
+        {
+            if (!LocalTransferException.IsCancelledError(e)) FailLocalTransfer("export folder picker", LocalTransferStage.Write, "", e);
+            return;
+        }
+        if (picked is null) return;
+        if (string.IsNullOrEmpty(picked.Path))
+        {
+            FailLocalTransfer("export folder picker", LocalTransferException.VirtualSource());
+            return;
+        }
+        var folder = picked.Path;
         await RunAsync(async () =>
         {
             long? totalBytes = chosen.All(e => !e.IsDirectory) ? chosen.Sum(e => e.Bytes) : null;

@@ -2497,6 +2497,7 @@ static class S
 
     public static string Error(Exception e) => e switch
     {
+        LocalTransferException local => LocalTransferError(local),
         GizletException { Error: GizletError.DiskVerifyFailed, Offset: var offset } => CardVerifyFailed(offset),
         GizletException { Error: GizletError.DiskWriteFailed, Detail: var detail } => DiskWriteFailed(detail),
         GizletException { Error: GizletError.ImageBadLayout, Detail: var detail } => ImageBadLayout(detail),
@@ -2505,6 +2506,143 @@ static class S
         HttpRequestException or TaskCanceledException => T("the network did not answer", "网络没有响应", "ネットワークから応答がありません", "網路沒有響應"),
         _ => e.Message,
     };
+
+    static string LocalTransferLead(LocalTransferStage stage, string name)
+    {
+        if (name.Length > 0)
+        {
+            return stage switch
+            {
+                LocalTransferStage.Scan => T(
+                    $"Couldn't scan source “{name}” on this PC",
+                    $"无法扫描电脑上的源文件「{name}」",
+                    $"この PC のソース「{name}」をスキャンできません",
+                    $"無法掃描電腦上的來源檔案「{name}」"),
+                LocalTransferStage.Open => T(
+                    $"Couldn't open source file “{name}” on this PC",
+                    $"无法打开电脑上的源文件「{name}」",
+                    $"この PC のソースファイル「{name}」を開けません",
+                    $"無法開啟電腦上的來源檔案「{name}」"),
+                LocalTransferStage.Write => T(
+                    $"Couldn't write “{name}” on this PC",
+                    $"无法写入电脑上的目标文件「{name}」",
+                    $"この PC の「{name}」に書き込めません",
+                    $"無法寫入電腦上的目標檔案「{name}」"),
+                _ => T(
+                    $"Couldn't read source file “{name}” on this PC",
+                    $"无法读取电脑上的源文件「{name}」",
+                    $"この PC のソースファイル「{name}」を読み取れません",
+                    $"無法讀取電腦上的來源檔案「{name}」"),
+            };
+        }
+        return stage switch
+        {
+            LocalTransferStage.Scan => T(
+                "Couldn't scan the selected files on this PC",
+                "无法扫描电脑上所选的文件",
+                "この PC で選択したファイルをスキャンできません",
+                "無法掃描電腦上所選的檔案"),
+            LocalTransferStage.Open => T(
+                "Couldn't open the source file on this PC",
+                "无法打开电脑上的源文件",
+                "この PC のソースファイルを開けません",
+                "無法開啟電腦上的來源檔案"),
+            LocalTransferStage.Write => T(
+                "Couldn't write the destination file on this PC",
+                "无法写入电脑上的目标文件",
+                "この PC の保存先ファイルに書き込めません",
+                "無法寫入電腦上的目標檔案"),
+            _ => T(
+                "Couldn't read the source file on this PC",
+                "无法读取电脑上的源文件",
+                "この PC のソースファイルを読み取れません",
+                "無法讀取電腦上的來源檔案"),
+        };
+    }
+
+    /// <summary>Localized, actionable message for a local PC file I/O failure during handheld or TF card transfer.</summary>
+    public static string LocalTransferError(LocalTransferException e)
+    {
+        if (e.Kind == LocalTransferFailureKind.VirtualSource)
+        {
+            return T(
+                "The selected item does not have a regular local file path on this PC (such as an MTP phone, archive preview, or virtual shell folder). Copy it to a regular local folder (such as Desktop) and try again.",
+                "所选项目不是电脑上的常规本地文件路径（例如手机 MTP 设备、压缩包内预览或虚拟目录）。请先将文件复制到电脑本地普通文件夹（如桌面）后再试。",
+                "選択された項目にはこの PC 上の通常のローカルパスがありません（MTP 機器、圧縮ファイル内プレビュー、仮想フォルダーなど）。PC の通常のローカルフォルダー（デスクトップなど）にコピーしてからやり直してください。",
+                "所選項目不是電腦上的一般本機檔案路徑（例如手機 MTP 裝置、壓縮檔內預覽或虛擬資料夾）。請先將檔案複製到電腦本機一般資料夾（如桌面）後再試。");
+        }
+
+        var lead = LocalTransferLead(e.Stage, e.DisplayName);
+        var includeOs = e.Kind is LocalTransferFailureKind.DeviceUnavailable or LocalTransferFailureKind.Other;
+        var detail = e.FormatReasonDetail(includeOs);
+        var enDetail = detail is { Length: > 0 } ? $" ({detail})" : "";
+        var cjkDetail = detail is { Length: > 0 } ? $"（{detail}）" : "";
+        var writing = e.Stage == LocalTransferStage.Write;
+
+        return e.Kind switch
+        {
+            LocalTransferFailureKind.DeviceUnavailable when writing => T(
+                $"{lead}: the destination drive, card reader, or virtual/cloud volume is unavailable{enDetail}. Choose a regular local folder on this PC (such as Desktop) and try again.",
+                $"{lead}：目标磁盘、读卡器或虚拟网盘不可用{cjkDetail}。请改选电脑本地普通文件夹（如桌面）后重试。",
+                $"{lead}：保存先のドライブ、カードリーダー、または仮想／クラウドドライブが利用できません{cjkDetail}。PC の通常のローカルフォルダー（デスクトップなど）を選んでやり直してください。",
+                $"{lead}：目標磁碟、讀卡機或虛擬雲端磁碟無法使用{cjkDetail}。請改選電腦本機一般資料夾（如桌面）後重試。"),
+            LocalTransferFailureKind.DeviceUnavailable => T(
+                $"{lead}: its drive, card reader, or virtual/cloud volume is unavailable{enDetail}. Copy the file to a regular local folder on this PC (such as Desktop) and try again.",
+                $"{lead}：所在磁盘、读卡器或虚拟网盘不可用{cjkDetail}。请先将文件复制到电脑本地普通文件夹（如桌面）后再试。",
+                $"{lead}：ドライブ、カードリーダー、または仮想／クラウドドライブが利用できません{cjkDetail}。PC の通常のローカルフォルダー（デスクトップなど）にコピーしてからやり直してください。",
+                $"{lead}：所在磁碟、讀卡機或虛擬雲端磁碟無法使用{cjkDetail}。請先將檔案複製到電腦本機一般資料夾（如桌面）後再試。"),
+            LocalTransferFailureKind.NotFound when writing => T(
+                $"{lead}: the destination folder no longer exists{enDetail}. Check that its drive is still connected and choose the folder again.",
+                $"{lead}：目标文件夹不存在{cjkDetail}。请确认所在磁盘仍已连接后重新选择保存目录。",
+                $"{lead}：保存先フォルダーが見つかりません{cjkDetail}。ドライブが接続されているか確認して、もう一度保存先を選んでください。",
+                $"{lead}：目標資料夾不存在{cjkDetail}。請確認所在磁碟仍已連線後重新選擇儲存目錄。"),
+            LocalTransferFailureKind.NotFound => T(
+                $"{lead}: the file or folder could not be found{enDetail}. Check that it wasn't moved or deleted and its drive is still connected.",
+                $"{lead}：找不到该文件或所在路径{cjkDetail}。请确认文件未被移动或删除，且所在磁盘仍已连接。",
+                $"{lead}：ファイルまたはパスが見つかりません{cjkDetail}。移動・削除されていないか、ドライブが接続されたままか確認してください。",
+                $"{lead}：找不到該檔案或所在路徑{cjkDetail}。請確認檔案未被移動或刪除，且所在磁碟仍已連線。"),
+            LocalTransferFailureKind.AccessDenied when writing => T(
+                $"{lead}: Windows denied permission to write there{enDetail}. Choose a writable local folder (such as Desktop or Downloads) and try again.",
+                $"{lead}：没有写入权限{cjkDetail}。请改选可写的本地文件夹（如桌面或下载）后重试。",
+                $"{lead}：書き込み権限がありません{cjkDetail}。書き込み可能なローカルフォルダー（デスクトップやダウンロードなど）を選んでやり直してください。",
+                $"{lead}：沒有寫入權限{cjkDetail}。請改選可寫入的本機資料夾（如桌面或下載）後重試。"),
+            LocalTransferFailureKind.AccessDenied => T(
+                $"{lead}: Windows denied permission to read it{enDetail}. Check file permissions, or copy it to a regular local folder (such as Desktop) and try again.",
+                $"{lead}：没有读取权限{cjkDetail}。请检查文件权限，或先复制到桌面等本地普通文件夹后再试。",
+                $"{lead}：読み取り権限がありません{cjkDetail}。アクセス権を確認するか、デスクトップなどのローカルフォルダーにコピーしてからやり直してください。",
+                $"{lead}：沒有讀取權限{cjkDetail}。請檢查檔案權限，或先複製到桌面等本機一般資料夾後再試。"),
+            LocalTransferFailureKind.FileInUse => T(
+                $"{lead}: it is in use by another program{enDetail}. Close the program using it and try again.",
+                $"{lead}：文件正被其他程序占用{cjkDetail}。请关闭正在使用该文件的程序后重试。",
+                $"{lead}：別のプログラムで使用中です{cjkDetail}。そのプログラムを閉じてからやり直してください。",
+                $"{lead}：檔案正被其他程式使用{cjkDetail}。請關閉正在使用該檔案的程式後重試。"),
+            LocalTransferFailureKind.DiskFull => T(
+                $"{lead}: the destination drive is out of space{enDetail}. Free up space or choose another local folder and try again.",
+                $"{lead}：目标磁盘空间不足{cjkDetail}。请清理磁盘空间或改选其他本地文件夹后重试。",
+                $"{lead}：保存先ドライブの空き容量が不足しています{cjkDetail}。空き容量を確保するか、別のローカルフォルダーを選んでやり直してください。",
+                $"{lead}：目標磁碟空間不足{cjkDetail}。請清理磁碟空間或改選其他本機資料夾後重試。"),
+            LocalTransferFailureKind.FileChanged => T(
+                $"{lead}: the file changed while it was being read. Wait for other programs to finish writing or syncing it, then try again.",
+                $"{lead}：文件在读取过程中发生了变化。请等待其他程序写入或同步完成后再试。",
+                $"{lead}：読み取り中にファイルが変更されました。他のプログラムによる書き込みや同期が終わってからやり直してください。",
+                $"{lead}：檔案在讀取過程中發生了變化。請等待其他程式寫入或同步完成後再試。"),
+            LocalTransferFailureKind.NestingTooDeep => T(
+                $"{lead}: folders are nested more than {LocalTransferScan.MaxDepth} levels deep.",
+                $"{lead}：文件夹嵌套超过了 {LocalTransferScan.MaxDepth} 层。",
+                $"{lead}：フォルダーの階層が {LocalTransferScan.MaxDepth} 段階を超えています。",
+                $"{lead}：資料夾巢狀層數超過了 {LocalTransferScan.MaxDepth} 層。"),
+            _ when writing => T(
+                $"{lead}{enDetail}. Check that the destination folder is writable, or choose a regular local folder on this PC and try again.",
+                $"{lead}{cjkDetail}。请确认目标位置可写，或改选电脑本地普通文件夹后重试。",
+                $"{lead}{cjkDetail}。保存先が書き込み可能か確認するか、PC の通常のローカルフォルダーを選んでやり直してください。",
+                $"{lead}{cjkDetail}。請確認目標位置可寫入，或改選電腦本機一般資料夾後重試。"),
+            _ => T(
+                $"{lead}{enDetail}. Check that the file is accessible on this PC, or copy it to a regular local folder (such as Desktop) and try again.",
+                $"{lead}{cjkDetail}。请确认电脑上的源文件可正常读取，或先复制到桌面等本地普通文件夹后再试。",
+                $"{lead}{cjkDetail}。この PC でファイルが読み取れるか確認するか、デスクトップなどのローカルフォルダーにコピーしてからやり直してください。",
+                $"{lead}{cjkDetail}。請確認電腦上的來源檔案可正常讀取，或先複製到桌面等本機一般資料夾後再試。"),
+        };
+    }
 
     public static string Error(GizletError error) => error switch
     {

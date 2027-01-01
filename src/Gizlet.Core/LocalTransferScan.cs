@@ -178,7 +178,7 @@ public static class LocalTransferScan
         }
         if (depth > MaxDepth)
         {
-            throw new IOException($"Folders are nested more than {MaxDepth} levels deep: {relativePath}");
+            throw LocalTransferException.NestingTooDeep(fullPath, MaxDepth);
         }
 
         FileAttributes attributes;
@@ -186,18 +186,28 @@ public static class LocalTransferScan
         {
             attributes = File.GetAttributes(fullPath);
         }
-        catch (FileNotFoundException)
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
         {
+            if (depth == 0) throw LocalTransferException.From(LocalTransferStage.Scan, fullPath, e);
             return false;
         }
-        catch (DirectoryNotFoundException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            return false;
+            throw LocalTransferException.From(LocalTransferStage.Scan, fullPath, e);
         }
 
         var isDir = attributes.HasFlag(FileAttributes.Directory);
         FileSystemInfo info = isDir ? new DirectoryInfo(fullPath) : new FileInfo(fullPath);
-        if (IsLink(info))
+        bool isLink;
+        try
+        {
+            isLink = IsLink(info);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw LocalTransferException.From(LocalTransferStage.Scan, fullPath, e);
+        }
+        if (isLink)
         {
             skipped.Add(new LocalTransferSkipped(relativePath, ReasonLink));
             return false;
@@ -210,17 +220,33 @@ public static class LocalTransferScan
                 skipped.Add(new LocalTransferSkipped(relativePath, ReasonSpecial));
                 return false;
             }
-            var size = ((FileInfo)info).Length;
+            long size;
+            try
+            {
+                size = ((FileInfo)info).Length;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                throw LocalTransferException.From(LocalTransferStage.Scan, fullPath, e);
+            }
             files.Add(new LocalTransferFile(fullPath, relativePath, size));
             totalBytes += size;
             return true;
         }
 
-        var children = ((DirectoryInfo)info).EnumerateFileSystemInfos()
-            .OrderBy(e => !e.Attributes.HasFlag(FileAttributes.Directory))
-            .ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(e => e.Name, StringComparer.Ordinal)
-            .ToList();
+        List<FileSystemInfo> children;
+        try
+        {
+            children = ((DirectoryInfo)info).EnumerateFileSystemInfos()
+                .OrderBy(e => !e.Attributes.HasFlag(FileAttributes.Directory))
+                .ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(e => e.Name, StringComparer.Ordinal)
+                .ToList();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw LocalTransferException.From(LocalTransferStage.Scan, fullPath, e);
+        }
 
         var hasAnyChildContribution = false;
         var hasValidSubdir = false;
@@ -228,7 +254,19 @@ public static class LocalTransferScan
         {
             cancellationToken.ThrowIfCancellationRequested();
             var childRel = $"{relativePath}/{child.Name}";
-            var childIsDir = child.Attributes.HasFlag(FileAttributes.Directory) && !IsLink(child);
+            bool childIsDir;
+            try
+            {
+                childIsDir = child.Attributes.HasFlag(FileAttributes.Directory) && !IsLink(child);
+            }
+            catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+            {
+                continue;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                throw LocalTransferException.From(LocalTransferStage.Scan, child.FullName, e);
+            }
             if (childIsDir && !IsSystemJunk(child.Name) && IsValidSegment(child.Name, out _))
             {
                 hasValidSubdir = true;
