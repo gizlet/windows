@@ -1,5 +1,6 @@
 using System.Globalization;
 using Gizlet.Core;
+using Gizlet.Core.Flash;
 using Gizlet.Core.Profiles;
 using Gizlet.Core.Store;
 
@@ -742,8 +743,81 @@ static class S
         "携帯ゲーム機のTFカードにGizlet OSを書き込むか、Gizlet OSのカードを開いてアプリとファイルを管理します。",
         "為掌機的 TF 卡寫入質子 OS，或開啟一張質子 OS 卡，管理上面的應用和檔案。");
     public static string ChooseCard => T("1. Card", "1. 选择 TF 卡", "1. カード", "1. 選擇 TF 卡");
-    public static string NoCards => T("Insert the TF card in a card reader. Only USB and SD card readers are listed; this PC's own disks never are.",
-        "请把 TF 卡插入读卡器。这里只列出 USB 和 SD 读卡器，电脑自身的磁盘不会出现。", "TFカードをカードリーダーに挿入してください。USBまたはSDカードリーダーのみが表示され、このPCのディスクは表示されません。", "請把 TF 卡插入讀卡機。這裡只列出 USB 和 SD 讀卡機，電腦自身的磁碟不會出現。");
+    public static string NoCards => T("Insert the TF card in a removable card reader. This PC's own system and fixed disks never appear here.",
+        "请把 TF 卡插入可移动读卡器。电脑自身的系统盘和固定磁盘不会出现在这里。",
+        "TFカードをリムーバブルカードリーダーに挿入してください。このPCのシステムディスクや固定ディスクは表示されません。",
+        "請把 TF 卡插入可移除讀卡機。電腦自身的系統磁碟與固定磁碟不會出現在這裡。");
+    public static string SkippedCardsHeader(int count) => count == 1
+        ? T("1 other disk skipped by safety rules (not writable)",
+            "有 1 个磁盘未通过安全检查（不可写入）",
+            "安全チェックにより 1 台のディスクを除外（書き込み不可）",
+            "有 1 個磁碟未通過安全檢查（不可寫入）")
+        : T($"{count} other disks skipped by safety rules (not writable)",
+            $"有 {count} 个磁盘未通过安全检查（不可写入）",
+            $"安全チェックにより {count} 台のディスクを除外（書き込み不可）",
+            $"有 {count} 個磁碟未通過安全檢查（不可寫入）");
+    public static string NotWritable => T("Not writable", "不可写入", "書き込み不可", "不可寫入");
+    public static string BootLogsReadOnlyEllipsis => T("Diagnostic Logs (read-only)…", "诊断日志（只读）…", "診断ログ（読み取り専用）…", "診斷日誌（唯讀）…");
+    public static string BootLogsReadOnlyNotice => T(
+        "Read-only mode: this card reader did not pass write safety checks, so diagnostic write actions are disabled. Viewing, copying, and exporting diagnostic bundles work normally.",
+        "只读模式：当前读卡器未通过写卡安全检查，已禁用清空旧日志与恢复默认频率等写入操作；查看、复制摘要与导出诊断包不受影响。",
+        "読み取り専用モード：このカードリーダーは書き込み安全チェックを通過していないため、書き込み操作は無効です。ログの閲覧・要約コピー・診断パッケージの出力は利用できます。",
+        "唯讀模式：目前讀卡機未通過寫卡安全檢查，已停用清空舊日誌與恢復預設頻率等寫入操作；檢視、複製摘要與匯出診斷包不受影響。");
+    public static string DiskBusName(DiskBus bus) => bus switch
+    {
+        DiskBus.Virtual => T("Virtual", "虚拟磁盘", "仮想ディスク", "虛擬磁碟"),
+        DiskBus.FileBackedVirtual => T("VHD", "虚拟硬盘 (VHD)", "仮想ハードディスク (VHD)", "虛擬硬碟 (VHD)"),
+        DiskBus.Spaces => T("Storage Spaces", "存储空间", "記憶域スペース", "儲存空間"),
+        DiskBus.Other => T("Other", "其他总线", "その他", "其他匯流排"),
+        _ => DiskRules.BusLabel(bus),
+    };
+    public static string DiskRefusalReasonText(DiskRefusalReason reason, DiskInfo disk) => reason switch
+    {
+        DiskRefusalReason.UnsupportedBus => T(
+            $"Connected over an unsupported storage bus ({DiskBusName(disk.Bus)}).",
+            $"使用不受支持的磁盘总线（{DiskBusName(disk.Bus)}）。",
+            $"非対応のストレージバス（{DiskBusName(disk.Bus)}）で接続されています。",
+            $"使用不支援的磁碟匯流排（{DiskBusName(disk.Bus)}）。"),
+        DiskRefusalReason.FixedDisk => T(
+            "Reported by Windows as a fixed disk, not a removable card.",
+            "Windows 将其上报为固定磁盘，而非可移动 TF 卡。",
+            "Windowsではリムーバブルカードではなく固定ディスクとして認識されています。",
+            "Windows 將其回報為固定磁碟，而非可移除 TF 卡。"),
+        DiskRefusalReason.NoMediaChangeCount => T(
+            "This card reader does not report card removal or swaps.",
+            "该读卡器未上报插拔/换卡计数，无法防止写卡中途误换卡。",
+            "このカードリーダーはカードの抜き差し回数を報告しないため、書き込み中の差し替えを検知できません。",
+            "該讀卡機未回報插拔／換卡計數，無法防止寫卡中途誤換卡。"),
+        DiskRefusalReason.NoArrivalTime => T(
+            "Windows did not report a plug-in arrival time for this reader.",
+            "Windows 未上报该读卡器的接入时间戳，无法防止重插重置状态。",
+            "Windowsがこのリーダーの接続時刻を報告していないため、再接続を検知できません。",
+            "Windows 未回報該讀卡機的接入時間戳，無法防止重插重置狀態。"),
+        DiskRefusalReason.UnsupportedSectorSize => T(
+            $"Unsupported logical sector size ({disk.BytesPerSector} bytes).",
+            $"逻辑扇区大小不受支持（{disk.BytesPerSector} 字节）。",
+            $"論理セクターサイズ（{disk.BytesPerSector} バイト）は非対応です。",
+            $"邏輯磁區大小不支援（{disk.BytesPerSector} 位元組）。"),
+        _ => T(
+            "Did not pass card write safety checks.",
+            "未通过写卡安全检查。",
+            "カード書き込みの安全チェックを通過しませんでした。",
+            "未通過寫卡安全檢查。"),
+    };
+    public static string DiskRefusalDetail(DiskRefusalReason reason, DiskInfo disk, bool canInspectBootLogs)
+    {
+        var why = DiskRefusalReasonText(reason, disk);
+        var guidance = canInspectBootLogs
+            ? T("To flash or manage apps, use a standard removable USB card reader. You can still inspect or export diagnostic logs in read-only mode.",
+                "如需刷卡或管理应用，请改用普通可移动 USB 读卡器；若只需排查开机问题，可直接点击「诊断日志（只读）…」导出日志包。",
+                "書き込みやアプリ管理には一般的なリムーバブルUSBカードリーダーをお使いください。起動ログの確認や出力は「診断ログ（読み取り専用）…」から行えます。",
+                "如需刷卡或管理應用，請改用一般可移除 USB 讀卡機；若只需排查開機問題，可直接點擊「診斷日誌（唯讀）…」匯出日誌包。")
+            : T("To flash or manage apps, insert the TF card into a standard removable USB card reader.",
+                "如需刷卡或管理应用，请将 TF 卡换入普通可移动 USB 读卡器。",
+                "書き込みやアプリ管理を行うには、一般的なリムーバブルUSBカードリーダーにTFカードを差し替えてください。",
+                "如需刷卡或管理應用，請將 TF 卡換入一般可移除 USB 讀卡機。");
+        return $"{why} {guidance}";
+    }
     public static string Disk(int number) => T($"Disk {number}", $"磁盘 {number}", $"ディスク {number}", $"磁碟 {number}");
     public static string NoVolumeName => T("no volume name", "无卷标", "ボリューム名なし", "無磁碟區標籤");
     public static string LargeDisk => T("Over 256 GB: probably not a TF card", "超过 256 GB，可能不是 TF 卡", "256 GB超。TFカードではない可能性があります", "超過 256 GB，可能不是 TF 卡");

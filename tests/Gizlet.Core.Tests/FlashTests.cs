@@ -532,15 +532,88 @@ public class FlashTests
     public void OnlyRemovableReadersMayBeWritten()
     {
         Assert.Null(DiskRules.Refusal(Card()));
+        Assert.Null(DiskRules.RefusalReason(Card()));
+        // Built-in PCIe SD/TF card readers (Realtek, BayHub/O2Micro, Genesys) report BusTypeScsi with RemovableMedia=true.
+        var pcieReader = Card() with { Bus = DiskBus.Scsi, DevicePath = @"\\?\scsi#disk&ven_realtek&prod_pcie_cardreader#1" };
+        Assert.Null(DiskRules.Refusal(pcieReader));
+        Assert.Null(DiskRules.RefusalReason(pcieReader));
+        Assert.Equal(DiskVisibility.Eligible, DiskRules.Visibility(pcieReader));
+
+        // Fixed disks on any bus (including Scsi, Usb, Nvme, Sata) are never writable.
+        Assert.Equal(DiskRefusalReason.FixedDisk, DiskRules.RefusalReason(pcieReader with { RemovableMedia = false }));
+        Assert.Equal(DiskRefusalReason.FixedDisk, DiskRules.RefusalReason(Card() with { RemovableMedia = false }));
+        Assert.Equal(DiskRefusalReason.HoldsSystem, DiskRules.RefusalReason(Card() with { HoldsSystem = true }));
+        Assert.Equal(DiskRefusalReason.UnsupportedBus, DiskRules.RefusalReason(Card() with { Bus = DiskBus.Other }));
+        Assert.Equal(DiskRefusalReason.UnsupportedBus, DiskRules.RefusalReason(Card() with { Bus = DiskBus.Nvme }));
+        Assert.Equal(DiskRefusalReason.UnsupportedBus, DiskRules.RefusalReason(Card() with { Bus = DiskBus.Sata }));
+        Assert.Equal(DiskRefusalReason.UnsupportedBus, DiskRules.RefusalReason(Card() with { Bus = DiskBus.Raid }));
+        Assert.Equal(DiskRefusalReason.UnsupportedBus, DiskRules.RefusalReason(Card() with { Bus = DiskBus.FileBackedVirtual }));
+        // Empty reader slots report NoMedia even when MediaChangeCount is also unavailable.
+        Assert.Equal(DiskRefusalReason.NoMedia, DiskRules.RefusalReason(Card() with { Size = 0, MediaChangeCount = null }));
+        Assert.Equal(DiskRefusalReason.SmallerThanImage, DiskRules.RefusalReason(Card(), imageBytes: 64_000_000_000));
+        // Without a media change count or arrival time a card swap or reconnect could not be noticed.
+        Assert.Equal(DiskRefusalReason.NoMediaChangeCount, DiskRules.RefusalReason(Card() with { MediaChangeCount = null }));
+        Assert.Equal(DiskRefusalReason.NoArrivalTime, DiskRules.RefusalReason(Card() with { ArrivedAt = null }));
+        Assert.Equal(DiskRefusalReason.UnsupportedSectorSize, DiskRules.RefusalReason(Card() with { BytesPerSector = 2048 }));
         Assert.NotNull(DiskRules.Refusal(Card() with { HoldsSystem = true }));
-        Assert.NotNull(DiskRules.Refusal(Card() with { Bus = DiskBus.Other }));
-        Assert.NotNull(DiskRules.Refusal(Card() with { Size = 0 }));
-        Assert.NotNull(DiskRules.Refusal(Card(), imageBytes: 64_000_000_000));
-        // An external hard disk or SSD on USB is never a card.
-        Assert.NotNull(DiskRules.Refusal(Card() with { RemovableMedia = false }));
-        // Without a media change count a card taken out and put back could not be noticed.
-        Assert.NotNull(DiskRules.Refusal(Card() with { MediaChangeCount = null }));
-        Assert.NotNull(DiskRules.Refusal(Card() with { ArrivedAt = null }));
+        Assert.Contains("NVMe", DiskRules.Refusal(Card() with { Bus = DiskBus.Nvme }), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PartitionsDisksIntoEligibleSkippedAndHiddenWithoutNoise()
+    {
+        var systemNvme = Card() with { Number = 0, Bus = DiskBus.Nvme, RemovableMedia = false, HoldsSystem = true, Size = 1_000_000_000_000 };
+        var internalSata = Card() with { Number = 1, Bus = DiskBus.Sata, RemovableMedia = false, Size = 2_000_000_000_000, Volumes = [new DiskVolume { GuidPath = @"\\?\Volume{d}\", MountPoint = @"D:\", Label = "Data", FileSystem = "NTFS" }] };
+        var vmFixedScsi = Card() with { Number = 2, Bus = DiskBus.Scsi, RemovableMedia = false, Size = 128_000_000_000, Volumes = [new DiskVolume { GuidPath = @"\\?\Volume{v}\", MountPoint = @"V:\", Label = "VM", FileSystem = "NTFS" }] };
+        var emptySlot = Card() with { Number = 3, Bus = DiskBus.Scsi, RemovableMedia = true, Size = 0, MediaChangeCount = null, Volumes = [] };
+        var pcieEligible = Card() with { Number = 4, Bus = DiskBus.Scsi, RemovableMedia = true, Size = 64_000_000_000, Vendor = "Realtek", Product = "PCIE CardReader" };
+        var usbEligible = Card() with { Number = 5, Bus = DiskBus.Usb, RemovableMedia = true, Size = 32_000_000_000, Vendor = "SanDisk", Product = "Reader" };
+        var usbBackupHdd = Card() with { Number = 6, Bus = DiskBus.Usb, RemovableMedia = false, Size = 4_000_000_000_000, Volumes = [new DiskVolume { GuidPath = @"\\?\Volume{h}\", MountPoint = @"H:\", Label = "Backup", FileSystem = "NTFS" }] };
+        var fixedGizletUsb = Card() with { Number = 7, Bus = DiskBus.Usb, RemovableMedia = false, Size = 32_000_000_000, Volumes = [new DiskVolume { GuidPath = @"\\?\Volume{g}\", MountPoint = @"G:\", Label = DiskInfo.GizletBootLabel, FileSystem = "FAT" }] };
+        var noChangeCount = Card() with { Number = 8, Bus = DiskBus.Usb, RemovableMedia = true, MediaChangeCount = null, Size = 32_000_000_000, Volumes = [new DiskVolume { GuidPath = @"\\?\Volume{f}\", MountPoint = @"F:\", Label = "ROMS", FileSystem = "FAT32" }] };
+        var raidRemovable = Card() with { Number = 9, Bus = DiskBus.Raid, RemovableMedia = true, Size = 64_000_000_000, Volumes = [new DiskVolume { GuidPath = @"\\?\Volume{r}\", MountPoint = @"R:\", Label = "SD", FileSystem = "exFAT" }] };
+
+        var scan = DiskRules.Partition([systemNvme, internalSata, vmFixedScsi, emptySlot, pcieEligible, usbEligible, usbBackupHdd, fixedGizletUsb, noChangeCount, raidRemovable]);
+
+        // Eligible: sorted smallest first (32 GB USB, then 64 GB PCIe/SCSI).
+        Assert.Equal([5, 4], scan.Eligible.Select(d => d.Number).ToArray());
+
+        // Skipped: Gizlet OS card first, then stock card, then removable unsupported bus, then USB fixed HDD.
+        Assert.Equal([7, 8, 9, 6], scan.Skipped.Select(s => s.Disk.Number).ToArray());
+        Assert.Equal(DiskRefusalReason.FixedDisk, scan.Skipped[0].Reason);
+        Assert.Equal(DiskRefusalReason.NoMediaChangeCount, scan.Skipped[1].Reason);
+        Assert.Equal(DiskRefusalReason.UnsupportedBus, scan.Skipped[2].Reason);
+        Assert.Equal(DiskRefusalReason.FixedDisk, scan.Skipped[3].Reason);
+
+        // Read-only Boot Logs allowed for Gizlet card, stock card, and <=256 GB exFAT card; NOT for 4 TB NTFS backup drive or system disks.
+        Assert.True(scan.Skipped[0].CanInspectBootLogs);
+        Assert.True(scan.Skipped[1].CanInspectBootLogs);
+        Assert.True(scan.Skipped[2].CanInspectBootLogs);
+        Assert.False(scan.Skipped[3].CanInspectBootLogs);
+        Assert.False(DiskRules.CanInspectBootLogsReadOnly(systemNvme));
+        Assert.False(DiskRules.CanInspectBootLogsReadOnly(emptySlot));
+
+        // Hidden counts: 1 system (NVMe), 2 internal fixed (SATA + VM SCSI), 1 empty slot.
+        Assert.Equal(1, scan.HiddenSystemCount);
+        Assert.Equal(2, scan.HiddenInternalCount);
+        Assert.Equal(1, scan.HiddenEmptyCount);
+
+        // Auto-expand: false when eligible cards exist; false when only a >256 GB USB fixed HDD is skipped; true when a plausible TF card is skipped with no eligible cards.
+        Assert.False(DiskRules.ShouldAutoExpandSkipped(scan.Eligible.Count, scan.Skipped));
+        Assert.False(DiskRules.ShouldAutoExpandSkipped(0, [scan.Skipped[3]]));
+        Assert.True(DiskRules.ShouldAutoExpandSkipped(0, [scan.Skipped[0]]));
+        Assert.True(DiskRules.ShouldAutoExpandSkipped(0, [scan.Skipped[2]]));
+
+        // Diagnostic summary is deterministic and omits arbitrary user volume labels like "Backup" or "Data".
+        var diag = DiskRules.FormatScanDiagnostic(scan);
+        Assert.Contains("2 eligible", diag, StringComparison.Ordinal);
+        Assert.Contains("4 skipped", diag, StringComparison.Ordinal);
+        Assert.Contains("bus=Scsi", diag, StringComparison.Ordinal);
+        Assert.Contains("reason=FixedDisk", diag, StringComparison.Ordinal);
+        Assert.Contains("gizlet_boot=True", diag, StringComparison.Ordinal);
+        Assert.DoesNotContain("Backup", diag, StringComparison.Ordinal);
+        Assert.DoesNotContain("Data", diag, StringComparison.Ordinal);
+        Assert.Equal(diag, DiskRules.FormatScanDiagnostic(scan));
     }
 
     [Fact]
@@ -596,6 +669,15 @@ public class FlashTests
         var withBoard = FlashRequest.Decode((request with { BoardSelection = "g80c.dtb" }).Encode());
         Assert.Equal("g80c.dtb", withBoard.BoardSelection);
         Assert.Throws<FormatException>(() => FlashRequest.Decode((request with { BoardSelection = "../evil.dtb" }).Encode()));
+
+        // Built-in PCIe/SCSI card reader BusType round-trips through FlashRequest and CardHelperRequest.
+        var scsiDisk = DiskIdentity.Of(Card() with { Bus = DiskBus.Scsi });
+        var scsiFlash = FlashRequest.Decode((request with { Disk = scsiDisk }).Encode());
+        Assert.Equal(DiskBus.Scsi, scsiFlash.Disk.Bus);
+        Assert.True(scsiFlash.Disk.SameAs(scsiDisk));
+        var scsiCardReq = Gizlet.Core.Card.CardHelperRequest.Decode(
+            new Gizlet.Core.Card.CardHelperRequest { Disk = scsiDisk, Pipe = "gizlet-card-0123456789abcdef" }.Encode());
+        Assert.Equal(DiskBus.Scsi, scsiCardReq.Disk.Bus);
     }
 
     static byte[] UpdateImageWithDtbs(string? selection = "auto\n", string? boardsJson = null, string? legacyForceFlag = null, uint diskSignature = CardUpdate.Rk3326DiskSignature)

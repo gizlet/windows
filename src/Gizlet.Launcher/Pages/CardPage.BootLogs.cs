@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using Gizlet.Core.Card;
+using Gizlet.Core.Flash;
 using Gizlet.Launcher.Services;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
@@ -26,7 +27,11 @@ sealed partial class CardPage
         return $"Gizlet Windows {Services.Launcher.Version} ({os} {Services.Launcher.Architecture})";
     }
 
-    async Task ShowBootLogsAsync(CardDisk disk)
+    Task ShowBootLogsAsync(CardDisk disk) => ShowBootLogsCoreAsync(disk.Disk, writableCard: disk);
+
+    Task ShowSkippedBootLogsAsync(SkippedCardDisk skippedDisk) => ShowBootLogsCoreAsync(skippedDisk.Disk, writableCard: null);
+
+    async Task ShowBootLogsCoreAsync(DiskInfo disk, CardDisk? writableCard)
     {
         if (bootLogsOpen || XamlRoot is null || running is not null || Launcher.Flash.Busy) return;
         bootLogsOpen = true;
@@ -45,7 +50,7 @@ sealed partial class CardPage
                 return;
             }
             if (XamlRoot is null) return;
-            await ShowBootLogsDialogAsync(disk, report, clientApp);
+            await ShowBootLogsDialogAsync(disk, writableCard, report, clientApp);
         }
         finally
         {
@@ -53,7 +58,7 @@ sealed partial class CardPage
         }
     }
 
-    async Task ShowBootLogsDialogAsync(CardDisk disk, BootLogReport initialReport, string clientApp)
+    async Task ShowBootLogsDialogAsync(DiskInfo disk, CardDisk? writableCard, BootLogReport initialReport, string clientApp)
     {
         var currentReport = initialReport;
         BootLogReveal? cachedReveal = null;
@@ -364,18 +369,30 @@ sealed partial class CardPage
         };
 
         var bodyStack = new StackPanel { Spacing = 12, Padding = new Thickness(0, 0, 12, 0) };
+        if (writableCard is null)
+        {
+            var readOnlyNotice = new InfoBar
+            {
+                Severity = InfoBarSeverity.Informational,
+                Message = S.BootLogsReadOnlyNotice,
+                IsOpen = true,
+                IsClosable = false,
+            };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(readOnlyNotice, "BootLogsReadOnlyNotice");
+            bodyStack.Children.Add(readOnlyNotice);
+        }
         bodyStack.Children.Add(stageHint);
         bodyStack.Children.Add(Ui.Stack(6, filesHeader, filesBox));
 
-        // Diagnostic boot options (Gizlet cards ONLY; never shown for stock/other cards),
+        // Diagnostic boot options (eligible Gizlet cards ONLY; never shown for stock/other cards or read-only skipped readers),
         // placed above the summary preview so they stay reachable without scrolling through full logs.
-        if (currentReport.IsGizletCard)
+        if (currentReport.IsGizletCard && writableCard is not null)
         {
             freqStatusText = Ui.Secondary("", "BodyTextBlockStyle");
 
             resetFreqButton = Ui.Button(S.BootLogsResetFreq, () => _ = ApplyDiagnosticChangeAsync(async () =>
             {
-                var removed = await source.ResetFreqConfigAsync(disk);
+                var removed = await source.ResetFreqConfigAsync(writableCard);
                 return removed.Count > 0 ? S.BootLogsFreqResetDone : S.BootLogsFreqAlreadyDefault;
             }), "\uE777");
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(resetFreqButton, "BootLogsResetFreq");
@@ -383,7 +400,7 @@ sealed partial class CardPage
 
             clearLogsButton = Ui.Button(S.BootLogsClearOldLogs, () => _ = ApplyDiagnosticChangeAsync(async () =>
             {
-                await source.ClearOldLogsAsync(disk);
+                await source.ClearOldLogsAsync(writableCard);
                 return S.BootLogsCleared;
             }), "\uE74D");
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(clearLogsButton, "BootLogsClearLogs");

@@ -157,7 +157,9 @@ sealed partial class CardPage
             view = View.Pick;
             Build();
         }, "\uE72B");
-        var panel = Ui.Stack(16, back, Ui.Stack(8, Ui.Subtitle(S.ImageSection), imageCard), Ui.Stack(8, Ui.Subtitle(S.Cards), CardList()));
+        var newCardsSection = Ui.Stack(8, Ui.Subtitle(S.Cards), CardList());
+        if (disks.Count == 0 && skipped.Count > 0) newCardsSection.Children.Add(BuildSkippedCardsSection());
+        var panel = Ui.Stack(16, back, Ui.Stack(8, Ui.Subtitle(S.ImageSection), imageCard), newCardsSection);
 
         var choices = ShipChoices();
         var list = new StackPanel { Spacing = 4 };
@@ -348,7 +350,7 @@ sealed partial class CardPage
             }, token);
             if (!imageFeatures.Contains(BootInfo.CardInbox)) throw new InvalidOperationException(S.ImageWithoutInbox);
             // The card as it is now, confirmed by typing its name.
-            var now = (await source.ListAsync()).FirstOrDefault(d => d.SameCard(disk));
+            var now = (await source.ListAsync()).Cards.FirstOrDefault(d => d.SameCard(disk));
             if (now is null)
             {
                 Show(InfoBarSeverity.Warning, S.CardChanged);
@@ -358,7 +360,7 @@ sealed partial class CardPage
             if (!await ConfirmEraseAsync(now, keepData: false, targetSummary, devBootNote)) throw new OperationCanceledException(S.NothingWritten);
             // Right before writing: a newer image may have come, or started coming, while the dialog was up.
             if (EraseImageChange(targetKey, image) is { } changed) throw new OperationCanceledException(changed);
-            var after = (await source.ListAsync()).FirstOrDefault(d => d.Disk.Number == now.Disk.Number);
+            var after = (await source.ListAsync()).Cards.FirstOrDefault(d => d.Disk.Number == now.Disk.Number);
             if (after is null || !after.SameCard(now))
             {
                 Show(InfoBarSeverity.Warning, S.CardChanged);
