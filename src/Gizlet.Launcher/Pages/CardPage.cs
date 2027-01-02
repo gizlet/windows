@@ -34,6 +34,8 @@ sealed partial class CardPage : LauncherPage
 
     View view = View.Pick;
     IReadOnlyList<CardDisk> disks = [];
+    IReadOnlyList<SkippedCardDisk> skipped = [];
+    bool? skippedExpanded;
     CardDisk? selected;
     bool listing;
     bool savingBoardSelection;
@@ -817,15 +819,20 @@ sealed partial class CardPage : LauncherPage
         listing = true;
         try
         {
-            var found = await source.ListAsync();
-            var same = found.Count == disks.Count && found.Zip(disks).All(p =>
+            var snapshot = await source.ListAsync();
+            var found = snapshot.Cards;
+            var foundSkipped = snapshot.Skipped;
+            var sameCards = found.Count == disks.Count && found.Zip(disks).All(p =>
                 p.First.SameCard(p.Second)
                 && p.First.Disk.VolumeNames == p.Second.Disk.VolumeNames
                 && string.Equals(p.First.Boot.Board, p.Second.Boot.Board, StringComparison.Ordinal)
                 && string.Equals(p.First.Boot.BoardConfig?.Selection, p.Second.Boot.BoardConfig?.Selection, StringComparison.Ordinal));
-            if (same && !force) return;
+            var sameSkipped = foundSkipped.Count == skipped.Count && foundSkipped.Zip(skipped).All(p => p.First.SameEntry(p.Second));
+            if (sameCards && sameSkipped && !force) return;
             var previousSelected = selected;
             disks = found;
+            skipped = foundSkipped;
+            if (skipped.Count == 0) skippedExpanded = null;
             selected = (selected is null ? null : disks.FirstOrDefault(d => d.SameCard(selected)) ?? disks.FirstOrDefault(d => d.SameMedia(selected))) ?? (disks.Count > 0 ? disks[0] : null);
             var selectedChanged = previousSelected is null ? selected is not null : (selected is null || !selected.SameMedia(previousSelected));
             var boardDefaulted = card is null && SyncActiveCardDefaults(selected);
@@ -904,6 +911,62 @@ sealed partial class CardPage : LauncherPage
         return panel;
     }
 
+    Expander BuildSkippedCardsSection()
+    {
+        var items = new StackPanel { Spacing = 8 };
+        foreach (var item in skipped)
+        {
+            var trailing = new List<UIElement>(3);
+            if (item.Disk.HasGizletOs) trailing.Add(Ui.Badge(S.GizletCard, accent: true));
+            if (item.Disk.LooksLikeStockCard) trailing.Add(Ui.Badge(S.StockCard));
+            trailing.Add(Looks.Pill(S.NotWritable, Looks.Tone.Caution));
+            var titleText = Ui.Strong(item.Title, wrap: false);
+            // Put AutomationId on the TextBlock (which UI Automation always exposes; a Border may not).
+            Ui.AutomationName(titleText, $"{item.Title} {S.DiskRefusalReasonText(item.Reason, item.Disk)}");
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(titleText, $"CardSkipped:{item.Disk.Number}");
+            var title = Ui.InlineTitle(titleText, [.. trailing]);
+            var names = item.Disk.VolumeNames is { Length: > 0 } v ? v : S.NoVolumeName;
+            var meta = Ui.Secondary($"{S.Disk(item.Disk.Number)} · {names} · {S.DiskBusName(item.Disk.Bus)}", wrap: false);
+
+            var top = new Grid { ColumnSpacing = 12 };
+            top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var left = Ui.Stack(4, title, meta);
+            left.VerticalAlignment = VerticalAlignment.Center;
+            top.Children.Add(left);
+            if (item.CanInspectBootLogs)
+            {
+                var logsBtn = Ui.Button(S.BootLogsReadOnlyEllipsis, () => _ = ShowSkippedBootLogsAsync(item), "\uE8A5");
+                logsBtn.IsEnabled = running is null && !Launcher.Flash.Busy;
+                logsBtn.VerticalAlignment = VerticalAlignment.Center;
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(logsBtn, $"CardSkippedBootLogs:{item.Disk.Number}");
+                Grid.SetColumn(logsBtn, 1);
+                top.Children.Add(logsBtn);
+            }
+
+            var detail = Looks.Notice(S.DiskRefusalDetail(item.Reason, item.Disk, item.CanInspectBootLogs), Looks.Tone.Caution);
+            var cardContent = Ui.Stack(8, top, detail);
+            items.Children.Add(Ui.Card(cardContent, 12));
+        }
+
+        var shouldExpand = skippedExpanded ?? DiskRules.ShouldAutoExpandSkipped(
+            disks.Count,
+            skipped.Select(s => new SkippedDisk(s.Disk, s.Reason)));
+        var expander = new Expander
+        {
+            Header = S.SkippedCardsHeader(skipped.Count),
+            IsExpanded = shouldExpand,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = items,
+        };
+        expander.Expanding += (_, _) => skippedExpanded = true;
+        expander.Collapsed += (_, _) => skippedExpanded = false;
+        Ui.AutomationName(expander, S.SkippedCardsHeader(skipped.Count));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(expander, "CardSkippedExpander");
+        return expander;
+    }
+
     StackPanel BuildPick()
     {
         var refresh = Ui.Button(S.Refresh, () => _ = ListAsync(force: true), "\uE72C");
@@ -913,7 +976,9 @@ sealed partial class CardPage : LauncherPage
         header.Children.Add(Ui.Subtitle(S.Cards));
         Grid.SetColumn(refresh, 1);
         header.Children.Add(refresh);
-        var panel = Ui.Stack(16, Ui.Stack(8, header, CardList()));
+        var cardsSection = Ui.Stack(8, header, CardList());
+        if (skipped.Count > 0) cardsSection.Children.Add(BuildSkippedCardsSection());
+        var panel = Ui.Stack(16, cardsSection);
         if (selected is null) return panel;
         var current = selected;
         var bootLogs = Ui.Button(S.BootLogsEllipsis, () => _ = ShowBootLogsAsync(current), "\uE8A5");

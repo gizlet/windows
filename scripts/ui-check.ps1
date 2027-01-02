@@ -405,11 +405,55 @@ function Choose-Theme($process, [string]$name) {
 # (5), one whose last desktop write was cut short (6), another card (7) and one with app changes an
 # older desktop left in its inbox (8). $themes are the names of another appearance and of the run's own,
 # chosen in turn while changes wait to be written.
+function Set-ExpanderState($process, [string]$id, [bool]$expand) {
+    $exp = Wait-Element $process $id
+    $ec = $null
+    if ($exp.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$ec)) {
+        if ($expand) { $ec.Expand() } else { $ec.Collapse() }
+        Start-Sleep -Milliseconds 700
+        return
+    }
+    $btnCond = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
+    $toggle = $exp.FindFirst([Windows.Automation.TreeScope]::Descendants, $btnCond)
+    if ($toggle) {
+        if ($toggle.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$ec)) {
+            if ($expand) { $ec.Expand() } else { $ec.Collapse() }
+        } else {
+            $tp = $null
+            if ($toggle.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$tp)) {
+                $isOn = $tp.Current.ToggleState -eq [Windows.Automation.ToggleState]::On
+                if ($isOn -ne $expand) { $tp.Toggle() }
+            } else {
+                $inv = $null
+                if ($toggle.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) { $inv.Invoke() }
+            }
+        }
+        Start-Sleep -Milliseconds 700
+        return
+    }
+    throw "Could not toggle expander $id"
+}
+
 function Walk-Card($process, [string]$suffix, [string[]]$themes) {
     $script:suffix = $suffix
     Press $process '^3' 5
     Use-Element $process 'Card:4'
     Snap $process "3-card-pick$suffix"
+    # Verify skipped-disk disclosure and read-only Diagnostic Logs dialog on demo fixed-bit reader (disk 9).
+    $null = Wait-Element $process 'CardSkippedExpander'
+    Set-ExpanderState $process 'CardSkippedExpander' $true
+    $null = Wait-Element $process 'CardSkipped:9'
+    Use-Element $process 'CardSkippedBootLogs:9' 2
+    $null = Wait-Element $process 'BootLogsReadOnlyNotice'
+    $null = Wait-Element $process 'BootLogsExport'
+    $null = Wait-Element $process 'BootLogsCopy'
+    if (Find-Element $process 'BootLogsDiagnostics') {
+        Snap-Screen "skipped-writable-diag$suffix"
+        throw 'Read-only skipped card Boot Logs dialog unexpectedly rendered BootLogsDiagnostics'
+    }
+    Snap $process "3-card-skipped-logs$suffix"
+    Press $process '{ESC}' 1
+    Set-ExpanderState $process 'CardSkippedExpander' $false
     Use-Element $process 'CardOpen' 4
     Snap $process "3-card-manage$suffix"
     Use-Element $process 'CardInstall:io.gizlet.live' 1

@@ -42,8 +42,13 @@ public class WindowsTests
         var windows = disks.Where(d => d.Volumes.Any(v => string.Equals(v.MountPoint, system, StringComparison.OrdinalIgnoreCase))).ToList();
         Assert.Single(windows);
         Assert.True(windows[0].HoldsSystem);
+        Assert.Equal(DiskRefusalReason.HoldsSystem, DiskRules.RefusalReason(windows[0]));
         Assert.NotNull(DiskRules.Refusal(windows[0]));
-        Assert.All(disks.Where(d => d.Bus == DiskBus.Other), d => Assert.NotNull(DiskRules.Refusal(d)));
+        Assert.All(disks.Where(d => !d.RemovableMedia), d => Assert.NotNull(DiskRules.Refusal(d)));
+        Assert.All(disks.Where(d => !DiskRules.IsSupportedBus(d.Bus)), d => Assert.NotNull(DiskRules.Refusal(d)));
+        var scan = DiskRules.Partition(disks);
+        Assert.DoesNotContain(scan.Eligible, d => d.HoldsSystem || !d.RemovableMedia);
+        Assert.DoesNotContain(scan.Skipped, s => s.Disk.HoldsSystem || s.Disk.Size <= 0);
         Assert.All(disks, d => Assert.StartsWith(@"\\?\", d.DevicePath, StringComparison.Ordinal));
         // Windows records when each disk device arrived; a reader plugged in again gets a new time.
         Assert.All(disks, d => Assert.NotNull(d.ArrivedAt));

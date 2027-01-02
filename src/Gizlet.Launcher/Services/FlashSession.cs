@@ -643,13 +643,12 @@ sealed class FlashSession : ICardImageSource
     /// <summary>The downloaded image for <paramref name="key"/>, falling back to a compatible legacy alias on the same SoC and channel.</summary>
     public CardImage? CachedImageFor(OsImageKey key) => CachedEntryFor(key)?.Image;
 
-    /// <summary>Card readers: USB, SD and MMC disks that hold no system volume, smallest first.</summary>
-    public static Task<IReadOnlyList<DiskInfo>> CardsAsync() => Task.Run<IReadOnlyList<DiskInfo>>(() =>
-        DiskEnumerator.List([AppContext.BaseDirectory, DataLayout.Default.Root])
-            .Where(d => DiskRules.Refusal(d) is null)
-            .OrderBy(d => d.Size)
-            .ThenBy(d => d.Number)
-            .ToList());
+    /// <summary>Scans all Windows disks and partitions them into eligible card readers, user-visible skipped disks, and hidden counts.</summary>
+    public static Task<DiskScanResult> ScanCardsAsync() => Task.Run(() =>
+        DiskRules.Partition(DiskEnumerator.List([AppContext.BaseDirectory, DataLayout.Default.Root])));
+
+    /// <summary>Eligible card readers: removable USB, SD, MMC and PCIe/SCSI disks holding no system volume, smallest first.</summary>
+    public static async Task<IReadOnlyList<DiskInfo>> CardsAsync() => (await ScanCardsAsync()).Eligible;
 
     /// <summary>
     /// Writes and verifies <paramref name="image"/> on <paramref name="confirmed"/>.

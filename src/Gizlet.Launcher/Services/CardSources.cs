@@ -23,6 +23,23 @@ sealed record CardDisk(DiskInfo Disk, BootInfo Boot)
     public bool SameMedia(CardDisk other) => DiskIdentity.Of(Disk).SameMedia(DiskIdentity.Of(other.Disk));
 }
 
+/// <summary>A non-system disk filtered out by <see cref="DiskRules"/>, shown with its refusal reason and optional read-only diagnostic logs access.</summary>
+sealed record SkippedCardDisk(DiskInfo Disk, DiskRefusalReason Reason, bool CanInspectBootLogs)
+{
+    public string Name => Disk.Reader is { Length: > 0 } reader ? reader : S.Disk(Disk.Number);
+
+    public string Title => $"{Name} · {S.Size(Disk.Size)}";
+
+    public bool SameEntry(SkippedCardDisk other) =>
+        Reason == other.Reason
+        && CanInspectBootLogs == other.CanInspectBootLogs
+        && DiskIdentity.Of(Disk).SameAs(DiskIdentity.Of(other.Disk))
+        && Disk.VolumeNames == other.Disk.VolumeNames;
+}
+
+/// <summary>Snapshot of eligible cards and user-visible skipped disks from one enumeration pass.</summary>
+sealed record CardListSnapshot(IReadOnlyList<CardDisk> Cards, IReadOnlyList<SkippedCardDisk> Skipped);
+
 /// <summary>An open card: gizlet-card's protocol through the helper, until disposed.</summary>
 sealed class OpenCard(CardDisk disk, CardClient client, Action close) : IDisposable
 {
@@ -50,13 +67,13 @@ sealed class OpenCard(CardDisk disk, CardClient client, Action close) : IDisposa
 /// <summary>Where the TF card page finds cards and opens them.</summary>
 interface ICardSource
 {
-    Task<IReadOnlyList<CardDisk>> ListAsync();
+    Task<CardListSnapshot> ListAsync();
 
     /// <summary>Opens a Gizlet OS card for its data partition; <paramref name="asking"/> runs just before Windows asks for permission.</summary>
     Task<OpenCard> OpenAsync(CardDisk disk, Action asking, CancellationToken cancellationToken);
 
     /// <summary>Inspects the card's mounted FAT/exFAT boot partition(s) for boot logs and DTBs without elevation.</summary>
-    Task<BootLogReport> InspectBootLogsAsync(CardDisk disk, string clientApp);
+    Task<BootLogReport> InspectBootLogsAsync(DiskInfo disk, string clientApp);
 
     /// <summary>Removes <c>freq.txt</c> and legacy frequency flags on <c>GIZLETBOOT</c>; refuses non-Gizlet cards.</summary>
     Task<IReadOnlyList<string>> ResetFreqConfigAsync(CardDisk disk);
@@ -73,21 +90,39 @@ sealed class ReaderCards : ICardSource
 {
     /// <summary>Boot partitions read already, by volume, serial and media change count: the list is read every two seconds.</summary>
     readonly Dictionary<string, BootInfo> boots = new(StringComparer.OrdinalIgnoreCase);
+    string? lastScanDiagnostic;
 
-    public async Task<IReadOnlyList<CardDisk>> ListAsync()
+    public async Task<CardListSnapshot> ListAsync()
     {
-        var disks = await FlashSession.CardsAsync();
-        return await Task.Run<IReadOnlyList<CardDisk>>(() => disks.Select(disk =>
+        var scan = await FlashSession.ScanCardsAsync();
+        var diagnostic = DiskRules.FormatScanDiagnostic(scan);
+        var logChange = false;
+        lock (boots)
         {
-            var boot = disk.Volumes.FirstOrDefault(v => string.Equals(v.Label, "GIZLETBOOT", StringComparison.OrdinalIgnoreCase));
-            if (boot is null) return new CardDisk(disk, BootInfo.Unknown);
-            var key = $"{boot.GuidPath}|{boot.Serial}|{disk.MediaChangeCount}|{disk.ArrivedAt}";
-            lock (boots)
+            if (!string.Equals(lastScanDiagnostic, diagnostic, StringComparison.Ordinal))
             {
-                if (!boots.TryGetValue(key, out var info)) boots[key] = info = BootInfo.Read(boot.MountPoint ?? boot.GuidPath);
-                return new CardDisk(disk, info);
+                lastScanDiagnostic = diagnostic;
+                logChange = true;
             }
-        }).ToList());
+        }
+        if (logChange) App.Log(diagnostic);
+
+        return await Task.Run(() =>
+        {
+            var cards = scan.Eligible.Select(disk =>
+            {
+                var boot = disk.Volumes.FirstOrDefault(v => string.Equals(v.Label, DiskInfo.GizletBootLabel, StringComparison.OrdinalIgnoreCase));
+                if (boot is null) return new CardDisk(disk, BootInfo.Unknown);
+                var key = $"{boot.GuidPath}|{boot.Serial}|{disk.MediaChangeCount}|{disk.ArrivedAt}";
+                lock (boots)
+                {
+                    if (!boots.TryGetValue(key, out var info)) boots[key] = info = BootInfo.Read(boot.MountPoint ?? boot.GuidPath);
+                    return new CardDisk(disk, info);
+                }
+            }).ToList();
+            var skipped = scan.Skipped.Select(s => new SkippedCardDisk(s.Disk, s.Reason, s.CanInspectBootLogs)).ToList();
+            return new CardListSnapshot(cards, skipped);
+        });
     }
 
     public async Task<OpenCard> OpenAsync(CardDisk disk, Action asking, CancellationToken cancellationToken)
@@ -101,8 +136,8 @@ sealed class ReaderCards : ICardSource
         return open;
     }
 
-    public Task<BootLogReport> InspectBootLogsAsync(CardDisk disk, string clientApp) =>
-        Task.Run(() => CardBootLogs.Inspect(disk.Disk, clientApp));
+    public Task<BootLogReport> InspectBootLogsAsync(DiskInfo disk, string clientApp) =>
+        Task.Run(() => CardBootLogs.Inspect(disk, clientApp));
 
     static readonly string[] ProtectedPaths = [AppContext.BaseDirectory, DataLayout.Default.Root];
 
@@ -152,6 +187,7 @@ sealed class DemoCards : ICardSource
     readonly Dictionary<int, MemoryCard> cards = [];
     readonly Dictionary<int, DemoBootState> bootStates = [];
     readonly IReadOnlyList<CardDisk> disks;
+    readonly IReadOnlyList<SkippedCardDisk> skipped;
 
     sealed class DemoBootState
     {
@@ -178,6 +214,24 @@ sealed class DemoCards : ICardSource
             Disk(7, "Generic", "SD Card", 63_864_569_856, "NO NAME", BootInfo.Unknown),
             Disk(8, "Transcend", "SD Card", 31_914_983_424, "GIZLETBOOT", new BootInfo("R36S V30", lastBoot.AddDays(-1), withInbox) { MachineModel = "Game Console R36S V30", Board = OsImages.Rk3326 }),
         ];
+        var fixedReaderDisk = new DiskInfo
+        {
+            Number = 9,
+            DevicePath = @"\\?\usbstor#disk&ven_generic&prod_fixed_reader#demo9",
+            Size = 31_914_983_424,
+            Bus = DiskBus.Usb,
+            RemovableMedia = false,
+            Vendor = "Generic",
+            Product = "Fixed Card Reader",
+            Serial = "DEMO9",
+            MediaChangeCount = 1,
+            ArrivedAt = 1,
+            Volumes = [new DiskVolume { GuidPath = @"\\?\Volume{demo-9}\", Label = DiskInfo.GizletBootLabel, FileSystem = "FAT", Serial = 9 }],
+        };
+        skipped =
+        [
+            new SkippedCardDisk(fixedReaderDisk, DiskRefusalReason.FixedDisk, DiskRules.CanInspectBootLogsReadOnly(fixedReaderDisk)),
+        ];
     }
 
     static CardDisk Disk(int number, string vendor, string product, long size, string label, BootInfo boot) => new(new DiskInfo
@@ -195,11 +249,11 @@ sealed class DemoCards : ICardSource
         Volumes = [new DiskVolume { GuidPath = $@"\\?\Volume{{demo-{number}}}\", Label = label, FileSystem = "FAT", Serial = (uint)number }],
     }, boot);
 
-    public Task<IReadOnlyList<CardDisk>> ListAsync() => Task.FromResult(disks);
+    public Task<CardListSnapshot> ListAsync() => Task.FromResult(new CardListSnapshot(disks, skipped));
 
-    public Task<BootLogReport> InspectBootLogsAsync(CardDisk disk, string clientApp)
+    public Task<BootLogReport> InspectBootLogsAsync(DiskInfo disk, string clientApp)
     {
-        var state = BootStateFor(disk.Disk.Number);
+        var state = BootStateFor(disk.Number);
         return Task.FromResult(BuildDemoReport(disk, state, clientApp));
     }
 
@@ -389,15 +443,32 @@ sealed class DemoCards : ICardSource
                     HasExternalAmplifier = false,
                 },
             },
+            9 => new DemoBootState
+            {
+                IsGizlet = true,
+                UBootLog = """
+                    # GIZLET UBOOT LOG v2
+                    gizlet_stage=booti
+                    hwrev=rg351v
+                    gizlet_emmc=no
+                    gizlet_lcd_rst=d3
+                    gizlet_selection=r36s-v20
+                    gizlet_dtb=r36s-v20.dtb
+
+                    [soc]
+                    soc=px30 ddr_grf_con1=0x00000000
+                    ram_mb=1024 ddr_os2=0x30200106 ddr_os3=0x00000000
+                    """,
+            },
             _ => new DemoBootState { IsGizlet = true },
         };
         bootStates[number] = created;
         return created;
     }
 
-    static BootLogReport BuildDemoReport(CardDisk disk, DemoBootState state, string clientApp)
+    static BootLogReport BuildDemoReport(DiskInfo disk, DemoBootState state, string clientApp)
     {
-        var vol = disk.Disk.Volumes.Count > 0 ? BootLogVolume.From(disk.Disk.Volumes[0]) : new BootLogVolume("", null, state.IsGizlet ? CardBootLogs.GizletBootLabel : "BOOT");
+        var vol = disk.Volumes.Count > 0 ? BootLogVolume.From(disk.Volumes[0]) : new BootLogVolume("", null, state.IsGizlet ? CardBootLogs.GizletBootLabel : "BOOT");
         var files = new List<BootLogFile>();
         var virtualFiles = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
 

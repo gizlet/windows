@@ -49,9 +49,19 @@ public static unsafe class DiskEnumerator
         if (length < 32) return null;
         var bus = BinaryPrimitives.ReadInt32LittleEndian(descriptor.AsSpan(28)) switch
         {
+            1 => DiskBus.Scsi,
+            3 => DiskBus.Ata,
             7 => DiskBus.Usb,
+            8 => DiskBus.Raid,
+            9 => DiskBus.Iscsi,
+            0xA => DiskBus.Sas,
+            0xB => DiskBus.Sata,
             0xC => DiskBus.Sd,
             0xD => DiskBus.Mmc,
+            0xE => DiskBus.Virtual,
+            0xF => DiskBus.FileBackedVirtual,
+            0x10 => DiskBus.Spaces,
+            0x11 => DiskBus.Nvme,
             _ => DiskBus.Other,
         };
         long size = 0;
@@ -82,7 +92,7 @@ public static unsafe class DiskEnumerator
         if (handle.IsInvalid || Query(handle) is not { } facts) return null;
         var own = volumes.Where(v => v.Disks.Contains(facts.Number)).ToList();
         var holdsSystem = own.Any(v => v.System || protectedVolumes.Contains(v.Volume.GuidPath))
-            || (facts.Bus == DiskBus.Other && facts.Size > 0 && own.Count == 0 && facts.Number == 0);
+            || (!facts.RemovableMedia && facts.Size > 0 && own.Count == 0 && facts.Number == 0);
         return new DiskInfo
         {
             Number = facts.Number,

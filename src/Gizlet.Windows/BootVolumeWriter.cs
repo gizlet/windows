@@ -792,6 +792,7 @@ public static unsafe class BootVolumeWriter
             ?? throw new InvalidOperationException("The card is no longer accessible.");
         if (facts.Number != expectedDisk.Number
             || facts.Bus != expectedDisk.Bus
+            || !DiskRules.IsSupportedBus(facts.Bus)
             || !facts.RemovableMedia
             || facts.Size != expectedDisk.Size
             || facts.BytesPerSector != expectedDisk.BytesPerSector

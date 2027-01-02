@@ -226,6 +226,7 @@ static class ImageWrite
         // A reader plugged in again may count from scratch: its arrival time moves instead.
         // Checked while the handle is open, so a later reconnect invalidates the handle itself.
         if (confirmed.ArrivedAt is null || DiskEnumerator.ArrivalOf(confirmed.DevicePath) != confirmed.ArrivedAt) throw new GizletException(GizletError.DiskChanged, "reader plugged in again");
+        if (!DiskRules.IsSupportedBus(facts.Bus)) throw new GizletException(GizletError.DiskNotEligible, "unsupported bus");
         if (!facts.RemovableMedia) throw new GizletException(GizletError.DiskNotEligible, "fixed disk");
         if (DiskEnumerator.VolumesOf(facts.Number).Any(v => !knownVolumeGuids.Contains(v.GuidPath))) throw new GizletException(GizletError.DiskChanged, "a volume appeared");
         if (DiskEnumerator.HasSystemPartitions(device.Handle)) throw new GizletException(GizletError.DiskNotEligible, "holds an EFI, reserved or recovery partition");
